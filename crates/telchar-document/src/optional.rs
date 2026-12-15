@@ -393,6 +393,26 @@ pub struct LayerConfiguration {
     pub on: Vec<LayerId>,
     /// Layers to turn off.
     pub off: Vec<LayerId>,
+    /// Which layers of the list are shown.
+    pub list_mode: ListMode,
+}
+
+/// Which layers the user interface lists (`ListMode`, Table 99).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ListMode {
+    /// All layers of the list.
+    #[default]
+    AllPages,
+    /// Those that are on one of the visible pages.
+    VisiblePages,
+}
+
+impl ListMode {
+    fn write(self, d: &mut Dictionary) {
+        if self == Self::VisiblePages {
+            d.set("ListMode", Object::name("VisiblePages"));
+        }
+    }
 }
 
 /// The optional content of a document that is being written.
@@ -404,6 +424,7 @@ pub(crate) struct LayerSet {
     configurations: Vec<LayerConfiguration>,
     /// The name of the default configuration.
     name: Option<String>,
+    list_mode: ListMode,
 }
 
 impl LayerSet {
@@ -462,6 +483,7 @@ impl LayerSet {
         if let Some(name) = &self.name {
             default.set("Name", encode_text_string(name));
         }
+        self.list_mode.write(&mut default);
         for (key, layers) in [("OFF", select(|l| !l.visible)), ("Locked", select(|l| l.locked))] {
             if !layers.is_empty() {
                 default.set(key, self.references(&layers)?);
@@ -512,6 +534,7 @@ impl LayerSet {
             if let Some(creator) = &c.creator {
                 d.set("Creator", encode_text_string(creator));
             }
+            c.list_mode.write(&mut d);
             match c.base {
                 BaseState::On => {}
                 BaseState::Off => d.set("BaseState", Object::name("OFF")),
@@ -593,6 +616,12 @@ impl DocumentBuilder {
         self.layers.order = Some(list);
     }
 
+    /// Sets which layers of the list the user interface shows. The default is
+    /// all of them.
+    pub fn set_layer_list_mode(&mut self, mode: ListMode) {
+        self.layers.list_mode = mode;
+    }
+
     /// Makes layers alternatives of which at most one is on (`RBGroups`).
     pub fn add_layer_alternatives(&mut self, layers: Vec<LayerId>) {
         self.layers.radio_groups.push(layers);
@@ -656,6 +685,7 @@ pub struct Layers {
     intents: Option<Vec<String>>,
     radio_groups: Vec<Vec<ObjectId>>,
     applications: Vec<Dictionary>,
+    list_mode: ListMode,
     states: BTreeMap<ObjectId, bool>,
 }
 
@@ -738,6 +768,7 @@ impl Layers {
             intents: None,
             radio_groups: Vec::new(),
             applications: Vec::new(),
+            list_mode: ListMode::AllPages,
             states,
         };
         layers.apply(doc, &default)?;
@@ -771,6 +802,9 @@ impl Layers {
             }
         }
         self.radio_groups = groups;
+        let mode = configuration.get("ListMode").map(|o| doc.file().resolve(o)).transpose()?;
+        let visible = mode.as_ref().and_then(Object::as_name).is_some_and(|n| *n == "VisiblePages");
+        self.list_mode = if visible { ListMode::VisiblePages } else { ListMode::AllPages };
         self.applications.clear();
         for application in array(doc, configuration, "AS")? {
             if let Object::Dictionary(d) = resolved_shallow(doc, &application)? {
@@ -784,6 +818,12 @@ impl Layers {
     #[must_use]
     pub fn groups(&self) -> &[LayerInfo] {
         &self.groups
+    }
+
+    /// Which layers the user interface lists in the current configuration.
+    #[must_use]
+    pub fn list_mode(&self) -> ListMode {
+        self.list_mode
     }
 
     /// The names of the alternate configurations.
@@ -1196,6 +1236,9 @@ impl Document<'_> {
         }
         if is_default && !name_is("Intent", "View") {
             push(CLAUSE, "Intent of the default configuration shall be View (Table 99)".into());
+        }
+        if !name_is("ListMode", "AllPages") && !name_is("ListMode", "VisiblePages") {
+            push(CLAUSE, format!("{what}: ListMode shall be AllPages or VisiblePages (Table 99)"));
         }
         let (on, off) = (references(self, c, "ON")?, references(self, c, "OFF")?);
         if on.iter().any(|id| off.contains(id)) {

@@ -449,14 +449,16 @@ impl DocumentBuilder {
         Ok(Object::Array(files.iter().map(|f| f.0.into()).collect()))
     }
 
-    /// The annotation dictionary (Tables 166 and 187) without `P`.
-    pub(crate) fn file_annotation(&mut self, annotation: &FileAttachment) -> Result<Dictionary> {
+    /// The annotation dictionary (Tables 166 and 187) without `P`, with the
+    /// form `own` as icon instead of the standard one.
+    pub(crate) fn file_annotation(&mut self, annotation: &FileAttachment, own: Option<ObjectId>) -> Result<Dictionary> {
         self.file(annotation.file)?;
         if !annotation.rect.is_finite() || annotation.rect.width() <= 0.0 || annotation.rect.height() <= 0.0 {
             return Err(err("the rectangle of a file attachment shall be finite and not empty"));
         }
-        let icon = match self.files.icons.iter().find(|(icon, _)| *icon == annotation.icon) {
-            Some((_, form)) => *form,
+        let known = self.files.icons.iter().find(|(icon, _)| *icon == annotation.icon).map(|(_, form)| *form);
+        let icon = match own.or(known) {
+            Some(form) => form,
             None => {
                 let form = annotation.icon.form().write(self)?;
                 self.files.icons.push((annotation.icon, form));

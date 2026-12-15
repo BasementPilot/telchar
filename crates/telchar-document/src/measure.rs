@@ -24,7 +24,7 @@
 //! # Ok::<(), telchar_syntax::Error>(())
 //! ```
 
-use crate::annotation::{Annotation, AnnotationKind, Point};
+use crate::annotation::{Annotation, AnnotationKind, CurveKind, CurvedShape, Point};
 use crate::builder::{DocumentBuilder, PageBuilder};
 use crate::geometry::{Rect, number};
 use crate::geospatial::{GeoMeasure, PointData};
@@ -788,6 +788,12 @@ impl Annotation {
                 AnnotationKind::Line(line) => ruler.distance_text(&[line.start, line.end]),
                 AnnotationKind::PolyLine { vertices, .. } => ruler.distance_text(vertices),
                 AnnotationKind::Polygon { vertices, .. } => ruler.area_text(vertices),
+                AnnotationKind::Curve(CurvedShape { kind: CurveKind::PolyLine, path, .. }) => {
+                    ruler.distance_text(&path.points())
+                }
+                AnnotationKind::Curve(CurvedShape { kind: CurveKind::Polygon, path, .. }) => {
+                    ruler.area_text(&path.points())
+                }
                 _ => None,
             };
         }
@@ -803,8 +809,11 @@ impl Annotation {
         }
         let intent = match &self.kind {
             AnnotationKind::Line(_) => "LineDimension",
-            AnnotationKind::PolyLine { .. } => "PolyLineDimension",
-            AnnotationKind::Polygon { cloud: None, .. } => "PolygonDimension",
+            AnnotationKind::PolyLine { .. } | AnnotationKind::Curve(CurvedShape { kind: CurveKind::PolyLine, .. }) => {
+                "PolyLineDimension"
+            }
+            AnnotationKind::Polygon { cloud: None, .. }
+            | AnnotationKind::Curve(CurvedShape { kind: CurveKind::Polygon, .. }) => "PolygonDimension",
             AnnotationKind::Polygon { .. } => "PolygonCloud",
             _ => return Err(err("only lines, polygons and polylines have a measure (12.5.6.7, 12.5.6.9)")),
         };

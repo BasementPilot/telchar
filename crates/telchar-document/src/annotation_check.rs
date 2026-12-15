@@ -8,6 +8,7 @@ use crate::annotation_writer::flags;
 use crate::appearance::DefaultAppearance;
 use crate::form_reader::text_of;
 use crate::geometry::Rect;
+use crate::graphics::BlendMode;
 use crate::reader::{Document, PageInfo};
 use crate::rich_text::RichText;
 use crate::structure::err;
@@ -27,6 +28,26 @@ const INTENTS: [(&str, &[&str]); 5] = [
     ("Polygon", &["Polygon", "PolygonCloud", "PolygonDimension"]),
     ("PolyLine", &["PolyLine", "PolyLineDimension"]),
     ("Stamp", &["Stamp", "StampSnapshot", "StampImage"]),
+];
+
+/// Tables 134 and 135.
+const BLEND_MODES: [BlendMode; 16] = [
+    BlendMode::Normal,
+    BlendMode::Multiply,
+    BlendMode::Screen,
+    BlendMode::Overlay,
+    BlendMode::Darken,
+    BlendMode::Lighten,
+    BlendMode::ColorDodge,
+    BlendMode::ColorBurn,
+    BlendMode::HardLight,
+    BlendMode::SoftLight,
+    BlendMode::Difference,
+    BlendMode::Exclusion,
+    BlendMode::Hue,
+    BlendMode::Saturation,
+    BlendMode::Color,
+    BlendMode::Luminosity,
 ];
 
 /// Markup annotations (Table 171).
@@ -193,6 +214,19 @@ impl Checked<'_, '_> {
             push("12.5.2", format!("{name} shall have an appearance AP (Table 166)"));
         }
         if ap.is_some() {
+            if let Some(Object::Dictionary(ap)) = &ap {
+                for key in ["R", "D"].into_iter().filter(|key| ap.contains_key(key)) {
+                    let valid = match ap.get(key) {
+                        Some(Object::Reference(id)) => {
+                            self.document.file().get(*id)?.is_none_or(|body| body.dictionary().is_some())
+                        }
+                        other => matches!(other, Some(Object::Dictionary(_) | Object::Null)),
+                    };
+                    if !valid {
+                        push("12.5.5", format!("{key} of the appearances of {name} shall be a form or dictionary"));
+                    }
+                }
+            }
             match normal {
                 None => push("12.5.5", format!("the appearances of {name} shall have an entry N (Table 170)")),
                 Some(states) if states && self.get("AS")?.is_none() => {
@@ -225,10 +259,65 @@ impl Checked<'_, '_> {
                 push("12.5.2", format!("the opacity {key} of {name} shall be between 0 and 1 (Table 166)"));
             }
         }
+        self.border(push)?;
+        if let Some(mode) = self.get("BM")?
+            && !mode.as_name().is_some_and(|n| BLEND_MODES.iter().any(|m| *n == *m.name()))
+        {
+            push("12.5.2", format!("BM of {name} shall be a blend mode of Table 134 or 135 (Table 166)"));
+        }
+        if self.dict.contains_key("H") {
+            if self.is(&["Link"]) && !self.has_name("H", &["N", "I", "O", "P"])? {
+                push("12.5.6.5", format!("H of {name} shall be N, I, O or P (Table 176)"));
+            }
+            if self.is(&["Widget"]) && !self.has_name("H", &["N", "I", "O", "P", "T"])? {
+                push("12.5.6.19", format!("H of {name} shall be N, I, O, P or T (Table 191)"));
+            }
+        }
         if let Some(Object::Dictionary(effect)) = self.get("BE")?
             && effect.get("I").and_then(Object::as_number).is_some_and(|i| !(0.0..=2.0).contains(&i))
         {
             push("12.5.4", format!("the intensity of the border effect of {name} shall be from 0 to 2 (Table 169)"));
+        }
+        Ok(())
+    }
+
+    /// `BS` and `Border` (Tables 166 and 168).
+    fn border(&self, push: &mut Push<'_>) -> Result<()> {
+        let name = &self.name;
+        let file = self.document.file();
+        let is_length = |v: &f64| *v >= 0.0;
+        match self.get("BS")? {
+            None => {}
+            Some(Object::Dictionary(bs)) => {
+                let get = |key: &str| bs.get(key).map(|o| file.resolve(o)).transpose();
+                if bs.contains_key("Type") && !bs.has_type("Border") {
+                    push("12.5.4", format!("the Type of BS of {name} shall be Border (Table 168)"));
+                }
+                if get("W")?.is_some_and(|w| !w.as_number().is_some_and(|w| is_length(&w))) {
+                    push("12.5.4", format!("the width W of the border of {name} shall not be negative (Table 168)"));
+                }
+                if get("S")?.is_some_and(|s| s.as_name().is_none()) {
+                    push("12.5.4", format!("the style S of the border of {name} shall be a name (Table 168)"));
+                }
+                if bs.contains_key("D")
+                    && !numbers_of(file, bs.get("D"))?.is_some_and(|dashes| dashes.iter().all(is_length))
+                {
+                    push("12.5.4", format!("D of the border of {name} shall be an array of lengths (Table 168)"));
+                }
+            }
+            Some(_) => push("12.5.4", format!("BS of {name} shall be a dictionary (Table 168)")),
+        }
+        if let Some(border) = self.get("Border")? {
+            let items = border.as_array().unwrap_or_default();
+            let numbers = numbers_of(file, Some(&Object::Array(items.iter().take(3).cloned().collect())))?;
+            let mut valid = matches!(items.len(), 3 | 4) && numbers.is_some_and(|n| n.iter().all(is_length));
+            if let Some(dashes) = items.get(3) {
+                valid &= numbers_of(file, Some(dashes))?.is_some_and(|d| d.iter().all(is_length));
+            }
+            if !valid {
+                let expected = "two radii, a width and optionally an array of dashes";
+                push("12.5.2", format!("Border of {name} shall be {expected} (Table 166)"));
+            }
         }
         Ok(())
     }
@@ -309,9 +398,8 @@ impl Checked<'_, '_> {
         }
         if self.is(&["Polygon", "PolyLine"]) {
             match (self.numbers("Vertices")?, self.dict.contains_key("Path")) {
-                (Some(_), true) => {
-                    push("12.5.6.9", format!("{name} has Path and shall not have Vertices (Table 181)"));
-                }
+                // Vertices is ignored then.
+                (_, true) => {}
                 (None, false) => push("12.5.6.9", format!("{name} shall have Vertices or Path (Table 181)")),
                 (Some(v), false) if v.len() % 2 != 0 || v.len() < 4 => {
                     push("12.5.6.9", format!("Vertices of {name} shall be pairs of coordinates (Table 181)"));

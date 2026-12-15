@@ -33,10 +33,12 @@
 //! # let _ = AnnotationState::Accepted;
 //! ```
 
-use crate::appearance::DeviceColor;
+use crate::annotation_path::CurvedPath;
+use crate::appearance::{BorderStyle, DeviceColor};
 use crate::attachment::FileAttachment;
 use crate::form::TextStyle;
 use crate::geometry::{Matrix, Rect};
+use crate::graphics::BlendMode;
 use crate::measure::RectilinearMeasure;
 use crate::optional::OptionalContent;
 use crate::rich_text::RichText;
@@ -419,6 +421,85 @@ pub struct FixedPrint {
     pub vertical: f64,
 }
 
+/// What the path of a [`CurvedShape`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CurveKind {
+    /// The closed border of a polygon (12.5.6.9).
+    Polygon,
+    /// A polyline (12.5.6.9).
+    PolyLine,
+    /// A freehand drawing (12.5.6.13).
+    Ink,
+}
+
+/// A polygon, polyline or drawing with curves (`Path`). Needs PDF 2.0.
+///
+/// `Vertices` or `InkList` are written as well, with short straight lines
+/// instead of curves, for programs that do not know `Path`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CurvedShape {
+    /// What it is.
+    pub kind: CurveKind,
+    /// The path.
+    pub path: CurvedPath,
+    /// The start and the end of a polyline.
+    pub endings: (LineEnding, LineEnding),
+    /// The colour inside of a polygon or of the endings of a polyline.
+    pub interior: Option<DeviceColor>,
+}
+
+/// A border (12.5.4).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnnotationBorder {
+    /// The width; 0 for no border.
+    pub width: f64,
+    /// The style.
+    pub style: BorderStyle,
+    /// The horizontal and vertical radius of round corners. Only solid and
+    /// dashed borders have them, because they need the entry `Border`
+    /// instead of `BS`.
+    pub corners: Option<Point>,
+}
+
+impl Default for AnnotationBorder {
+    /// A solid line of width 1, the border of annotations that do not
+    /// mention any.
+    fn default() -> Self {
+        Self { width: 1.0, style: BorderStyle::Solid, corners: None }
+    }
+}
+
+impl AnnotationBorder {
+    /// A border without round corners.
+    #[must_use]
+    pub fn new(width: f64, style: BorderStyle) -> Self {
+        Self { width, style, corners: None }
+    }
+}
+
+/// Own appearances of an annotation: form XObjects, which are scaled to its
+/// rectangle (12.5.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Appearances {
+    /// `N`: shown and printed instead of what Telchar draws.
+    pub normal: Option<ObjectId>,
+    /// `R`: shown while the cursor is above the annotation.
+    pub rollover: Option<ObjectId>,
+    /// `D`: shown while the mouse button is pressed.
+    pub down: Option<ObjectId>,
+}
+
+/// How an annotation is blended with the page below it (11.3.5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnnotationBlend {
+    /// The appearance contains the blend mode. All viewers show that.
+    Appearance(BlendMode),
+    /// The entry `BM` has the blend mode, and the appearance does not. Needs
+    /// PDF 2.0. Viewers that do not know the entry, such as PDFium and
+    /// MuPDF in 2026, show the annotation without blending.
+    Entry(BlendMode),
+}
+
 /// The type of an annotation, with the entries specific to it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AnnotationKind {
@@ -474,6 +555,8 @@ pub enum AnnotationKind {
         /// The colour inside of the endings.
         interior: Option<DeviceColor>,
     },
+    /// A polygon, polyline or drawing with curves.
+    Curve(CurvedShape),
     /// Marked text (12.5.6.10).
     Markup {
         /// How it is marked.
@@ -502,6 +585,14 @@ pub enum AnnotationKind {
     },
     /// An icon that opens a file (12.5.6.15).
     File(FileAttachment),
+    /// A comment or measurement that belongs to a running environment, such
+    /// as an activated 3D model (12.5.6.24). Needs PDF 2.0.
+    Projection {
+        /// The area; it can be empty.
+        rect: Rect,
+        /// A form XObject that is shown, if any.
+        form: Option<ObjectId>,
+    },
     /// Graphics that are printed at a fixed size and position (12.5.6.22).
     Watermark {
         /// The area.
@@ -582,8 +673,20 @@ pub struct Annotation {
     pub color: Option<DeviceColor>,
     /// The width of lines and borders.
     pub line_width: f64,
-    /// The lengths of dashes and gaps, for dashed lines.
-    pub dash: Option<(f64, f64)>,
+    /// The style of lines and borders. Only rectangles and text boxes can
+    /// have styles other than solid and dashed.
+    pub border_style: BorderStyle,
+    /// The horizontal and vertical radius of the corners of a rectangle or
+    /// text box, see [`AnnotationBorder::corners`].
+    pub corners: Option<Point>,
+    /// Own appearances instead of what Telchar draws, and those for
+    /// interaction.
+    pub appearances: Appearances,
+    /// `Name`: the name of an own icon, see [`Annotation::with_own_icon`].
+    pub icon_name: Option<String>,
+    /// The blend mode. By default, highlights darken what is below them, and
+    /// other annotations cover it.
+    pub blend: Option<AnnotationBlend>,
     /// `CA`: the opacity from 0 to 1.
     pub opacity: f64,
     /// `Lang`: the language of the texts. Needs PDF 2.0.
@@ -623,6 +726,7 @@ impl Annotation {
             AnnotationKind::FreeText(_)
             | AnnotationKind::State(_)
             | AnnotationKind::File(_)
+            | AnnotationKind::Projection { .. }
             | AnnotationKind::Watermark { .. }
             | AnnotationKind::PrinterMark { .. } => None,
             _ => Some(RED),
@@ -638,7 +742,11 @@ impl Annotation {
             modified: None,
             color,
             line_width: if typewriter { 0.0 } else { 1.0 },
-            dash: None,
+            border_style: BorderStyle::Solid,
+            corners: None,
+            appearances: Appearances::default(),
+            icon_name: None,
+            blend: None,
             opacity: 1.0,
             language: None,
             print: true,
@@ -723,6 +831,36 @@ impl Annotation {
     pub fn poly_line(vertices: impl Into<Vec<Point>>) -> Self {
         let endings = (LineEnding::None, LineEnding::None);
         Self::new(AnnotationKind::PolyLine { vertices: vertices.into(), endings, interior: None })
+    }
+
+    /// A closed polygon with curves. Needs PDF 2.0.
+    #[must_use]
+    pub fn curved_polygon(path: CurvedPath) -> Self {
+        Self::curve(CurveKind::Polygon, path)
+    }
+
+    /// A line with curves. Needs PDF 2.0.
+    #[must_use]
+    pub fn curved_line(path: CurvedPath) -> Self {
+        Self::curve(CurveKind::PolyLine, path)
+    }
+
+    /// A freehand drawing of one curved line. Needs PDF 2.0.
+    #[must_use]
+    pub fn curved_ink(path: CurvedPath) -> Self {
+        Self::curve(CurveKind::Ink, path)
+    }
+
+    fn curve(kind: CurveKind, path: CurvedPath) -> Self {
+        let endings = (LineEnding::None, LineEnding::None);
+        Self::new(AnnotationKind::Curve(CurvedShape { kind, path, endings, interior: None }))
+    }
+
+    /// A projection annotation without appearance, which belongs to a
+    /// running environment. Needs PDF 2.0.
+    #[must_use]
+    pub fn projection(rect: Rect) -> Self {
+        Self::new(AnnotationKind::Projection { rect, form: None })
     }
 
     /// Marked text in the given areas, usually one for each line.
@@ -834,7 +972,59 @@ impl Annotation {
     /// Draws dashed lines.
     #[must_use]
     pub fn with_dash(mut self, dash: f64, gap: f64) -> Self {
-        self.dash = Some((dash, gap));
+        self.border_style = BorderStyle::Dashed(vec![dash, gap]);
+        self
+    }
+
+    /// Sets the style of lines and borders.
+    #[must_use]
+    pub fn with_border_style(mut self, style: BorderStyle) -> Self {
+        self.border_style = style;
+        self
+    }
+
+    /// Makes the corners of a rectangle or text box round.
+    #[must_use]
+    pub fn with_corners(mut self, horizontal: f64, vertical: f64) -> Self {
+        self.corners = Some((horizontal, vertical));
+        self
+    }
+
+    /// Shows a form XObject instead of what Telchar draws.
+    #[must_use]
+    pub fn with_appearance(mut self, form: ObjectId) -> Self {
+        self.appearances.normal = Some(form);
+        self
+    }
+
+    /// Shows a form XObject while the cursor is above the annotation.
+    #[must_use]
+    pub fn with_rollover(mut self, form: ObjectId) -> Self {
+        self.appearances.rollover = Some(form);
+        self
+    }
+
+    /// Shows a form XObject while the mouse button is pressed.
+    #[must_use]
+    pub fn with_down(mut self, form: ObjectId) -> Self {
+        self.appearances.down = Some(form);
+        self
+    }
+
+    /// Gives a note or an attached file an icon of its own: a name, and a
+    /// form XObject that draws it. The icon of a note has the size of the
+    /// form.
+    #[must_use]
+    pub fn with_own_icon(mut self, name: impl Into<String>, form: ObjectId) -> Self {
+        self.icon_name = Some(name.into());
+        self.with_appearance(form)
+    }
+
+    /// Blends the annotation with the page. The appearance contains the
+    /// blend mode, so that all viewers show it; see [`AnnotationBlend`].
+    #[must_use]
+    pub fn with_blend_mode(mut self, mode: BlendMode) -> Self {
+        self.blend = Some(AnnotationBlend::Appearance(mode));
         self
     }
 

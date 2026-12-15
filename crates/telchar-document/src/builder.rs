@@ -166,7 +166,7 @@ pub struct PageBuilder {
 /// An annotation that is written when the document is finished.
 #[derive(Debug, Clone)]
 enum PageAnnotation {
-    Link(Link),
+    Link(Box<Link>),
     File(FileAttachment),
     Widget(PlacedId),
     /// Complete except for `P` and `StructParent`.
@@ -302,7 +302,7 @@ impl PageBuilder {
     /// Adds a link annotation with all its properties, like
     /// [`PageBuilder::add_link`].
     pub fn add_link_annotation(&mut self, link: Link) -> &mut Self {
-        self.links.push((PageAnnotation::Link(link), false));
+        self.links.push((PageAnnotation::Link(Box::new(link)), false));
         self
     }
 
@@ -310,7 +310,7 @@ impl PageBuilder {
     /// `Reference` structure element (14.7.5.3).
     pub fn add_tagged_link(&mut self, doc: &mut DocumentBuilder, element: ElementId, link: Link) -> Result<&mut Self> {
         doc.structure.attach_link(element, &mut self.tags, self.links.len())?;
-        self.links.push((PageAnnotation::Link(link), true));
+        self.links.push((PageAnnotation::Link(Box::new(link)), true));
         Ok(self)
     }
 
@@ -1555,8 +1555,8 @@ impl DocumentBuilder {
             for (link, in_structure) in &page.links {
                 let link_key = in_structure.then(&mut key);
                 let mut d = match link {
-                    PageAnnotation::Link(link) => crate::navigation::link_annotation(link, id, targets)?,
-                    PageAnnotation::File(file) => self.file_annotation(file)?.with("P", id),
+                    PageAnnotation::Link(link) => self.write_link(link, id, targets)?,
+                    PageAnnotation::File(file) => self.file_annotation(file, None)?.with("P", id),
                     PageAnnotation::Ready(annotation, dict) => {
                         let mut dict = dict.clone().with("P", id);
                         if let Some(k) = link_key {

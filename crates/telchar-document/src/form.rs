@@ -434,7 +434,7 @@ impl Field {
     }
 }
 
-/// The visual effect while a widget is pressed (Table 191).
+/// The visual effect while a widget or link is pressed (Tables 176 and 191).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Highlight {
     /// None.

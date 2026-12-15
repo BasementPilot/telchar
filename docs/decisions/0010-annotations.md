@@ -15,8 +15,8 @@ have an empty rectangle and the flag `Hidden`.
 **Opacity and blend mode are part of the appearance.** Highlights are multiplied
 with the page; a transparent annotation is composited as one transparency
 group, so that its parts do not show through each other. `CA` is written as
-well, for programs that draw the appearance anew. `BM` is not written, because
-12.5.2 and 12.5.5 disagree about whether it applies to existing appearances.
+well, for programs that draw the appearance anew. `BM` is only
+written on request (ADR 0027).
 
 **`QuadPoints` are written counterclockwise,** as Table 182 says. Many programs use
 another order, line by line. Reading recognizes it and returns the corners in
@@ -46,8 +46,10 @@ structure tree are removed from it as well (ADR 0026).
 
 Rich text came later (ADR 0019).
 
-**Not created:** measurements (`Measure`), curved paths
-(`Path`), screen, projection, 3D and rich media annotations, and the deprecated
+Measurements came with ADR 0017, curved paths (`Path`) and projection
+annotations with ADR 0027.
+
+**Not created:** screen, 3D and rich media annotations, and the deprecated
 types (sound, movie, trap network).
 
 **Checked without Telchar.** `tools/verify_annotations.py` reads the examples with

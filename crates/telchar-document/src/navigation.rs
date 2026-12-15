@@ -4,7 +4,13 @@
 //! 12.6.4.8).
 
 use crate::action::{Action, Known};
-use crate::geometry::{Rect, number};
+use crate::annotation::{AnnotationBorder, Appearances};
+use crate::annotation_writer::{check_rect, flags};
+use crate::appearance::{DeviceColor, Frame};
+use crate::builder::DocumentBuilder;
+use crate::form::Highlight;
+use crate::geometry::{Rect, number, numbers};
+use crate::graphics::FormBuilder;
 use crate::optional::OptionalContent;
 use crate::structure::{ElementId, Resolved};
 use telchar_file::PdfFile;
@@ -197,13 +203,32 @@ pub struct Link {
     pub areas: Vec<Rect>,
     /// `OC`: when the link is active (8.11.3.3).
     pub visibility: Option<OptionalContent>,
+    /// A visible border around the area, or around each of `areas`.
+    pub border: Option<AnnotationBorder>,
+    /// `C`: the colour of the border.
+    pub color: DeviceColor,
+    /// `H`: what happens while the mouse button is pressed. Viewers invert
+    /// the area by default.
+    pub highlight: Option<Highlight>,
+    /// Own appearances. Links without border and appearances are invisible.
+    pub appearances: Appearances,
 }
 
 impl Link {
     /// A link without description.
     #[must_use]
     pub fn new(rect: Rect, target: Target) -> Self {
-        Self { rect, target, contents: None, areas: Vec::new(), visibility: None }
+        Self {
+            rect,
+            target,
+            contents: None,
+            areas: Vec::new(),
+            visibility: None,
+            border: None,
+            color: DeviceColor::BLACK,
+            highlight: None,
+            appearances: Appearances::default(),
+        }
     }
 
     /// Sets the description.
@@ -211,6 +236,60 @@ impl Link {
     pub fn with_contents(mut self, contents: impl Into<String>) -> Self {
         self.contents = Some(contents.into());
         self
+    }
+
+    /// Shows a border in this colour.
+    #[must_use]
+    pub fn with_border(mut self, color: DeviceColor, border: AnnotationBorder) -> Self {
+        (self.color, self.border) = (color, Some(border));
+        self
+    }
+
+    /// Sets the effect while the mouse button is pressed.
+    #[must_use]
+    pub fn with_highlight(mut self, highlight: Highlight) -> Self {
+        self.highlight = Some(highlight);
+        self
+    }
+}
+
+impl DocumentBuilder {
+    /// The annotation of a link, with an appearance if it is visible.
+    pub(crate) fn write_link(&mut self, link: &Link, page: ObjectId, targets: Targets<'_>) -> Result<Dictionary> {
+        let mut d = link_annotation(link, page, targets)?;
+        if link.border.is_none() && link.appearances == Appearances::default() {
+            return Ok(d);
+        }
+        check_rect(link.rect)?;
+        let mut form = FormBuilder::new(link.rect);
+        if let Some(border) = &link.border {
+            let (key, value) = border.to_entry()?;
+            d.remove(b"Border");
+            d.set(key, value);
+            link.color.check()?;
+            d.set("C", numbers(&link.color.components()));
+            let areas = if link.areas.is_empty() { std::slice::from_ref(&link.rect) } else { &link.areas };
+            for &area in areas {
+                let frame = Frame {
+                    area,
+                    background: None,
+                    border: Some(link.color),
+                    width: border.width,
+                    style: border.style.clone(),
+                    round: false,
+                    corners: border.corners.unwrap_or_default(),
+                };
+                frame.draw(form.content());
+            }
+        }
+        // Table 170 requires a normal appearance, even if nothing is visible.
+        let normal = match link.appearances.normal {
+            Some(own) => own,
+            None => form.write(self)?,
+        };
+        d.set("AP", self.appearance_dictionary(normal, &link.appearances)?);
+        d.set("F", flags::PRINT);
+        Ok(d)
     }
 }
 
@@ -230,6 +309,9 @@ pub(crate) fn link_annotation(link: &Link, page: ObjectId, targets: Targets<'_>)
     }
     if let Some(visibility) = link.visibility {
         d.set("OC", visibility.0);
+    }
+    if let Some(highlight) = link.highlight {
+        d.set("H", Object::name(highlight.name()));
     }
     let outer = link.rect;
     let mut quads = Vec::with_capacity(link.areas.len() * 8);

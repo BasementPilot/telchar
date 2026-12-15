@@ -2,14 +2,14 @@
 //! The types are in [`crate::annotation`].
 
 use crate::annotation::{
-    Annotation, AnnotationId, AnnotationKind, Caption, FreeText, Leaders, LineEnding, LineShape, Overlay, Point, Quad,
-    Stamp, TextMarkup,
+    Annotation, AnnotationBlend, AnnotationBorder, AnnotationId, AnnotationKind, Appearances, Caption, CurveKind,
+    CurvedShape, FreeText, Leaders, LineEnding, LineShape, Overlay, Point, Quad, Stamp, TextMarkup,
 };
 use crate::annotation_shapes::{
     EndingShape, NOTE_SIZE, bounds, caret, cloud, cloud_radius, direction, ellipse_points, ending, grown, mark_text,
     note_icon, offset, paint, pilcrow, polyline, union,
 };
-use crate::appearance::{BorderStyle, DefaultAppearance, DeviceColor, Frame, Shown, VariableText};
+use crate::appearance::{DefaultAppearance, DeviceColor, Frame, Shown, VariableText, rounded};
 use crate::builder::{DocumentBuilder, ResourceKind};
 use crate::content::{ContentBuilder, LineCap, LineJoin};
 use crate::geometry::{Matrix, Rect, number, numbers};
@@ -77,7 +77,7 @@ fn differences(outer: Rect, inner: Rect) -> Object {
     numbers(&[inner.llx - outer.llx, outer.ury - inner.ury, outer.urx - inner.urx, inner.lly - outer.lly])
 }
 
-fn check_rect(rect: Rect) -> Result<()> {
+pub(crate) fn check_rect(rect: Rect) -> Result<()> {
     if !rect.is_finite() || rect.width() <= 0.0 || rect.height() <= 0.0 {
         return Err(err("the rectangle of an annotation shall be finite and not empty (12.5.2)"));
     }
@@ -118,6 +118,30 @@ pub(crate) fn check_reply(annotation: &Annotation, target: Option<&Dictionary>) 
     Ok(())
 }
 
+impl AnnotationBorder {
+    /// `BS`, or `Border` if the corners are round (Table 166).
+    pub(crate) fn to_entry(&self) -> Result<(&'static str, Object)> {
+        if !self.width.is_finite() || self.width < 0.0 {
+            return Err(err("the line width of an annotation shall not be negative (Table 168)"));
+        }
+        let Some((horizontal, vertical)) = self.corners else {
+            return Ok(("BS", self.style.to_dictionary(self.width)?.into()));
+        };
+        if self.style.needs_rectangle() {
+            return Err(err("only solid and dashed borders have round corners (Border, Table 166)"));
+        }
+        if !(horizontal.is_finite() && vertical.is_finite() && horizontal >= 0.0 && vertical >= 0.0) {
+            return Err(err("the radii of corners shall not be negative (Border, Table 166)"));
+        }
+        self.style.check()?;
+        let mut entry = vec![number(horizontal), number(vertical), number(self.width)];
+        if !self.style.dashes().is_empty() {
+            entry.push(numbers(self.style.dashes()));
+        }
+        Ok(("Border", Object::Array(entry)))
+    }
+}
+
 impl Annotation {
     /// Whether this is a markup annotation (Table 171).
     fn is_markup(&self) -> bool {
@@ -126,25 +150,81 @@ impl Annotation {
 
     /// `BS` (Table 168).
     fn border(&self) -> Result<Dictionary> {
-        let mut bs = Dictionary::new().with("W", number(self.line_width));
-        if let Some((dash, gap)) = self.dash {
-            if !(dash.is_finite() && gap.is_finite() && dash >= 0.0 && gap >= 0.0 && dash + gap > 0.0) {
-                return Err(err("a dash pattern shall not be negative or empty (8.4.3.6)"));
+        self.border_style.to_dictionary(self.line_width)
+    }
+
+    fn rectangular_border(&self) -> AnnotationBorder {
+        AnnotationBorder { width: self.line_width, style: self.border_style.clone(), corners: self.corners }
+    }
+
+    /// Whether the border has a form that only rectangles have.
+    fn needs_rectangle(&self) -> bool {
+        self.border_style.needs_rectangle() || self.corners.is_some()
+    }
+
+    /// The border of a rectangle or text box with this area.
+    fn frame(&self, area: Rect, background: Option<DeviceColor>, border: Option<DeviceColor>) -> Frame {
+        let corners = self.corners.unwrap_or_default();
+        let style = self.border_style.clone();
+        Frame { area, background, border, width: self.line_width, style, round: false, corners }
+    }
+
+    /// The blend mode of the appearance, and the one for `BM`.
+    fn blend_modes(&self) -> (BlendMode, Option<BlendMode>) {
+        match self.blend {
+            Some(AnnotationBlend::Appearance(mode)) => (mode, None),
+            Some(AnnotationBlend::Entry(mode)) => (BlendMode::Normal, Some(mode)),
+            // Text stays readable below the colour.
+            None if matches!(self.kind, AnnotationKind::Markup { markup: TextMarkup::Highlight, .. }) => {
+                (BlendMode::Multiply, None)
             }
-            bs.set("S", Object::name("D"));
-            bs.set("D", numbers(&[dash, gap]));
-        } else {
-            bs.set("S", Object::name("S"));
+            None => (BlendMode::Normal, None),
         }
-        Ok(bs)
+    }
+
+    /// Checks the own appearances and the name of an own icon.
+    fn check_appearances(&self) -> Result<()> {
+        let Appearances { normal, rollover, down } = self.appearances;
+        let has_form = matches!(
+            self.kind,
+            AnnotationKind::Projection { .. }
+                | AnnotationKind::Watermark { .. }
+                | AnnotationKind::PrinterMark { .. }
+                | AnnotationKind::Stamp { stamp: Stamp::Snapshot(_), .. }
+        );
+        if normal.is_some() && has_form {
+            return Err(err("the type of the annotation already has a form that it shows"));
+        }
+        let interacts = rollover.is_some() || down.is_some();
+        match self.kind {
+            AnnotationKind::State(_) if interacts || normal.is_some() => {
+                return Err(err("states of annotations are invisible (12.5.6.3)"));
+            }
+            AnnotationKind::PrinterMark { .. } if interacts => {
+                return Err(err("printer's marks do not respond to the user (14.11.3, Table 167)"));
+            }
+            AnnotationKind::Projection { form: None, .. } if interacts => {
+                return Err(err("an annotation with appearances shall have a normal one (Table 170)"));
+            }
+            _ => {}
+        }
+        if let Some(name) = &self.icon_name {
+            if !matches!(self.kind, AnnotationKind::Note { .. } | AnnotationKind::File(_)) || normal.is_none() {
+                return Err(err("own icons need an appearance, and are for notes and files (Tables 175 and 187)"));
+            }
+            if name.is_empty() {
+                return Err(err("the name of an icon shall not be empty"));
+            }
+        }
+        Ok(())
     }
 
     /// Selects colours, line width and dashes. Returns whether lines are
     /// visible.
     fn pen(&self, content: &mut ContentBuilder) -> bool {
         content.line_width(self.line_width).line_join(LineJoin::Round);
-        if let Some((dash, gap)) = self.dash {
-            content.dash(&[dash, gap], 0.0);
+        if !self.border_style.dashes().is_empty() {
+            content.dash(self.border_style.dashes(), 0.0);
         }
         if let Some(color) = self.color {
             color.stroke(content);
@@ -189,13 +269,24 @@ impl DocumentBuilder {
             return Err(err("this type of annotation has no popup window (12.5.6.2)"));
         }
 
+        a.check_appearances()?;
+        a.border_style.check()?;
+        let rectangular = match &a.kind {
+            AnnotationKind::FreeText(text) => text.cloud.is_none(),
+            AnnotationKind::Rectangle { cloud, .. } => cloud.is_none(),
+            _ => false,
+        };
+        if a.needs_rectangle() && !rectangular {
+            return Err(err("only rectangles and text boxes without clouds have such borders (12.5.4)"));
+        }
+
         let mut bits = if a.print { flags::PRINT } else { 0 }
             | if a.hidden { flags::HIDDEN } else { 0 }
             | if a.locked { flags::LOCKED } else { 0 };
         let mut dict = Dictionary::new().with("Type", Object::name("Annot"));
         let (rect, entries, appearance) = match &a.kind {
             AnnotationKind::File(file) => {
-                let entries = self.file_annotation(file)?;
+                let entries = self.file_annotation(file, a.appearances.normal)?;
                 let icon = entries.get_dictionary("AP").and_then(|ap| ap.get_reference("N"));
                 (file.rect, entries, icon)
             }
@@ -210,6 +301,14 @@ impl DocumentBuilder {
                     .with("StateModel", encode_text_string(state.model()));
                 // An empty rectangle needs no appearance (Table 166).
                 (Rect::new(0.0, 0.0, 0.0, 0.0), entries, None)
+            }
+            AnnotationKind::Projection { rect, form } => {
+                self.require_2_0("projection annotations (12.5.6.24)")?;
+                if !rect.is_finite() {
+                    return Err(err("the rectangle of an annotation shall be finite (12.5.2)"));
+                }
+                form.map_or(Ok(()), |form| self.form_box(form).map(|_| ()))?;
+                (*rect, Dictionary::new().with("Subtype", Object::name("Projection")), *form)
             }
             AnnotationKind::Watermark { rect, form, fixed_print } => {
                 let mut entries = Dictionary::new().with("Subtype", Object::name("Watermark"));
@@ -261,22 +360,37 @@ impl DocumentBuilder {
                 }
                 let drawing = self.draw_annotation(a)?;
                 check_rect(drawing.rect)?;
-                (drawing.rect, drawing.entries, Some(drawing.form.write(self)?))
+                let form = match a.appearances.normal {
+                    Some(own) => own,
+                    None => drawing.form.write(self)?,
+                };
+                (drawing.rect, drawing.entries, Some(form))
             }
         };
         for (key, value) in entries.iter() {
             dict.insert(key.clone(), value.clone());
+        }
+        if let Some(name) = &a.icon_name {
+            dict.set("Name", Name::new(name.clone().into_bytes())?);
+        }
+        if !dict.contains_key("BS") && !dict.contains_key("Border") {
+            // Without any entry, there would be a border of width 1.
+            let drawn = matches!(a.kind, AnnotationKind::Redaction { .. }) && a.color.is_some();
+            let width = if drawn { a.line_width } else { 0.0 };
+            let corners = Some((0.0, 0.0));
+            let (key, value) = AnnotationBorder { width, corners, ..a.rectangular_border() }.to_entry()?;
+            dict.set(key, value);
         }
         a.measure_entries(self.version(), &mut dict)?;
         dict.set("Rect", rect.to_object());
         dict.set("F", bits);
         if let Some(form) = appearance {
             check_rect(rect)?;
-            let blend = match a.kind {
-                // Text stays readable below the colour.
-                AnnotationKind::Markup { markup: TextMarkup::Highlight, .. } => BlendMode::Multiply,
-                _ => BlendMode::Normal,
-            };
+            let (blend, entry) = a.blend_modes();
+            if let Some(mode) = entry {
+                self.require_2_0("the blend mode of an annotation (BM, Table 166)")?;
+                dict.set("BM", Object::name(mode.name()));
+            }
             let mut normal: Object = self.composited(form, rect, a.opacity, blend)?.into();
             if let AnnotationKind::PrinterMark { alternatives, .. } = &a.kind {
                 if a.opacity < 1.0 {
@@ -291,7 +405,11 @@ impl DocumentBuilder {
                     dict.set("AS", Object::name("Default"));
                 }
             }
-            dict.set("AP", Dictionary::new().with("N", normal));
+            let mut others = a.appearances;
+            for form in [&mut others.rollover, &mut others.down].into_iter().flatten() {
+                *form = self.composited(*form, rect, a.opacity, blend)?;
+            }
+            dict.set("AP", self.appearance_dictionary(normal, &others)?);
         }
         self.common_entries(a, &mut dict)?;
 
@@ -312,6 +430,21 @@ impl DocumentBuilder {
             }
         };
         Ok(Built { dict, popup })
+    }
+
+    /// An appearance dictionary (Table 170).
+    pub(crate) fn appearance_dictionary(&self, normal: impl Into<Object>, others: &Appearances) -> Result<Dictionary> {
+        let mut dict = Dictionary::new().with("N", normal);
+        if let Some(Object::Reference(id)) = dict.get("N") {
+            self.form_box(*id)?;
+        }
+        for (key, form) in [("R", others.rollover), ("D", others.down)] {
+            if let Some(form) = form {
+                self.form_box(form)?;
+                dict.set(key, form);
+            }
+        }
+        Ok(dict)
     }
 
     fn require_2_0(&self, what: &str) -> Result<()> {
@@ -358,7 +491,10 @@ impl DocumentBuilder {
             dict.set("ExData", data.with("Subtype", Object::name("MarkupGeo")));
         }
         match a.kind {
-            AnnotationKind::Watermark { .. } | AnnotationKind::PrinterMark { .. } | AnnotationKind::State(_) => {}
+            AnnotationKind::Watermark { .. }
+            | AnnotationKind::PrinterMark { .. }
+            | AnnotationKind::Projection { .. }
+            | AnnotationKind::State(_) => {}
             _ if a.color.is_none() && matches!(a.kind, AnnotationKind::File(_)) => {}
             _ => dict.set("C", color_array(a.color)?),
         }
@@ -434,7 +570,11 @@ impl DocumentBuilder {
         match &a.kind {
             AnnotationKind::Note { position, icon, open } => {
                 let (x, y) = *position;
-                let rect = Rect { llx: x, lly: y - NOTE_SIZE, urx: x + NOTE_SIZE, ury: y };
+                let (width, height) = match a.appearances.normal {
+                    None => (NOTE_SIZE, NOTE_SIZE),
+                    Some(own) => self.form_box(own).map(|area| (area.width(), area.height()))?,
+                };
+                let rect = Rect { llx: x, lly: y - height, urx: x + width, ury: y };
                 let mut d = Drawing::new(rect);
                 d.form = FormBuilder::new(Rect::from_size(NOTE_SIZE, NOTE_SIZE));
                 note_icon(d.form.content(), *icon, a.color);
@@ -487,6 +627,7 @@ impl DocumentBuilder {
                 draw_path(d.form.content(), a, &points, &shapes, *interior);
                 Ok(d)
             }
+            AnnotationKind::Curve(shape) => self.draw_curve(a, shape),
             AnnotationKind::Markup { markup, quads } => {
                 let corners: Vec<Point> = quads.iter().flat_map(|q| q.0).collect();
                 check_points(&corners, 4)?;
@@ -578,9 +719,64 @@ impl DocumentBuilder {
             // Built without a drawing.
             AnnotationKind::State(_)
             | AnnotationKind::File(_)
+            | AnnotationKind::Projection { .. }
             | AnnotationKind::Watermark { .. }
             | AnnotationKind::PrinterMark { .. } => Err(err("this type of annotation is not drawn")),
         }
+    }
+
+    fn draw_curve(&self, a: &Annotation, shape: &CurvedShape) -> Result<Drawing> {
+        self.require_2_0("the entry Path (Tables 181 and 185)")?;
+        let CurvedShape { kind, path, endings, interior } = shape;
+        path.check()?;
+        if *kind != CurveKind::PolyLine && *endings != (LineEnding::None, LineEnding::None) {
+            return Err(err("only polylines have line endings (Table 181)"));
+        }
+        if *kind == CurveKind::Ink && interior.is_some() {
+            return Err(err("drawings have no interior colour (Table 185)"));
+        }
+        let (shapes, line) = path.with_endings(*endings, a.line_width);
+        let area = shapes.iter().filter_map(EndingShape::bounds).fold(path.bounds(), union);
+        let mut d = Drawing::new(grown(area, (a.line_width / 2.0).max(0.5)));
+        d.entries.set("Path", path.to_object());
+        d.entries.set("BS", a.border()?);
+        let content = d.form.content();
+        match kind {
+            CurveKind::Polygon => {
+                d.entries.set("Subtype", Object::name("Polygon"));
+                d.entries.set("Vertices", point_array(&path.points()));
+                d.entries.set("IC", color_array(*interior)?);
+                let (stroked, filled) = (a.pen(content), brush(content, *interior));
+                path.draw(content);
+                content.close_path();
+                paint(content, stroked, filled);
+            }
+            CurveKind::PolyLine => {
+                d.entries.set("Subtype", Object::name("PolyLine"));
+                d.entries.set("Vertices", point_array(&path.points()));
+                d.entries.set("LE", ending_names(*endings));
+                d.entries.set("IC", color_array(*interior)?);
+                let (stroked, filled) = (a.pen(content), brush(content, *interior));
+                if stroked {
+                    line.draw(content);
+                    content.stroke();
+                }
+                if !a.border_style.dashes().is_empty() {
+                    content.dash(&[], 0.0);
+                }
+                shapes.iter().for_each(|s| s.draw(content, stroked, filled));
+            }
+            CurveKind::Ink => {
+                d.entries.set("Subtype", Object::name("Ink"));
+                d.entries.set("InkList", Object::Array(vec![point_array(&path.points())]));
+                if a.pen(content) {
+                    content.line_cap(LineCap::Round);
+                    path.draw(content);
+                    content.stroke();
+                }
+            }
+        }
+        Ok(d)
     }
 
     fn overlay_entries(&mut self, overlay: &Overlay, entries: &mut Dictionary) -> Result<()> {
@@ -603,7 +799,8 @@ impl DocumentBuilder {
         let mut entries = Dictionary::new().with("Subtype", Object::name("FreeText"));
         self.style_entries(&mut entries, &text.style)?;
         self.form.fonts_in_use = true;
-        entries.set("BS", a.border()?);
+        let (key, value) = a.rectangular_border().to_entry()?;
+        entries.set(key, value);
         let width = a.line_width;
 
         // The box with the text, inside of the arcs of a cloud.
@@ -641,10 +838,14 @@ impl DocumentBuilder {
         let mut d = Drawing { entries, ..Drawing::new(rect) };
         let content = d.form.content();
         if let Some((shapes, points)) = line {
-            let pen = Annotation { color: Some(text.style.color), dash: None, ..Annotation::new(a.kind.clone()) };
+            let pen = Annotation { color: Some(text.style.color), ..Annotation::new(a.kind.clone()) };
             draw_path(content, &Annotation { line_width: width, ..pen }, &points, &shapes, None);
         }
         let border = (width > 0.0).then_some(text.style.color);
+        let frame = a.frame(inner, a.color, border);
+        // Inside of round corners: 1 - cos 45° of the radius.
+        let round = (frame.corners.0.min(inner.width() / 2.0)).max(frame.corners.1.min(inner.height() / 2.0)) * 0.293;
+        let margin = if text.cloud.is_none() { frame.margin().max(round) } else { 0.0 };
         if text.cloud.is_some() {
             content.save();
             let filled = brush(content, a.color);
@@ -653,12 +854,10 @@ impl DocumentBuilder {
             paint(content, stroked, filled);
             content.restore();
         } else {
-            let style = a.dash.map_or(BorderStyle::Solid, |(dash, gap)| BorderStyle::Dashed(dash, gap));
-            Frame { area: inner, background: a.color, border, width, style, round: false }.draw(content);
+            frame.draw(content);
         }
 
         if let Some(rich) = &a.rich {
-            let margin = if border.is_some() && text.cloud.is_none() { width } else { 0.0 };
             if !self.draw_rich_text(&mut d.form, inner, margin, &text.style, rich, true)? {
                 return Err(err("the text does not fit into the rectangle of the annotation"));
             }
@@ -672,7 +871,7 @@ impl DocumentBuilder {
             font: &font.text,
             resource: &font.name,
             area: inner,
-            margin: if border.is_some() && text.cloud.is_none() { width } else { 0.0 },
+            margin,
             alignment: text.style.alignment as i64,
         };
         if !variable.draw(d.form.content(), &Shown::Paragraphs(shown))? {
@@ -842,7 +1041,7 @@ impl DocumentBuilder {
                 color.stroke(content);
                 color.fill(content);
                 content.line_width(border);
-                rounded(content, grown(rect, -border), border * 2.5);
+                rounded(content, grown(rect, -border), border * 2.5, border * 2.5);
                 content.stroke();
                 if size > 0.0 && width > 0.0 {
                     let x = (rect.llx + rect.urx - width * size) / 2.0;
@@ -867,17 +1066,6 @@ struct Placed {
     size: f64,
 }
 
-/// A rectangle with round corners as a path.
-fn rounded(content: &mut ContentBuilder, r: Rect, radius: f64) {
-    let radius = radius.min(r.width() / 2.0).min(r.height() / 2.0);
-    let k = radius * 0.45;
-    content.move_to(r.llx + radius, r.lly).line_to(r.urx - radius, r.lly);
-    content.curve_to(r.urx - k, r.lly, r.urx, r.lly + k, r.urx, r.lly + radius).line_to(r.urx, r.ury - radius);
-    content.curve_to(r.urx, r.ury - k, r.urx - k, r.ury, r.urx - radius, r.ury).line_to(r.llx + radius, r.ury);
-    content.curve_to(r.llx + k, r.ury, r.llx, r.ury - k, r.llx, r.ury - radius).line_to(r.llx, r.lly + radius);
-    content.curve_to(r.llx, r.lly + k, r.llx + k, r.lly, r.llx + radius, r.lly).close_path();
-}
-
 fn draw_shape(
     a: &Annotation,
     subtype: &'static str,
@@ -890,8 +1078,13 @@ fn draw_shape(
     check_cloud(intensity)?;
     let mut d = Drawing::new(rect);
     d.entries.set("Subtype", Object::name(subtype));
-    d.entries.set("BS", a.border()?);
+    let (key, value) = a.rectangular_border().to_entry()?;
+    d.entries.set(key, value);
     d.entries.set("IC", color_array(interior)?);
+    if a.needs_rectangle() {
+        a.frame(rect, interior, a.color).draw(d.form.content());
+        return Ok(d);
+    }
     let content = d.form.content();
     let (stroked, filled) = (a.pen(content), brush(content, interior));
     let half = if stroked { a.line_width / 2.0 } else { 0.0 };
@@ -963,7 +1156,7 @@ fn draw_path(
         }
         content.stroke();
     }
-    if a.dash.is_some() {
+    if !a.border_style.dashes().is_empty() {
         content.dash(&[], 0.0);
     }
     shapes.iter().for_each(|s| s.draw(content, stroked, filled));

@@ -1,9 +1,10 @@
 //! Reading annotations, and adding them to existing documents (ISO 32000-2
 //! 12.5) as incremental updates.
 
-use crate::annotation::{Annotation, AnnotationId, Point, Quad};
+use crate::annotation::{Annotation, AnnotationBorder, AnnotationId, Point, Quad};
+use crate::annotation_path::CurvedPath;
 use crate::annotation_writer::check_reply;
-use crate::appearance::DeviceColor;
+use crate::appearance::{BorderStyle, DeviceColor};
 use crate::builder::DocumentBuilder;
 use crate::fields::form;
 use crate::form_reader::rich_text;
@@ -55,11 +56,26 @@ pub struct AnnotationInfo {
     pub popup: Option<AnnotationId>,
     /// Whether it has an appearance.
     pub has_appearance: bool,
+    /// Whether it has another appearance while the cursor is above it, and
+    /// while the mouse button is pressed.
+    pub interaction: (bool, bool),
     /// `QuadPoints`: the areas of marked text.
     pub quads: Vec<Quad>,
     /// The points of lines, polygons and drawings. Curves are represented by
-    /// their end points.
+    /// several points.
     pub paths: Vec<Vec<Point>>,
+    /// `Path`: the path of a polygon, polyline or drawing with curves.
+    pub curve: Option<CurvedPath>,
+    /// The border (`BS` or `Border`); a solid line of width 1 without an
+    /// entry. Viewers ignore it if there is an appearance.
+    pub border: AnnotationBorder,
+    /// `BM`: the blend mode. Viewers that do not know the entry ignore it.
+    pub blend_mode: Option<String>,
+    /// `Name`: the icon of a note or file, or the name of a stamp.
+    pub icon: Option<String>,
+    /// `H`: what happens while the mouse button is pressed, such as `P`
+    /// (Table 176).
+    pub highlight: Option<String>,
     /// All entries.
     pub dict: Dictionary,
 }
@@ -127,6 +143,37 @@ pub(crate) fn update_annotations(
     Ok(())
 }
 
+/// `Path` (Tables 181 and 185), if it is valid.
+fn read_path(file: &PdfFile<'_>, dict: &Dictionary) -> Result<Option<CurvedPath>> {
+    let Some(Object::Array(segments)) = dict.get("Path").map(|o| file.resolve(o)).transpose()? else { return Ok(None) };
+    let segments = segments.iter().map(|s| numbers_of(file, Some(s))).collect::<Result<Option<Vec<_>>>>()?;
+    Ok(segments.and_then(|s| CurvedPath::from_operands(&s)))
+}
+
+/// The border of an annotation: `BS`, otherwise `Border` (Table 166).
+fn read_border(file: &PdfFile<'_>, dict: &Dictionary) -> Result<AnnotationBorder> {
+    if let Some(Object::Dictionary(bs)) = dict.get("BS").map(|o| file.resolve(o)).transpose()? {
+        let width = bs.get("W").map(|o| file.resolve(o)).transpose()?.and_then(|o| o.as_number()).unwrap_or(1.0);
+        let style = bs.get("S").map(|o| file.resolve(o)).transpose()?;
+        let style = style.as_ref().and_then(Object::as_name).map(Name::as_bytes);
+        return Ok(AnnotationBorder::new(width, BorderStyle::from_entries(style, numbers_of(file, bs.get("D"))?)));
+    }
+    let Some(Object::Array(items)) = dict.get("Border").map(|o| file.resolve(o)).transpose()? else {
+        return Ok(AnnotationBorder::default());
+    };
+    let value = |i: usize, default| {
+        let value = items.get(i).map(|o| file.resolve(o)).transpose()?;
+        Ok::<_, Error>(value.and_then(|o| o.as_number()).unwrap_or(default))
+    };
+    let (horizontal, vertical) = (value(0, 0.0)?, value(1, 0.0)?);
+    let dashes = numbers_of(file, items.get(3))?.filter(|d| !d.is_empty());
+    Ok(AnnotationBorder {
+        width: value(2, 1.0)?,
+        style: dashes.map_or(BorderStyle::Solid, BorderStyle::Dashed),
+        corners: (horizontal > 0.0 && vertical > 0.0).then_some((horizontal, vertical)),
+    })
+}
+
 impl Document<'_> {
     /// The annotations of a page in their order (12.5.2), including links,
     /// widgets and popup windows. Entries that are no annotations are
@@ -148,24 +195,23 @@ impl Document<'_> {
         let get = |key: &str| dict.get(key).map(|o| file.resolve(o)).transpose();
         let name = |key: &str| Ok::<_, Error>(get(key)?.as_ref().and_then(Object::as_name).cloned());
         let numbers = |key: &str| numbers_of(file, dict.get(key));
+        let shown = |key: &str| Ok::<_, Error>(name(key)?.map(|n| String::from_utf8_lossy(n.as_bytes()).into_owned()));
         let mut paths = Vec::new();
-        for key in ["L", "Vertices"] {
-            paths.extend(numbers(key)?.map(|v| points(&v)));
-        }
-        if let Some(Object::Array(lines)) = get("InkList")? {
-            for line in &lines {
-                paths.extend(numbers_of(file, Some(line))?.map(|v| points(&v)));
+        // Vertices and InkList are ignored if there is a path.
+        let curve = read_path(file, &dict)?;
+        if let Some(curve) = &curve {
+            paths.push(curve.points());
+        } else {
+            for key in ["L", "Vertices"] {
+                paths.extend(numbers(key)?.map(|v| points(&v)));
+            }
+            if let Some(Object::Array(lines)) = get("InkList")? {
+                for line in &lines {
+                    paths.extend(numbers_of(file, Some(line))?.map(|v| points(&v)));
+                }
             }
         }
-        if let Some(Object::Array(segments)) = get("Path")?
-            && paths.is_empty()
-        {
-            let mut path = Vec::new();
-            for segment in &segments {
-                path.extend(numbers_of(file, Some(segment))?.and_then(|v| points(&v).last().copied()));
-            }
-            paths.push(path);
-        }
+        let ap = get("AP")?.and_then(|ap| ap.as_dictionary().cloned()).unwrap_or_default();
         let created = text(file, &dict, "CreationDate")?;
         Ok(AnnotationInfo {
             id: id.map(existing),
@@ -185,7 +231,13 @@ impl Document<'_> {
             grouped: name("RT")?.is_some_and(|n| n == "Group"),
             state: text(file, &dict, "State")?,
             popup: dict.get_reference("Popup").map(existing),
-            has_appearance: get("AP")?.is_some_and(|ap| ap.as_dictionary().is_some_and(|d| d.contains_key("N"))),
+            has_appearance: ap.contains_key("N"),
+            interaction: (ap.contains_key("R"), ap.contains_key("D")),
+            curve,
+            border: read_border(file, &dict)?,
+            blend_mode: shown("BM")?,
+            icon: shown("Name")?,
+            highlight: shown("H")?,
             quads: numbers("QuadPoints")?
                 .unwrap_or_default()
                 .as_chunks::<8>()

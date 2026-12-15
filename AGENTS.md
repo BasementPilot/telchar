@@ -126,7 +126,8 @@ UTF-8 with `\n` line endings.
 - Measures and maps, `crates/telchar-document/src/`: `measure` (types, measuring, writing), `geospatial`, `measure_reader` (ADR 0017); `python -I tools/verify_measure.py`
 - Document parts and requirements, `crates/telchar-document/src/`: `part`, `requirement` (ADR 0015); `python -I tools/verify_parts.py`
 - Annotations, `crates/telchar-document/src/`: `annotation` (types), `annotation_shapes`, `annotation_writer`, `annotation_reader`
-  (reading, adding, removing), `annotation_check` (ADR 0010); `python -I tools/verify_annotations.py`
+  (reading, adding, removing), `annotation_check`, `annotation_path` (curves) (ADR 0010, 0027); `python -I tools/verify_annotations.py`,
+  `tools/verify_annotation_options.py [<page rendered by another engine>]`
 - Applying redactions, `crates/telchar-document/src/`: `redaction` (API, overlays, structure, search), `redact_content` (content streams), `redact_path`,
   `redact_image`, `glyph_font` (where glyphs are), `rewrite` (copy of the objects) (ADR 0020); `cargo build -p telchar-cli`, then `python -I tools/verify_redaction.py [<seed> [<file.pdf>...]]`
 - Filters (Flate, LZW, ASCII85, predictors): `crates/telchar-filters/src/`

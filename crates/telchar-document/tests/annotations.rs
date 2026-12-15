@@ -640,7 +640,8 @@ fn diagnostics() {
     let polygon = |_: &mut DocumentBuilder| Annotation::polygon([(1.0, 1.0), (50.0, 50.0), (1.0, 60.0)]);
     assert_eq!(clauses(polygon, remove("Vertices")), ["12.5.6.9"]);
     let path = Object::Array(vec![array(&[1, 1]), array(&[5, 5]), array(&[1, 2, 3, 4, 5, 6])]);
-    assert_eq!(clauses(polygon, |d| d.set("Path", path.clone())), ["12.5.6.9"]);
+    // Vertices is ignored if there is a path (errata of Table 181).
+    assert_eq!(clauses(polygon, |d| d.set("Path", path.clone())), Vec::<&str>::new());
     let only_path = |d: &mut Dictionary| {
         d.remove(b"Vertices");
         d.set("Path", path.clone());

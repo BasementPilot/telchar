@@ -78,19 +78,83 @@ impl DeviceColor {
 }
 
 /// The style of a border (Table 168).
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub enum BorderStyle {
     /// A solid line.
     #[default]
     Solid,
-    /// A dashed line with the lengths of dashes and gaps.
-    Dashed(f64, f64),
+    /// A dashed line with the lengths of dashes and gaps in turn (8.4.3.6).
+    /// Gaps are as long as the dashes if there is one length.
+    Dashed(Vec<f64>),
     /// Raised above the page.
     Beveled,
     /// Recessed into the page.
     Inset,
     /// A line at the bottom.
     Underline,
+}
+
+impl BorderStyle {
+    /// The lengths of dashes and gaps; empty for solid lines.
+    pub(crate) fn dashes(&self) -> &[f64] {
+        if let Self::Dashed(lengths) = self { lengths } else { &[] }
+    }
+
+    /// Whether the style is made for rectangles only.
+    pub(crate) fn needs_rectangle(&self) -> bool {
+        matches!(self, Self::Beveled | Self::Inset | Self::Underline)
+    }
+
+    /// Checks the dashes.
+    pub(crate) fn check(&self) -> Result<()> {
+        if let Self::Dashed(lengths) = self
+            && !(lengths.iter().all(|l| l.is_finite() && *l >= 0.0) && lengths.iter().any(|l| *l > 0.0))
+        {
+            return Err(err("a dash pattern shall not be negative or empty (8.4.3.6)"));
+        }
+        Ok(())
+    }
+
+    /// A border style dictionary (Table 168).
+    pub(crate) fn to_dictionary(&self, width: f64) -> Result<Dictionary> {
+        self.check()?;
+        let name = match self {
+            Self::Solid => "S",
+            Self::Dashed(_) => "D",
+            Self::Beveled => "B",
+            Self::Inset => "I",
+            Self::Underline => "U",
+        };
+        let mut d = Dictionary::new().with("W", crate::geometry::number(width)).with("S", Object::name(name));
+        if let Self::Dashed(lengths) = self {
+            d.set("D", numbers(lengths));
+        }
+        Ok(d)
+    }
+
+    /// The style with this name. Unknown styles are solid lines (Table 168).
+    pub(crate) fn from_entries(name: Option<&[u8]>, dashes: Option<Vec<f64>>) -> Self {
+        match name {
+            Some(b"D") => Self::Dashed(dashes.filter(|d| !d.is_empty()).unwrap_or_else(|| vec![3.0])),
+            Some(b"B") => Self::Beveled,
+            Some(b"I") => Self::Inset,
+            Some(b"U") => Self::Underline,
+            _ => Self::Solid,
+        }
+    }
+}
+
+/// Adds a rectangle with elliptical corners to the path.
+pub(crate) fn rounded(content: &mut ContentBuilder, r: Rect, horizontal: f64, vertical: f64) {
+    // Where the control points are, as seen from the corner.
+    const CORNER: f64 = 1.0 - 0.552_284_75;
+    let (h, v) = (horizontal.clamp(0.0, r.width() / 2.0), vertical.clamp(0.0, r.height() / 2.0));
+    let (k, m) = (h * CORNER, v * CORNER);
+    content.move_to(r.llx + h, r.lly).line_to(r.urx - h, r.lly);
+    content.curve_to(r.urx - k, r.lly, r.urx, r.lly + m, r.urx, r.lly + v).line_to(r.urx, r.ury - v);
+    content.curve_to(r.urx, r.ury - m, r.urx - k, r.ury, r.urx - h, r.ury).line_to(r.llx + h, r.ury);
+    content.curve_to(r.llx + k, r.ury, r.llx, r.ury - m, r.llx, r.ury - v).line_to(r.llx, r.lly + v);
+    content.curve_to(r.llx, r.lly + m, r.llx + k, r.lly, r.llx + h, r.lly).close_path();
 }
 
 /// The mark of a check box or radio button that is on.
@@ -112,7 +176,7 @@ pub enum Mark {
 }
 
 /// Background and border of a widget.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Frame {
     /// The bounding box of the appearance.
     pub(crate) area: Rect,
@@ -120,7 +184,10 @@ pub(crate) struct Frame {
     pub(crate) border: Option<DeviceColor>,
     pub(crate) width: f64,
     pub(crate) style: BorderStyle,
+    /// Whether it is a circle.
     pub(crate) round: bool,
+    /// The horizontal and vertical radius of the corners (`Border`).
+    pub(crate) corners: (f64, f64),
 }
 
 fn inset(r: Rect, by: f64) -> Rect {
@@ -142,6 +209,8 @@ impl Frame {
         if self.round {
             let radius = r.width().min(r.height()) / 2.0;
             content.ellipse((r.llx + r.urx) / 2.0, (r.lly + r.ury) / 2.0, radius, radius);
+        } else if self.corners.0 > 0.0 && self.corners.1 > 0.0 {
+            rounded(content, r, self.corners.0 - by, self.corners.1 - by);
         } else {
             content.rectangle(r);
         }
@@ -170,8 +239,8 @@ impl Frame {
         }
         color.stroke(content);
         content.line_width(w);
-        if let BorderStyle::Dashed(dash, gap) = self.style {
-            content.dash(&[dash, gap], 0.0);
+        if let BorderStyle::Dashed(lengths) = &self.style {
+            content.dash(lengths, 0.0);
         }
         if self.style == BorderStyle::Underline {
             let y = self.area.lly + w / 2.0;
@@ -579,24 +648,7 @@ pub(crate) fn characteristics(frame: &Frame, rotation: i64) -> Result<(Dictionar
             mk.set(key, numbers(&color.components()));
         }
     }
-    let (style, dash) = match frame.style {
-        BorderStyle::Solid => ("S", None),
-        BorderStyle::Dashed(dash, gap) => {
-            if !(dash.is_finite() && gap.is_finite() && dash >= 0.0 && gap >= 0.0 && dash + gap > 0.0) {
-                return Err(err("a dash pattern shall not be negative or empty (8.4.3.6)"));
-            }
-            ("D", Some(numbers(&[dash, gap])))
-        }
-        BorderStyle::Beveled => ("B", None),
-        BorderStyle::Inset => ("I", None),
-        BorderStyle::Underline => ("U", None),
-    };
-    let mut bs = Dictionary::new()
-        .with("W", crate::geometry::number(if frame.border.is_some() { frame.width } else { 0.0 }))
-        .with("S", Object::name(style));
-    if let Some(dash) = dash {
-        bs.set("D", dash);
-    }
+    let bs = frame.style.to_dictionary(if frame.border.is_some() { frame.width } else { 0.0 })?;
     Ok((mk, bs))
 }
 
@@ -619,19 +671,10 @@ pub(crate) fn read_frame(
     if width.is_none() && bs.is_empty() {
         width = values(widget, "Border").ok().flatten().and_then(|b| b.get(2).copied());
     }
-    let style = match get(&bs, "S")?.as_name().map(Name::as_bytes) {
-        Some(b"D") => {
-            let dash = values(&bs, "D")?.unwrap_or_default();
-            let first = dash.first().copied().unwrap_or(3.0);
-            BorderStyle::Dashed(first, dash.get(1).copied().unwrap_or(first))
-        }
-        Some(b"B") => BorderStyle::Beveled,
-        Some(b"I") => BorderStyle::Inset,
-        Some(b"U") => BorderStyle::Underline,
-        _ => BorderStyle::Solid,
-    };
+    let style = BorderStyle::from_entries(get(&bs, "S")?.as_name().map(Name::as_bytes), values(&bs, "D")?);
     let width = width.unwrap_or(1.0);
-    let frame = Frame { area, background: color("BG")?, border: color("BC")?, width, style, round: false };
+    let frame =
+        Frame { area, background: color("BG")?, border: color("BC")?, width, style, round: false, corners: (0.0, 0.0) };
     Ok((frame, get(&mk, "R")?.as_integer().unwrap_or(0)))
 }
 
@@ -674,9 +717,19 @@ mod tests {
     #[test]
     fn frames_are_read_back() {
         let area = Rect::from_size(20.0, 10.0);
-        for style in [BorderStyle::Solid, BorderStyle::Dashed(2.0, 1.0), BorderStyle::Beveled, BorderStyle::Inset] {
+        for style in
+            [BorderStyle::Solid, BorderStyle::Dashed(vec![2.0, 1.0, 4.0]), BorderStyle::Beveled, BorderStyle::Inset]
+        {
             let border = Some(DeviceColor::Cmyk(0.0, 0.0, 0.0, 1.0));
-            let frame = Frame { area, background: Some(DeviceColor::WHITE), border, width: 2.0, style, round: false };
+            let frame = Frame {
+                area,
+                background: Some(DeviceColor::WHITE),
+                border,
+                width: 2.0,
+                style,
+                round: false,
+                corners: (0.0, 0.0),
+            };
             let (mk, bs) = characteristics(&frame, 90).unwrap();
             let widget = Dictionary::new().with("MK", mk).with("BS", bs);
             assert_eq!(read_frame(&widget, area, &|o| Ok(o.clone())).unwrap(), (frame, 90));

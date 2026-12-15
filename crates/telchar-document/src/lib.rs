@@ -20,6 +20,7 @@ pub mod action;
 pub mod action_reader;
 pub mod annotation;
 mod annotation_check;
+pub mod annotation_path;
 pub mod annotation_reader;
 mod annotation_shapes;
 mod annotation_writer;
@@ -111,9 +112,11 @@ pub use action::{
 };
 pub use action_reader::{ActionInfo, ActionPlace};
 pub use annotation::{
-    Annotation, AnnotationId, AnnotationKind, AnnotationState, Callout, Caption, FixedPrint, FreeText, Leaders,
-    LineEnding, LineShape, NoteIcon, Overlay, Point, Popup, Quad, Reply, Stamp, StampName, TextMarkup,
+    Annotation, AnnotationBlend, AnnotationBorder, AnnotationId, AnnotationKind, AnnotationState, Appearances, Callout,
+    Caption, CurveKind, CurvedShape, FixedPrint, FreeText, Leaders, LineEnding, LineShape, NoteIcon, Overlay, Point,
+    Popup, Quad, Reply, Stamp, StampName, TextMarkup,
 };
+pub use annotation_path::{CurvedPath, PathStep};
 pub use annotation_reader::{AnnotationInfo, Annotator};
 pub use appearance::{BorderStyle, DeviceColor, Mark};
 pub use attachment::{AttachedFile, AttachmentIcon, FileAttachment, FileEntry, FileId, Relationship};
@@ -170,7 +173,7 @@ pub use names::NameTree;
 pub use navigation::{Destination, LabelStyle, Link, OutlineItem, PageLabel, Target, View};
 pub use optional::{
     BaseState, Intent, Layer, LayerConfiguration, LayerContext, LayerEvent, LayerId, LayerInfo, LayerList, LayerUsage,
-    Layers, OptionalContent, PageElement, UserKind, Visibility, VisibleContent,
+    Layers, ListMode, OptionalContent, PageElement, UserKind, Visibility, VisibleContent,
 };
 pub use output_intent::{OutputIntent, OutputIntentSubtype, ProfileReference, SpectralData};
 pub use page_piece::{PagePiece, PieceInfo};

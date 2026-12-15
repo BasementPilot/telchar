@@ -366,7 +366,9 @@ impl Walker<'_, '_, '_> {
 
 const FIELD_EVENTS: [&str; 4] = ["K", "F", "V", "C"];
 /// The events of a widget, which can be a field at the same time.
-const WIDGET_EVENTS: [&str; 14] = ["E", "X", "D", "U", "Fo", "Bl", "PO", "PC", "PV", "PI", "K", "F", "V", "C"];
+const WIDGET_EVENTS: [&str; 14] = ["E", "X", "D", "U", "PO", "PC", "PV", "PI", "Fo", "Bl", "K", "F", "V", "C"];
+/// The number of those that other annotations have as well (Table 197).
+const COMMON_EVENTS: usize = 8;
 
 impl Document<'_> {
     /// All actions of the document, in the order: opening, scripts, events,
@@ -423,7 +425,9 @@ impl Document<'_> {
                 if let Some(action) = d.get("A") {
                     walker.action(action, &ActionPlace::Annotation { page, index, event: None });
                 }
-                walker.events(&d, &WIDGET_EVENTS, |event| ActionPlace::Annotation { page, index, event: Some(event) });
+                let is_widget = d.get_name("Subtype").is_some_and(|s| *s == "Widget");
+                let events = if is_widget { &WIDGET_EVENTS[..] } else { &WIDGET_EVENTS[..COMMON_EVENTS] };
+                walker.events(&d, events, |event| ActionPlace::Annotation { page, index, event: Some(event) });
             }
         }
         // Damaged fields are reported elsewhere.

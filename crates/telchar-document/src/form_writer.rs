@@ -477,8 +477,9 @@ impl DocumentBuilder {
             background: widget.background,
             border: widget.border,
             width: widget.border_width,
-            style: widget.border_style,
+            style: widget.border_style.clone(),
             round: is_radio && mark == Mark::Circle,
+            corners: (0.0, 0.0),
         };
         let (mut mk, bs) = characteristics(&frame, widget.rotation)?;
         let mut form = FormBuilder::new(area);
