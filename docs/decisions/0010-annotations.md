@@ -37,12 +37,12 @@ type. Applying redactions: ADR 0020.
 
 **Adding is an incremental update.** It respects the permissions of encrypted
 files and the certification level of signed ones. In tagged documents the new
-annotations are artifacts, because extending a structure tree of another
-program is not supported.
+annotations are artifacts, unless `Annotator::add_tagged` adds them to the
+structure (ADR 0026).
 
 **Removing takes along what depends on the annotation:** its window, replies and
-the members of its group. Widgets, and annotations that belong to the
-structure tree, are refused.
+the members of its group. Widgets are refused. Annotations that belong to the
+structure tree are removed from it as well (ADR 0026).
 
 Rich text came later (ADR 0019).
 

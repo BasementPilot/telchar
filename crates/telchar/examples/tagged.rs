@@ -178,11 +178,11 @@ fn main() -> telchar::Result<()> {
         Some(data),
         Element::new(T::Figure)
             .with_alt("Bar chart: 120 pages in the first quarter, 180 in the second.")
-            .with_attributes(Attributes::Layout(Layout {
+            .with_attributes(Attributes::from(Layout {
                 placement: Some(Placement::Block),
                 bbox: Some(bbox),
-                width: Some(200.0),
-                height: Some(160.0),
+                width: Some(200.0.into()),
+                height: Some(160.0.into()),
                 ..Layout::default()
             })),
     )?;

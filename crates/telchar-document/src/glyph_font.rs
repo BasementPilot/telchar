@@ -152,6 +152,8 @@ pub(crate) struct Glyph {
     /// Whether word spacing applies (9.3.3).
     pub(crate) is_space: bool,
     pub(crate) text: Option<String>,
+    /// The CID (9.7.4), for composite fonts.
+    pub(crate) cid: Option<i64>,
 }
 
 impl GlyphFont {
@@ -278,7 +280,15 @@ impl GlyphFont {
                     area = crate::redact_path::bounds(corners.map(|(x, y)| self.matrix.apply(x, y))).unwrap_or(area);
                 }
                 let text = self.unicode.get(&string[..1]).cloned();
-                Ok(Glyph { length: 1, advance, area, is_exact: stated.is_some(), is_space: code == 32, text })
+                Ok(Glyph {
+                    length: 1,
+                    advance,
+                    area,
+                    is_exact: stated.is_some(),
+                    is_space: code == 32,
+                    text,
+                    cid: None,
+                })
             }
             Kind::Composite { map, widths, default, vertical } => {
                 let (length, cid) = map.next(string);
@@ -301,7 +311,7 @@ impl GlyphFont {
                     }
                 };
                 let text = self.unicode.get(code).cloned();
-                Ok(Glyph { length, advance, area, is_exact: false, is_space: code == b" ", text })
+                Ok(Glyph { length, advance, area, is_exact: false, is_space: code == b" ", text, cid: Some(cid) })
             }
         }
     }
@@ -349,7 +359,7 @@ fn vertical_metrics(reader: &FontReader<'_, '_>, cid_font: &Dictionary) -> Resul
 }
 
 /// The texts of the codes of a ToUnicode CMap (9.10.3).
-fn read_unicode(data: &[u8]) -> Result<BTreeMap<Vec<u8>, String>> {
+pub(crate) fn read_unicode(data: &[u8]) -> Result<BTreeMap<Vec<u8>, String>> {
     const LIMIT: usize = 0x2_0000;
     let string = |o: &Object| if let Object::String(s) = o { Some(s.as_bytes().to_vec()) } else { None };
     let units = |bytes: &[u8]| bytes.as_chunks().0.iter().map(|&b| u16::from_be_bytes(b)).collect::<Vec<u16>>();

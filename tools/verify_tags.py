@@ -11,24 +11,29 @@ import sys
 
 
 def content_by_mcid(path):
-    """(page number, mcid) -> text, read by pdfminer.six."""
+    """(page number, mcid) -> text, read by pdfminer.six. Content items of form
+    XObjects have the object number of the form in place of the page."""
     from pdfminer.converter import PDFLayoutAnalyzer
     from pdfminer.pdfinterp import PDFPageInterpreter, PDFResourceManager
     from pdfminer.pdfpage import PDFPage
+    from pdfminer.pdftypes import stream_value
+    from pdfminer.psparser import literal_name
 
     found = {}
 
     class Device(PDFLayoutAnalyzer):
         page = 0
         stack = []
+        forms = []
 
         def begin_tag(self, tag, props=None):
             mcid = props.get("MCID") if isinstance(props, dict) else None
-            self.stack.append(mcid)
+            self.stack.append(None)
             if mcid is not None:
-                key = (self.page, mcid)
+                key = (self.forms[-1] if self.forms else self.page, mcid)
                 assert key not in found, f"MCID used twice: {key}"
                 found[key] = ""
+                self.stack[-1] = key
 
         def end_tag(self):
             self.stack.pop()
@@ -36,12 +41,22 @@ def content_by_mcid(path):
         def render_char(self, matrix, font, fontsize, scaling, rise, cid, ncs, graphicstate):
             items = [m for m in self.stack if m is not None]
             if items:
-                found[(self.page, items[-1])] += font.to_unichr(cid)
+                found[items[-1]] += font.to_unichr(cid)
             return font.char_width(cid) * fontsize * scaling
+
+    class Interpreter(PDFPageInterpreter):
+        def do_Do(self, name):
+            form = stream_value(self.xobjmap[literal_name(name)])
+            owner = "StructParents" in form.attrs
+            if owner:
+                device.forms.append(f"form {form.objid}")
+            super().do_Do(name)
+            if owner:
+                device.forms.pop()
 
     manager = PDFResourceManager()
     device = Device(manager)
-    interpreter = PDFPageInterpreter(manager, device)
+    interpreter = Interpreter(manager, device)
     with open(path, "rb") as f:
         for i, page in enumerate(PDFPage.get_pages(f)):
             device.page, device.stack = i, []
@@ -86,13 +101,16 @@ def verify(path):
                 mcid = value if isinstance(value, int) else value["/MCID"]
                 holder = e if isinstance(value, int) or "/Pg" not in value else value
                 page = pages[holder.raw_get("/Pg").idnum]
-                key = (page, int(mcid))
+                stream = None if isinstance(value, int) or "/Stm" not in value else value.raw_get("/Stm")
+                key = (f"form {stream.idnum}" if stream else page, int(mcid))
                 assert key in texts, f"no marked content {key}"
                 assert key not in used, f"content item used twice: {key}"
                 used.add(key)
-                back = parents[reader.pages[page]["/StructParents"]].get_object()[mcid]
+                owner = stream.get_object() if stream else reader.pages[page]
+                back = parents[owner["/StructParents"]].get_object()[mcid]
                 assert back.idnum == ref.idnum, f"parent tree is wrong for {key}"
-                print("  " * (depth + 1) + f"[page {page + 1}] {texts[key]!r}")
+                where = f"page {page + 1}" + (f", {key[0]}" if stream else "")
+                print("  " * (depth + 1) + f"[{where}] {texts[key]!r}")
             elif value.get("/Type") == "/OBJR":
                 annotation = value["/Obj"]
                 assert parents[annotation["/StructParent"]].idnum == ref.idnum, "parent tree is wrong for an annotation"

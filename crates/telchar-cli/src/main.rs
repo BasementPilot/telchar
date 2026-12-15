@@ -613,19 +613,30 @@ fn run(
                 if let Some(t) = e.standard.map(|t| t.name()).filter(|t| *t != e.name) {
                     print!(" ({t})");
                 }
-                for (key, value) in
-                    [("T", &e.title), ("Lang", &e.language), ("Alt", &e.alt), ("ActualText", &e.actual_text)]
-                {
+                for (key, value) in [
+                    ("T", &e.title),
+                    ("Lang", &e.language),
+                    ("Alt", &e.alt),
+                    ("ActualText", &e.actual_text),
+                    ("Phoneme", &e.phoneme),
+                ] {
                     if let Some(v) = value {
                         print!(" {key}={v:?}");
                     }
                 }
+                for class in &e.classes {
+                    print!(" .{class}");
+                }
+                for p in e.user_properties() {
+                    print!(" {:?}={}", p.name, p.formatted.unwrap_or_else(|| value_text(&p.value)));
+                }
                 for k in &e.kids {
                     match k {
                         StructureKid::Element(_) => {}
-                        StructureKid::Content { page, mcid, .. } => {
+                        StructureKid::Content { page, stream, mcid, .. } => {
                             let number = pages.iter().position(|p| p.id == *page).map_or(0, |n| n + 1);
-                            print!(" [page {number} MCID {mcid}]");
+                            let form = stream.map(|id| format!(" form {id}")).unwrap_or_default();
+                            print!(" [page {number}{form} MCID {mcid}]");
                         }
                         StructureKid::Object { object, .. } => print!(" [object {object}]"),
                     }
@@ -918,6 +929,20 @@ fn run(
             eprintln!("unknown command '{other}'");
             Ok(ExitCode::from(2))
         }
+    }
+}
+
+/// A simple value of a user property.
+fn value_text(value: &Object) -> String {
+    match value {
+        Object::String(s) => match decode_text_string(s.as_bytes()) {
+            Ok(decoded) => format!("{:?}", decoded.text),
+            Err(_) => "(invalid)".into(),
+        },
+        Object::Integer(i) => i.to_string(),
+        Object::Real(r) => r.to_string(),
+        Object::Boolean(b) => b.to_string(),
+        _ => "...".into(),
     }
 }
 

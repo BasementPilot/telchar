@@ -1,7 +1,7 @@
 //! Reading document structure: catalog (7.7.2), page tree (7.7.3) with
 //! inherited attributes (7.7.3.4) and page content (7.8.2).
 
-use crate::content::{check_nesting, parse_content};
+use crate::content::{check_mark_nesting, check_nesting, parse_content};
 use crate::geometry::Rect;
 use crate::type3_check::sets_glyph_metrics;
 use telchar_file::{Diagnostic, PdfFile, Version, check_file};
@@ -466,11 +466,17 @@ impl<'a> Document<'a> {
                     }
                     match self.page_content(page) {
                         Ok(data) => match parse_content(&data).and_then(|ops| check_nesting(&ops).map(|()| ops)) {
-                            Ok(ops) if sets_glyph_metrics(&ops) => {
-                                let message = format!("page {}: d0 and d1 belong to glyph descriptions", page.id);
-                                push("9.6.4", message);
+                            Ok(ops) => {
+                                if sets_glyph_metrics(&ops) {
+                                    let message = format!("page {}: d0 and d1 belong to glyph descriptions", page.id);
+                                    push("9.6.4", message);
+                                }
+                                if self.version() >= Version::PDF_2_0
+                                    && let Err(e) = check_mark_nesting(&ops)
+                                {
+                                    push("14.6.1", format!("page {}: {}", page.id, e.message));
+                                }
                             }
-                            Ok(_) => {}
                             Err(e) => push("7.8.2", format!("page {}: {e}", page.id)),
                         },
                         Err(e) => push("7.8.2", format!("page {}: {e}", page.id)),

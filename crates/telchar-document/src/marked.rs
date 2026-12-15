@@ -159,6 +159,9 @@ impl ContentBuilder {
             self.fail("marked content is not allowed inside a path object (14.6.1)");
             return false;
         }
+        if !self.direct_properties(properties) {
+            return false;
+        }
         self.name(tag);
         if let Some(p) = properties {
             self.raw(b" ");
@@ -167,9 +170,34 @@ impl ContentBuilder {
         } else {
             self.raw(b" BMC\n");
         }
-        let in_text = self.in_text();
-        self.marks.push(Mark { kind, in_text });
+        self.push_mark(kind);
         true
+    }
+
+    fn push_mark(&mut self, kind: MarkKind) {
+        let (in_text, depth) = (self.in_text(), self.state_depth());
+        self.marks.push(Mark { kind, in_text, depth });
+    }
+
+    /// Whether a property list can be in the content stream; records an
+    /// error if not.
+    fn direct_properties(&mut self, properties: Option<&Dictionary>) -> bool {
+        let mut found = Vec::new();
+        if let Some(p) = properties {
+            p.iter().for_each(|(_, o)| crate::builder::references(o, &mut found));
+        }
+        if !found.is_empty() {
+            self.fail("a property list with references shall be a resource (14.6.2)");
+        }
+        found.is_empty()
+    }
+
+    /// Whether `AF` is used for something other than files (14.13.5).
+    fn is_inline_association(&mut self, tag: &Name) -> bool {
+        if *tag == "AF" {
+            self.fail("files are associated with content by PageBuilder::begin_associated_files (14.13.5)");
+        }
+        *tag == "AF"
     }
 
     pub(crate) fn inside(&self, kind: MarkKind) -> bool {
@@ -224,6 +252,9 @@ impl ContentBuilder {
             self.fail("MCID is assigned by PageBuilder::begin_tag");
             return self;
         }
+        if self.is_inline_association(tag) {
+            return self;
+        }
         self.open_mark(MarkKind::Other, tag, properties);
         self
     }
@@ -242,8 +273,7 @@ impl ContentBuilder {
         self.raw(b" ");
         self.name(properties);
         self.raw(b" BDC\n");
-        let in_text = self.in_text();
-        self.marks.push(Mark { kind: MarkKind::Other, in_text });
+        self.push_mark(MarkKind::Other);
         self
     }
 
@@ -268,6 +298,9 @@ impl ContentBuilder {
             Some(m) if m.in_text != self.in_text() => {
                 self.fail("marked-content sequences and text objects shall be properly nested (14.6.1)");
             }
+            Some(m) if m.depth != self.state_depth() => {
+                self.fail("marked-content sequences and q/Q shall be properly nested (14.6.1, with errata)");
+            }
             Some(_) => self.op(&[], "EMC"),
         }
     }
@@ -278,6 +311,9 @@ impl ContentBuilder {
             self.fail("marked content is not allowed inside a path object (14.6.1)");
             return self;
         }
+        if !self.direct_properties(properties) || self.is_inline_association(tag) {
+            return self;
+        }
         self.name(tag);
         if let Some(p) = properties {
             self.raw(b" ");
@@ -286,6 +322,23 @@ impl ContentBuilder {
         } else {
             self.raw(b" MP\n");
         }
+        self
+    }
+
+    /// `DP` with a property list in the `Properties` resources (14.6.2),
+    /// given by its resource name.
+    pub fn marked_point_with(&mut self, tag: &Name, properties: &Name) -> &mut Self {
+        if self.in_path() {
+            self.fail("marked content is not allowed inside a path object (14.6.1)");
+            return self;
+        }
+        if self.is_inline_association(tag) {
+            return self;
+        }
+        self.name(tag);
+        self.raw(b" ");
+        self.name(properties);
+        self.raw(b" DP\n");
         self
     }
 }
@@ -334,7 +387,24 @@ mod tests {
     #[test]
     fn errors() {
         let tag = Name::from_static("X");
-        let failing: [fn(&mut ContentBuilder, &Name); 6] = [
+        let failing: [fn(&mut ContentBuilder, &Name); 11] = [
+            // A reference cannot be in a content stream (14.6.2).
+            |c, t| {
+                let reference = Object::Array(vec![telchar_syntax::ObjectId::new(4, 0).unwrap().into()]);
+                c.begin_marked_content(t, Some(&Dictionary::new().with("A", reference))).end_marked_content();
+            },
+            |c, _| {
+                c.begin_marked_content(&Name::from_static("AF"), None).end_marked_content();
+            },
+            |c, t| {
+                c.marked_point_with(&Name::from_static("AF"), t);
+            },
+            |c, t| {
+                c.save().begin_marked_content(t, None).restore().end_marked_content();
+            },
+            |c, t| {
+                c.begin_marked_content(t, None).save().end_marked_content().restore();
+            },
             |c, _| {
                 c.end_marked_content();
             },

@@ -40,21 +40,21 @@ below close them.
 ## (done) M29 content and graphics (ADR 0023). Follow-up: halftones in a program that applies them (Ghostscript)
 ## (done) M30 colour and print production (ADR 0024). Follow-up: spectral data with ISO 17972-4 and real CxF/X-4 files
 ## (done) M31 metadata and document data (ADR 0025). Follow-up: form fields on templates and making pages from templates (with M36)
+## (done) M32 structure (ADR 0026). Follow-up: WTPDF rules on widths and glyph names (with M37)
 
 ## Next: closing the gaps in PDF 2.0
 
 Every limitation in CONFORMANCE.md belongs to a milestone here or to "Left out on purpose"
 below. A milestone that closes a gap removes it from the matrix; one that finds a new gap adds it to both.
-M32 to M39 come in this order, unless something else is needed first. A milestone can be split into several commits.
+M33 to M39 come in this order, unless something else is needed first. A milestone can be split into several commits.
 
 | # | Milestone | Clauses | What is missing | Checked with, besides MuPDF and pypdf |
 |---|---|---|---|---|
-| M32 | Structure | 14.7.2, 14.7.5, 14.7.6, 14.8.5, 14.9.6, 14.6, 14.13, 12.5 | `ClassMap`, revision numbers, all Layout attributes, attribute values when reading; content items in form XObjects; pronunciation; property lists as resources; associated files of graphics objects; tagging annotations in existing files; more rules of WTPDF | veraPDF |
 | M33 | Annotations | 12.5.4–12.5.6, 12.6.3, 8.11.4 | Border styles and `Border` for all types; `Path` of polygons, polylines and ink; down and rollover appearances; own icons; `BM`, highlighting modes; additional actions; `ListMode`, states by zoom and language checked with a viewer; projection annotations | Acrobat Reader, PDFium |
 | M34 | Forms and actions | 12.5.6.19, 12.7.4, 12.7.6, 12.7.8, 12.6.4 | Button icons and captions; the remaining submit flags; tab stops, `font-stretch` and `text-valign` of rich text; form fields with Type 3 fonts, with other Type 0 fonts, and with Symbol and ZapfDingbats; FDF: icons, templates, `Differences`, embedded files, East Asian encodings, annotations in layers, contents of selected files; `Win`, `Mac`, `Unix` of launch actions; scripts as streams | Acrobat Reader |
 | M35 | Security | 7.6.5, 7.6.7, 12.7.5.5, 12.8 | Public-key security handlers; checking the security handler of an encrypted payload; PKCS #12 keys; seed values; legal attestations; `Changes`, `Prop_Build`, `Prop_AuthTime`; `TU` and `TS`; BER indefinite lengths; delta and indirect CRLs, name and policy constraints; templates and structure changes after signing | OpenSSL, pyHanko, Acrobat Reader |
 | M36 | Changing existing files | 12.3.5, 12.9, 14.12, 12.11, 7.5.8.4, 12.7.7, Annex F | Form fields on templates, and pages made from templates; collections, viewports, document parts and requirements of existing files; all requirements with `Encryption`, `DigSig`; writing hybrid-reference files; linearized files with threads, thumbnails and renditions, the remaining hint tables, the overflow hint stream | qpdf (`--check-linearization`) |
-| M37 | Fonts | 9.2–9.10 | CFF2; Type 1 charstrings; CFF and Type 1 in simple fonts; variable fonts at a chosen instance; embedded CMap files and the other predefined CMaps, also for redactions; several characters per code; `StemV`; vertical kerning; GSUB ligatures and contextual forms; diagnostics of Type 3 bounding boxes and direct font objects | fontTools, PDFium |
+| M37 | Fonts | 9.2–9.10 | CFF2; Type 1 charstrings; CFF and Type 1 in simple fonts; variable fonts at a chosen instance; embedded CMap files and the other predefined CMaps, also for redactions; several characters per code; `StemV`; vertical kerning; GSUB ligatures and contextual forms; diagnostics of Type 3 bounding boxes and direct font objects; WTPDF rules on widths and glyph names | fontTools, PDFium |
 | M38 | Multimedia and 3D | 13, 12.5.6.18, 12.5.6.24, 12.5.6.25, 12.6.4.14, 12.6.4.16, 12.6.4.18, 12.10 | Screen annotations with renditions, 3D annotations with views, rich media, their actions, geospatial data of 3D, `ExData` of 3D markup. The media are embedded, not interpreted | Acrobat Reader |
 | M39 | Tests that no program here could do | 12.2–12.10, 14.12, ISO/TS 32003, 32004 | Portfolios, presentation steps, remote targets, measures, maps and printing of watermarks in a viewer; AES-GCM and integrity protection in a second reader; editing rich text; alternate images when printing; canonical equivalence of folder names | Acrobat Reader |
 
@@ -63,7 +63,8 @@ After that: PDF/A-4 and PDF/UA-2 identification schemas, checked with veraPDF.
 ### Left out on purpose
 
 - Deprecated in PDF 2.0: sound and movies, trap networks, web capture, procedure sets, OPI, XFA, usage rights,
-  `NeedAppearances`, old encryption in new files and revision 5, `F` as path operator. Reading keeps or reports them.
+  `NeedAppearances`, revision numbers of attributes, old encryption in new files and revision 5, `F` as path operator. Reading keeps or reports them.
+- Content items in tiling patterns and glyphs (and so `StmOwn`): these are painted repeatedly, content items only once.
 - Work of a viewer: rendering, compositing, halftoning and scan conversion; running scripts, media and
   presentations; evaluating requirements; converting colours between devices and coordinates between map projections.
 - Work of a layout library: line breaking, bidirectional text, rotating Latin text in vertical lines.

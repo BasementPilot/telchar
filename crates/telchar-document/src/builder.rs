@@ -8,10 +8,10 @@
 use crate::action::Known;
 use crate::annotation::{Annotation, AnnotationId, AnnotationKind};
 use crate::attachment::{FileAttachment, FileId, Files};
+use crate::attributes::Attributes;
 use crate::collection::CollectionParts;
 use crate::color::{ColorSpace, EmbeddedColorSpace};
 use crate::content::ContentBuilder;
-use crate::content::MarkKind;
 use crate::form::{FieldId, Widget};
 use crate::form_writer::{FormState, PlacedId};
 use crate::function::Function;
@@ -409,6 +409,14 @@ impl PageBuilder {
         self
     }
 
+    /// Begins a marked-content sequence whose property list is a resource
+    /// (14.6.2), so that it can refer to objects. Close it with
+    /// [`ContentBuilder::end_marked_content`].
+    pub fn begin_properties(&mut self, tag: &Name, properties: Dictionary) -> Result<&mut Self> {
+        crate::tagged_form::begin_properties(&mut self.content, &mut self.resources, tag, properties)?;
+        Ok(self)
+    }
+
     /// Ends the content begun by [`PageBuilder::begin_layer`].
     pub fn end_layer(&mut self) -> &mut Self {
         self.content.end_marked_content();
@@ -491,34 +499,13 @@ impl PageBuilder {
     /// content of that element; content items do not nest. An element may
     /// receive any number of sequences, on one or several pages.
     pub fn begin_tag(&mut self, doc: &mut DocumentBuilder, element: ElementId) -> Result<&mut Self> {
-        if self.content.inside(MarkKind::Structure) {
-            return Err(err("structure content items shall not be nested (14.7.5.1.1)"));
-        }
-        if self.content.inside(MarkKind::Artifact) {
-            return Err(err("real content shall not be part of an artifact (14.8.2.2)"));
-        }
-        if self.content.in_path() {
-            return Err(err("marked content is not allowed inside a path object (14.6.1)"));
-        }
-        if self.content.in_text()
-            && let Some(t @ (StandardType::Figure | StandardType::Formula)) = doc.structure.standard(element)?
-        {
-            return Err(err(format!("{} shall not appear between BT and ET (14.8.4.8)", t.name())));
-        }
-        // The tag should be the structure type (14.7.5.2).
-        let tag = doc.structure.type_name(element)?;
-        let mcid = doc.structure.attach_content(element, &mut self.tags)?;
-        self.content.open_mark(MarkKind::Structure, &tag, Some(&Dictionary::new().with("MCID", mcid)));
+        crate::tagged_form::begin_tag(doc, &mut self.content, &mut self.tags, element)?;
         Ok(self)
     }
 
     /// Ends the content item begun by [`PageBuilder::begin_tag`].
     pub fn end_tag(&mut self) -> &mut Self {
-        if self.content.marks.last().is_some_and(|m| m.kind == MarkKind::Structure) {
-            self.content.close_mark();
-        } else {
-            self.content.fail("end_tag without matching begin_tag (14.6.1)");
-        }
+        crate::tagged_form::end_tag(&mut self.content);
         self
     }
 
@@ -623,7 +610,7 @@ pub struct DocumentBuilder {
     compress: bool,
     kerning: bool,
     fonts: Vec<FontEntry>,
-    structure: Structure,
+    pub(crate) structure: Structure,
     color_spaces: Vec<(ColorSpace, ObjectId)>,
     profiles: Vec<(IccProfile, ObjectId)>,
     /// Global segments of JBIG2 data.
@@ -1197,6 +1184,11 @@ impl DocumentBuilder {
         self.writer.add(body)
     }
 
+    /// The dictionaries of the pages added so far.
+    pub(crate) fn page_dictionaries(&self) -> impl Iterator<Item = &Dictionary> {
+        self.pages.iter().map(|p| &p.dict)
+    }
+
     /// The header version.
     #[must_use]
     pub fn version(&self) -> Version {
@@ -1408,7 +1400,11 @@ impl DocumentBuilder {
         catalog.set("Pages", self.build_page_tree(&page_ids)?);
         if let Some(root) = structure_root {
             // 14.8.1: tagged PDF requires Marked true.
-            catalog.set("MarkInfo", Dictionary::new().with("Marked", true));
+            let mut info = Dictionary::new().with("Marked", true);
+            if self.structure.has_user_properties() {
+                info.set("UserProperties", true);
+            }
+            catalog.set("MarkInfo", info);
             catalog.set("StructTreeRoot", root);
         }
         self.write_navigation(targets, &template_ids, &mut catalog)?;
@@ -1485,6 +1481,9 @@ impl DocumentBuilder {
             return Err(err("layers cannot be copied to another document, which has its own (8.11.4.2)"));
         }
         self.write_fonts()?;
+        if !self.structure.is_empty() {
+            return Err(err("structure elements cannot be copied to another document"));
+        }
         // Placeholders need a body.
         for &id in existing.keys() {
             self.writer.set(id, Object::Null)?;
@@ -1518,7 +1517,10 @@ impl DocumentBuilder {
     /// Validates the logical structure and assigns its object numbers.
     fn resolve_structure(&mut self) -> Result<Resolved> {
         if self.structure.is_empty() {
-            return Ok(Resolved::default());
+            if !self.structure.has_root_entries() {
+                return Ok(Resolved::default());
+            }
+            return Err(err("attribute classes, files and lexicons of the structure need structure elements"));
         }
         if self.writer.version() < Version::PDF_2_0 {
             return Err(err("structure namespaces require PDF 2.0 (14.7.4)"));
@@ -1527,8 +1529,10 @@ impl DocumentBuilder {
             return Err(err("StructTreeRoot and MarkInfo are managed by the builder"));
         }
         self.structure.files().try_for_each(|f| self.check_association(f))?;
+        self.structure.lexicons().try_for_each(|f| self.file(f).map(drop))?;
+        let forms = self.tagged_form_pages()?;
         let tags: Vec<&PageTags> = self.pages.iter().map(|p| &p.tags).collect();
-        self.structure.resolve(&mut self.writer, &tags)
+        self.structure.resolve(&mut self.writer, &tags, forms)
     }
 
     /// Writes each page's link annotations, assigns the parent tree keys
@@ -1586,13 +1590,19 @@ impl DocumentBuilder {
         if !tagged {
             return Ok(None);
         }
+        let mut form_keys = std::collections::BTreeMap::new();
+        for &form in targets.structure.forms.keys() {
+            let k = key();
+            self.object_dictionary(form)?.set("StructParents", k);
+            form_keys.insert(form, k);
+        }
         let refs: Vec<PageRef<'_>> = placed
             .into_iter()
             .zip(&self.pages)
             .zip(targets.pages)
             .map(|(((key, links), page), &id)| PageRef { id, tags: &page.tags, links, key })
             .collect();
-        self.structure.write(&mut self.writer, targets.structure, &refs).map(Some)
+        self.structure.write(&mut self.writer, targets.structure, &refs, &form_keys).map(Some)
     }
 
     /// Adds a structure element (14.7.2) as the last child of `parent`, or
@@ -1608,6 +1618,27 @@ impl DocumentBuilder {
     /// Changes an element, for example to add references to later elements.
     pub fn element_mut(&mut self, element: ElementId) -> Result<&mut Element> {
         self.structure.element_mut(element)
+    }
+
+    /// Defines a class of attributes (14.7.6.2) that elements get with
+    /// [`Element::with_class`]. Attributes of the element itself take
+    /// precedence over those of its classes.
+    pub fn add_attribute_class(&mut self, name: impl Into<String>, attributes: Vec<Attributes>) -> Result<()> {
+        self.structure.add_class(name.into(), attributes)
+    }
+
+    /// Adds a file with the pronunciation of words, in the Pronunciation
+    /// Lexicon Specification format of the W3C (Table 354, 14.9.6). If there
+    /// are several, the first one that has a word applies.
+    pub fn add_pronunciation_lexicon(&mut self, lexicon: FileId) -> &mut Self {
+        self.structure.add_lexicon(lexicon);
+        self
+    }
+
+    /// Associates a file with the structure as a whole (Table 354, 14.13.6).
+    pub fn associate_file_with_structure(&mut self, file: FileId) -> &mut Self {
+        self.structure.associate(file);
+        self
     }
 
     /// Declares a custom structure namespace (14.7.4); its types need a role

@@ -233,6 +233,39 @@ pub fn check_nesting(ops: &[Operation]) -> Result<()> {
     Ok(())
 }
 
+/// Checks that marked-content sequences are properly nested with `q`/`Q` and
+/// `BX`/`EX`, which errata to ISO 32000-2 14.6.1 require. Many older files do
+/// not comply, so [`check_nesting`] does not look at this.
+pub fn check_mark_nesting(ops: &[Operation]) -> Result<()> {
+    let mut open: Vec<u8> = Vec::new();
+    for op in ops {
+        let (kind, begins) = match op.operator.as_slice() {
+            b"q" => (b'q', true),
+            b"Q" => (b'q', false),
+            b"BX" => (b'X', true),
+            b"EX" => (b'X', false),
+            b"BMC" | b"BDC" => (b'M', true),
+            b"EMC" => (b'M', false),
+            _ => continue,
+        };
+        if begins {
+            open.push(kind);
+            continue;
+        }
+        // Unbalanced operators are found by `check_nesting`.
+        let Some(at) = open.iter().rposition(|k| *k == kind) else { continue };
+        let crossed = &open[at + 1..];
+        if !crossed.is_empty() && (kind == b'M' || crossed.contains(&b'M')) {
+            return Err(Error::new(
+                ErrorKind::InvalidContent,
+                "marked-content sequences shall be properly nested with q/Q and BX/EX (14.6.1, with errata)",
+            ));
+        }
+        open.remove(at);
+    }
+    Ok(())
+}
+
 /// Line cap style (8.4.3.3, Table 53).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineCap {
@@ -281,6 +314,8 @@ pub(crate) struct Mark {
     pub(crate) kind: MarkKind,
     /// Whether it was opened inside a text object.
     pub(crate) in_text: bool,
+    /// Number of `q` without `Q` where it was opened.
+    pub(crate) depth: usize,
 }
 
 /// Builds a content stream. Errors (invalid values, unbalanced `q`/`Q`,
@@ -406,6 +441,8 @@ impl ContentBuilder {
         }
         if self.q_depth == 0 {
             self.fail("Q without matching q (8.4.2)");
+        } else if self.marks.last().is_some_and(|m| m.depth == self.q_depth) {
+            self.fail("marked-content sequences and q/Q shall be properly nested (14.6.1, with errata)");
         } else {
             self.q_depth -= 1;
             self.spaces = self.space_stack.pop().unwrap_or_default();
@@ -688,6 +725,10 @@ impl ContentBuilder {
         Ok(self.buf)
     }
 
+    pub(crate) fn state_depth(&self) -> usize {
+        self.q_depth
+    }
+
     /// Whether a path object is open.
     #[must_use]
     pub fn in_path(&self) -> bool {
@@ -809,6 +850,17 @@ mod tests {
         assert!(check_nesting(&parse_content(b"q Q").unwrap()).is_ok());
         assert!(check_nesting(&parse_content(b"q").unwrap()).is_err());
         assert!(check_nesting(&parse_content(b"Q q").unwrap()).is_err());
+        for (content, proper) in [
+            ("/A BMC q /B BMC EMC Q EMC", true),
+            ("q BX Q EX", true),
+            ("q /A BMC Q EMC", false),
+            ("/A BMC q EMC Q", false),
+            ("/A BMC BX EMC EX", false),
+        ] {
+            let ops = parse_content(content.as_bytes()).unwrap();
+            assert!(check_nesting(&ops).is_ok(), "{content}");
+            assert_eq!(check_mark_nesting(&ops).is_ok(), proper, "{content}");
+        }
         assert!(check_nesting(&parse_content(b"BT BT ET ET").unwrap()).is_err());
         assert!(check_nesting(&parse_content(b"ET").unwrap()).is_err());
         assert!(check_nesting(&parse_content(b"BT").unwrap()).is_err());

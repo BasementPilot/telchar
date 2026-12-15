@@ -226,6 +226,7 @@ impl Document<'_> {
             existing: BTreeMap::new(),
             added: Vec::new(),
             removed: BTreeSet::new(),
+            tagged: Vec::new(),
             random: None,
         })
     }
@@ -262,8 +263,9 @@ impl Document<'_> {
 /// ```
 ///
 /// Fonts, images and forms for annotations are created with the builder
-/// that [`Annotator::builder`] returns. In tagged documents the new
-/// annotations are artifacts: they are not added to the structure.
+/// that [`Annotator::builder`] returns. In tagged documents, annotations that
+/// [`Annotator::add`] adds are artifacts; [`Annotator::add_tagged`] adds them
+/// to the structure.
 pub struct Annotator<'d, 'a> {
     pub(crate) document: &'d Document<'a>,
     pages: Vec<PageInfo>,
@@ -276,6 +278,9 @@ pub struct Annotator<'d, 'a> {
     /// New annotations with their page, and their popup windows.
     pub(crate) added: Vec<(usize, ObjectId)>,
     pub(crate) removed: BTreeSet<ObjectId>,
+    /// New annotations that belong to the structure: page, annotation and
+    /// structure element.
+    pub(crate) tagged: Vec<(usize, ObjectId, ObjectId)>,
     random: Option<Random>,
 }
 
@@ -367,8 +372,9 @@ impl Annotator<'_, '_> {
     /// Removes an annotation of the document, its window, all replies to it,
     /// and the members of its group.
     ///
-    /// Widgets belong to form fields and cannot be removed. Neither can
-    /// annotations that belong to the logical structure of the document.
+    /// Widgets belong to form fields and cannot be removed. An annotation
+    /// that belongs to the logical structure is removed from it, along with
+    /// its `Annot` element if nothing else is in it.
     pub fn remove(&mut self, annotation: AnnotationId) -> Result<&mut Self> {
         if !annotation.existing {
             return Err(err("only annotations of the original document can be removed"));
@@ -405,10 +411,7 @@ impl Annotator<'_, '_> {
                 return Err(err("widget annotations belong to form fields and cannot be removed (12.5.6.19)"));
             }
             if dict.contains_key("StructParent") {
-                return Err(Error::new(
-                    ErrorKind::Unsupported("14.7.5.3"),
-                    "removing an annotation that belongs to the logical structure",
-                ));
+                self.structure_to_change()?;
             }
         }
         if self.existing.iter().any(|(_, object)| removed.contains(object)) {
@@ -424,6 +427,7 @@ impl Annotator<'_, '_> {
         if self.added.is_empty() && self.removed.is_empty() {
             return Ok(file.input().to_vec());
         }
+        let structure = self.number_tagged()?;
         let mut update = IncrementalUpdate::new(file);
         if let Some(random) = self.random.take() {
             update.set_random(random);
@@ -435,8 +439,13 @@ impl Annotator<'_, '_> {
             Vec::new()
         };
         roots.extend(fonts.iter().map(|(_, id)| *id));
-        let ids = self.builder.copy_all(&roots, &self.existing, &mut update)?;
+        let builder = std::mem::take(&mut self.builder);
+        let ids = builder.copy_all(&roots, &self.existing, &mut update)?;
         let (annotations, font_ids) = ids.split_at(self.added.len());
+        if let Some(change) = structure {
+            let numbers = self.added.iter().map(|(_, id)| *id).zip(annotations.iter().copied()).collect();
+            self.write_structure(change, &numbers, &mut update)?;
+        }
 
         let mut catalog = self.document.catalog().clone();
         if !fonts.is_empty() {

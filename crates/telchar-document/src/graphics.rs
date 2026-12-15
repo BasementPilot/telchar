@@ -8,6 +8,7 @@ use crate::halftone::{CurrentHalftone, InkFunction, TransferFunctions};
 use crate::optional::OptionalContent;
 use crate::production::MarkDetails;
 use crate::reference::PageReference;
+use crate::structure::PageTags;
 use crate::transparency::{SoftMask, TransparencyGroup};
 use telchar_file::Version;
 use telchar_syntax::{Dictionary, Error, ErrorKind, Name, Object, ObjectId, Result};
@@ -265,8 +266,9 @@ pub struct FormBuilder {
     group: Option<TransparencyGroup>,
     reference: Option<PageReference>,
     mark: Option<MarkDetails>,
-    resources: Resources,
-    content: ContentBuilder,
+    pub(crate) tags: PageTags,
+    pub(crate) resources: Resources,
+    pub(crate) content: ContentBuilder,
 }
 
 impl FormBuilder {
@@ -279,6 +281,7 @@ impl FormBuilder {
             group: None,
             reference: None,
             mark: None,
+            tags: PageTags::default(),
             resources: Resources::default(),
             content: ContentBuilder::new(),
         }
@@ -361,6 +364,7 @@ impl FormBuilder {
         }
         let data = self.content.finish()?;
         let id = doc.add_stream(d, &data);
+        doc.structure.add_form(id, self.tags);
         if let Some(g) = self.group {
             doc.form_groups.insert(id, g);
         }

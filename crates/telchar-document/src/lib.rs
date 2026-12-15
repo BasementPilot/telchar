@@ -25,6 +25,7 @@ mod annotation_shapes;
 mod annotation_writer;
 mod appearance;
 pub mod attachment;
+mod attribute_rules;
 pub mod attributes;
 pub mod builder;
 pub mod calculator;
@@ -90,6 +91,8 @@ pub mod standard;
 mod standard_fonts;
 pub mod structure;
 mod structure_rules;
+mod tagged_form;
+mod tagging;
 pub mod tags;
 pub mod text;
 pub mod transparency;
@@ -97,6 +100,8 @@ pub mod type3;
 mod type3_check;
 pub mod verify;
 pub mod wtpdf;
+mod wtpdf_fonts;
+mod wtpdf_table;
 mod xml;
 pub mod xmp;
 
@@ -113,7 +118,9 @@ pub use annotation_reader::{AnnotationInfo, Annotator};
 pub use appearance::{BorderStyle, DeviceColor, Mark};
 pub use attachment::{AttachedFile, AttachmentIcon, FileAttachment, FileEntry, FileId, Relationship};
 pub use attributes::{
-    Attributes, Layout, ListNumbering, NoteType, Placement, PrintRole, PrintState, Scope, TableAttributes, TextAlign,
+    Attributes, BlockAlign, EdgeStyle, Edges, Extent, GlyphOrientation, InlineAlign, Layout, LayoutColor, LineHeight,
+    ListNumbering, NoteType, Placement, PrintRole, PrintState, RubyAlign, RubyPosition, Scope, TableAttributes,
+    TextAlign, TextDecoration, TextPosition, UserProperty, WritingMode,
 };
 pub use builder::{DocumentBuilder, PAGE_TREE_FANOUT, PageBuilder, ResourceKind, Resources};
 pub use calculator::Calculator;
@@ -125,7 +132,9 @@ pub use collection_reader::{CollectionFile, CollectionInfo, FolderInfo, PayloadI
 pub use color::{
     ColorSpace, DeviceN, DeviceNAttributes, EmbeddedColorSpace, MixingHints, NamedColorSpace, WHITE_D50, WHITE_D65,
 };
-pub use content::{ContentBuilder, FillRule, LineCap, LineJoin, Operation, check_nesting, parse_content};
+pub use content::{
+    ContentBuilder, FillRule, LineCap, LineJoin, Operation, check_mark_nesting, check_nesting, parse_content,
+};
 pub use telchar_file::{
     Access, DeveloperExtension, Encryption, EncryptionAlgorithm, EncryptionInfo, Permissions, XrefMode,
 };
@@ -181,8 +190,8 @@ pub use rich_text::{Paragraph, ParagraphAlign, RichText, Script, TextFormat, Tex
 pub use shading::{ColorFunction, Geometry, MeshEdge, MeshVertex, Patch, Shading};
 pub use signature::{AllowedChanges, FieldLock, SignatureFormat, SignatureOptions};
 pub use standard::StandardType;
-pub use structure::{Element, ElementId, ElementType, NamespaceId};
-pub use tags::{StructureElement, StructureKid, StructureTree};
+pub use structure::{Element, ElementId, ElementType, NamespaceId, PhoneticAlphabet};
+pub use tags::{AttributeObject, StructureElement, StructureKid, StructureTree};
 pub use text::{FontId, ShapedText, TextRenderingMode};
 pub use transparency::{SoftMask, TransparencyGroup};
 pub use type3::{Type3Font, Type3Glyph};

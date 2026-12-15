@@ -806,7 +806,7 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
                     to: rendering.apply(end.0, end.1),
                     size: scale_of(&rendering),
                     matrix,
-                    glyph,
+                    glyph: Box::new(glyph),
                 });
             }
         }
@@ -1172,7 +1172,7 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
 enum Piece {
     Glyph {
         code: Vec<u8>,
-        glyph: Glyph,
+        glyph: Box<Glyph>,
         hit: bool,
         /// The text matrix before it.
         matrix: Matrix,

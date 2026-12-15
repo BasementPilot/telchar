@@ -428,7 +428,7 @@ impl DocumentBuilder {
         Ok(())
     }
 
-    fn file(&self, file: FileId) -> Result<bool> {
+    pub(crate) fn file(&self, file: FileId) -> Result<bool> {
         let found = self.files.added.iter().find(|(id, _)| *id == file);
         found.map(|(_, complete)| *complete).ok_or_else(|| err("the file was not added to this document"))
     }

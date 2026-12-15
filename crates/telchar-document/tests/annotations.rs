@@ -474,9 +474,13 @@ fn tagged_annotations() {
     assert!(clauses(WtpdfLevel::Accessibility).contains(&"WTPDF 8.9.2.4.8"));
     assert!(!clauses(WtpdfLevel::Reuse).contains(&"WTPDF 8.9.2.4.8"));
 
-    // It belongs to the structure, so it cannot simply be removed.
+    // Removing it removes its element.
     let mut annotator = doc.annotate().unwrap();
-    assert!(annotator.remove(all[0].id.unwrap()).unwrap_err().to_string().contains("structure"));
+    annotator.remove(all[0].id.unwrap()).unwrap();
+    let bytes = annotator.finish().unwrap();
+    let doc = Document::open(&bytes).unwrap();
+    assert_eq!(doc.check(), vec![]);
+    assert_eq!(doc.structure().unwrap().unwrap().elements.len(), 1);
 }
 
 /// A document with a form, a highlight and a reply.

@@ -5,7 +5,7 @@
 use telchar_document::{
     AllowedChanges, Annotation, Document, DocumentBuilder, Encryption, Fdf, Field, FieldLock, FillRule, FormBuilder,
     LockedFields, NoteIcon, PageBuilder, Rect, SignatureFormat, SignatureKind, SignatureOptions, SignatureProblem,
-    SignatureReport, TextField, TextStyle, TimeSource, VerificationOptions, Widget, XrefMode,
+    SignatureReport, StandardType, TextField, TextStyle, TimeSource, VerificationOptions, Widget, XrefMode,
 };
 use telchar_file::pki::chain::Store;
 use telchar_file::pki::cms::{Invalid, KeySigner};
@@ -13,7 +13,7 @@ use telchar_file::pki::revocation::RevocationList;
 use telchar_file::pki::tsp::LocalAuthority;
 use telchar_file::pki::{Certificate, Time};
 use telchar_file::{IncrementalUpdate, Random};
-use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, PdfString, Stream};
+use telchar_syntax::{Dictionary, ErrorKind, IndirectBody, Object, ObjectId, PdfString, Stream};
 
 const INTER: &[u8] = include_bytes!("../../../tests/fixtures/fonts/Inter-Regular.ttf");
 
@@ -673,4 +673,19 @@ fn files_of_another_program() {
         let reports = verify_at(&changed, &store(), date(2027, 1));
         assert_eq!(reports[0].problems, [SignatureProblem::Invalid(Invalid::Digest)], "{name}");
     }
+}
+
+/// The structure of a signed document stays as it is.
+#[test]
+fn annotations_in_signed_tagged_documents() {
+    let mut doc = DocumentBuilder::new();
+    doc.add_element(None, StandardType::Document).unwrap();
+    doc.add_page(page()).unwrap();
+    let bytes = sign(&doc.finish().unwrap(), "p256", options());
+    let doc = Document::open(&bytes).unwrap();
+    let element = doc.structure().unwrap().unwrap().elements[0].id.unwrap();
+    let mut annotator = doc.annotate().unwrap();
+    let note = Annotation::note(9.0, 9.0, NoteIcon::Note);
+    let error = annotator.add_tagged(0, note, element).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Unsupported("12.8.2.2"));
 }

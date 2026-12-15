@@ -95,7 +95,7 @@ fn round_trip() {
     assert_eq!(t.elements[1].namespace.as_deref(), Some(NAMESPACE_PDF_2_0));
     assert_eq!(t.elements[2].language.as_deref(), Some("de"));
     // Logical order: content on page 1, the link, content on page 2.
-    let content = |page: usize, mcid| StructureKid::Content { page: pages[page].id, stream: None, mcid };
+    let content = |page: usize, mcid| StructureKid::Content { page: pages[page].id, stream: None, owner: None, mcid };
     assert_eq!(t.elements[2].kids, vec![content(0, 1), StructureKid::Element(3), content(1, 1)]);
     let StructureKid::Object { object, .. } = t.elements[3].kids[1] else { panic!("{:?}", t.elements[3]) };
     let annotation = d.file().get_dictionary(object).unwrap();
@@ -153,7 +153,7 @@ fn attributes_and_identifiers() {
         Attributes::Custom { owner: "ARIA-1.1".into(), entries: Dictionary::new().with("role", Object::name("note")) };
     doc.add_element(
         Some(root),
-        Element::new(T::P).with_attributes(custom).with_attributes(Attributes::Layout(Layout::default())),
+        Element::new(T::P).with_attributes(custom).with_attributes(Attributes::from(Layout::default())),
     )
     .unwrap();
     doc.add_page(page()).unwrap();
@@ -241,7 +241,7 @@ fn writer_errors() {
         }),
         ("Height", |d, r| {
             let l = Layout { placement: Some(Placement::Block), ..Layout::default() };
-            d.add_element(Some(r), Element::new(T::Figure).with_attributes(Attributes::Layout(l))).unwrap();
+            d.add_element(Some(r), Element::new(T::Figure).with_attributes(Attributes::from(l))).unwrap();
         }),
         ("at least 1", |d, r| {
             let t = d.add_element(Some(r), T::Table).unwrap();

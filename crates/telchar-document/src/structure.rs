@@ -44,6 +44,46 @@ pub enum ElementType {
     },
 }
 
+/// A phonetic alphabet (Table 355).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PhoneticAlphabet {
+    /// `ipa`: the International Phonetic Alphabet, the default.
+    Ipa,
+    /// `x-sampa`: an ASCII notation of the International Phonetic Alphabet.
+    XSampa,
+    /// `zh-Latn-pinyin`: Pinyin for Mandarin.
+    Pinyin,
+    /// `zh-Latn-wadegile`: Wade-Giles for Mandarin.
+    WadeGiles,
+    /// Another alphabet.
+    Other(String),
+}
+
+impl PhoneticAlphabet {
+    /// The name in the file.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Ipa => "ipa",
+            Self::XSampa => "x-sampa",
+            Self::Pinyin => "zh-Latn-pinyin",
+            Self::WadeGiles => "zh-Latn-wadegile",
+            Self::Other(name) => name,
+        }
+    }
+
+    /// The alphabet with this name.
+    #[must_use]
+    pub fn from_name(name: &str) -> Self {
+        for known in [Self::Ipa, Self::XSampa, Self::Pinyin, Self::WadeGiles] {
+            if known.name() == name {
+                return known;
+            }
+        }
+        Self::Other(name.into())
+    }
+}
+
 /// The description of a structure element (Table 355).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Element {
@@ -65,6 +105,12 @@ pub struct Element {
     pub refs: Vec<ElementId>,
     /// `A`: attribute objects.
     pub attributes: Vec<Attributes>,
+    /// `C`: classes of attributes (14.7.6.2). Later ones take precedence.
+    pub classes: Vec<String>,
+    /// `Phoneme`: the pronunciation (14.9.6).
+    pub phoneme: Option<String>,
+    /// `PhoneticAlphabet` of `phoneme`, also of the elements within this one.
+    pub phonetic_alphabet: Option<PhoneticAlphabet>,
     /// `AF`: associated files (14.13.6).
     pub files: Vec<FileId>,
 }
@@ -93,6 +139,9 @@ impl Element {
             id: None,
             refs: Vec::new(),
             attributes: Vec::new(),
+            classes: Vec::new(),
+            phoneme: None,
+            phonetic_alphabet: None,
             files: Vec::new(),
         }
     }
@@ -132,6 +181,22 @@ impl Element {
         self
     }
 
+    /// Adds the attributes of a class, which is defined with
+    /// [`crate::DocumentBuilder::add_attribute_class`].
+    #[must_use]
+    pub fn with_class(mut self, class: impl Into<String>) -> Self {
+        self.classes.push(class.into());
+        self
+    }
+
+    /// Sets the pronunciation, an exact replacement of the content (14.9.6).
+    #[must_use]
+    pub fn with_phoneme(mut self, phoneme: impl Into<String>, alphabet: PhoneticAlphabet) -> Self {
+        self.phoneme = Some(phoneme.into());
+        self.phonetic_alphabet = Some(alphabet);
+        self
+    }
+
     /// Associates a file with the element, for example the data of a chart.
     #[must_use]
     pub fn with_file(mut self, file: FileId) -> Self {
@@ -157,7 +222,7 @@ impl From<StandardType> for Element {
 #[derive(Debug, Clone, Copy)]
 enum Kid {
     Element(usize),
-    /// A marked-content sequence of a page (by tagging token).
+    /// A marked-content sequence of a page or form (by tagging token).
     Marked {
         page: usize,
         mcid: usize,
@@ -188,9 +253,24 @@ pub(crate) struct Structure {
     nodes: Vec<Node>,
     namespaces: Vec<Namespace>,
     tokens: usize,
+    /// Form XObjects with content items, by tagging token.
+    forms: BTreeMap<usize, (ObjectId, Vec<ElementId>)>,
+    classes: BTreeMap<String, Vec<Attributes>>,
+    lexicons: Vec<FileId>,
+    /// Files associated with the structure tree root.
+    files: Vec<FileId>,
 }
 
-/// Structure data of a page.
+/// Where the content items of a tagging token are.
+#[derive(Debug, Clone, Copy)]
+struct Place {
+    /// Index of the page.
+    page: usize,
+    /// The form XObject on it, if the items are not in the page's content.
+    form: Option<ObjectId>,
+}
+
+/// Structure data of a page or form XObject.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct PageTags {
     /// The tagging token, if anything on the page is tagged.
@@ -205,6 +285,8 @@ pub(crate) struct Resolved {
     pub(crate) ids: Vec<ObjectId>,
     /// The page a structure destination leads to (12.3.2.3), by index.
     pub(crate) pages: Vec<usize>,
+    /// Form XObjects with content items, and the page each is painted on.
+    pub(crate) forms: BTreeMap<ObjectId, usize>,
 }
 
 /// What the structure writer needs to know about one page.
@@ -220,6 +302,52 @@ pub(crate) struct PageRef<'p> {
 impl Structure {
     pub(crate) fn is_empty(&self) -> bool {
         self.nodes.is_empty()
+    }
+
+    /// Whether something needs a structure tree root besides elements.
+    pub(crate) fn has_root_entries(&self) -> bool {
+        !self.classes.is_empty() || !self.lexicons.is_empty() || !self.files.is_empty()
+    }
+
+    pub(crate) fn has_user_properties(&self) -> bool {
+        self.all_attributes().any(|a| matches!(a, Attributes::UserProperties(_)))
+    }
+
+    /// The attributes of all elements and classes.
+    fn all_attributes(&self) -> impl Iterator<Item = &Attributes> {
+        self.nodes.iter().flat_map(|n| &n.element.attributes).chain(self.classes.values().flatten())
+    }
+
+    pub(crate) fn add_class(&mut self, name: String, attributes: Vec<Attributes>) -> Result<()> {
+        if attributes.is_empty() || self.classes.contains_key(&name) {
+            return Err(err(format!("the attribute class {name:?} is empty or already defined")));
+        }
+        self.classes.insert(name, attributes);
+        Ok(())
+    }
+
+    pub(crate) fn add_lexicon(&mut self, file: FileId) {
+        self.lexicons.push(file);
+    }
+
+    pub(crate) fn lexicons(&self) -> impl Iterator<Item = FileId> + '_ {
+        self.lexicons.iter().copied()
+    }
+
+    pub(crate) fn associate(&mut self, file: FileId) {
+        self.files.push(file);
+    }
+
+    /// Keeps what belongs to a form XObject with content items.
+    pub(crate) fn add_form(&mut self, form: ObjectId, tags: PageTags) {
+        if let Some(token) = tags.token {
+            self.forms.insert(token, (form, tags.mcids));
+        }
+    }
+
+    /// The form XObjects with content items.
+    pub(crate) fn forms(&self) -> impl Iterator<Item = ObjectId> + '_ {
+        self.forms.values().map(|(id, _)| *id)
     }
 
     fn node(&self, id: ElementId) -> Result<&Node> {
@@ -353,19 +481,31 @@ impl Structure {
         Ok(())
     }
 
-    /// All files associated with elements.
+    /// All files associated with elements and the structure as a whole.
     pub(crate) fn files(&self) -> impl Iterator<Item = FileId> + '_ {
-        self.nodes.iter().flat_map(|n| n.element.files.iter().copied())
+        self.nodes.iter().flat_map(|n| n.element.files.iter().copied()).chain(self.files.iter().copied())
     }
 
-    /// Validates the tree and assigns object identifiers.
-    pub(crate) fn resolve(&self, writer: &mut FileWriter, pages: &[&PageTags]) -> Result<Resolved> {
-        let token_pages = self.token_pages(pages)?;
+    /// Validates the tree and assigns object identifiers. `forms` has the
+    /// page that each form XObject with content items is painted on.
+    pub(crate) fn resolve(
+        &self,
+        writer: &mut FileWriter,
+        pages: &[&PageTags],
+        forms: BTreeMap<ObjectId, usize>,
+    ) -> Result<Resolved> {
+        let places = self.places(pages, &forms)?;
         let mut rule_nodes = Vec::with_capacity(self.nodes.len());
         for (i, n) in self.nodes.iter().enumerate() {
             let standard = self.standard(ElementId(i))?;
             for a in &n.element.attributes {
                 a.check(standard, &|e| self.standard(e))?;
+            }
+            for class in &n.element.classes {
+                let Some(attributes) = self.classes.get(class) else {
+                    return Err(err(format!("the attribute class {class:?} is not defined (14.7.6.2)")));
+                };
+                attributes.iter().try_for_each(|a| a.check(standard, &|e| self.standard(e)))?;
             }
             let kid = |k: &Kid| if let Kid::Element(e) = k { RuleKid::Element(*e) } else { RuleKid::Content };
             rule_nodes.push(RuleNode { standard, parent: n.parent, kids: n.kids.iter().map(kid).collect() });
@@ -380,12 +520,13 @@ impl Structure {
         for (i, n) in self.nodes.iter().enumerate().rev() {
             first[i] = n.kids.iter().find_map(|k| match k {
                 Kid::Element(e) => first[*e],
-                Kid::Marked { page, .. } | Kid::Link { page, .. } => token_pages.get(page).copied(),
+                Kid::Marked { page, .. } | Kid::Link { page, .. } => places.get(page).map(|p| p.page),
             });
         }
         Ok(Resolved {
             ids: self.nodes.iter().map(|_| writer.reserve()).collect(),
             pages: first.into_iter().map(|p| p.unwrap_or(0)).collect(),
+            forms,
         })
     }
 
@@ -393,18 +534,24 @@ impl Structure {
         self.nodes.iter().enumerate().filter(|(_, n)| n.parent.is_none()).map(|(i, _)| i)
     }
 
-    /// Maps tagging tokens to page indices.
-    fn token_pages(&self, pages: &[&PageTags]) -> Result<BTreeMap<usize, usize>> {
+    /// Maps tagging tokens to pages and form XObjects.
+    fn places(&self, pages: &[&PageTags], forms: &BTreeMap<ObjectId, usize>) -> Result<BTreeMap<usize, Place>> {
         let mut map = BTreeMap::new();
         for (i, p) in pages.iter().enumerate() {
             if let Some(t) = p.token
-                && map.insert(t, i).is_some()
+                && map.insert(t, Place { page: i, form: None }).is_some()
             {
                 return Err(err("a page with tagged content was added twice"));
             }
         }
+        for (token, (id, _)) in &self.forms {
+            let &page = forms.get(id).ok_or_else(|| err("a form XObject with tagged content is not painted"))?;
+            if map.insert(*token, Place { page, form: Some(*id) }).is_some() {
+                return Err(err("a form XObject with tagged content was added twice"));
+            }
+        }
         if map.len() != self.tokens {
-            return Err(err("a page with tagged content was not added to the document"));
+            return Err(err("a page or form XObject with tagged content was not added to the document"));
         }
         Ok(map)
     }
@@ -422,8 +569,7 @@ impl Structure {
                 ids.insert(i, id.clone().into_bytes());
             }
         }
-        let needed = self.nodes.iter().flat_map(|n| &n.element.attributes).flat_map(Attributes::referenced_elements);
-        for ElementId(i) in needed {
+        for ElementId(i) in self.all_attributes().flat_map(Attributes::referenced_elements) {
             if ids.contains_key(&i) {
                 continue;
             }
@@ -443,24 +589,46 @@ impl Structure {
         writer: &mut FileWriter,
         resolved: &Resolved,
         pages: &[PageRef<'_>],
+        form_keys: &BTreeMap<ObjectId, i64>,
     ) -> Result<ObjectId> {
         let tags: Vec<&PageTags> = pages.iter().map(|p| p.tags).collect();
-        let token_pages = self.token_pages(&tags)?;
+        let places = self.places(&tags, &resolved.forms)?;
         let page_of = |token: &usize| {
-            token_pages.get(token).and_then(|&i| pages.get(i)).ok_or_else(|| err("tagged page is missing"))
+            let place = places.get(token);
+            let page = place.and_then(|p| pages.get(p.page)).ok_or_else(|| err("tagged page is missing"))?;
+            Ok::<_, Error>((page, place.and_then(|p| p.form)))
         };
         let root_id = writer.reserve();
         let element_ids = self.element_ids()?;
         let mut namespace_ids: BTreeMap<&str, ObjectId> = BTreeMap::new();
+        let uri = |n: &Node| match &n.element.kind {
+            ElementType::Standard(t) => Ok(t.namespace()),
+            ElementType::Custom { namespace, .. } => self.namespace_name(*namespace),
+        };
+        for n in &self.nodes {
+            namespace_ids.entry(uri(n)?).or_insert_with(|| writer.reserve());
+        }
+        for namespace in self.all_attributes().filter_map(Attributes::namespace) {
+            namespace_ids.entry(self.namespace_name(namespace)?).or_insert_with(|| writer.reserve());
+        }
+        // Targets of role maps need namespace dictionaries as well (Table 356).
+        for ns in &self.namespaces {
+            if namespace_ids.contains_key(ns.uri.as_str()) {
+                for role in ns.roles.values() {
+                    namespace_ids.entry(role.namespace()).or_insert_with(|| writer.reserve());
+                }
+            }
+        }
+        let namespace_object = |namespace: NamespaceId| Ok(namespace_ids[self.namespace_name(namespace)?]);
+        let attribute_list = |attributes: &[Attributes]| -> Result<Vec<Object>> {
+            attributes.iter().map(|a| Ok(a.to_dictionary(&element_ids, &namespace_object)?.into())).collect()
+        };
 
         for (i, n) in self.nodes.iter().enumerate() {
-            let uri = match &n.element.kind {
-                ElementType::Standard(t) => t.namespace(),
-                ElementType::Custom { namespace, .. } => &self.namespaces[namespace.0].uri,
-            };
-            let ns = *namespace_ids.entry(uri).or_insert_with(|| writer.reserve());
+            let ns = namespace_ids[uri(n)?];
             let parent = n.parent.map_or(root_id, |p| resolved.ids[p]);
             let mut d = self.element_dictionary(i, parent, ns, resolved, &element_ids)?;
+            set_one_or_many(&mut d, "A", attribute_list(&n.element.attributes)?);
 
             // Pg is the page of the first content item; items on other pages
             // name their page themselves (Tables 355, 357, 358).
@@ -470,16 +638,23 @@ impl Structure {
                 kids.push(match k {
                     Kid::Element(c) => Object::Reference(resolved.ids[*c]),
                     Kid::Marked { page, mcid } => {
-                        let page = page_of(page)?.id;
-                        if *pg.get_or_insert(page) == page {
+                        let (page, form) = page_of(page)?;
+                        let same = *pg.get_or_insert(page.id) == page.id;
+                        if same && form.is_none() {
                             Object::from(*mcid)
                         } else {
-                            let mcr = Dictionary::new().with("Type", Object::name("MCR")).with("Pg", page);
+                            let mut mcr = Dictionary::new().with("Type", Object::name("MCR"));
+                            if !same {
+                                mcr.set("Pg", page.id);
+                            }
+                            if let Some(form) = form {
+                                mcr.set("Stm", form);
+                            }
                             Object::Dictionary(mcr.with("MCID", *mcid))
                         }
                     }
                     Kid::Link { page, index } => {
-                        let page = page_of(page)?;
+                        let (page, _) = page_of(page)?;
                         let &(annotation, _) = page.links.get(*index).ok_or_else(|| err("tagged link is missing"))?;
                         let mut objr = Dictionary::new().with("Type", Object::name("OBJR")).with("Obj", annotation);
                         if *pg.get_or_insert(page.id) != page.id {
@@ -496,12 +671,12 @@ impl Structure {
             writer.set(resolved.ids[i], d)?;
         }
 
-        // Targets of role maps need namespace dictionaries as well (Table 356).
-        for ns in &self.namespaces {
-            if namespace_ids.contains_key(ns.uri.as_str()) {
-                for role in ns.roles.values() {
-                    namespace_ids.entry(role.namespace()).or_insert_with(|| writer.reserve());
-                }
+        let mut classes = Dictionary::new();
+        for (name, attributes) in &self.classes {
+            let mut entry = Dictionary::new();
+            set_one_or_many(&mut entry, "A", attribute_list(attributes)?);
+            if let Some(value) = entry.get("A") {
+                classes.insert(Name::new(name.clone().into_bytes())?, value.clone());
             }
         }
         for (uri, id) in &namespace_ids {
@@ -525,8 +700,23 @@ impl Structure {
             .with("Namespaces", Object::Array(namespace_ids.values().map(|&i| i.into()).collect()));
         set_one_or_many(&mut root, "K", self.roots().map(|r| Object::Reference(resolved.ids[r])).collect());
 
-        // The parent tree (14.7.5.4): an array per page, a reference per link.
+        if !classes.is_empty() {
+            root.set("ClassMap", classes);
+        }
+        for (key, files) in [("PronunciationLexicon", &self.lexicons), ("AF", &self.files)] {
+            if !files.is_empty() {
+                root.set(key, Object::Array(files.iter().map(|f| f.0.into()).collect()));
+            }
+        }
+
+        // The parent tree (14.7.5.4): an array per page or form, a reference
+        // per link.
         let mut parents: BTreeMap<i64, Object> = BTreeMap::new();
+        for (form, mcids) in self.forms.values() {
+            let elements = mcids.iter().map(|e| Object::Reference(resolved.ids[e.0])).collect();
+            let key = form_keys.get(form).ok_or_else(|| err("tagged form is missing"))?;
+            parents.insert(*key, Object::Array(elements));
+        }
         for p in pages {
             if let Some(key) = p.key {
                 let elements = p.tags.mcids.iter().map(|e| Object::Reference(resolved.ids[e.0])).collect();
@@ -536,7 +726,7 @@ impl Structure {
         for (i, n) in self.nodes.iter().enumerate() {
             for k in &n.kids {
                 if let Kid::Link { page, index } = k
-                    && let Some((_, Some(key))) = page_of(page)?.links.get(*index)
+                    && let Some((_, Some(key))) = page_of(page)?.0.links.get(*index)
                 {
                     parents.insert(*key, resolved.ids[i].into());
                 }
@@ -560,7 +750,12 @@ impl Structure {
         Ok(root_id)
     }
 
-    /// The structure element dictionary without `Pg` and `K` (Table 355).
+    fn namespace_name(&self, id: NamespaceId) -> Result<&str> {
+        Ok(&self.namespaces.get(id.0).ok_or_else(|| err("unknown structure namespace"))?.uri)
+    }
+
+    /// The structure element dictionary without `Pg`, `K` and `A` (Table
+    /// 355).
     fn element_dictionary(
         &self,
         index: usize,
@@ -581,6 +776,7 @@ impl Structure {
             ("Alt", &e.alt),
             ("E", &e.expansion),
             ("ActualText", &e.actual_text),
+            ("Phoneme", &e.phoneme),
         ] {
             if let Some(v) = v {
                 if key == "Lang" {
@@ -600,11 +796,11 @@ impl Structure {
             }
             d.set("Ref", Object::Array(refs));
         }
-        let mut attributes = Vec::with_capacity(e.attributes.len());
-        for a in &e.attributes {
-            attributes.push(Object::Dictionary(a.to_dictionary(element_ids)?));
+        let classes = e.classes.iter().map(|c| Ok(Name::new(c.clone().into_bytes())?.into()));
+        set_one_or_many(&mut d, "C", classes.collect::<Result<_>>()?);
+        if let Some(alphabet) = &e.phonetic_alphabet {
+            d.set("PhoneticAlphabet", Name::new(alphabet.name().to_owned().into_bytes())?);
         }
-        set_one_or_many(&mut d, "A", attributes);
         if !e.files.is_empty() {
             d.set("AF", Object::Array(e.files.iter().map(|f| f.0.into()).collect()));
         }

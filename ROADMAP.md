@@ -40,4 +40,5 @@ clause-level status.
 | M29 | Parameters for devices, halftones, functions from files, reference XObjects, remaining operators | 7.10, 8.4–8.11, 9.4, 10.4–10.7 | Done |
 | M30 | Colour and print production: alternate spaces, output intents, separations, printer's marks | 8.6.5.5, 8.6.6, 14.11.3–14.11.6 | Done |
 | M31 | Metadata and document data: XMP of any object, page pieces, extensions, names, templates, languages | 7.7, 7.9.6, 7.11, 7.12, 12.7.7, 14.3, 14.5, 14.9.2 | Done |
-| M32–M39 | The remaining gaps, listed in docs/implementation-plan.md | 7–14 | Planned |
+| M32 | Structure: classes, all Layout attributes, attribute values, content items in forms, pronunciation, tagging annotations in existing files, more rules of WTPDF | 14.6–14.9, 14.13, 12.5 | Done |
+| M33–M39 | The remaining gaps, listed in docs/implementation-plan.md | 7–14 | Planned |

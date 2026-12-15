@@ -7,12 +7,15 @@
 //! checked here is violated.
 
 use crate::annotation_writer::flags;
+use crate::attachment::Relationship;
+use crate::form_reader::{rich_text, text_of};
 use crate::geometry::Rect;
 use crate::reader::{Document, PageInfo};
-use crate::standard::{NAMESPACE_PDF_2_0, StandardType as T};
-use crate::tags::{Push, StructureKid, StructureTree, describe};
+use crate::standard::{NAMESPACE_MATHML, NAMESPACE_PDF_2_0, StandardType as T};
+use crate::tags::{Push, StructureElement, StructureKid, StructureTree, describe};
 use telchar_file::Diagnostic;
 use telchar_syntax::{Dictionary, Object, ObjectId, Result};
+use std::collections::BTreeSet;
 
 /// The conformance levels of WTPDF 1.0 (6.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,7 +93,21 @@ impl Document<'_> {
         }
 
         // 8.3.1: everything painted is tagged or an artifact.
+        let items: BTreeSet<(ObjectId, i64)> = tree
+            .elements
+            .iter()
+            .flat_map(|e| &e.kids)
+            .filter_map(|k| match k {
+                StructureKid::Content { page, stream: None, mcid, .. } => Some((*page, *mcid)),
+                _ => None,
+            })
+            .collect();
         for page in pages {
+            let marked = self.scan_content(page, None)?.mcids;
+            let lost = marked.keys().filter(|mcid| !items.contains(&(page.id, **mcid))).count();
+            if lost > 0 {
+                push("WTPDF 8.3.1", format!("page {}: {lost} content items belong to no structure element", page.id));
+            }
             let n = self.unmarked_painting(page)?;
             if n > 0 {
                 push(
@@ -118,8 +135,12 @@ impl Document<'_> {
 
         self.wtpdf_annotations(tree, pages, level, push)?;
         self.wtpdf_form(push)?;
+        self.wtpdf_fonts(pages, push)?;
+        if accessibility {
+            self.wtpdf_layers(push)?;
+        }
 
-        // 8.14.1: attachments have descriptions.
+        // 8.14.1: files in the name tree have descriptions.
         for (name, file) in self.attachments()? {
             if file.description.is_none_or(|d| d.trim().is_empty()) {
                 push("WTPDF 8.14.1", format!("the file specification of attachment {name:?} shall have Desc"));
@@ -162,6 +183,38 @@ impl Document<'_> {
         }
     }
 
+    /// Whether MathML is associated with a formula (8.2.5.29.1).
+    fn has_mathml(&self, element: &StructureElement, label: &str, push: &mut Push<'_>) -> Result<bool> {
+        let Some(id) = element.id else { return Ok(false) };
+        let files = self.associated_files(&self.file().get_dictionary(id)?)?;
+        let mathml = |f: &&crate::attachment::FileEntry| {
+            f.media_type.as_deref().is_some_and(|t| t.starts_with("application/mathml"))
+        };
+        for file in files.iter().filter(mathml).filter(|f| f.relationship != Relationship::Supplement) {
+            let what = format!("AFRelationship of {:?}, the MathML of {label}, shall be Supplement", file.name);
+            push("WTPDF 8.2.5.29.1", what);
+        }
+        Ok(files.iter().any(|f| mathml(&f)))
+    }
+
+    /// 8.7: names of layer configurations, and no automatic states.
+    fn wtpdf_layers(&self, push: &mut Push<'_>) -> Result<()> {
+        let Some(properties) = self.resolved_dictionary(self.catalog(), "OCProperties")? else { return Ok(()) };
+        let others = properties.get("Configs").map(|o| self.file().resolve(o)).transpose()?;
+        let others = others.as_ref().and_then(Object::as_array).unwrap_or_default();
+        for configuration in properties.get("D").into_iter().chain(others) {
+            let Object::Dictionary(d) = self.file().resolve(configuration)? else { continue };
+            let name = d.get("Name").map(|o| text_of(self.file(), o)).transpose()?.flatten();
+            if !others.is_empty() && name.is_none_or(|n| n.is_empty()) {
+                push("WTPDF 8.7", "every layer configuration shall have a Name, as there are several".into());
+            }
+            if d.contains_key("AS") {
+                push("WTPDF 8.7", "AS shall not appear in a layer configuration".into());
+            }
+        }
+        Ok(())
+    }
+
     fn wtpdf_annotations(
         &self,
         tree: &StructureTree,
@@ -178,6 +231,13 @@ impl Document<'_> {
                 }
             }
         }
+        // 8.9.2.1: annotations are in the structure as a whole.
+        let parts: BTreeSet<ObjectId> = tree
+            .elements
+            .iter()
+            .flat_map(|e| &e.kids)
+            .filter_map(|k| if let StructureKid::Content { stream, .. } = k { *stream } else { None })
+            .collect();
         for page in pages {
             let Some(annots) = page.dict.get("Annots").map(|a| self.file().resolve(a)).transpose()? else { continue };
             let annots = annots.as_array().unwrap_or_default();
@@ -190,6 +250,16 @@ impl Document<'_> {
                 let owner = owner_index.map(|i| &tree.elements[i]);
                 let Some(subtype) = d.get_name("Subtype") else { continue };
                 let name = a.as_reference().map_or_else(|| "a direct annotation".into(), |r| format!("annotation {r}"));
+                if !parts.is_empty() && self.appearance_streams(&d).iter().any(|s| parts.contains(s)) {
+                    push("WTPDF 8.9.2.1", format!("parts of the appearance of {name} shall not be content items"));
+                }
+                if let (Some(rich), Some(plain)) = (
+                    rich_text(self.file(), d.get("RC"))?,
+                    d.get("Contents").map(|o| text_of(self.file(), o)).transpose()?,
+                ) && !same_text(&rich.plain_text(), plain.as_deref().unwrap_or_default())
+                {
+                    push("WTPDF 8.9.2.3", format!("RC and Contents of {name} shall be the same text"));
+                }
                 // Annotations outside the structure tree are artifacts (8.9.2.2).
                 if let Some(element) = owner.filter(|e| e.standard != Some(T::Artifact)) {
                     self.wtpdf_real_annotation(&d, element.alt.as_deref(), level, &name, push)?;
@@ -325,6 +395,12 @@ impl Document<'_> {
             if field.dict.contains_key("RV") && field.value.is_none() {
                 push("WTPDF 8.10.3.3", format!("the field {:?} has RV, so it shall have V", field.name));
             }
+            if let (Some(rich), Some(value)) = (rich_text(self.file(), field.dict.get("RV"))?, &field.value)
+                && let Some(plain) = text_of(self.file(), value)?
+                && !same_text(&rich.plain_text(), &plain)
+            {
+                push("WTPDF 8.10.3.3", format!("RV and V of the field {:?} shall be the same text", field.name));
+            }
         }
         Ok(())
     }
@@ -369,10 +445,47 @@ impl Document<'_> {
                 if labelled && numbering.is_none_or(|n| *n == "None") {
                     push("WTPDF 8.2.5.25", format!("{label} has labels, so ListNumbering shall be given"));
                 }
+                let continued = e.attribute("List", "ContinuedList") == Some(&Object::Boolean(true));
+                let from = e.attribute("List", "ContinuedFrom");
+                if from.is_some() && !continued {
+                    push("WTPDF 8.2.5.25", format!("{label} has ContinuedFrom, so ContinuedList shall be true"));
+                }
+                let id = e.element_id.as_deref();
+                let goes_on = id.is_some()
+                    && tree.elements.iter().any(|l| {
+                        let from = l.attribute("List", "ContinuedFrom");
+                        matches!(from, Some(Object::String(s)) if Some(s.as_bytes()) == id)
+                    });
+                if level == WtpdfLevel::Reuse && (from.is_some() || goes_on) && e.refs.is_empty() {
+                    push("WTPDF 8.2.5.25", format!("{label} is a part of a list, so Ref shall lead to the others"));
+                }
+            }
+            Some(T::Formula) => {
+                let mathematical = tree.child_elements(index).any(|i| is_math(&tree.elements[i]))
+                    || self.has_mathml(e, &label, push).unwrap_or(false);
+                let described = e.alt.is_some() || e.actual_text.is_some();
+                if level == WtpdfLevel::Accessibility && !mathematical && !described {
+                    push("WTPDF 8.2.5.29.2", format!("{label} shall have Alt, ActualText or MathML"));
+                }
+            }
+            Some(T::Form) => {
+                let interactive = std::iter::once(index)
+                    .chain(tree.descendants(index))
+                    .flat_map(|i| &tree.elements[i].kids)
+                    .any(|k| matches!(k, StructureKid::Object { .. }));
+                if !interactive && e.attribute("PrintField", "Role").is_none() {
+                    push("WTPDF 8.10.4", format!("{label} has no widget annotation, so it shall have PrintField Role"));
+                }
+            }
+            None if is_math(e) => {
+                let parent = e.parent.map(|p| tree.elements[p].standard);
+                if parent != Some(Some(T::Formula)) {
+                    push("WTPDF 8.2.5.29.1", format!("{label} shall be a child of a Formula element"));
+                }
             }
             Some(T::Table) => {
-                if let Err(reason) = table_is_regular(tree, index) {
-                    push("WTPDF 8.2.5.26", format!("{label} is not regular: {reason}"));
+                for problem in crate::wtpdf_table::problems(tree, index) {
+                    push("WTPDF 8.2.5.26", format!("{label} {problem}"));
                 }
             }
             _ => {}
@@ -380,73 +493,13 @@ impl Document<'_> {
     }
 }
 
-/// Checks that all rows of a table have the same number of logical cells and
-/// that no cell spans several row groups (WTPDF 8.2.5.26).
-fn table_is_regular(tree: &StructureTree, table: usize) -> std::result::Result<(), String> {
-    let span = |cell: usize, key: &str| -> usize {
-        let v = tree.elements[cell].attribute("Table", key).and_then(Object::as_integer).unwrap_or(1);
-        usize::try_from(v).unwrap_or(1).max(1)
-    };
-    // Row groups; consecutive rows directly in the table form one group.
-    let mut groups: Vec<Vec<usize>> = Vec::new();
-    let mut direct = false;
-    for i in tree.child_elements(table) {
-        match tree.elements[i].standard {
-            Some(T::THead | T::TBody | T::TFoot) => {
-                let rows = tree.child_elements(i).filter(|&r| tree.elements[r].standard == Some(T::Tr));
-                groups.push(rows.collect());
-                direct = false;
-            }
-            Some(T::Tr) => {
-                if !direct {
-                    groups.push(Vec::new());
-                }
-                direct = true;
-                if let Some(g) = groups.last_mut() {
-                    g.push(i);
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut width: Option<usize> = None;
-    for rows in &groups {
-        // Rows each column is still occupied for by cells from above.
-        let mut occupied: Vec<usize> = Vec::new();
-        for (r, &row) in rows.iter().enumerate() {
-            let mut column = 0;
-            let mut next: Vec<usize> = occupied.iter().map(|n| n.saturating_sub(1)).collect();
-            let cells = tree.child_elements(row).filter(|&c| matches!(tree.elements[c].standard, Some(T::Th | T::Td)));
-            for cell in cells {
-                while occupied.get(column).is_some_and(|&n| n > 0) {
-                    column += 1;
-                }
-                let (rows_spanned, columns) = (span(cell, "RowSpan"), span(cell, "ColSpan"));
-                if columns > 100_000 {
-                    return Err(format!("ColSpan {columns} is implausible"));
-                }
-                if r + rows_spanned > rows.len() {
-                    return Err("a cell spans beyond its row group".into());
-                }
-                for c in column..column + columns {
-                    if occupied.get(c).is_some_and(|&n| n > 0) {
-                        return Err("cells overlap".into());
-                    }
-                    if next.len() <= c {
-                        next.resize(c + 1, 0);
-                    }
-                    next[c] = rows_spanned - 1;
-                }
-                column += columns;
-            }
-            let covered = (0..next.len().max(occupied.len()))
-                .filter(|&c| c < column || occupied.get(c).is_some_and(|&n| n > 0))
-                .count();
-            if *width.get_or_insert(covered) != covered {
-                return Err(format!("a row has {covered} cells instead of {}", width.unwrap_or(0)));
-            }
-            occupied = next;
-        }
-    }
-    Ok(())
+/// Whether an element is the root of a formula in MathML (ISO 32000-2
+/// 14.8.6.3).
+fn is_math(e: &StructureElement) -> bool {
+    e.name == "math" && e.namespace.as_deref() == Some(NAMESPACE_MATHML)
+}
+
+/// Whether two texts are the same apart from white space.
+fn same_text(a: &str, b: &str) -> bool {
+    a.split_whitespace().flat_map(str::chars).eq(b.split_whitespace().flat_map(str::chars))
 }

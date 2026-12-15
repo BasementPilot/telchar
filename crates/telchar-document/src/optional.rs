@@ -402,6 +402,8 @@ pub(crate) struct LayerSet {
     order: Option<Vec<LayerList>>,
     radio_groups: Vec<Vec<LayerId>>,
     configurations: Vec<LayerConfiguration>,
+    /// The name of the default configuration.
+    name: Option<String>,
 }
 
 impl LayerSet {
@@ -457,6 +459,9 @@ impl LayerSet {
             self.layers.iter().filter(|(_, l)| test(l)).map(|(id, _)| *id).collect()
         };
         let mut default = Dictionary::new();
+        if let Some(name) = &self.name {
+            default.set("Name", encode_text_string(name));
+        }
         for (key, layers) in [("OFF", select(|l| !l.visible)), ("Locked", select(|l| l.locked))] {
             if !layers.is_empty() {
                 default.set(key, self.references(&layers)?);
@@ -596,6 +601,12 @@ impl DocumentBuilder {
     /// Adds an alternate configuration.
     pub fn add_layer_configuration(&mut self, configuration: LayerConfiguration) {
         self.layers.configurations.push(configuration);
+    }
+
+    /// Sets the name of the default configuration (Table 99). WTPDF 8.7
+    /// requires one if there are alternative configurations.
+    pub fn set_layer_configuration_name(&mut self, name: impl Into<String>) {
+        self.layers.name = Some(name.into());
     }
 }
 
