@@ -7,9 +7,16 @@ Images with the test profile, which exchanges red and blue, have to show
 exchanged colours. JPEGs are compared with what Pillow decodes; masks with
 their definition in the example.
 
+Inline images are also read with pdfminer (pypdf 4 fails on palettes), and MuPDF writes the page
+anew, which Telchar has to read (needs `cargo build -p telchar-cli`).
+
 usage: python -I tools/verify_images.py [<rendered page.png>]
 """
+import os
+import subprocess
 import sys
+import tempfile
+
 import fitz
 from PIL import Image
 
@@ -18,7 +25,8 @@ PNGS = ["gray1", "gray2", "gray4", "gray8", "gray16", "rgb8", "rgb16", "rgba8", 
         "rgb_icc", "palette_icc"]
 JPEGS = ["gray.jpg", "rgb.jpg", "cmyk.jpg", "progressive.jpg", "icc.jpg", "plain_rgb.jpg"]
 W, H, S = 13, 9, 8
-HEIGHT = 720
+HEIGHT = 920
+INLINE = ["gray1.png", "rgb8.png", "rgb16.png", "palette2.png", "gray4.png", "rgb.jpg", "progressive.jpg"]
 FIXTURES = "tests/fixtures/images/"
 
 
@@ -44,7 +52,42 @@ def swap(color):
     return color[2], color[1], color[0]
 
 
+def read_inline():
+    """Other programs find the inline images, and Telchar those of MuPDF."""
+    from pdfminer.high_level import extract_pages
+    from pdfminer.layout import LTImage
+
+    path = "examples/output/images.pdf"
+
+    def images(item):
+        return [item] if isinstance(item, LTImage) else [i for k in getattr(item, "_objs", []) for i in images(k)]
+
+    found = [i for page in extract_pages(path) for i in images(page)]
+    sizes = [i.srcsize for i in found][-len(INLINE):]
+    assert sizes == [(40, 24) if n.endswith("jpg") else (W, H) for n in INLINE], sizes
+    for image, name in list(zip(found[-len(INLINE):], INLINE)):
+        if name.endswith("jpg"):
+            assert image.stream.get_rawdata().rstrip(b"\n") == open(FIXTURES + name, "rb").read(), name
+    cli = os.path.abspath("target/debug/telchar" + (".exe" if os.name == "nt" else ""))
+    with tempfile.TemporaryDirectory() as folder:
+        rewritten = os.path.join(folder, "mupdf.pdf")
+        doc = fitz.open(path)
+        doc[0].clean_contents(sanitize=True)
+        doc.save(rewritten)
+        content = fitz.open(rewritten)[0].read_contents()
+        assert content.count(b"BI /W") == len(INLINE), "MuPDF did not write inline images"
+        result = subprocess.run([cli, "check", rewritten], capture_output=True, text=True, encoding="utf-8")
+        problems = [line for line in result.stdout.splitlines() if line and "no problems" not in line]
+        # MuPDF does not write the key Length of PDF 2.0.
+        others = [line for line in problems if "Length (L) is required" not in line]
+        # It loses the palette ("/CS/"), which it cannot read itself afterwards.
+        assert len(others) == 1 and "inline image 4: the colour space  is not" in others[0], others
+        print(f"Telchar reads the {len(INLINE)} inline images that MuPDF wrote")
+
+
 def main():
+    if len(sys.argv) == 1:
+        read_inline()
     color = rendering()
     counts = {}
     # MuPDF converts colours exactly, other engines approximately.
@@ -65,15 +108,19 @@ def main():
                 # Image row 0 is at the top of the unit square (8.9.4).
                 yield px, py, x0 + px * S + 2.5, y0 + (H - 1 - py) * S + 2.5
 
-    for i, name in enumerate(PNGS):
-        exp = open(f"{FIXTURES}{name}.rgba", "rb").read()
+    inline = len(PNGS) + len(JPEGS) + 3
+    pngs = list(enumerate(PNGS)) + [(inline + k, "inline " + n[:-4]) for k, n in enumerate(INLINE) if k and n.endswith("png")]
+    jpegs = list(enumerate(JPEGS, len(PNGS))) + [(inline + k, n) for k, n in enumerate(INLINE) if n.endswith("jpg")]
+    for i, name in pngs:
+        exp = open(f"{FIXTURES}{name.split()[-1]}.rgba", "rb").read()
+        profile = name.endswith("_icc") or name == "inline rgb8"
         for px, py, x, y in blocks(i):
             *rgb, a = exp[(py * W + px) * 4:(py * W + px) * 4 + 4]
             if name.endswith("_icc"):
                 rgb = swap(rgb)
             compare(name, x, y, [round((c * a + background(x, y) * (255 - a)) / 255) for c in rgb],
-                    (50 if other else 4) if name.endswith("_icc") else 2)
-    for i, name in enumerate(JPEGS, len(PNGS)):
+                    (50 if other else 4) if profile else 2)
+    for i, name in jpegs:
         # Readers convert CMYK in different ways.
         if name == "cmyk.jpg":
             continue
@@ -100,6 +147,8 @@ def main():
             at = 4 * (py * W + px)
             want = [blue if gray1[at] == 0 else bg, bg if distance < 35 else blue, rgb8[at:at + 3] if distance < 35 else bg][k]
             compare(name, x, y, want, 2)
+    for px, py, x, y in blocks(inline):
+        compare("inline stencil mask", x, y, blue if gray1[4 * (py * W + px)] == 0 else [background(x, y)] * 3, 2)
     print("pixel mismatches:", counts or 0)
     return 1 if counts else 0
 

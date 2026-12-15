@@ -114,7 +114,8 @@ impl Operation {
 /// Unknown operators are errors except inside a `BX`/`EX` compatibility
 /// section, where they are skipped with their operands (Table 33). Operand
 /// counts of known operators are checked against Annex A. Indirect
-/// references are not permitted (7.8.2). Inline images are not supported yet.
+/// references are not permitted (7.8.2). An inline image becomes one operation
+/// with the operator `BI`, see [`Operation::inline_image`].
 pub fn parse_content(data: &[u8]) -> Result<Vec<Operation>> {
     let mut parser = Parser::with_options(data, ParserOptions { max_depth: 64, allow_references: false });
     let mut ops = Vec::new();
@@ -150,7 +151,18 @@ pub fn parse_content(data: &[u8]) -> Result<Vec<Operation>> {
                     _ => {}
                 }
                 match kw {
-                    b"BI" => return Err(Error::unsupported("8.9.7", "inline images are not supported yet")),
+                    b"BI" => {
+                        ops.push(crate::inline_image::read(&mut parser, pos, compat_depth > 0)?);
+                        continue;
+                    }
+                    b"ID" | b"EI" => {
+                        let operator = String::from_utf8_lossy(kw);
+                        return Err(Error::at(
+                            ErrorKind::InvalidContent,
+                            pos,
+                            format!("{operator} without matching BI (8.9.7)"),
+                        ));
+                    }
                     b"BX" => compat_depth += 1,
                     b"EX" => {
                         compat_depth = compat_depth.checked_sub(1).ok_or_else(|| {
@@ -346,12 +358,16 @@ impl ContentBuilder {
         }
     }
 
-    fn graphics_state_op(&mut self, what: &str) -> bool {
+    pub(crate) fn graphics_state_op(&mut self, what: &str) -> bool {
         if self.in_path {
             self.fail(format!("{what} is not allowed inside a path object (8.2, Figure 9)"));
             return false;
         }
         true
+    }
+
+    pub(crate) fn is_uncolored(&self) -> bool {
+        self.uncolored
     }
 
     /// Whether a colour operator is allowed here; records an error if not.
@@ -740,7 +756,6 @@ mod tests {
         assert_eq!(parse_content(b"1 2").unwrap_err().kind, ErrorKind::InvalidContent);
         assert_eq!(parse_content(b"EX").unwrap_err().kind, ErrorKind::InvalidContent);
         assert_eq!(parse_content(b"BX").unwrap_err().kind, ErrorKind::InvalidContent);
-        assert_eq!(parse_content(b"BI /W 1 ID x EI").unwrap_err().kind, ErrorKind::Unsupported("8.9.7"));
         // References are forbidden in content streams: "R" is not an operator.
         assert_eq!(parse_content(b"1 0 R Do").unwrap_err().kind, ErrorKind::InvalidContent);
     }

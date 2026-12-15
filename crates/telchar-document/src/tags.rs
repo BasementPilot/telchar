@@ -183,7 +183,7 @@ impl ContentScan {
                     open.pop();
                 }
                 b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"sh" | b"Tj" | b"TJ" | b"'"
-                | b"\"" | b"Do"
+                | b"\"" | b"Do" | b"BI"
                     if open.iter().all(|o| *o == Open::Other) =>
                 {
                     let form = op

@@ -1,4 +1,4 @@
-# ADR 0011: Masks, JPEG and colour profiles of images
+# ADR 0011: Masks, JPEG, colour profiles and inline images
 
 Date: 2026-12-15. Status: accepted.
 
@@ -26,3 +26,15 @@ explicit way out. A colour space given by the caller replaces the profile.
 
 **`gAMA`, `cHRM`, `sRGB` and `cICP` of PNG are ignored.** Such images use the device
 colour space. The caller can choose another one with `add_image_in`.
+
+**An inline image is one operation.** `parse_content` returns it as `BI` with the
+entries and the data; `ID` and `EI` do not occur. Abbreviations are replaced by
+the full names, so that `Operation::inline_image` can be used like an image XObject.
+
+**The end of inline image data** is not marked reliably: `EI` can occur within the
+data, and `Length` is new in PDF 2.0. Telchar uses, in this order, the size that
+follows from the entries of unfiltered images, `Length`, and a search for an `EI`
+that is followed by valid operations. A length only counts if `EI` follows.
+
+**Written inline images have at most 4096 bytes.** The standard recommends this
+limit; larger images are refused, because an image XObject is the right choice.

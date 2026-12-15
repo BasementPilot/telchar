@@ -565,6 +565,12 @@ impl NamedColorSpace {
     pub fn name(&self) -> &Name {
         &self.name
     }
+
+    /// The number of components of image samples; `None` for patterns,
+    /// which images cannot use.
+    pub(crate) fn image_components(&self) -> Option<usize> {
+        (!self.pattern).then_some(self.ranges.len())
+    }
 }
 
 impl Resources {

@@ -2,12 +2,13 @@
 //! Image XObjects (ISO 32000-2 8.9.5, 8.9.6, 8.6.6.3, 11.6.5.2, 7.4.8).
 
 use telchar_document::{
-    Document, DocumentBuilder, IccProfile, ImageSource, PageBuilder, Rect, StencilMask, TilingPattern, ToneCurve,
+    Document, DocumentBuilder, FormBuilder, IccProfile, ImageSource, InlineImage, Operation, PageBuilder, Rect,
+    StencilMask, TilingPattern, ToneCurve,
 };
 use telchar_file::IncrementalUpdate;
 use telchar_filters::{DecodeLimits, decode_stream};
 use telchar_images::{ColorSpace, Image};
-use telchar_syntax::{IndirectBody, Object, ObjectId, Stream};
+use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, Stream};
 
 fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(format!("{}/../../tests/fixtures/images/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
@@ -278,4 +279,163 @@ fn diagnostics_of_images() {
         let found: Vec<_> = Document::open(&bytes).unwrap().check().into_iter().map(|d| d.clause).collect();
         assert_eq!(found, clauses, "{key} {value:?}");
     }
+}
+
+fn png(name: &str) -> ImageSource {
+    ImageSource::from_bytes(&fixture(name)).unwrap()
+}
+
+#[test]
+fn inline_images_round_trip() {
+    let mut doc = DocumentBuilder::new();
+    let mut page = PageBuilder::new(Rect::a5());
+    let srgb = doc.add_color_space(&telchar_document::ColorSpace::srgb().unwrap()).unwrap();
+    let srgb = page.resources().add_color_space(&srgb);
+    let plain = ["gray1.png", "gray16.png", "rgb8.png", "palette2.png", "rgb.jpg", "cmyk.jpg", "plain_rgb.jpg"];
+    let mut sources: Vec<ImageSource> = plain.map(png).to_vec();
+    let mut images: Vec<InlineImage> = sources.iter().map(|s| InlineImage::new(s).unwrap()).collect();
+    images.push(InlineImage::in_space(&sources[2], &srgb).unwrap());
+    sources.push(sources[2].clone());
+    // Large enough for Flate to pay off.
+    let even = ImageSource::Raw(Image::new(60, 60, ColorSpace::Gray, 8, vec![7; 3600]).unwrap());
+    images.push(InlineImage::new(&even).unwrap());
+    sources.push(even);
+    for image in &images {
+        page.content().draw_inline_image(image, 10.0, 10.0, 50.0, 50.0);
+    }
+    page.content().fill_rgb(1.0, 0.0, 0.0).draw_inline_image(
+        &InlineImage::stencil(&mask()).unwrap(),
+        0.0,
+        0.0,
+        9.0,
+        9.0,
+    );
+    // Forms and patterns have content streams as well.
+    let mut form = FormBuilder::new(Rect::from_size(9.0, 9.0));
+    form.content().draw_inline_image(&images[0], 0.0, 0.0, 9.0, 9.0);
+    let form = doc.add_form(form).unwrap();
+    let form = page.add_xobject(form);
+    page.content().draw_xobject(&form);
+    doc.add_page(page).unwrap();
+    let bytes = doc.finish().unwrap();
+
+    let d = Document::open(&bytes).unwrap();
+    assert_eq!(d.check(), vec![]);
+    let content = d.page_content(&d.pages().unwrap()[0]).unwrap();
+    let operations = telchar_document::parse_content(&content).unwrap();
+    let found: Vec<Stream> = operations.iter().filter_map(Operation::inline_image).collect();
+    assert_eq!(found.len(), images.len() + 1);
+    for (image, source) in found.iter().zip(&sources) {
+        assert_eq!(image.dict.get_integer("Length"), Some(image.data.len() as i64));
+        match source {
+            ImageSource::Raw(raw) => {
+                assert_eq!(decode_stream(image, &DecodeLimits::default()).unwrap(), raw.data);
+                assert_eq!(image.dict.get_integer("Width"), Some(i64::from(raw.width)));
+            }
+            ImageSource::Jpeg { data, .. } => assert_eq!(&image.data, data),
+        }
+    }
+    assert!(found[8].dict.contains_key("DecodeParms") && found[8].data.len() < 200);
+    assert_eq!(found[7].dict.get_name("ColorSpace"), Some(srgb.name()));
+    let stencil = found.last().unwrap();
+    assert_eq!(stencil.dict.get("ImageMask"), Some(&Object::Boolean(true)));
+    assert_eq!(stencil.data, mask().data);
+}
+
+#[test]
+fn what_inline_images_cannot_do() {
+    for name in ["rgba8.png", "rgb_trns.png", "rgb_icc.png", "icc.jpg"] {
+        assert!(InlineImage::new(&png(name)).is_err(), "{name}");
+    }
+    assert!(InlineImage::new(&png("rgb_icc.png").without_icc_profile()).is_ok());
+    let mut state = 1u32;
+    let mut noise = || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        (state >> 8) as u8
+    };
+    let noise: Vec<u8> = (0..5000).map(|_| noise()).collect();
+    let large = ImageSource::Raw(Image::new(100, 50, ColorSpace::Gray, 8, noise).unwrap());
+    assert!(InlineImage::new(&large).unwrap_err().to_string().contains("4096"));
+
+    let mut doc = DocumentBuilder::new();
+    let mut page = PageBuilder::new(Rect::a5());
+    let srgb = doc.add_color_space(&telchar_document::ColorSpace::srgb().unwrap()).unwrap();
+    let srgb = page.resources().add_color_space(&srgb);
+    assert!(InlineImage::in_space(&png("rgb_icc.png"), &srgb).is_ok(), "the space replaces the profile");
+    assert!(InlineImage::in_space(&png("gray8.png"), &srgb).is_err());
+    assert!(InlineImage::in_space(&png("palette2.png"), &srgb).is_err());
+
+    let gray = InlineImage::new(&png("gray1.png")).unwrap();
+    let stencil = InlineImage::stencil(&mask()).unwrap();
+    for (image, allowed) in [(&stencil, true), (&gray, false)] {
+        let mut pattern = TilingPattern::uncolored(Rect::from_size(9.0, 9.0), 9.0, 9.0);
+        pattern.content().draw_inline_image(image, 0.0, 0.0, 9.0, 9.0);
+        assert_eq!(doc.add_tiling_pattern(pattern).is_ok(), allowed);
+    }
+    let mut content = telchar_document::ContentBuilder::new();
+    content.begin_text().inline_image(&gray).end_text();
+    assert!(content.finish().is_err(), "not in text objects");
+    let mut content = telchar_document::ContentBuilder::new();
+    content.move_to(0.0, 0.0).inline_image(&gray);
+    assert!(content.finish().is_err(), "not in paths");
+}
+
+#[test]
+fn diagnostics_of_inline_images() {
+    let clauses = |content: &[u8], version| {
+        let mut doc = DocumentBuilder::with_version(version);
+        let content = doc.add_stream(Dictionary::new(), content);
+        doc.add_page(PageBuilder::new(Rect::a5())).unwrap();
+        let bytes = doc.finish().unwrap();
+        let d = Document::open(&bytes).unwrap();
+        let page = d.pages().unwrap().remove(0);
+        let mut update = IncrementalUpdate::new(d.file());
+        update.set(page.id, page.dict.clone().with("Contents", content)).unwrap();
+        let bytes = update.write().unwrap();
+        Document::open(&bytes).unwrap().check().into_iter().map(|d| d.clause).collect::<Vec<_>>()
+    };
+    let (new, old) = (telchar_file::Version::PDF_2_0, telchar_file::Version { major: 1, minor: 7 });
+    for (content, expected) in [
+        (&b"BI /W 2 /H 1 /BPC 8 /CS /G /L 2 ID ab\nEI"[..], &[][..]),
+        (b"BI /W 2 /H 1 /BPC 8 /CS /G ID ab\nEI", &["8.9.7"]),
+        (b"BI /W 2 /H 1 /BPC 8 /CS /G /L 5 ID ab\nEI", &["8.9.7"]),
+        (b"BI /W 3 /H 1 /BPC 8 /CS /G /L 2 ID ab\nEI", &["8.9.7"]),
+        (b"BI /W 2 /H 1 /BPC 8 /CS /None /L 2 ID ab\nEI", &["8.9.7"]),
+        (b"BI /W 2 /H 1 /BPC 8 /CS [/Indexed /Lab 1 <00>] /L 2 ID ab\nEI", &["8.9.7"]),
+        (b"BI /W 2 /H 1 /BPC 8 /CS /G /F /JPX /L 2 ID ab\nEI", &["8.9.7"]),
+        (b"BI /W 2 /H 1 /BPC 8 /CS /G /F /JPXDecode /L 2 ID ab\nEI", &["8.9.7"]),
+        (b"BI /H 1 /BPC 8 /CS /G /L 2 ID ab\nEI", &["8.9.5.1"]),
+        (b"BI /W 2 /H 1 /IM true /D [2 0] /L 1 ID a\nEI", &["8.9.6.2"]),
+        (b"BI /W 2 /H 1 /BPC 8 /CS /G /L 2 ID ab", &["7.8.2"]),
+    ] {
+        assert_eq!(clauses(content, new), expected, "{}", String::from_utf8_lossy(content));
+    }
+    assert!(clauses(b"BI /W 2 /H 1 /BPC 8 /CS /G ID ab\nEI", old).is_empty(), "Length came with PDF 2.0");
+}
+
+/// Damaged content never causes a panic, and takes no long time.
+#[test]
+fn damaged_inline_images() {
+    let good = b"q BI /W 4 /H 2 /BPC 8 /CS [/I /RGB 1 <000000FFFFFF>] /F [/A85 /Fl] /L 12 ID 0123456789~>\nEI Q 0 g BI /IM true ID a EI b\nEI";
+    let mut state = 1u64;
+    let mut random = |n: usize| {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        ((state >> 33) % n as u64) as usize
+    };
+    for _ in 0..20_000 {
+        let mut data = good.to_vec();
+        for _ in 0..1 + random(5) {
+            let at = random(data.len());
+            match random(3) {
+                0 => data[at] = random(256) as u8,
+                1 if data.len() > 1 => drop(data.remove(at)),
+                _ => data.truncate(at.max(1)),
+            }
+        }
+        let _ = telchar_document::parse_content(&data);
+    }
+    let many = [&b"BI /F /Fl ID "[..], &b" EI (".repeat(50_000)].concat();
+    assert!(telchar_document::parse_content(&many).is_err());
 }

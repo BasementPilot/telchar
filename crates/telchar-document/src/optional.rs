@@ -1196,14 +1196,17 @@ impl Document<'_> {
         }
     }
 
-    /// Checks the property lists of the pages and form XObjects.
+    /// Checks the property lists and inline images of the pages and form
+    /// XObjects.
     pub(crate) fn check_marked_properties(&self, pages: &[PageInfo], push: &mut impl FnMut(&'static str, String)) {
         let known: BTreeSet<ObjectId> =
             self.layers().ok().flatten().iter().flat_map(|l| &l.groups).map(|g| g.id).collect();
         for page in pages {
             let operations = self.page_content(page).and_then(|data| crate::content::parse_content(&data));
             if let Ok(operations) = operations {
-                self.check_property_lists(&format!("page {}", page.id), &page.resources, &operations, &known, push);
+                let place = format!("page {}", page.id);
+                self.check_property_lists(&place, &page.resources, &operations, &known, push);
+                self.check_inline_images(&place, &page.resources, &operations, push);
             }
         }
         for id in self.file().object_ids() {
@@ -1217,7 +1220,9 @@ impl Document<'_> {
             };
             let operations = crate::decode::decode_stream(&s).and_then(|data| crate::content::parse_content(&data));
             if let Ok(operations) = operations {
-                self.check_property_lists(&format!("form {id}"), &resources, &operations, &known, push);
+                let place = format!("form {id}");
+                self.check_property_lists(&place, &resources, &operations, &known, push);
+                self.check_inline_images(&place, &resources, &operations, push);
             }
         }
     }

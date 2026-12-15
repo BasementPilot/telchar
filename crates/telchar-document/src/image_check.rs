@@ -52,7 +52,7 @@ impl Document<'_> {
         })
     }
 
-    fn check_image(&self, stream: &Stream, push: &mut Push<'_>) -> Result<()> {
+    pub(crate) fn check_image(&self, stream: &Stream, push: &mut Push<'_>) -> Result<()> {
         let dict = &stream.dict;
         let integer = |key: &str| Ok::<_, telchar_syntax::Error>(self.entry(dict, key)?.and_then(|o| o.as_integer()));
         let size = [integer("Width")?, integer("Height")?];

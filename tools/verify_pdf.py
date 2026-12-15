@@ -35,8 +35,13 @@ def main() -> int:
             for p in reader.pages:
                 p.extract_text()
         except Exception as e:  # noqa: BLE001
-            problems.append(f"pypdf strict: {e}")
-            n = "?"
+            # pypdf 4 cannot read inline images whose colour space is an array,
+            # which 8.9.7 permits for palettes.
+            if isinstance(e, TypeError) and str(e) == "unhashable type: 'ArrayObject'":
+                n = "cannot read the text: inline image with a palette"
+            else:
+                problems.append(f"pypdf strict: {e}")
+                n = "?"
         status = "FAIL" if problems else "ok"
         failed |= bool(problems)
         print(f"{status:4} {path}: {doc.page_count} pages (pypdf {n})")

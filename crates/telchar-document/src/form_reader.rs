@@ -957,7 +957,7 @@ fn shown_text(shown: &Shown) -> String {
 /// or shows text without marking it, which would remain visible.
 fn split_appearance(data: &[u8]) -> Option<(Vec<Operation>, Vec<Operation>)> {
     let mut before = parse_content(data).ok()?;
-    let is_text = |op: &Operation| matches!(op.operator.as_slice(), b"Tj" | b"TJ" | b"'" | b"\"" | b"Do");
+    let is_text = |op: &Operation| matches!(op.operator.as_slice(), b"Tj" | b"TJ" | b"'" | b"\"" | b"Do" | b"BI");
     let begins = |op: &Operation| {
         matches!(op.operator.as_slice(), b"BMC" | b"BDC")
             && op.operands.first().and_then(Object::as_name).is_some_and(|tag| *tag == "Tx")
@@ -988,6 +988,9 @@ fn split_appearance(data: &[u8]) -> Option<(Vec<Operation>, Vec<Operation>)> {
 }
 
 fn write_operation(content: &mut ContentBuilder, operation: &Operation) {
+    if let Some(image) = operation.inline_image() {
+        return crate::inline_image::write(content, &image.dict, &image.data);
+    }
     for operand in &operation.operands {
         content.object(operand);
         content.raw(b" ");

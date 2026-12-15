@@ -73,7 +73,7 @@ independent validator was available.
 | 7.7.3.2 | Page tree nodes, Count, Parent | Done | document | Builder writes balanced trees (fan-out 32); reader detects cycles and shared nodes |
 | 7.7.3.3 | Page objects (MediaBox, CropBox, Rotate, Resources, Contents) | Partial | document | Other page entries pass through via `set_entry` |
 | 7.7.3.4 | Inheritance of page attributes | Done | document | — |
-| 7.8.2 | Content streams, BX/EX, operand counts | Partial | document | Inline images (8.9.7) raise Unsupported |
+| 7.8.2 | Content streams, BX/EX, operand counts, inline images | Done | document | — |
 | 7.8.3 | Resource dictionaries | Done | document | — |
 | 7.9.5 | Rectangles | Done | document | — |
 | 8.3.3–8.3.4 | Transformation matrices | Done | document | — |
@@ -176,5 +176,5 @@ independent validator was available.
 | 11.6.5.2 | Soft-mask images (`SMask`, DeviceGray, 8/16 bit) | Done | document, pixel check | `Matte` is not written |
 | 7.4.8 | DCTDecode pass-through of baseline and progressive JPEG; Adobe APP14 CMYK inversion; `ColorTransform` for plain RGB | Done | images, document `images`, `tools/verify_images.py` (MuPDF, Windows PDF engine) | Extended, lossless, hierarchical and arithmetic-coded JPEGs raise Unsupported; JPEGs are not decoded |
 | PNG (ISO/IEC 15948) | Decoding: all colour types and depths, PLTE, tRNS, Adam7, CRC-32 | Done | images (17 fixtures cross-checked with Pillow) | Gamma, ICC and other ancillary chunks are ignored |
-| 8.9.7 | Inline images | Unsupported | document | Parsing raises Unsupported; the builder writes image XObjects |
+| 8.9.7 | Inline images: reading, writing, diagnostics for pages and form XObjects | Done | document `inline_image`, `images`, `tools/verify_images.py` (MuPDF, pdfminer, Windows PDF engine) | Not checked in patterns and Type 3 fonts; the limit of 4096 bytes is not reported when reading |
 | 14.11.5 | Output intents of documents and pages (Table 401) | Done | document `output_intent`, veraPDF (PDF/A-4 rules) | `DestOutputProfileRef`, `MixingHints` and `SpectralData` are not written |

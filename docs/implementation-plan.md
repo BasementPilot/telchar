@@ -25,7 +25,7 @@ follow-ups.
 ## (done) M14 linearization, attached files, layers (ADR 0008). Follow-ups: portable collections (7.11.6), related files, hint tables for threads, thumbnails and renditions
 ## (done) M15 interactive forms (ADR 0009). Follow-ups: FDF (12.7.8), import-data actions, button icons, rich text
 ## (done) M16 annotations (ADR 0010). Follow-ups: applying redactions, rich text, measurements, curved paths, screen, 3D and rich media annotations, tagging annotations in existing files
-## (done) M17 image gaps (ADR 0011). Follow-ups: inline images (8.9.7), `Interpolate`, colour chunks of PNG without a profile
+## (done) M17 image gaps (ADR 0011). Follow-ups: `Interpolate`, colour chunks of PNG without a profile
 ## Next, in order:
 1. Font gaps: CFF subsetting, CID-keyed CFF, vertical writing.
 2. PDF/A-4 and PDF/UA-2 identification schemas, checked with veraPDF.
