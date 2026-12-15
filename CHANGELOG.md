@@ -9,3 +9,4 @@
 - M5: Object streams and cross-reference streams (read and write), hybrid-reference files (read), stream-based incremental updates, `XrefMode` for `FileWriter` and `DocumentBuilder`.
 - M6: `telchar-fonts`: native TrueType parsing, cmap, metrics, GPOS/kern pair kerning, embedding permissions, subsetting; Type 0 / CIDFontType2 text with font descriptors, subset tags and ToUnicode CMaps; text operators, shaping and measurement APIs; Inter (OFL) fixture and text example.
 - M6b: OpenType fonts with name-keyed CFF outlines, embedded whole as CIDFontType0 with FontFile3 /OpenType; generated CFF test font; fonts embedded whole carry no subset tag.
+- M7: `telchar-images`: native PNG decoder (all colour types, depths, tRNS, Adam7, CRC-32) and baseline JPEG inspection; image XObjects with Flate/PNG prediction, soft masks, colour key masks, Indexed palettes and DCTDecode pass-through; images example with a pixel-level check.

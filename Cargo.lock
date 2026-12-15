@@ -10,6 +10,7 @@ dependencies = [
  "telchar-file",
  "telchar-filters",
  "telchar-fonts",
+ "telchar-images",
  "telchar-syntax",
 ]
 
@@ -27,6 +28,7 @@ dependencies = [
  "telchar-file",
  "telchar-filters",
  "telchar-fonts",
+ "telchar-images",
  "telchar-syntax",
 ]
 
@@ -49,6 +51,14 @@ dependencies = [
 name = "telchar-fonts"
 version = "0.1.0"
 dependencies = [
+ "telchar-syntax",
+]
+
+[[package]]
+name = "telchar-images"
+version = "0.1.0"
+dependencies = [
+ "telchar-filters",
  "telchar-syntax",
 ]
 

@@ -1,6 +1,6 @@
 # Implementation plan
 
-Current state: M1–M6 done (see CONFORMANCE.md). Next, in order:
+Current state: M1–M7 done (see CONFORMANCE.md). Next, in order:
 
 ## (done) M4 Filters (7.4) — crate `telchar-filters`
 - ASCIIHexDecode, ASCII85Decode (encode + decode), RunLengthDecode, LZWDecode
@@ -13,4 +13,5 @@ Current state: M1–M6 done (see CONFORMANCE.md). Next, in order:
 ## (done) M5 Object and cross-reference streams (7.5.7, 7.5.8)
 ## (done) M6 Fonts and text (`telchar-fonts`, ADR 0001)
 ## (done) M6b OpenType/CFF fonts embedded whole (FontFile3 /OpenType, CIDFontType0). Follow-ups: CFF subsetting, CID-keyed CFF (charset CID mapping), vertical writing
-## M7 Images
+## (done) M7 Images
+## Next: M8 metadata and text strings (7.9.2–7.9.4, 14.3), M9 navigation (outlines, links, name trees)

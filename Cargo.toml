@@ -5,6 +5,7 @@ members = [
     "crates/telchar-file",
     "crates/telchar-filters",
     "crates/telchar-fonts",
+    "crates/telchar-images",
     "crates/telchar-document",
     "crates/telchar",
     "crates/telchar-cli",
@@ -25,6 +26,7 @@ telchar-syntax = { path = "crates/telchar-syntax" }
 telchar-file = { path = "crates/telchar-file" }
 telchar-filters = { path = "crates/telchar-filters" }
 telchar-fonts = { path = "crates/telchar-fonts" }
+telchar-images = { path = "crates/telchar-images" }
 telchar-document = { path = "crates/telchar-document" }
 
 [workspace.lints.rust]

@@ -197,6 +197,14 @@ impl PageBuilder {
         Ok(shaped.width(size))
     }
 
+    /// Paints image XObject `image` into the rectangle (x, y, width, height)
+    /// (8.9.4: the image is mapped to the unit square).
+    pub fn draw_image(&mut self, image: ObjectId, x: f64, y: f64, width: f64, height: f64) -> &mut Self {
+        let name = self.add_xobject(image);
+        self.content.draw_image(&name, x, y, width, height);
+        self
+    }
+
     /// Sets an additional page dictionary entry (for example `Annots`).
     /// Structural entries are managed by the builder and rejected.
     pub fn set_entry(&mut self, key: &'static str, value: impl Into<Object>) -> Result<()> {
@@ -338,6 +346,16 @@ impl DocumentBuilder {
         let advances: f64 = glyphs.iter().map(|&g| f.glyph_width(g)).sum();
         let kerning: f64 = f.kerning_for(&glyphs, self.kerning).iter().sum();
         Ok((advances + kerning) * size / 1000.0)
+    }
+
+    /// Embeds an image as an image XObject (8.9.5), with its soft mask
+    /// (11.6.5.2) if it has alpha. Returns the XObject to register in a
+    /// page's resources.
+    pub fn add_image(&mut self, image: &crate::image::ImageSource) -> Result<ObjectId> {
+        let compress = self.compress;
+        let writer = &mut self.writer;
+        let stream = crate::image::image_streams(image, compress, |smask| writer.add(smask))?;
+        Ok(self.writer.add(stream))
     }
 
     /// Adds an arbitrary indirect object (image, font, annotation, ...).
