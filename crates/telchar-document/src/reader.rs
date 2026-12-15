@@ -205,7 +205,10 @@ impl<'a> Document<'a> {
                 Some(IndirectBody::Stream(s)) => out.push(s),
                 None => {}
                 Some(_) => {
-                    return Err(Error::new(ErrorKind::InvalidDocument, format!("Contents element {r} is not a stream")));
+                    return Err(Error::new(
+                        ErrorKind::InvalidDocument,
+                        format!("Contents element {r} is not a stream"),
+                    ));
                 }
             }
         }

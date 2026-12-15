@@ -8,6 +8,7 @@
 use crate::content::ContentBuilder;
 use crate::geometry::Rect;
 use telchar_file::{FileWriter, TrailerInfo, Version};
+use telchar_filters::flate_stream;
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result, Stream};
 
 /// Maximum number of kids per page tree node; larger documents get a
@@ -197,6 +198,7 @@ pub struct DocumentBuilder {
     pages: Vec<FinishedPage>,
     catalog: Dictionary,
     info: Option<ObjectId>,
+    compress: bool,
 }
 
 impl std::fmt::Debug for DocumentBuilder {
@@ -221,12 +223,36 @@ impl DocumentBuilder {
     /// A document with the given header version.
     #[must_use]
     pub fn with_version(version: Version) -> Self {
-        Self { writer: FileWriter::new(version), pages: Vec::new(), catalog: Dictionary::new(), info: None }
+        Self {
+            writer: FileWriter::new(version),
+            pages: Vec::new(),
+            catalog: Dictionary::new(),
+            info: None,
+            compress: true,
+        }
     }
 
     /// Extra bytes for the file identifier (see [`FileWriter::set_id_entropy`]).
     pub fn set_id_entropy(&mut self, entropy: impl Into<Vec<u8>>) {
         self.writer.set_id_entropy(entropy);
+    }
+
+    /// Whether content streams are Flate-compressed (default: true).
+    pub fn set_compress(&mut self, compress: bool) {
+        self.compress = compress;
+    }
+
+    /// Whether content streams are Flate-compressed.
+    #[must_use]
+    pub fn compress(&self) -> bool {
+        self.compress
+    }
+
+    /// Adds a stream, Flate-compressing `data` when compression is enabled
+    /// and makes it smaller.
+    pub fn add_stream(&mut self, dict: Dictionary, data: &[u8]) -> ObjectId {
+        let stream = if self.compress { flate_stream(dict, data) } else { Stream::new(dict, data.to_vec()) };
+        self.writer.add(stream)
     }
 
     /// Adds an arbitrary indirect object (image, font, annotation, ...).
@@ -287,7 +313,7 @@ impl DocumentBuilder {
         // Resources is required; an empty dictionary when none are used (Table 31).
         dict.set("Resources", page.resources.to_dictionary());
         if !data.is_empty() {
-            let contents = self.writer.add(Stream::new(Dictionary::new(), data));
+            let contents = self.add_stream(Dictionary::new(), &data);
             dict.set("Contents", contents);
         }
         for (k, v) in page.extra.iter() {

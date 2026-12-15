@@ -292,3 +292,75 @@ fn resource_names_are_unique_per_category() {
     assert_eq!((a.as_str(), b.as_str(), f.as_str()), (Some("X1"), Some("X2"), Some("F1")));
     assert!(p.resources().insert(ResourceKind::XObject, Name::from_static("X1"), 1).is_err());
 }
+
+fn page_with_contents(stream: Stream) -> Vec<u8> {
+    let mut r = Raw::new();
+    let root = r.w.reserve();
+    let p = r.w.reserve();
+    let c = r.w.add(stream);
+    r.w.set(root, Dictionary::new().with("Type", Object::name("Pages")).with("Kids", arr(&[p])).with("Count", 1))
+        .unwrap();
+    r.w.set(
+        p,
+        Dictionary::new()
+            .with("Type", Object::name("Page"))
+            .with("Parent", root)
+            .with("MediaBox", Rect::a4().to_object())
+            .with("Resources", Dictionary::new())
+            .with("Contents", c),
+    )
+    .unwrap();
+    r.finish(root, Dictionary::new())
+}
+
+/// 7.4.1 Example 3: `/Filter [/ASCII85Decode /FlateDecode]`.
+#[test]
+fn filtered_content_pipeline() {
+    let content = b"0 0 1 rg 10 10 100 100 re f\n".repeat(20);
+    let flate = telchar_filters::encode_zlib(&content, telchar_filters::Level::Default);
+    let a85 = telchar_filters::encode_ascii85(&flate);
+    let dict = Dictionary::new()
+        .with("Filter", Object::Array(vec![Object::name("ASCII85Decode"), Object::name("FlateDecode")]));
+    let bytes = page_with_contents(Stream::new(dict, a85));
+    let d = Document::open(&bytes).unwrap();
+    let page = &d.pages().unwrap()[0];
+    assert_eq!(d.page_content(page).unwrap(), content);
+    assert_eq!(d.check(), vec![]);
+}
+
+#[test]
+fn corrupt_or_unsupported_filters_are_diagnosed() {
+    let corrupt = page_with_contents(Stream::new(
+        Dictionary::new().with("Filter", Object::name("FlateDecode")),
+        b"not zlib".to_vec(),
+    ));
+    let d = Document::open(&corrupt).unwrap();
+    assert_eq!(d.page_content(&d.pages().unwrap()[0]).unwrap_err().kind, ErrorKind::InvalidStream);
+    assert!(d.check().iter().any(|x| x.clause == "7.8.2"));
+
+    let dct = page_with_contents(Stream::new(Dictionary::new().with("Filter", Object::name("DCTDecode")), vec![0xFF]));
+    let d = Document::open(&dct).unwrap();
+    assert_eq!(d.page_content(&d.pages().unwrap()[0]).unwrap_err().kind, ErrorKind::Unsupported("7.4.8"));
+}
+
+#[test]
+fn builder_compression_switch() {
+    let make = |compress: bool| {
+        let mut doc = DocumentBuilder::new();
+        doc.set_compress(compress);
+        let mut p = PageBuilder::new(Rect::a4());
+        for i in 0..200 {
+            p.content().rect(f64::from(i), 0.0, 1.0, 1.0).fill(FillRule::NonZero);
+        }
+        doc.add_page(p).unwrap();
+        doc.finish().unwrap()
+    };
+    let (small, large) = (make(true), make(false));
+    assert!(small.len() * 3 < large.len());
+    for bytes in [small, large] {
+        let d = Document::open(&bytes).unwrap();
+        assert_eq!(d.check(), vec![]);
+        let ops = parse_content(&d.page_content(&d.pages().unwrap()[0]).unwrap()).unwrap();
+        assert_eq!(ops.len(), 400);
+    }
+}

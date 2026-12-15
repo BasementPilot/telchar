@@ -24,6 +24,8 @@ telchar-syntax      7.2, 7.3   objects, lexer, parser, serializer, Error
       ^
 telchar-file        7.5, 14.4  header, xref table, trailer, PdfFile reader,
       ^                         FileWriter, IncrementalUpdate, MD5, check_file
+telchar-filters     7.4        ASCIIHex, ASCII85, LZW, Flate, RunLength,
+      ^                         predictors, pipelines, DecodeLimits
 telchar-document    7.7, 7.8,  catalog, page tree (balanced), inheritance,
       ^              8          resources, ContentBuilder, content parser
 telchar             facade     re-exports
@@ -31,7 +33,7 @@ telchar             facade     re-exports
 telchar-cli         binary     info / check / pages / objects
 ```
 
-Planned crates: `telchar-filters` (7.4), `telchar-fonts` (clause 9). Images
+Planned crate: `telchar-fonts` (clause 9). Images
 live in the document layer once filters exist.
 
 ## Design principles

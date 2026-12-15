@@ -1,6 +1,6 @@
 # Implementation plan
 
-Current state: M1–M3 done (see CONFORMANCE.md). Next, in order:
+Current state: M1–M4 done (see CONFORMANCE.md). Next, in order:
 
 ## M4 Filters (7.4) — crate `telchar-filters`
 - ASCIIHexDecode, ASCII85Decode (encode + decode), RunLengthDecode, LZWDecode

@@ -1,0 +1,14 @@
+[package]
+name = "telchar-filters"
+description = "PDF stream filters: ASCIIHex, ASCII85, LZW, Flate (zlib/deflate), RunLength, predictors (ISO 32000-2 7.4)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+telchar-syntax.workspace = true
+
+[lints]
+workspace = true

@@ -68,8 +68,8 @@ Telchar = native font engine + graphics engine + image engine + PDF writer
 `telchar-syntax` (objects, lexer, parser, serializer; no deps) <-
 `telchar-file` (header, xref, trailer, reader, writer, incremental updates,
 MD5) <- `telchar-document` (catalog, page tree, content streams, graphics
-operators, resources) <- `telchar` (facade) <- `telchar-cli`. Planned:
-`telchar-filters` (7.4), `telchar-fonts` (clause 9), images. Parsers are
+operators, resources; uses `telchar-filters` for 7.4) <- `telchar` (facade)
+<- `telchar-cli`. Planned: `telchar-fonts` (clause 9), images. Parsers are
 iterative with explicit depth limits. Details: docs/architecture.md;
 decisions: docs/decisions/.
 
@@ -97,6 +97,7 @@ UTF-8 with `\n` line endings.
 - Errors (`ErrorKind::clause()`): `crates/telchar-syntax/src/error.rs`
 - Objects / lexer / parser / serializer: `crates/telchar-syntax/src/`
 - Xref, trailer, reader, writer, update, checks: `crates/telchar-file/src/`
+- Filters (Flate, LZW, ASCII85, predictors): `crates/telchar-filters/src/`
 - Catalog, page tree, content, geometry: `crates/telchar-document/src/`
 - Examples: `crates/telchar/examples/` -> `examples/output/`
 - Next tasks: `docs/implementation-plan.md`

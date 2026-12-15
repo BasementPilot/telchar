@@ -23,10 +23,18 @@ Independent verification: generated examples are opened with MuPDF
 | 7.3.5 | Names, `#xx` escapes, Table 4 | Done | syntax | Invalid `#` sequences and `#00` are errors |
 | 7.3.6 | Arrays | Done | syntax | Nesting depth limit 256 (configurable) |
 | 7.3.7 | Dictionaries | Done | syntax | Duplicate keys and non-name keys are errors; null value = absent |
-| 7.3.8 | Streams, Table 5, stream extent | Partial | syntax, file | Direct and indirect `Length`; strict EOL rules. External file data (`F`) raises Unsupported; filters see 7.4 |
+| 7.3.8 | Streams, Table 5, stream extent | Partial | syntax, file, filters | Direct and indirect `Length`; strict EOL rules; `DL` is not used. External file data (`F`, `FFilter`) raises Unsupported |
 | 7.3.9 | Null | Done | syntax, file | Undefined references resolve to null |
 | 7.3.10 | Indirect objects and references (errata #379) | Done | syntax, file | Object/generation number syntax enforced |
-| 7.4 | Filters | Unsupported | document | Planned for M4 |
+| 7.4.1 | Filter pipelines, DecodeParms (null entries), Table 6 | Done | filters, document (Example 3 chain) | Decode size limit 512 MiB and at most 8 filters per stream (configurable `DecodeLimits`) |
+| 7.4.2 | ASCIIHexDecode (decode, encode) | Done | filters | Missing `>` is accepted as end of data |
+| 7.4.3 | ASCII85Decode (decode, encode) | Done | filters | All three "shall never occur" conditions are errors |
+| 7.4.4.2 | LZWDecode (decode, encode), EarlyChange | Done | filters (Table 7 / Example 2) | Encoder uses EarlyChange 1 |
+| 7.4.4 | FlateDecode: RFC 1950/1951 inflate and deflate | Done | filters, zlib interop in both directions | Preset dictionaries are errors; Adler-32 is verified. Encoder about 10 MB/s, decoder about 120 MB/s |
+| 7.4.4.4 | Predictors 2 (TIFF, 1-16 bit) and 10-15 (PNG, all five tags) | Done | filters | PNG encoding chooses the filter per row (Predictor 15) |
+| 7.4.5 | RunLengthDecode (decode, encode) | Done | filters | — |
+| 7.4.6–7.4.9 | CCITTFax, JBIG2, DCT, JPX decoding | Unsupported | filters, document | Image data with these filters can be embedded unchanged (M7) |
+| 7.4.10 | Crypt filter | Unsupported | filters | Requires 7.6 |
 | 7.5.2 | File header, binary comment | Done | file | Leading bytes before `%PDF-` supported; missing binary comment is a diagnostic |
 | 7.5.3 | File body | Done | file | — |
 | 7.5.4 | Cross-reference table, free list | Done | file (Examples 2, 3) | Strict 20-byte entries; gaps and free-list errors are diagnostics |

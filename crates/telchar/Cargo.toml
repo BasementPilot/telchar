@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 telchar-syntax.workspace = true
 telchar-file.workspace = true
+telchar-filters.workspace = true
 telchar-document.workspace = true
 
 [lints]

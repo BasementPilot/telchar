@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/telchar-syntax",
     "crates/telchar-file",
+    "crates/telchar-filters",
     "crates/telchar-document",
     "crates/telchar",
     "crates/telchar-cli",
@@ -21,6 +22,7 @@ publish = false
 telchar = { path = "crates/telchar" }
 telchar-syntax = { path = "crates/telchar-syntax" }
 telchar-file = { path = "crates/telchar-file" }
+telchar-filters = { path = "crates/telchar-filters" }
 telchar-document = { path = "crates/telchar-document" }
 
 [workspace.lints.rust]

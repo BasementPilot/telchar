@@ -8,6 +8,7 @@ version = "0.1.0"
 dependencies = [
  "telchar-document",
  "telchar-file",
+ "telchar-filters",
  "telchar-syntax",
 ]
 
@@ -23,11 +24,19 @@ name = "telchar-document"
 version = "0.1.0"
 dependencies = [
  "telchar-file",
+ "telchar-filters",
  "telchar-syntax",
 ]
 
 [[package]]
 name = "telchar-file"
+version = "0.1.0"
+dependencies = [
+ "telchar-syntax",
+]
+
+[[package]]
+name = "telchar-filters"
 version = "0.1.0"
 dependencies = [
  "telchar-syntax",

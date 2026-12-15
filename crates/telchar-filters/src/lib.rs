@@ -1,0 +1,30 @@
+//! PDF stream filters (ISO 32000-2:2020 7.4), implemented natively:
+//! ASCIIHexDecode, ASCII85Decode, LZWDecode, FlateDecode (RFC 1950/1951
+//! inflate and deflate), RunLengthDecode and the TIFF/PNG predictors.
+//!
+//! ```
+//! use telchar_filters::{DecodeLimits, decode_stream, flate_stream};
+//! use telchar_syntax::Dictionary;
+//!
+//! let content = b"0 0 m 100 100 l S\n".repeat(100);
+//! let stream = flate_stream(Dictionary::new(), &content);
+//! assert!(stream.data.len() < content.len());
+//! assert_eq!(decode_stream(&stream, &DecodeLimits::default()).unwrap(), content);
+//! ```
+#![forbid(unsafe_code)]
+
+pub mod ascii;
+pub mod chain;
+pub mod deflate;
+pub mod inflate;
+pub mod lzw;
+pub mod predictor;
+pub mod run_length;
+
+pub use ascii::{decode_ascii_hex, decode_ascii85, encode_ascii_hex, encode_ascii85};
+pub use chain::{DecodeLimits, FilterSpec, decode_data, decode_stream, filter_pipeline, flate_stream, is_image_filter};
+pub use deflate::{Level, deflate, encode_zlib};
+pub use inflate::{adler32, decode_zlib, inflate};
+pub use lzw::{decode_lzw, encode_lzw};
+pub use predictor::{PredictorParams, decode_predictor, encode_png};
+pub use run_length::{decode_run_length, encode_run_length};
