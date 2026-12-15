@@ -48,3 +48,14 @@ the standard permits are rejected; OpenJPEG reads other values from them than it
 **Readers differ.** PDFium and the engine of Windows ignore premultiplied opacity in the file, and MuPDF multiplies it
 twice; PDFium does that with other opacity, which Windows ignores. PDFium stops with an error at stencil masks with JPEG 2000 data. Where this matters, a soft mask (`ImageOptions::soft_mask`) and another
 filter are safer. PDFium needs `BitsPerComponent` for Indexed spaces, so it is written although it has no effect.
+
+**JPEG: what PDF permits, and the extended process with 8 bits.** That one only allows more tables, and other readers decode it
+as well. Embedding still refuses it, as 7.4.8 asks for baseline or progressive images. Scans that improve a progressive image can be
+absent if the image ends properly; data that are cut off are an error, not half an image.
+
+**Chrominance is interpolated.** T.81 does not say how components with fewer samples are enlarged. Telchar takes their samples to be in
+the middle of the pixels they stand for, and mixes neighbours linearly. For the usual factor 2 that is what libjpeg does, with differences of at
+most 4; for other factors libjpeg repeats samples, or does not decode the image at all.
+
+**Redacted JPEG images become lossless.** Coding them again would change the rest of the image. Damaged images are treated like
+those with unsupported features: redaction is an error unless the caller permits to remove them as a whole.

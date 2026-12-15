@@ -310,7 +310,7 @@ fn samples_of_images_are_destroyed() {
     let (_, data) = image(&source.apply().pdf, 4, false);
     assert_eq!(data, [0x01, 0x21, 0x01, 0x21, 0x03, 0x31, 0x03, 0x31]);
 
-    // A soft mask, with another size, is cut as well.
+    // A soft mask is cut as well. Its samples are divided: only a part of them is marked.
     let masked = gray.replace("/Metadata 11 0 R", "/SMask 12 0 R");
     source.stream(10, &masked, &samples).stream(
         12,
@@ -318,7 +318,8 @@ fn samples_of_images_are_destroyed() {
         &[255; 4],
     );
     let result = source.apply();
-    assert_eq!(image(&result.pdf, 2, false).1, [255, 255, 0, 0]);
+    let row = [255, 0, 0, 255];
+    assert_eq!(image(&result.pdf, 4, false).1, [[255; 4], [255; 4], row, row].concat());
     assert_eq!(image(&result.pdf, 4, true).1[9..11], [255, 255]);
 
     // A stencil mask.
@@ -348,6 +349,115 @@ fn images_under_a_mark_disappear() {
     source.object(5, "<</Type/Annot/Subtype/Redact/Rect[10 10 20 20]>>");
     let result = source.apply();
     assert!(result.report.pages[0].images_removed == 0 && all_streams(&result.pdf).contains("not a real"));
+}
+
+/// The box of a Type 3 glyph has no room around the glyph, unlike the height
+/// of a font. An image in it must not stay visible at the edge of a mark.
+#[test]
+fn type3_glyphs_at_the_edge() {
+    let apply = |area: &str| {
+        let mut source = Source::new("BT /T 48 Tf 100 100 Td (a) Tj ET", "", area);
+        source.object(
+            10,
+            "<</Type/Font/Subtype/Type3/FontBBox[0 0 2 2]/FontMatrix[.5 0 0 .5 0 0]/FirstChar 97/LastChar 97\
+             /Widths[2]/CharProcs<</a 11 0 R>>/Encoding<</Type/Encoding/Differences[97/a]>>/Resources<<>>>>",
+        );
+        source.object(
+            3,
+            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 400]/Contents 4 0 R/Annots[5 0 R]\
+             /Resources<</Font<</T 10 0 R>>>>>>",
+        );
+        source.stream(11, "<<>>", b"2 0 d0 0 0 2 2 re f");
+        source.apply().report.pages[0].clone()
+    };
+    // One point of 48 is covered, then nothing: the areas have the same edge.
+    for inside in ["100 60 148 101", "100 147 148 190", "147.5 100 190 148"] {
+        assert_ne!(apply(inside), apply("300 300 310 310"), "{inside}");
+    }
+    for outside in ["100 60 148 100", "100 148 148 190", "148 100 190 148"] {
+        assert_eq!(apply(outside), apply("300 300 310 310"), "{outside}");
+    }
+}
+
+/// Only what is under the mark disappears if an image and its mask have
+/// different numbers of samples.
+#[test]
+fn images_with_coarse_or_fine_masks() {
+    let apply = |image_size: (i64, i64), mask_size: (i64, i64), key: &str| {
+        let mut source = Source::new("q 40 0 0 40 0 0 cm /I Do Q", "/XObject<</I 10 0 R>>", "0 0 40 20");
+        let dict = |(w, h): (i64, i64), rest: &str| {
+            format!(
+                "<</Type/XObject/Subtype/Image/Width {w}/Height {h}/BitsPerComponent 8/ColorSpace/DeviceGray{rest}>>"
+            )
+        };
+        let count = |(w, h): (i64, i64)| (w * h) as usize;
+        source.stream(10, &dict(image_size, &format!("/{key} 11 0 R")), &vec![77; count(image_size)]);
+        if key == "SMask" {
+            source.stream(11, &dict(mask_size, ""), &vec![200; count(mask_size)]);
+        } else {
+            let (w, h) = mask_size;
+            let dict = format!("<</Type/XObject/Subtype/Image/Width {w}/Height {h}/ImageMask true>>");
+            source.stream(11, &dict, &vec![0; (w as usize).div_ceil(8) * h as usize]);
+        }
+        let result = source.apply();
+        assert_eq!((result.report.pages[0].images_removed, result.report.pages[0].images_changed), (0, 1));
+        (image(&result.pdf, 4, true), image(&result.pdf, 4, false))
+    };
+    let half = |upper: u8, lower: u8| [[upper; 8], [lower; 8]].concat();
+    for (image_size, mask_size) in [((4, 4), (4, 1)), ((4, 1), (4, 4)), ((1, 4), (4, 1)), ((1, 1), (4, 4))] {
+        let ((dict, colors), (mask_dict, alpha)) = apply(image_size, mask_size, "SMask");
+        assert_eq!((dict.get_integer("Height"), mask_dict.get_integer("Height")), (Some(4), Some(4)));
+        assert_eq!((colors, alpha), (half(77, 255), half(200, 0)), "{image_size:?} {mask_size:?}");
+        let ((_, colors), (_, stencil)) = apply(image_size, mask_size, "Mask");
+        assert_eq!(colors, half(77, 255));
+        assert_eq!(stencil.iter().map(|b| b >> 4).collect::<Vec<_>>(), [0, 0, 15, 15]);
+    }
+}
+
+/// The rest of a JPEG image stays as it was shown, in another coding.
+#[test]
+fn parts_of_jpeg_images() {
+    let fixture =
+        |name: &str| std::fs::read(format!("{}/../../tests/fixtures/jpeg/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let pixels = |name: &str, entries: &str, page: &str| {
+        let mut source = Source::new(page, "/XObject<</I 10 0 R>>", "0 0 16 38");
+        let dict = format!("<</Type/XObject/Subtype/Image/BitsPerComponent 8/Filter/DCTDecode{entries}>>");
+        source.stream(10, &dict, &fixture(name));
+        image(&source.apply().pdf, 53, true)
+    };
+    let check = |found: &[u8], file: &str, components: usize, empty: u8| {
+        let expected = fixture(file);
+        assert_eq!(found.len(), expected.len());
+        for (i, (a, b)) in found.iter().zip(&expected).enumerate() {
+            let removed = i / components % 53 < 16;
+            assert!(if removed { *a == empty } else { a.abs_diff(*b) <= 1 }, "{file} {i}: {a} {b}");
+        }
+    };
+    let page = "q 53 0 0 38 0 0 cm /I Do Q";
+    let (dict, data) = pixels("plain.jpg", "/Width 53/Height 38/ColorSpace/DeviceRGB", page);
+    assert_eq!(dict.get_name("ColorSpace").unwrap(), "DeviceRGB");
+    check(&data, "plain.bin", 3, 255);
+    // The entry is needed here, and has done its work afterwards.
+    let entries = "/Width 53/Height 38/ColorSpace/DeviceRGB/DecodeParms<</ColorTransform 0>>";
+    let (dict, data) = pixels("plain.jpg", entries, page);
+    assert!(!dict.contains_key("DecodeParms") || dict.get_name("Filter").is_some_and(|n| *n == "FlateDecode"));
+    check(&data, "rgb.bin", 3, 255);
+    // The inverted samples of Adobe keep their Decode array.
+    let entries = "/Width 53/Height 38/ColorSpace/DeviceCMYK/Decode[1 0 1 0 1 0 1 0]";
+    let (dict, data) = pixels("ycck.jpg", entries, page);
+    assert!(dict.contains_key("Decode"));
+    check(&data, "ycck.bin", 4, 0);
+    // Width and Height that differ from the data.
+    let (_, data) = pixels("plain.jpg", "/Width 50/Height 38/ColorSpace/DeviceRGB", page);
+    check(&data, "plain.bin", 3, 255);
+
+    // A colour space that does not fit is an error.
+    let mut source = Source::new(page, "/XObject<</I 10 0 R>>", "0 0 16 38");
+    let gray = "<</Type/XObject/Subtype/Image/Width 53/Height 38/BitsPerComponent 8/ColorSpace/DeviceGray\
+        /Filter/DCTDecode>>";
+    source.stream(10, gray, &fixture("plain.jpg"));
+    let error = source.apply_with(&RedactionOptions::new()).unwrap_err();
+    assert!(error.message.contains("components"), "{error}");
 }
 
 #[test]

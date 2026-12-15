@@ -186,10 +186,9 @@ def check_pixels(clean, result, number, areas, name):
         if "s" in drawing["type"]:
             spared.append((drawing["rect"] + (-width, -width, width, width), width))
     for info in page.get_image_info(xrefs=True):
-        box = fitz.Rect(info["bbox"])
-        if not info["xref"] or page.parent.extract_image(info["xref"])["ext"] != "png":
-            # Perhaps an image that can only be removed as a whole.
-            spared.append((box, 100))
+        if info["xref"] and page.parent.xref_get_key(info["xref"], "SMaskInData")[0] != "null":
+            # The engines show opacity in JPEG 2000 files wrongly, but not afterwards (ADR 0022).
+            spared.append((fitz.Rect(info["bbox"]), 100))
         # Whole samples are removed.
         matrix = fitz.Matrix(info["transform"])
         cell = max(abs(matrix.a) + abs(matrix.c), abs(matrix.b) + abs(matrix.d)) / min(info["width"], info["height"])
@@ -230,7 +229,7 @@ def check_file(path, folder, rng):
     result.unlink(missing_ok=True)
     if not any(areas.values()):
         return None
-    options = ["--remove-signatures", "--remove-undecodable-images", "--decrypt"]
+    options = ["--remove-signatures", "--decrypt"]
     run = subprocess.run([TOOL, "redact", marked, "--output", result, *options], capture_output=True, text=True)
     if run.returncode == 2:
         return f"error {run.stderr.strip()}"

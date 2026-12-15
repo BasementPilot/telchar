@@ -4,7 +4,7 @@
 use crate::decode::resolved_pipeline;
 use crate::reader::Document;
 use crate::tags::Push;
-use telchar_filters::{CcittParams, DecodeLimits, Jbig2Image, decode_ccitt, decode_data};
+use telchar_filters::{CcittParams, DecodeLimits, Jbig2Image, decode_ccitt, decode_data, decode_jpeg};
 use telchar_images::{inspect_jpeg, row_bytes};
 use telchar_syntax::{Dictionary, ErrorKind, IndirectBody, Object, Result, Stream};
 
@@ -345,6 +345,9 @@ impl Document<'_> {
                     }
                     if bits.is_some_and(|b| b != 8) {
                         push("8.9.5.1", "BitsPerComponent of JPEG data shall be 8 (Table 87)".into());
+                    }
+                    if let Err(e) = decode_jpeg(&stream.data, None, DecodeLimits::default().max_output) {
+                        push("7.4.8", e.message);
                     }
                 }
             }

@@ -781,7 +781,7 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
                 let end = if font.is_vertical() { (0.0, end) } else { (end, 0.0) };
                 out.push(Piece::Glyph {
                     code: code.to_vec(),
-                    hit: self.hits_glyph(&glyph.area, &rendering),
+                    hit: self.hits_glyph(&glyph, &rendering),
                     from,
                     to: rendering.apply(end.0, end.1),
                     size: scale_of(&rendering),
@@ -793,12 +793,14 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
         Ok(out)
     }
 
-    fn hits_glyph(&self, area: &Rect, rendering: &Matrix) -> bool {
+    fn hits_glyph(&self, glyph: &Glyph, rendering: &Matrix) -> bool {
         if self.regions.is_empty() {
             return false;
         }
         // Neighbours that only touch the region stay.
-        let (dx, dy) = ((area.width() / 4.0).min(0.02), (area.height() / 4.0).min(0.05));
+        let area = &glyph.area;
+        let slack = if glyph.is_exact { (0.0005, 0.0005) } else { (0.02, 0.05) };
+        let (dx, dy) = ((area.width() / 4.0).min(slack.0), (area.height() / 4.0).min(slack.1));
         let area = Rect { llx: area.llx + dx, lly: area.lly + dy, urx: area.urx - dx, ury: area.ury - dy };
         let corners = corners(&area, rendering);
         match (Region::new(&corners), bounds(corners)) {

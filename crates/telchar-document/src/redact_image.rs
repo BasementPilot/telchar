@@ -3,12 +3,12 @@
 //! gone from the file.
 
 use crate::geometry::Matrix;
-use crate::jpeg2000::plain_image;
+use crate::jpeg2000::{self, encoded_data};
 use crate::redact_path::{Region, cells};
 use crate::rewrite::Rewrite;
 use crate::structure::err;
-use telchar_filters::flate_stream;
-use telchar_images::{row_bytes, write_sample};
+use telchar_filters::{DecodeLimits, decode_jpeg, flate_stream, jpeg_color_transform};
+use telchar_images::{read_sample, row_bytes, write_sample};
 use telchar_syntax::{Dictionary, ErrorKind, Object, Result, Stream};
 
 pub(crate) enum CleanImage {
@@ -80,7 +80,37 @@ impl Samples {
         }
     }
 
-    fn stream(self, dict: Dictionary) -> Stream {
+    /// Divides the samples so that there are at least as many as in `other`.
+    /// The image looks the same.
+    fn divide(&mut self, other: (u32, u32)) -> Result<()> {
+        let (across, down) = (other.0.div_ceil(self.width), other.1.div_ceil(self.height));
+        if across <= 1 && down <= 1 {
+            return Ok(());
+        }
+        let too_large = || err("an image is too large");
+        let width = self.width.checked_mul(across).ok_or_else(too_large)?;
+        let height = self.height.checked_mul(down).ok_or_else(too_large)?;
+        let (old, new) =
+            (row_bytes(self.width, self.components, self.bits), row_bytes(width, self.components, self.bits));
+        let length = new.checked_mul(height as usize).filter(|&l| l <= 1 << 31).ok_or_else(too_large)?;
+        let mut data = Vec::with_capacity(length);
+        let mut wide = vec![0; new];
+        for line in self.data.chunks_exact(old) {
+            for x in 0..width as usize {
+                for c in 0..self.components {
+                    let value = read_sample(line, x / across as usize * self.components + c, self.bits);
+                    write_sample(&mut wide, x * self.components + c, self.bits, value);
+                }
+            }
+            (0..down).for_each(|_| data.extend_from_slice(&wide));
+        }
+        (self.data, self.width, self.height) = (data, width, height);
+        Ok(())
+    }
+
+    fn stream(self, mut dict: Dictionary) -> Stream {
+        dict.set("Width", self.width);
+        dict.set("Height", self.height);
         plain_stream(dict, &self.data)
     }
 }
@@ -183,14 +213,55 @@ pub(crate) fn clean_image(
     if spans.is_empty() {
         return Ok(CleanImage::Unchanged);
     }
-    if covers_all(spans, width, height) {
+    // A finer mask can show parts of a sample outside of the regions.
+    let (mut fine, mut spans) = ((width, height), spans);
+    for key in ["SMask", "Mask"] {
+        if let Some((_, mask)) = image.dict.get(key).map(|o| objects.stream(o)).transpose()?.flatten() {
+            let (w, h) = size(objects, &mask.dict)?;
+            fine = (fine.0.max(w), fine.1.max(h));
+        }
+    }
+    if fine != (width, height) {
+        spans = covered(regions, &to_unit, fine.0, fine.1);
+    }
+    if covers_all(spans, fine.0, fine.1) {
         return Ok(CleanImage::Removed { undecodable: false });
     }
     match clean_samples(objects, image, &to_unit, regions) {
         Ok(stream) => Ok(CleanImage::Changed(Box::new(stream))),
-        Err(error) if matches!(error.kind, ErrorKind::Unsupported(_)) => Ok(CleanImage::Removed { undecodable: true }),
+        // Damaged data as well: what they show somewhere else is not known.
+        Err(error)
+            if matches!(
+                error.kind,
+                ErrorKind::Unsupported(_) | ErrorKind::InvalidStream | ErrorKind::LimitExceeded
+            ) =>
+        {
+            Ok(CleanImage::Removed { undecodable: true })
+        }
         Err(error) => Err(error),
     }
+}
+
+/// An image with JPEG or JPEG 2000 data as one with plain samples.
+fn plain_image(objects: &mut Rewrite<'_, '_>, stream: &Stream) -> Result<Stream> {
+    let Some((filter, data)) = encoded_data(objects, stream, "DCTDecode")? else {
+        return jpeg2000::plain_image(objects, stream);
+    };
+    let transform = jpeg_color_transform(filter.params.as_ref())?;
+    let image = decode_jpeg(&data, transform, DecodeLimits::default().max_output)?;
+    let space = stream.dict.get("ColorSpace").unwrap_or(&Object::Null);
+    if color_space(objects, space)?.0 != image.components {
+        return Err(err(format!("the JPEG data have {} components, unlike the ColorSpace", image.components)));
+    }
+    let mut dict = stream.dict.clone();
+    for key in ["Filter", "DecodeParms", "DL"] {
+        dict.remove(key.as_bytes());
+    }
+    // The size in the data counts for readers.
+    dict.set("Width", image.width);
+    dict.set("Height", image.height);
+    dict.set("BitsPerComponent", 8);
+    Ok(Stream::new(dict, image.samples))
 }
 
 fn clean_samples(
@@ -210,7 +281,6 @@ fn clean_samples(
     }
     let (components, white) = color_space(objects, dict.get("ColorSpace").unwrap_or(&Object::Null))?;
     let mut samples = Samples::read(objects, image, components, None)?;
-    let (width, height) = (samples.width, samples.height);
     let mut values = vec![if white && !reversed { greatest(samples.bits) } else { 0 }; components];
 
     let soft = dict.get("SMask").map(|o| objects.stream(o)).transpose()?.flatten();
@@ -220,6 +290,8 @@ fn clean_samples(
         let reversed = is_reversed(objects, &soft.dict)?;
         let mut alpha = Samples::read(objects, soft, 1, None)?;
         let transparent = if reversed { greatest(alpha.bits) } else { 0 };
+        alpha.divide((samples.width, samples.height))?;
+        samples.divide((alpha.width, alpha.height))?;
         alpha.fill(regions, to_unit, &[transparent]);
         dict.set("SMask", objects.add(alpha.stream(soft.dict.clone())));
     }
@@ -227,6 +299,8 @@ fn clean_samples(
         let hard = plain_image(objects, &hard)?;
         let reversed = is_reversed(objects, &hard.dict)?;
         let mut stencil = Samples::read(objects, &hard, 1, Some(1))?;
+        stencil.divide((samples.width, samples.height))?;
+        samples.divide((stencil.width, stencil.height))?;
         stencil.fill(regions, to_unit, &[u16::from(!reversed)]);
         dict.set("Mask", objects.add(stencil.stream(hard.dict)));
     } else if let Object::Array(ranges) = &mask {
@@ -235,6 +309,7 @@ fn clean_samples(
             *value = objects.resolve(&range[0])?.as_integer().and_then(|v| u16::try_from(v).ok()).unwrap_or(0);
         }
     } else if soft.is_none() {
+        let (width, height) = (samples.width, samples.height);
         let data = vec![0; row_bytes(width, 1, 1) * height as usize];
         let mut stencil = Samples { data, width, height, components: 1, bits: 1 };
         stencil.fill(regions, to_unit, &[1]);

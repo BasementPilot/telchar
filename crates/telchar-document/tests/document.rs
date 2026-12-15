@@ -340,7 +340,7 @@ fn corrupt_or_unsupported_filters_are_diagnosed() {
 
     let dct = page_with_contents(Stream::new(Dictionary::new().with("Filter", Object::name("DCTDecode")), vec![0xFF]));
     let d = Document::open(&dct).unwrap();
-    assert_eq!(d.page_content(&d.pages().unwrap()[0]).unwrap_err().kind, ErrorKind::Unsupported("7.4.8"));
+    assert_eq!(d.page_content(&d.pages().unwrap()[0]).unwrap_err().kind, ErrorKind::InvalidStream);
 }
 
 #[test]

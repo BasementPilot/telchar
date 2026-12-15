@@ -11,11 +11,15 @@ survive that, so signed files need `remove_signatures`. Encrypted files need new
 
 - Text: every glyph whose box (advance width, ascent and descent of the font) touches a mark. The rest stays where it
   was. Neighbouring glyphs whose boxes overlap a mark are removed too.
+  A small part of the box (at most 5 % of the font size) may be marked without that, as fonts have room there. The boxes of
+  Type 3 glyphs are exact, so that this does not apply to them.
+- Images with a mask of another size: the samples of both are divided until neither is coarser than the other. Otherwise, one
+  sample of a coarse mask could hide much more than the mark.
 - Paths: fills are cut with polygon geometry, lines are cut where their width would reach the mark. Dashes continue
   behind the gap. Clipping paths are only used, not removed.
 - Images: the samples under a mark are overwritten, with the soft mask and masks. Whole samples are
-  removed. Images with filters that Telchar does not decode (DCT, JPX, JBIG2, CCITT) are an error, or go as a whole with
-  `remove_undecodable_images`. Partial redaction of them follows with M28.
+  removed. Images that Telchar cannot decode (damaged data, unsupported features; until ADR 0022 all with image filters) are an error, or go as a whole with
+  `remove_undecodable_images`.
 - Shadings: types 1 to 3 are clipped, meshes are data like images and go as a whole.
 - Forms, patterns and Type 3 glyphs are copied if one use is marked and another one is not.
 

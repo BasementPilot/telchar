@@ -5,7 +5,7 @@ use crate::decode::{Objects, resolved_pipeline};
 use crate::icc::IccProfile;
 use crate::image_color::stated_profile;
 use crate::rewrite::Rewrite;
-use telchar_filters::{DecodeLimits, JpxChannelKind, JpxColorSpace, JpxImage, decode_data};
+use telchar_filters::{DecodeLimits, FilterSpec, JpxChannelKind, JpxColorSpace, JpxImage, decode_data};
 use telchar_images::ColorChunks;
 use telchar_syntax::{Dictionary, Error, ErrorKind, Object, Result, Stream};
 
@@ -68,14 +68,25 @@ pub(crate) fn mask_in_data(image: &JpxImage) -> Result<i64> {
 
 /// The JPEG 2000 data of a stream, if that is its last filter.
 pub(crate) fn jpx_data(objects: &dyn Objects, stream: &Stream) -> Result<Option<Vec<u8>>> {
+    Ok(encoded_data(objects, stream, "JPXDecode")?.map(|(_, data)| data))
+}
+
+/// What the last filter of a stream decodes, if it is `filter`.
+pub(crate) fn encoded_data(
+    objects: &dyn Objects,
+    stream: &Stream,
+    filter: &str,
+) -> Result<Option<(FilterSpec, Vec<u8>)>> {
     if stream.is_external() {
         return Ok(None);
     }
     let mut pipeline = resolved_pipeline(objects, &stream.dict, ["Filter", "DecodeParms"])?;
-    if pipeline.pop().is_none_or(|last| last.name != "JPXDecode") {
-        return Ok(None);
+    match pipeline.pop() {
+        Some(last) if last.name == filter => {
+            Ok(Some((last, decode_data(&stream.data, &pipeline, &DecodeLimits::default())?)))
+        }
+        _ => Ok(None),
     }
-    decode_data(&stream.data, &pipeline, &DecodeLimits::default()).map(Some)
 }
 
 /// Reports what is wrong with the JPEG 2000 data of an image and the entries

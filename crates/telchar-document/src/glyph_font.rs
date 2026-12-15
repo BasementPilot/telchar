@@ -146,6 +146,9 @@ pub(crate) struct Glyph {
     pub(crate) advance: f64,
     /// What the glyph covers, relative to the current point.
     pub(crate) area: Rect,
+    /// Whether `area` is the box that a Type 3 font states. Other boxes have
+    /// room around the glyph.
+    pub(crate) is_exact: bool,
     /// Whether word spacing applies (9.3.3).
     pub(crate) is_space: bool,
     pub(crate) text: Option<String>,
@@ -269,12 +272,13 @@ impl GlyphFont {
                 let advance = self.matrix.a * width;
                 let (left, right) = across(advance);
                 let mut area = Rect { llx: left, lly: -descent, urx: right, ury: ascent };
-                if let Some(b) = self.boxes.get(&code) {
+                let stated = self.boxes.get(&code);
+                if let Some(b) = stated {
                     let corners = [(b.llx, b.lly), (b.urx, b.lly), (b.urx, b.ury), (b.llx, b.ury)];
                     area = crate::redact_path::bounds(corners.map(|(x, y)| self.matrix.apply(x, y))).unwrap_or(area);
                 }
                 let text = self.unicode.get(&string[..1]).cloned();
-                Ok(Glyph { length: 1, advance, area, is_space: code == 32, text })
+                Ok(Glyph { length: 1, advance, area, is_exact: stated.is_some(), is_space: code == 32, text })
             }
             Kind::Composite { map, widths, default, vertical } => {
                 let (length, cid) = map.next(string);
@@ -297,7 +301,7 @@ impl GlyphFont {
                     }
                 };
                 let text = self.unicode.get(code).cloned();
-                Ok(Glyph { length, advance, area, is_space: code == b" ", text })
+                Ok(Glyph { length, advance, area, is_exact: false, is_space: code == b" ", text })
             }
         }
     }

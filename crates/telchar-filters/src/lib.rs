@@ -1,6 +1,7 @@
 //! PDF stream filters (ISO 32000-2:2020 7.4), implemented natively:
 //! ASCIIHexDecode, ASCII85Decode, LZWDecode, FlateDecode (RFC 1950/1951
-//! inflate and deflate), RunLengthDecode and the TIFF/PNG predictors.
+//! inflate and deflate), RunLengthDecode and the TIFF/PNG predictors, and for
+//! images CCITTFaxDecode, JBIG2Decode, DCTDecode (JPEG) and JPXDecode (JPEG 2000).
 //!
 //! ```
 //! use telchar_filters::{DecodeLimits, decode_stream, flate_stream};
@@ -18,6 +19,7 @@ mod bits;
 pub mod ccitt;
 mod ccitt_tables;
 pub mod chain;
+pub mod dct;
 pub mod deflate;
 pub mod inflate;
 pub mod jbig2;
@@ -30,6 +32,7 @@ pub mod run_length;
 pub use ascii::{decode_ascii_hex, decode_ascii85, encode_ascii_hex, encode_ascii85};
 pub use ccitt::{CcittParams, decode_ccitt, encode_ccitt};
 pub use chain::{DecodeLimits, FilterSpec, decode_data, decode_stream, filter_pipeline, flate_stream, is_image_filter};
+pub use dct::{JpegSamples, decode_jpeg, jpeg_color_transform};
 pub use deflate::{Level, deflate, encode_zlib};
 pub use inflate::{adler32, decode_zlib, inflate};
 pub use jbig2::{Jbig2Image, decode_jbig2};

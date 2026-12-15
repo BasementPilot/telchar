@@ -60,7 +60,7 @@ Telchar = native font engine + graphics engine + image engine + PDF writer
   with errata are marked "Goto errata". EBNF grammars from the errata are
   embedded attachments (extract with PyMuPDF to `spec/attachments/`).
 - `spec/itu/`: ITU-T T.4, T.6 (facsimile), T.88 (JBIG2, 08/2018, with conformance data in `t88soft/data`), T.800 (JPEG 2000, 06/2019).
-  ITU sells T.81 (JPEG); it is not there.
+  `t81/`: T.81 (JPEG, 09/1992), the copy on the W3C website.
 - ISO/TS 32001 (hash algorithms), 32002 (digital signatures), 32003 (AES-GCM),
   32004 (integrity protection), 32005 (structure namespace), PDF Association
   application notes AN001–AN003, Well-Tagged PDF 1.0.
@@ -132,6 +132,7 @@ UTF-8 with `\n` line endings.
 - Filters (Flate, LZW, ASCII85, predictors): `crates/telchar-filters/src/`
 - Scans: `ccitt`, `jbig2/`, `mq` (arithmetic decoder) in `crates/telchar-filters/src/` (ADR 0022); `python -I tools/verify_scans.py`;
   JPEG 2000: `jpx/`, `crates/telchar-document/src/jpeg2000.rs`, `python -I tools/verify_jpeg2000.py`, fixtures from `tools/make_jpx_fixtures.py` (an encoder);
+  JPEG: `dct`, fixtures from `tools/make_jpeg_fixtures.py` (an encoder and a reference decoder);
   fixtures from `tools/make_fax_fixtures.py`, `tools/make_jbig2_fixtures.py` (a JBIG2 encoder), tables from `tools/make_fax_tables.py`;
   with `spec/`: `cargo test -p telchar-filters --test jbig2 -- --ignored`
 - Font engine (TrueType, cmap, kerning, subsetting; `cff`, `charstring`, `vertical`: ADR 0012): `crates/telchar-fonts/src/`;
