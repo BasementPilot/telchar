@@ -67,7 +67,7 @@ Telchar = native font engine + graphics engine + image engine + PDF writer
 
 `telchar-syntax` (objects, lexer, parser, serializer; no deps) <-
 `telchar-file` (header, xref, trailer, reader, writer, incremental updates,
-encryption; uses `telchar-crypto`) <- `telchar-document` (catalog, page tree, content streams, graphics
+encryption, byte ranges and MACs; uses `telchar-crypto` and `telchar-pki`) <- `telchar-document` (catalog, page tree, content streams, graphics
 operators, resources, text; uses `telchar-filters` (7.4) and `telchar-fonts`
 (clause 9) and `telchar-images` (8.9)) <- `telchar` (facade) <- `telchar-cli`. Parsers are
 iterative with explicit depth limits. Details: docs/architecture.md;
@@ -101,6 +101,14 @@ UTF-8 with `\n` line endings.
   `crates/telchar-file/src/security.rs` (ADR 0006); check with
   `python -I tools/verify_encryption.py`; fixtures of other writers from
   `tools/make_encryption_fixtures.py`, tables from `tools/make_crypto_tables.py`
+- Signatures: hash functions, RSA and curves in `crates/telchar-crypto/src/`; X.509, CMS,
+  time-stamps, MAC tokens in `crates/telchar-pki/src/` (no PDF knowledge, no network);
+  `crates/telchar-file/src/integrity.rs` (byte ranges, MAC);
+  `crates/telchar-document/src/`: `signature` (signing, DSS), `verify`, `modification`
+  (changes after signing: forbidden unless a rule permits them), `fields` (ADR 0007).
+  Check with `python -I tools/verify_signatures.py` (OpenSSL, `cryptography`). Fixtures from
+  `tools/make_pki_fixtures.py` (test keys), `tools/make_signed_fixtures.py` (files signed by
+  OpenSSL), `tools/make_signature_vectors.py`
 - Filters (Flate, LZW, ASCII85, predictors): `crates/telchar-filters/src/`
 - Font engine (TrueType, cmap, kerning, subsetting): `crates/telchar-fonts/src/`
 - Catalog, page tree, content, geometry, text: `crates/telchar-document/src/`

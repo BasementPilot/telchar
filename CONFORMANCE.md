@@ -14,6 +14,9 @@ The structure of tagged files is walked independently by `tools/verify_tags.py`
 1.30.4 reports the declared variant of `tagged.pdf` as compliant with both WTPDF
 1.0 profiles (machine-checkable rules only). Its PDF/UA-2 profile reports a
 single failure: Telchar does not write the PDF/UA identification schema.
+Signatures and time-stamps are verified with OpenSSL and the Python package
+`cryptography`, MAC tokens with a separate implementation, all in
+`tools/verify_signatures.py`.
 
 ## Coverage matrix
 
@@ -53,10 +56,13 @@ single failure: Telchar does not write the PDF/UA identification schema.
 | 7.6.3.2 | RC4 and AES-128 (`V` 1, 2, 4; deprecated) | Read and update only | file `security` | New files always use AES-256; `V` 0 and 3 raise Unsupported |
 | 7.6.4 | Standard security handler, revision 6: passwords, permissions, Algorithms 2.A, 2.B, 8–13 | Done | file `security` | Permissions are reported; only updates without any permission to change are refused |
 | 7.6.4 | Standard security handler, revisions 2–4 (deprecated) | Read and update only | file `security` | Revision 5 raises Unsupported |
-| 7.6.5 | Public-key security handlers | Unsupported | file | Needs certificates (M13) |
+| 7.6.5 | Public-key security handlers | Unsupported | file | Follow-up of M13 |
 | 7.6.6 | Crypt filters, `Identity`, unencrypted metadata | Partial | file `security` | Writing: one filter for all, optionally plain metadata; encrypting embedded files only is read, not written |
 | ISO/TS 32003 | AES-256-GCM (`AESV4`, `V` 6, `R` 7) with extension declaration | Done | crypto, file `security`, example `encrypted-gcm.pdf` | Verified with a decryptor in Python (`tools/verify_encryption.py`), as no available reader supports it |
-| 7.12 | Extensions dictionary | Partial | file `security` | Only the entry of ISO/TS 32003 is written |
+| 7.12 | Extensions dictionary | Partial | file `extension` | Written for ISO/TS 32001 to 32004; extensions of other developers are kept, not created |
+| ISO/TS 32001 | SHA-3 and SHAKE256 in signatures and time-stamps | Done | crypto, pki, document `signature` | — |
+| ISO/TS 32002 | ECDSA (NIST and Brainpool curves), Ed25519, Ed448 | Done | crypto, pki, document `signature` (all nine key types) | Checked with OpenSSL, EdDSA with `cryptography` |
+| ISO/TS 32004 | MAC tokens, standalone and attached to signatures | Done | pki `mac`, file `integrity`, example `signed-encrypted.pdf` | The attached token was checked with an independent implementation; no reader that supports this was available |
 | 7.7.2 | Catalog (Type, Version, Pages) | Partial | document | Other catalog entries are passed through, not validated |
 | 7.7.3.2 | Page tree nodes, Count, Parent | Done | document | Builder writes balanced trees (fan-out 32); reader detects cycles and shared nodes |
 | 7.7.3.3 | Page objects (MediaBox, CropBox, Rotate, Resources, Contents) | Partial | document | Other page entries pass through via `set_entry` |
@@ -97,6 +103,17 @@ single failure: Telchar does not write the PDF/UA identification schema.
 | 12.3.3 | Document outline: linked lists, Count (open/closed), colour, flags; reader validates structure | Done | document, MuPDF, pypdf | — |
 | 12.4.2 | Page labels (all styles, prefix, St) | Done | document, MuPDF, pypdf | — |
 | 12.5.6.5 | Link annotations (Dest, A; Border [0 0 0]; P) | Done | document, MuPDF | Highlighting mode is not written; QuadPoints and Contents are optional |
+| 12.7.4 | Field tree: names, inheritance of `FT`, `V`, `Ff` | Partial | document `fields` | Reading only; forms other than signature fields cannot be created yet |
+| 12.7.5.5 | Signature fields: prepared or created when signing, visible or invisible, `Lock` | Partial | document `signature`, MuPDF, pypdf | Binding seed values (`SV`) raise Unsupported; not available in documents that the builder tags |
+| 12.8.1 | Signature dictionaries, `ByteRange` | Done | document `signatures`, OpenSSL | `Changes`, `Prop_Build` and `Prop_AuthTime` are not written |
+| 12.8.2.2, 12.8.2.4 | DocMDP and FieldMDP: writing, analysis of later changes | Done | document `modification` | Page templates and additions to the structure tree count as forbidden changes (ADR 0007) |
+| 12.8.2.3 | Usage rights signatures (deprecated) | Not used | — | Ignored when reading |
+| 12.8.3 | `ETSI.CAdES.detached`, `adbe.pkcs7.detached`; signature time-stamps | Done | pki, document, OpenSSL in both directions | No BER indefinite lengths |
+| 12.8.3 | `adbe.pkcs7.sha1`, `adbe.x509.rsa_sha1` (deprecated) | Read only | document, files signed by OpenSSL | — |
+| 12.8.4 | Document security store, validation-related information; CRL and OCSP | Done | document `signature`, `verify` | No delta or indirect CRLs, no name or policy constraints; `TU` and `TS` are not written |
+| 12.8.5 | Document time-stamps | Done | document, OpenSSL in both directions | — |
+| 12.8.6 | Permissions dictionary: `DocMDP` | Done | document | — |
+| 12.8.7 | Legal attestation dictionary | Planned | — | — |
 | 12.6.4.2 / 12.6.4.8 | GoTo (via Dest) and URI actions (ASCII, percent-encoded UTF-8) | Done | document, MuPDF | Other action types not implemented |
 | 14.6 | Marked content: BMC BDC EMC MP DP, nesting with text objects; artifacts (Table 363); `Span` properties | Done | document `marked`, `structure` | Property lists are written inline, not through `Properties` resources |
 | 14.7.2, 14.7.5 | Structure tree: elements (Table 355), MCR, OBJR, parent tree, ID tree; reading and diagnostics | Done | document `structure`, `tools/verify_tags.py` | Content items inside form XObjects (`Stm`) are read but not written: a form is tagged as a whole. Revision numbers, `AF`, pronunciation entries are not written |

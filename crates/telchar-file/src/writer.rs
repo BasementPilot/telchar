@@ -1,6 +1,8 @@
 //! Writing complete PDF files and incremental updates (ISO 32000-2 7.5).
 
+use crate::extension::IsoExtension;
 use crate::header::{Version, write_header};
+use crate::integrity::{Gap, MacKeys, UnsignedFile, attached_to, write_open};
 use crate::reader::{PdfFile, SectionKind};
 use crate::security::{self, Access, Encryption, Nonces, Security};
 use crate::xref::{XrefEntry, XrefSection, write_xref_section, write_xref_stream_data};
@@ -144,6 +146,17 @@ impl FileWriter {
         self.objects.is_empty()
     }
 
+    /// The objects, for example to copy them to another file. All of them
+    /// must be defined.
+    pub fn into_objects(self) -> Result<BTreeMap<u32, IndirectBody>> {
+        let defined = |(number, body): (u32, Option<IndirectBody>)| {
+            let missing =
+                || Error::new(ErrorKind::InvalidObjectNumber, format!("object {number} reserved but not set"));
+            Ok((number, body.ok_or_else(missing)?))
+        };
+        self.objects.into_iter().map(defined).collect()
+    }
+
     /// Serializes the file.
     pub fn write(&self, trailer: &TrailerInfo) -> Result<Vec<u8>> {
         for id in [Some(trailer.root), trailer.info].into_iter().flatten() {
@@ -172,11 +185,15 @@ impl FileWriter {
             if !security.info.encrypt_metadata {
                 security.metadata = root.and_then(|d| d.get_reference("Metadata"));
             }
-            if security.info.revision == 7 {
-                let mut root = root.cloned().unwrap_or_default();
-                security::declare_aes_gcm(&mut root)?;
-                catalog = Some(IndirectBody::from(root));
+            let mut root = root.cloned().unwrap_or_default();
+            let mut changed = false;
+            for (needed, extension) in [
+                (security.info.revision == 7, IsoExtension::AesGcm),
+                (security.info.requires_mac, IsoExtension::IntegrityProtection),
+            ] {
+                changed |= needed && extension.declare(&mut root)?;
             }
+            catalog = changed.then(|| IndirectBody::from(root));
             // The encryption dictionary is not encrypted and not stored in
             // an object stream (7.6.2, 7.5.7).
             let id = ObjectId { number: next_number, generation: 0 };
@@ -246,16 +263,19 @@ impl FileWriter {
         if let Some(id) = encrypt_entry {
             dict.set("Encrypt", id);
         }
+        let mut ending = Ending::standalone(encrypt);
         if self.mode == XrefMode::Table {
             let max = next_number - 1;
             complete_free_list(&mut section, max);
             dict.set("Size", i64::from(max) + 1);
-            finish(&mut out, 0, &section, &dict)?;
+            finish(&mut out, 0, &section, &dict, &mut ending)?;
         } else {
             let xref_number = next_number;
             complete_free_list(&mut section, xref_number);
-            finish_stream(&mut out, 0, &mut section, dict, ObjectId { number: xref_number, generation: 0 })?;
+            let id = ObjectId { number: xref_number, generation: 0 };
+            finish_stream(&mut out, 0, &mut section, dict, id, &mut ending)?;
         }
+        ending.seal(&mut out)?;
         Ok(out)
     }
 }
@@ -269,6 +289,41 @@ fn complete_free_list(section: &mut XrefSection, max: u32) {
     }
 }
 
+/// What the trailer says about the MAC of the revision (ISO/TS 32004).
+struct Ending {
+    mac: Option<(MacKeys, Random)>,
+    /// The MAC is part of this signature.
+    signature: Option<ObjectId>,
+    gap: Option<Gap>,
+}
+
+impl Ending {
+    fn standalone(encryption: Option<(Security, Nonces)>) -> Self {
+        let mac = encryption
+            .filter(|(security, _)| security.info.requires_mac)
+            .and_then(|(security, mut nonces)| Some((security.mac_keys()?, nonces.fork())));
+        Self { mac, signature: None, gap: None }
+    }
+
+    fn write_trailer(&mut self, out: &mut Vec<u8>, trailer: &Dictionary) -> Result<()> {
+        match (&mut self.mac, self.signature) {
+            (None, _) => write_open(out, trailer)?,
+            (Some(_), Some(id)) => write_open(out, &trailer.clone().with("AuthCode", attached_to(id)))?,
+            (Some((keys, random)), None) => self.gap = Some(keys.write_trailer(out, trailer, random)?),
+        }
+        out.extend_from_slice(b">>");
+        Ok(())
+    }
+
+    /// Enters the MAC into the complete file.
+    fn seal(&mut self, out: &mut [u8]) -> Result<()> {
+        match (&mut self.mac, self.gap) {
+            (Some((keys, random)), Some(gap)) => keys.seal(out, gap, random),
+            _ => Ok(()),
+        }
+    }
+}
+
 /// Appends a cross-reference stream object `id` covering `section` plus its
 /// own entry, then `startxref` and `%%EOF` (7.5.8). `trailer` holds the
 /// Table 15 entries; `Size` is computed unless already present.
@@ -278,6 +333,7 @@ fn finish_stream(
     section: &mut XrefSection,
     mut trailer: Dictionary,
     id: ObjectId,
+    ending: &mut Ending,
 ) -> Result<()> {
     let offset = out.len() - base;
     section.insert(id.number, XrefEntry::InUse { offset: offset as u64, generation: id.generation });
@@ -295,18 +351,29 @@ fn finish_stream(
             .set("Index", Object::Array(index.iter().flat_map(|&(a, b)| [Object::from(a), Object::from(b)]).collect()));
     }
     // Stream entries come from the encoded stream itself.
-    let stream: Stream = flate_stream(trailer, &data);
-    write_indirect_object(out, &IndirectObject { id, body: stream.into() })?;
+    let Stream { mut dict, data } = flate_stream(trailer, &data);
+    dict.set("Length", data.len());
+    let _ = writeln!(out, "{} {} obj", id.number, id.generation);
+    ending.write_trailer(out, &dict)?;
+    out.extend_from_slice(b"\nstream\n");
+    out.extend_from_slice(&data);
+    out.extend_from_slice(b"\nendstream\nendobj\n");
     let _ = write!(out, "startxref\n{offset}\n%%EOF\n");
     Ok(())
 }
 
 /// Appends `xref`, `trailer`, `startxref` and `%%EOF`. `base` is the header offset.
-fn finish(out: &mut Vec<u8>, base: usize, section: &XrefSection, trailer: &Dictionary) -> Result<()> {
+fn finish(
+    out: &mut Vec<u8>,
+    base: usize,
+    section: &XrefSection,
+    trailer: &Dictionary,
+    ending: &mut Ending,
+) -> Result<()> {
     let xref_offset = out.len() - base;
     write_xref_section(out, section)?;
     out.extend_from_slice(b"trailer\n");
-    write_object(out, &Object::Dictionary(trailer.clone()))?;
+    ending.write_trailer(out, trailer)?;
     let _ = write!(out, "\nstartxref\n{xref_offset}\n%%EOF\n");
     Ok(())
 }
@@ -453,7 +520,7 @@ impl<'f, 'a> IncrementalUpdate<'f, 'a> {
     /// Sets an additional trailer entry (for example a new `Root` or `Info`).
     /// `Size`, `Prev` and `ID` are maintained automatically.
     pub fn set_trailer_entry(&mut self, key: &'static str, value: impl Into<Object>) -> Result<()> {
-        if matches!(key, "Size" | "Prev" | "ID" | "XRefStm") {
+        if matches!(key, "Size" | "Prev" | "ID" | "XRefStm" | "AuthCode") {
             return Err(Error::new(ErrorKind::InvalidTrailer, format!("{key} is maintained by the writer")));
         }
         if key == "Encrypt" {
@@ -473,6 +540,30 @@ impl<'f, 'a> IncrementalUpdate<'f, 'a> {
 
     /// Returns the original file with the update appended.
     pub fn write(&self) -> Result<Vec<u8>> {
+        let (mut out, mut ending, _) = self.append(None)?;
+        ending.seal(&mut out)?;
+        Ok(out)
+    }
+
+    /// Returns the file with the update appended, in which the object
+    /// `signature` still has to receive its signature.
+    ///
+    /// The object shall be a signature dictionary (12.8.1, Table 255) set by
+    /// this update without `ByteRange` and `Contents`; these are added with
+    /// space for a signature of `reserve` bytes.
+    pub fn write_for_signature(&self, signature: ObjectId, reserve: usize) -> Result<UnsignedFile> {
+        if self.file.header().base != 0 {
+            return Err(Error::new(ErrorKind::InvalidSignature, "a file with data before its header cannot be signed"));
+        }
+        let (mut bytes, ending, gap) = self.append(Some((signature, reserve)))?;
+        let gap = gap.ok_or_else(|| {
+            Error::new(ErrorKind::InvalidSignature, format!("{signature} is no signature dictionary of this update"))
+        })?;
+        let range = gap.complete(&mut bytes)?;
+        Ok(UnsignedFile { bytes, range, mac: ending.mac })
+    }
+
+    fn append(&self, signature: Option<(ObjectId, usize)>) -> Result<(Vec<u8>, Ending, Option<Gap>)> {
         let input = self.file.input();
         let base = self.file.header().base;
         let mut out = input.to_vec();
@@ -481,6 +572,7 @@ impl<'f, 'a> IncrementalUpdate<'f, 'a> {
         }
         let appended_start = out.len();
         let mut encryption = self.encryption()?;
+        let mut gap = None;
         let mut section = XrefSection::new();
         // State after the update: number -> entry (offsets filled below).
         let mut state: BTreeMap<u32, XrefEntry> = self.file.xref().clone();
@@ -499,7 +591,18 @@ impl<'f, 'a> IncrementalUpdate<'f, 'a> {
                         Some((security, nonces)) => security.encrypt_body(id, body.clone(), nonces)?,
                         None => body.clone(),
                     };
-                    write_indirect_object(&mut out, &IndirectObject { id, body })?;
+                    match (signature, body) {
+                        (Some((signature, reserve)), IndirectBody::Object(Object::Dictionary(mut dict)))
+                            if signature == id =>
+                        {
+                            dict.remove(b"ByteRange");
+                            dict.remove(b"Contents");
+                            let _ = writeln!(out, "{} {} obj", id.number, id.generation);
+                            gap = Some(Gap::write(&mut out, &dict, "Contents", reserve)?);
+                            out.extend_from_slice(b"\nendobj\n");
+                        }
+                        (_, body) => write_indirect_object(&mut out, &IndirectObject { id, body })?,
+                    }
                     state.insert(number, entry);
                     section.insert(number, entry);
                 }
@@ -565,6 +668,7 @@ impl<'f, 'a> IncrementalUpdate<'f, 'a> {
                     | b"FFilter"
                     | b"FDecodeParms"
                     | b"DL"
+                    | b"AuthCode"
             ) {
                 trailer.insert(k.clone(), v.clone());
             }
@@ -589,16 +693,19 @@ impl<'f, 'a> IncrementalUpdate<'f, 'a> {
             _ => changing.clone(),
         };
         trailer.set("ID", Object::Array(vec![permanent.into(), changing.into()]));
+        let mut ending = Ending::standalone(encryption);
+        ending.signature = signature.map(|(id, _)| id);
         match self.file.sections().first().map(|s| s.kind) {
             Some(SectionKind::Stream(_)) => {
                 // A file that uses cross-reference streams is updated with
                 // another cross-reference stream (Table 17 Prev).
                 let number = u32::try_from(size).unwrap_or(u32::MAX);
                 trailer.set("Size", i64::from(number) + 1);
-                finish_stream(&mut out, base, &mut section, trailer, ObjectId { number, generation: 0 })?;
+                let id = ObjectId { number, generation: 0 };
+                finish_stream(&mut out, base, &mut section, trailer, id, &mut ending)?;
             }
-            _ => finish(&mut out, base, &section, &trailer)?,
+            _ => finish(&mut out, base, &section, &trailer, &mut ending)?,
         }
-        Ok(out)
+        Ok((out, ending, gap))
     }
 }

@@ -4,9 +4,9 @@
 //! unambiguously. Requirements whose violation does not prevent reading are
 //! reported here instead, each with the clause that states them.
 
+use crate::extension::IsoExtension;
 use crate::header::Version;
 use crate::reader::PdfFile;
-use crate::security::declares_aes_gcm;
 use crate::xref::XrefEntry;
 use telchar_syntax::{ErrorKind, MAX_GENERATION, Object};
 
@@ -86,6 +86,9 @@ pub fn check_file(file: &PdfFile<'_>) -> Vec<Diagnostic> {
         Some(_) => push("7.5.5", "ID shall be an array".into()),
     }
 
+    if let Some(Err(e)) = file.verify_mac() {
+        push("ISO/TS 32004 6", e.message);
+    }
     // 7.6: the encryption dictionary and the integrity of encrypted objects.
     if let Some(security) = file.security() {
         for problem in &security.problems {
@@ -95,9 +98,16 @@ pub fn check_file(file: &PdfFile<'_>) -> Vec<Diagnostic> {
             push("7.5.5", "ID is required in encrypted files".into());
         }
         if security.info.version == 6 {
-            let declared = file.root().and_then(|id| file.get_dictionary(id)).is_ok_and(|c| declares_aes_gcm(&c));
+            let declared =
+                file.root().and_then(|id| file.get_dictionary(id)).is_ok_and(|c| IsoExtension::AesGcm.is_declared(&c));
             if !declared {
                 push("ISO/TS 32003 4", "the catalog does not declare the AES-GCM extension".into());
+            }
+        }
+        if security.info.requires_mac {
+            let declared = file.root().and_then(|id| file.get_dictionary(id));
+            if !declared.is_ok_and(|c| IsoExtension::IntegrityProtection.is_declared(&c)) {
+                push("ISO/TS 32004 4", "the catalog does not declare the integrity protection extension".into());
             }
         }
         for id in file.object_ids() {

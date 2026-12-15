@@ -13,11 +13,12 @@ use crate::geometry::{Matrix, Rect, numbers};
 use crate::icc::{IccColorSpace, IccProfile};
 use crate::navigation::{Destination, Link, OutlineItem, PageLabel, Target, Targets, View};
 use crate::output_intent::OutputIntent;
+use crate::signature::FieldLock;
 use crate::standard::StandardType;
 use crate::structure::{Element, ElementId, NamespaceId, PageRef, PageTags, Resolved, Structure, err};
 use crate::text::{EmbeddedFont, FontId, ShapedText};
 use crate::transparency::TransparencyGroup;
-use telchar_file::{Encryption, FileWriter, TrailerInfo, Version, XrefMode};
+use telchar_file::{Encryption, FileWriter, IncrementalUpdate, TrailerInfo, Version, XrefMode};
 use telchar_filters::flate_stream;
 use telchar_fonts::Font;
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result, Stream};
@@ -135,6 +136,8 @@ pub struct PageBuilder {
     content: ContentBuilder,
     extra: Dictionary,
     links: Vec<(Link, bool)>,
+    /// Signature fields merged with their widget annotations.
+    widgets: Vec<Dictionary>,
     tags: PageTags,
     group: Option<TransparencyGroup>,
     output_intents: Vec<ObjectId>,
@@ -152,6 +155,7 @@ impl PageBuilder {
             content: ContentBuilder::new(),
             extra: Dictionary::new(),
             links: Vec::new(),
+            widgets: Vec::new(),
             tags: PageTags::default(),
             group: None,
             output_intents: Vec::new(),
@@ -251,6 +255,29 @@ impl PageBuilder {
         Ok(self)
     }
 
+    /// Adds an empty signature field (12.7.5.5) with this name, to be signed
+    /// later with [`Document::sign`]. `lock` says what signing it locks.
+    ///
+    /// The name shall be unique in the document and not contain periods.
+    /// Tagged documents cannot have such fields yet, because they would be
+    /// missing from the structure tree.
+    ///
+    /// [`Document::sign`]: crate::Document::sign
+    pub fn add_signature_field(
+        &mut self,
+        doc: &mut DocumentBuilder,
+        name: &str,
+        rect: Rect,
+        lock: Option<&FieldLock>,
+    ) -> Result<&mut Self> {
+        if !rect.is_finite() {
+            return Err(err("the rectangle of a signature field shall be finite"));
+        }
+        let field = doc.signature_field(name, lock)?;
+        self.widgets.push(field.with("Rect", rect.to_object()));
+        Ok(self)
+    }
+
     /// Begins a marked-content sequence that is a content item of `element`
     /// (14.7.5.2). Everything painted until [`PageBuilder::end_tag`] is real
     /// content of that element; content items do not nest. An element may
@@ -315,9 +342,29 @@ fn unknown_font(font: FontId) -> Error {
     Error::new(ErrorKind::InvalidDocument, format!("font {font:?} was not added to this document"))
 }
 
+/// Collects the references in `object`.
+fn references(object: &Object, out: &mut Vec<ObjectId>) {
+    match object {
+        Object::Reference(id) => out.push(*id),
+        Object::Array(items) => items.iter().for_each(|o| references(o, out)),
+        Object::Dictionary(d) => d.iter().for_each(|(_, o)| references(o, out)),
+        _ => {}
+    }
+}
+
+fn renumber(object: &mut Object, numbers: &std::collections::BTreeMap<ObjectId, ObjectId>) {
+    match object {
+        Object::Reference(id) => *id = numbers.get(id).copied().unwrap_or(*id),
+        Object::Array(items) => items.iter_mut().for_each(|o| renumber(o, numbers)),
+        Object::Dictionary(d) => d.iter_mut().for_each(|(_, o)| renumber(o, numbers)),
+        _ => {}
+    }
+}
+
 struct FinishedPage {
     dict: Dictionary,
     links: Vec<(Link, bool)>,
+    widgets: Vec<Dictionary>,
     tags: PageTags,
 }
 
@@ -345,6 +392,9 @@ pub struct DocumentBuilder {
     output_intents: Vec<ObjectId>,
     /// Transparency groups among the form XObjects, for soft masks.
     pub(crate) form_groups: std::collections::BTreeMap<ObjectId, TransparencyGroup>,
+    /// Signature fields that were written, and the names of all.
+    form_fields: Vec<Object>,
+    pub(crate) field_names: Vec<String>,
 }
 
 impl std::fmt::Debug for DocumentBuilder {
@@ -385,6 +435,8 @@ impl DocumentBuilder {
             profiles: Vec::new(),
             output_intents: Vec::new(),
             form_groups: std::collections::BTreeMap::new(),
+            form_fields: Vec::new(),
+            field_names: Vec::new(),
         }
     }
 
@@ -684,7 +736,7 @@ impl DocumentBuilder {
         for (k, v) in page.extra.iter() {
             dict.insert(k.clone(), v.clone());
         }
-        self.pages.push(FinishedPage { dict, links: page.links, tags: page.tags });
+        self.pages.push(FinishedPage { dict, links: page.links, widgets: page.widgets, tags: page.tags });
         Ok(self.pages.len() - 1)
     }
 
@@ -702,6 +754,14 @@ impl DocumentBuilder {
             catalog.set("StructTreeRoot", root);
         }
         self.write_navigation(targets, &mut catalog)?;
+        if !self.form_fields.is_empty() {
+            if self.catalog.contains_key("AcroForm") {
+                return Err(err("AcroForm is managed by the builder"));
+            }
+            // SignaturesExist: there are signature fields (Table 225).
+            let fields = Object::Array(std::mem::take(&mut self.form_fields));
+            catalog.set("AcroForm", Dictionary::new().with("Fields", fields).with("SigFlags", 1));
+        }
         if !self.output_intents.is_empty() {
             if self.catalog.contains_key("OutputIntents") {
                 return Err(err("OutputIntents is managed by the builder"));
@@ -714,6 +774,41 @@ impl DocumentBuilder {
         let root = self.writer.add(catalog);
         self.write_fonts()?;
         self.writer.write(&TrailerInfo { root, info: self.info })
+    }
+
+    /// Copies `object` and everything it refers to into an update of an
+    /// existing file, with new object numbers, and returns the new
+    /// identifier. Pages of this builder are not written.
+    ///
+    /// This is the way to add text with embedded fonts, images and other
+    /// content to an existing file: create it here, for example as a form
+    /// XObject, and refer to it in the update.
+    pub fn copy_to_update(mut self, object: ObjectId, update: &mut IncrementalUpdate<'_, '_>) -> Result<ObjectId> {
+        self.write_fonts()?;
+        let mut objects = self.writer.into_objects()?;
+        let mut numbers = std::collections::BTreeMap::new();
+        let mut pending = vec![object];
+        let mut copied = Vec::new();
+        while let Some(id) = pending.pop() {
+            if numbers.contains_key(&id) {
+                continue;
+            }
+            let body = objects.remove(&id.number).ok_or_else(|| err(format!("object {id} does not exist")))?;
+            numbers.insert(id, update.allocate());
+            match &body {
+                IndirectBody::Object(o) => references(o, &mut pending),
+                IndirectBody::Stream(s) => s.dict.iter().for_each(|(_, o)| references(o, &mut pending)),
+            }
+            copied.push((id, body));
+        }
+        for (id, mut body) in copied {
+            match &mut body {
+                IndirectBody::Object(o) => renumber(o, &numbers),
+                IndirectBody::Stream(s) => s.dict.iter_mut().for_each(|(_, o)| renumber(o, &numbers)),
+            }
+            update.set(numbers[&id], body)?;
+        }
+        Ok(numbers[&object])
     }
 
     /// Validates the logical structure and assigns its object numbers.
@@ -755,8 +850,17 @@ impl DocumentBuilder {
                 }
                 links.push((self.writer.add(d), link_key));
             }
-            if !links.is_empty() {
-                page.dict.set("Annots", Object::Array(links.iter().map(|(a, _)| (*a).into()).collect()));
+            let mut annotations: Vec<Object> = links.iter().map(|(a, _)| (*a).into()).collect();
+            for widget in page.widgets.drain(..) {
+                if tagged {
+                    return Err(Error::unsupported("14.8.4.8.2", "signature fields in tagged documents"));
+                }
+                let widget = self.writer.add(widget.with("P", id));
+                annotations.push(widget.into());
+                self.form_fields.push(widget.into());
+            }
+            if !annotations.is_empty() {
+                page.dict.set("Annots", Object::Array(annotations));
                 // Structure order for keyboard navigation (Table 31).
                 if tagged && !page.dict.contains_key("Tabs") {
                     page.dict.set("Tabs", Object::name("S"));

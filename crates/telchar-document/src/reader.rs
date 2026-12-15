@@ -418,6 +418,7 @@ impl<'a> Document<'a> {
         let mut out = check_file(&self.file);
         let mut push = |clause: &'static str, message: String| out.push(Diagnostic { clause, message });
         self.check_metadata(&mut push);
+        self.check_signatures(&mut push);
         if let Err(e) = self.outline() {
             push("12.3.3", e.to_string());
         }

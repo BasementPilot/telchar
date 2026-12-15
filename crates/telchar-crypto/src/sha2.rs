@@ -134,6 +134,26 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     h.finish()
 }
 
+impl Sha512Core {
+    /// Starts SHA-384; the digest is the first 48 bytes.
+    #[must_use]
+    pub fn sha384() -> Self {
+        Self::start(H384)
+    }
+
+    /// Starts SHA-512.
+    #[must_use]
+    pub fn sha512() -> Self {
+        Self::start(H512)
+    }
+
+    /// Finishes and returns the whole state.
+    #[must_use]
+    pub fn finish(self) -> [u8; 64] {
+        join(&self.end().map(u64::to_be_bytes))
+    }
+}
+
 /// SHA-384 of `data`.
 #[must_use]
 pub fn sha384(data: &[u8]) -> [u8; 48] {

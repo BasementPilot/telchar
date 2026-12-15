@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/telchar-syntax",
     "crates/telchar-crypto",
+    "crates/telchar-pki",
     "crates/telchar-file",
     "crates/telchar-filters",
     "crates/telchar-fonts",
@@ -25,6 +26,7 @@ publish = false
 telchar = { path = "crates/telchar" }
 telchar-syntax = { path = "crates/telchar-syntax" }
 telchar-crypto = { path = "crates/telchar-crypto" }
+telchar-pki = { path = "crates/telchar-pki" }
 telchar-file = { path = "crates/telchar-file" }
 telchar-filters = { path = "crates/telchar-filters" }
 telchar-fonts = { path = "crates/telchar-fonts" }

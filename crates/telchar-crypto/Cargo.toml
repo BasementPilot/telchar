@@ -1,6 +1,6 @@
 [package]
 name = "telchar-crypto"
-description = "Cryptographic primitives for PDF encryption: SHA-2, MD5, AES (CBC, GCM), RC4, SASLprep"
+description = "Cryptographic primitives for PDF encryption and signatures: AES, SHA-2, SHA-3, RSA, ECDSA, EdDSA"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

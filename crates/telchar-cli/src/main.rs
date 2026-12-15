@@ -8,6 +8,9 @@
 //! telchar tags <file>      the structure tree (tagged PDF)
 //! telchar pages <file>     page boxes and rotation
 //! telchar objects <file>   every indirect object
+//! telchar signatures <file> [--trust <certificates.pem>]
+//!                           checks the signatures (exit code 1 unless all
+//!                           are valid and, with --trust, trusted)
 //! ```
 //!
 //! `--password <password>` opens an encrypted file. Other users of the
@@ -15,23 +18,31 @@
 //! environment variable `TELCHAR_PASSWORD`.
 #![forbid(unsafe_code)]
 
+use telchar::document::{AllowedChanges, SignatureKind, SignatureReport, TimeSource, VerificationOptions};
 use telchar::document::{Document, Permissions, StructureKid, WtpdfLevel};
+use telchar::pki::{Certificate, chain::Store};
 use telchar::syntax::{IndirectBody, to_vec};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let mut password = std::env::var("TELCHAR_PASSWORD").unwrap_or_default();
-    if let Some(at) = args.iter().position(|a| a == "--password") {
-        if at + 1 >= args.len() {
-            eprintln!("error: --password needs a value");
-            return ExitCode::from(2);
+    let mut options = [None, None];
+    for (name, value) in ["--password", "--trust"].into_iter().zip(&mut options) {
+        if let Some(at) = args.iter().position(|a| a == name) {
+            if at + 1 >= args.len() {
+                eprintln!("error: {name} needs a value");
+                return ExitCode::from(2);
+            }
+            *value = Some(args.remove(at + 1));
+            args.remove(at);
         }
-        password = args.remove(at + 1);
-        args.remove(at);
     }
+    let [password, trust] = options;
+    let password = password.or_else(|| std::env::var("TELCHAR_PASSWORD").ok()).unwrap_or_default();
     let (Some(command), Some(path)) = (args.first(), args.get(1)) else {
-        eprintln!("usage: telchar <info|check|wtpdf|tags|pages|objects> <file.pdf> [--password <password>]");
+        eprintln!(
+            "usage: telchar <info|check|wtpdf|tags|pages|objects|signatures> <file.pdf> [--password <password>] [--trust <certificates.pem>]"
+        );
         return ExitCode::from(2);
     };
     let bytes = match std::fs::read(path) {
@@ -41,7 +52,18 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match run(command, &bytes, &password) {
+    let trusted = trust.map(|path| {
+        let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        Certificate::from_pem(&text).map_err(|e| e.to_string())
+    });
+    let trusted = match trusted.transpose() {
+        Ok(trusted) => trusted,
+        Err(e) => {
+            eprintln!("error: cannot read the trusted certificates: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    match run(command, &bytes, &password, trusted) {
         Ok(code) => code,
         Err(e) => {
             eprintln!("error: {e}");
@@ -66,7 +88,60 @@ fn allowed(p: Permissions) -> String {
     if names.is_empty() { "viewing only".into() } else { names.join(", ") }
 }
 
-fn run(command: &str, bytes: &[u8], password: &str) -> telchar::Result<ExitCode> {
+/// Prints the result of checking one signature.
+fn print_report(report: &SignatureReport, with_trust: bool) {
+    let info = &report.signature;
+    let kind = match (info.kind, info.certifies) {
+        (SignatureKind::DocumentTimeStamp, _) => "document time-stamp",
+        (_, Some(AllowedChanges::None)) => "certification, no changes allowed",
+        (_, Some(AllowedChanges::FillForms)) => "certification, allows filling in forms and signing",
+        (_, Some(AllowedChanges::Annotate)) => "certification, allows forms, signing and annotations",
+        _ => "approval signature",
+    };
+    println!("{} ({kind}, {})", info.field, info.format);
+    println!("  valid: {}", if report.is_valid() { "yes" } else { "NO" });
+    for problem in &report.problems {
+        println!("    {problem}");
+    }
+    let algorithm = report.algorithm.map(|a| format!(", {a}")).unwrap_or_default();
+    if let Some(certificate) = &report.certificate {
+        println!("  signer: {}{algorithm}", certificate.subject_name());
+    }
+    println!("  covers: {}", if report.covers_file { "the whole file" } else { "an earlier version of the file" });
+    for (label, text) in [("reason", &info.reason), ("location", &info.location), ("contact", &info.contact)] {
+        if let Some(text) = text {
+            println!("  {label}: {text}");
+        }
+    }
+    if let Some(time) = info.claimed_time_utc() {
+        println!("  claimed time: {time}");
+    }
+    if let Some(time) = report.stamped_time {
+        println!("  time-stamp: {time}");
+    }
+    if !with_trust {
+        return;
+    }
+    if let Some(problem) = &report.time_stamp_problem {
+        println!("    time-stamp not used: {problem}");
+    }
+    let source = match report.time_source {
+        TimeSource::Verification => "now",
+        TimeSource::SignatureTimeStamp => "time-stamp of the signature",
+        TimeSource::DocumentTimeStamp => "document time-stamp",
+    };
+    println!("  trusted: {} (on {}, {source})", if report.is_trusted() { "yes" } else { "NO" }, report.time);
+    if let Some(validation) = &report.validation {
+        for problem in &validation.problems {
+            println!("    {problem}");
+        }
+        for name in &validation.unknown_revocation {
+            println!("    revocation status unknown: {name}");
+        }
+    }
+}
+
+fn run(command: &str, bytes: &[u8], password: &str, trusted: Option<Vec<Certificate>>) -> telchar::Result<ExitCode> {
     let doc = Document::open_with_password(bytes, password)?;
     match command {
         "info" => {
@@ -169,6 +244,21 @@ fn run(command: &str, bytes: &[u8], password: &str) -> telchar::Result<ExitCode>
                 }
             }
             Ok(ExitCode::SUCCESS)
+        }
+        "signatures" => {
+            let with_trust = trusted.is_some();
+            let store = Store { trusted: trusted.unwrap_or_default(), ..Store::default() };
+            let reports = doc.verify_signatures(&store, &VerificationOptions::default())?;
+            for report in &reports {
+                print_report(report, with_trust);
+            }
+            if reports.is_empty() {
+                println!("the document is not signed");
+            } else if !with_trust {
+                println!("note: signers are not checked; name trusted certificates with --trust");
+            }
+            let accepted = |r: &SignatureReport| if with_trust { r.is_trusted() } else { r.is_valid() };
+            Ok(if reports.iter().all(accepted) { ExitCode::SUCCESS } else { ExitCode::from(1) })
         }
         other => {
             eprintln!("unknown command '{other}'");

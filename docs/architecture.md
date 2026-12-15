@@ -22,11 +22,14 @@ or to a layout library on top.
 ```
 telchar-syntax      7.2, 7.3   objects, lexer, parser, serializer, Error
       ^
-telchar-crypto      7.6        SHA-2, AES (CBC, GCM), RC4, MD5, SASLprep,
-      ^                         random numbers; no dependencies
+telchar-crypto      7.6, 12.8  SHA-2, SHA-3, AES (CBC, GCM, key wrap), RC4,
+      ^                         MD5, RSA, ECDSA, EdDSA, SASLprep, random
+                                numbers; no dependencies
+telchar-pki         12.8.3,    ASN.1, X.509, CRL, OCSP, CMS, time-stamps,
+      ^              12.8.4     MAC tokens; uses only telchar-crypto
 telchar-file        7.5, 7.6,  header, xref table, trailer, PdfFile reader,
       ^              14.4       FileWriter, IncrementalUpdate, encryption,
-                                check_file
+                                byte ranges and MACs, check_file
 telchar-filters     7.4        ASCIIHex, ASCII85, LZW, Flate, RunLength,
       ^                         predictors, pipelines, DecodeLimits
 telchar-fonts       9          TrueType parsing, cmap, metrics, kerning,
@@ -37,11 +40,12 @@ telchar-document    7.7, 7.8,  catalog, page tree (balanced), inheritance,
       ^              8, 12.3,   resources, ContentBuilder, content parser,
                      14.6-14.9  navigation, structure tree, WTPDF checks,
                      7.10, 11   colour spaces, ICC, functions, shadings,
-                                patterns, transparency groups, soft masks
+                                patterns, transparency groups, soft masks,
+                     12.8       signing, verification, change analysis
 telchar             facade     re-exports
       ^
 telchar-cli         binary     info / check / wtpdf / tags / pages /
-                                objects
+                                objects / signatures
 ```
 
 `telchar-fonts` (clause 9) depends only on `telchar-syntax` for errors and

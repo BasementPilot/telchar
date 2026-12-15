@@ -92,6 +92,29 @@ impl<'a> PdfFile<'a> {
 
     /// Like [`PdfFile::parse_with_password`] with explicit decoding limits.
     pub fn parse_with(input: &'a [u8], password: &str, limits: DecodeLimits) -> Result<Self> {
+        let mut file = Self::parse_sections(input, limits)?;
+        file.unlock(password)?;
+        Ok(file)
+    }
+
+    /// The file as it was when it ended at `end`, before later incremental
+    /// updates (7.5.6). An encrypted file does not need its password again.
+    pub fn revision(&self, end: usize) -> Result<Self> {
+        let input = self
+            .input
+            .get(..end)
+            .ok_or_else(|| Error::new(ErrorKind::OutOfRange, "the revision ends after the end of the file"))?;
+        let mut file = Self::parse_sections(input, self.limits)?;
+        if file.trailer().get("Encrypt") != self.trailer().get("Encrypt") {
+            return Err(Error::new(ErrorKind::InvalidEncryption, "an update changed the encryption"));
+        }
+        if let Some(security) = &self.security {
+            file.adopt(security.clone())?;
+        }
+        Ok(file)
+    }
+
+    fn parse_sections(input: &'a [u8], limits: DecodeLimits) -> Result<Self> {
         let header = parse_header(input)?;
         let startxref = parse_startxref(input)?;
         let mut sections = Vec::new();
@@ -140,7 +163,7 @@ impl<'a> PdfFile<'a> {
                 }
             }
         }
-        let mut file = Self {
+        Ok(Self {
             input,
             header,
             startxref,
@@ -149,9 +172,7 @@ impl<'a> PdfFile<'a> {
             limits,
             object_streams: RefCell::new(BTreeMap::new()),
             security: None,
-        };
-        file.unlock(password)?;
-        Ok(file)
+        })
     }
 
     /// Sets up decryption if the trailer has an `Encrypt` entry (7.6.2).
@@ -175,6 +196,10 @@ impl<'a> PdfFile<'a> {
         };
         let mut security = Security::open(&dict, file_id, password)?;
         security.dictionary = id;
+        self.adopt(security)
+    }
+
+    fn adopt(&mut self, security: Security) -> Result<()> {
         let encrypt_metadata = security.info.encrypt_metadata;
         self.object_streams.borrow_mut().clear();
         self.security = Some(security);

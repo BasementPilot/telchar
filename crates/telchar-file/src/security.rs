@@ -8,6 +8,7 @@
 
 use crate::check::Diagnostic;
 use crate::header::Version;
+use crate::integrity::MacKeys;
 use telchar_crypto::{Aes, Random, equal, gcm, md5::md5, rc4::rc4, saslprep, sha2};
 use telchar_syntax::{
     Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, PdfString, Result, Stream, StringFormat,
@@ -90,8 +91,10 @@ impl Permissions {
         fill_forms: false,
         assemble: false,
     };
-    /// Bits 7, 8, 10 and 13 to 32, which writers always set.
+    /// Bits 7, 8, 10 and 13 to 32, which writers set, except that bit 13 is
+    /// zero if the file has a MAC (ISO/TS 32004 Table 3).
     const RESERVED: u32 = 0xffff_f2c0;
+    const NO_MAC: u32 = 1 << 12;
 
     /// The value of `P` as an unsigned number.
     #[must_use]
@@ -157,6 +160,9 @@ pub struct EncryptionInfo {
     pub permissions: Permissions,
     /// Which password was used.
     pub access: Access,
+    /// Whether every revision of the file needs a MAC (ISO/TS 32004). See
+    /// [`PdfFile::verify_mac`](crate::PdfFile::verify_mac).
+    pub requires_mac: bool,
 }
 
 impl EncryptionInfo {
@@ -197,6 +203,7 @@ pub struct Encryption {
     permissions: Permissions,
     algorithm: EncryptionAlgorithm,
     encrypt_metadata: bool,
+    mac: bool,
     random: Option<Random>,
 }
 
@@ -206,6 +213,7 @@ impl std::fmt::Debug for Encryption {
             .field("permissions", &self.permissions)
             .field("algorithm", &self.algorithm)
             .field("encrypt_metadata", &self.encrypt_metadata)
+            .field("mac", &self.mac)
             .finish_non_exhaustive()
     }
 }
@@ -224,6 +232,7 @@ impl Encryption {
             permissions: Permissions::ALL,
             algorithm: EncryptionAlgorithm::default(),
             encrypt_metadata: true,
+            mac: false,
             random: None,
         }
     }
@@ -247,6 +256,19 @@ impl Encryption {
     #[must_use]
     pub fn with_plain_metadata(mut self) -> Self {
         self.encrypt_metadata = false;
+        self
+    }
+
+    /// Protects the integrity of the whole file with a MAC (ISO/TS 32004), so
+    /// that readers can detect changes by anybody who does not know one of the
+    /// passwords. With an empty user password it protects against nobody.
+    ///
+    /// [`IncrementalUpdate`](crate::IncrementalUpdate) renews the MAC; other
+    /// software that changes the file without support for this extension
+    /// makes it invalid.
+    #[must_use]
+    pub fn with_mac(mut self) -> Self {
+        self.mac = true;
         self
     }
 
@@ -292,7 +314,7 @@ impl Encryption {
         let (u, ue) = entry(&user, &[])?;
         let (o, oe) = entry(&owner, &u)?;
         // Algorithm 10.
-        let bits = self.permissions.to_bits();
+        let bits = self.permissions.to_bits() & if self.mac { !Permissions::NO_MAC } else { !0 };
         let mut perms: [u8; 16] = random.bytes();
         perms[..4].copy_from_slice(&bits.to_le_bytes());
         perms[4..8].fill(0xff);
@@ -327,7 +349,12 @@ impl Encryption {
         if !self.encrypt_metadata {
             dict.set("EncryptMetadata", false);
         }
+        let mac_salt = self.mac.then(|| random.bytes::<32>().to_vec());
+        if let Some(salt) = &mac_salt {
+            dict.set("KDFSalt", PdfString::hex(salt.clone()));
+        }
         let security = Security {
+            mac_salt,
             cipher: Some(aes(&key)?),
             key: key.to_vec(),
             filters: vec![(Name::from_static("StdCF"), Some(method))],
@@ -341,6 +368,7 @@ impl Encryption {
                 encrypt_metadata: self.encrypt_metadata,
                 permissions: self.permissions,
                 access: Access::Owner,
+                requires_mac: self.mac,
             },
             dictionary: None,
             metadata: None,
@@ -370,6 +398,11 @@ impl Nonces {
     pub(crate) fn new(mut random: Random) -> Self {
         let next = u128::from_be_bytes(random.bytes());
         Self { random, next }
+    }
+
+    /// A new generator for other purposes.
+    pub(crate) fn fork(&mut self) -> Random {
+        Random::from_seed(&self.random.bytes::<32>())
     }
 
     fn cbc(&mut self) -> [u8; 16] {
@@ -499,6 +532,8 @@ pub(crate) struct Security {
     key: Vec<u8>,
     /// The expanded key for `AESV3` and `AESV4`.
     cipher: Option<Aes>,
+    /// `KDFSalt` (ISO/TS 32004 Table 2).
+    mac_salt: Option<Vec<u8>>,
     /// Entries of `CF`; `None` marks methods that are not supported.
     filters: Vec<(Name, Option<CryptMethod>)>,
     pub(crate) info: EncryptionInfo,
@@ -586,7 +621,18 @@ impl Security {
                 .or_else(|| password.and_then(|p| legacy.authenticate_user(&p)).map(|k| (k, Access::User)))
                 .ok_or_else(Self::wrong_password)?
         };
-        if bits & 3 != 0 || (revision >= 3 && bits & 0xffff_f0c0 != 0xffff_f0c0) {
+        let requires_mac = version >= 5 && bits & Permissions::NO_MAC == 0;
+        let reserved = if requires_mac { 0xffff_e0c0 } else { 0xffff_f0c0 };
+        let mac_salt = match dict.get("KDFSalt") {
+            Some(Object::String(salt)) if version >= 5 && salt.as_bytes().len() == 32 => Some(salt.as_bytes().to_vec()),
+            None if !requires_mac => None,
+            _ => {
+                let message = "KDFSalt shall be a string of 32 bytes".into();
+                problems.push(Diagnostic { clause: "ISO/TS 32004 5.1.1", message });
+                None
+            }
+        };
+        if bits & 3 != 0 || (revision >= 3 && bits & reserved != reserved) {
             problems.push(Diagnostic { clause: "7.6.4.2", message: format!("reserved bits of P ({p}) are wrong") });
         }
         let mut security = Self {
@@ -601,7 +647,9 @@ impl Security {
                 encrypt_metadata,
                 permissions: Permissions::from_bits(bits, revision),
                 access,
+                requires_mac,
             },
+            mac_salt,
             key,
             filters: Vec::new(),
             dictionary: None,
@@ -612,6 +660,11 @@ impl Security {
             security.read_filters(dict)?;
         }
         Ok(security)
+    }
+
+    /// The keys for the MAC, if the file can have one.
+    pub(crate) fn mac_keys(&self) -> Option<MacKeys> {
+        self.mac_salt.as_ref().map(|salt| MacKeys { file_key: self.key.clone(), salt: salt.clone() })
     }
 
     fn wrong_password() -> Error {
@@ -945,50 +998,6 @@ fn add_identity_filter(dict: &mut Dictionary) {
     dict.set("DecodeParms", params);
 }
 
-/// Whether the catalog declares the extension of ISO/TS 32003.
-pub(crate) fn declares_aes_gcm(catalog: &Dictionary) -> bool {
-    let is_gcm = |o: &Object| o.as_dictionary().is_some_and(|d| d.get_integer("ExtensionLevel") == Some(32003));
-    match catalog.get_dictionary("Extensions").and_then(|e| e.get("ISO_")) {
-        Some(Object::Array(items)) => items.iter().any(is_gcm),
-        Some(other) => is_gcm(other),
-        None => false,
-    }
-}
-
-/// Adds the developer extensions dictionary of ISO/TS 32003 clause 4.
-pub(crate) fn declare_aes_gcm(catalog: &mut Dictionary) -> Result<()> {
-    if declares_aes_gcm(catalog) {
-        return Ok(());
-    }
-    let mut extensions = match catalog.remove(b"Extensions") {
-        None => Dictionary::new().with("Type", Object::name("Extensions")),
-        Some(Object::Dictionary(d)) => d,
-        Some(_) => {
-            return Err(Error::new(
-                ErrorKind::InvalidDocument,
-                "the catalog's Extensions shall be a direct dictionary (7.12.1)",
-            ));
-        }
-    };
-    let mut entries = match extensions.remove(b"ISO_") {
-        None => Vec::new(),
-        Some(Object::Array(items)) => items,
-        Some(other) => vec![other],
-    };
-    entries.push(
-        Dictionary::new()
-            .with("Type", Object::name("DeveloperExtensions"))
-            .with("BaseVersion", Object::name("2.0"))
-            .with("ExtensionLevel", 32003)
-            .with("ExtensionRevision", PdfString::literal(":2023"))
-            .with("URL", PdfString::literal("https://www.iso.org/standard/45876.html"))
-            .into(),
-    );
-    extensions.set("ISO_", Object::Array(entries));
-    catalog.set("Extensions", extensions);
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1040,23 +1049,6 @@ mod tests {
         let late =
             Dictionary::new().with("Filter", Object::Array(vec![Object::name("FlateDecode"), Object::name("Crypt")]));
         assert!(crypt_filter(&late).is_err());
-    }
-
-    #[test]
-    fn extension_declaration() {
-        let mut catalog = Dictionary::new();
-        declare_aes_gcm(&mut catalog).unwrap();
-        assert!(declares_aes_gcm(&catalog));
-        let once = catalog.clone();
-        declare_aes_gcm(&mut catalog).unwrap();
-        assert_eq!(catalog, once);
-        // Other extensions stay.
-        let other = Dictionary::new().with("BaseVersion", Object::name("2.0")).with("ExtensionLevel", 24064);
-        let mut catalog = Dictionary::new().with("Extensions", Dictionary::new().with("ISO_", other));
-        declare_aes_gcm(&mut catalog).unwrap();
-        assert_eq!(catalog.get_dictionary("Extensions").unwrap().get_array("ISO_").unwrap().len(), 2);
-        let mut bad = Dictionary::new().with("Extensions", 1);
-        assert!(declare_aes_gcm(&mut bad).is_err());
     }
 
     #[test]

@@ -20,6 +20,6 @@ clause-level status.
 | M10 | Form XObjects, ExtGState, blend modes, axial/radial shadings and shading patterns, Type 2/3 functions | 8.4.5, 8.7.4, 8.10, 7.10, 11.3 | Done |
 | M10b | ICC and calibrated colour spaces, Separation/DeviceN, tiling patterns, all shading types, Type 0/4 functions, transparency groups, soft-mask dictionaries, output intents | 8.6.5, 8.6.6, 8.7.3, 8.7.4.5, 7.10, 11.4, 11.6, 14.11.5 | Done (limitations in CONFORMANCE.md) |
 | M11 | Tagged PDF and accessibility: marked content, artifacts, structure tree, namespaces, attributes, nesting rules, structure destinations, WTPDF checks (subset) | 14.6–14.9, 12.3.2.3, Annex L, ISO/TS 32005 | Done (limitations in CONFORMANCE.md; checked with veraPDF) |
-| M12 | Encryption: standard security handler with AES-256 in CBC and GCM mode, reading and updating of RC4/AES-128 files (`telchar-crypto`) | 7.4.10, 7.6, ISO/TS 32003 | Done (password-based; public-key handlers 7.6.5 follow M13) |
-| M13 | Digital signatures and integrity | 12.8, ISO/TS 32001, 32002, 32004 | Planned |
+| M12 | Encryption: standard security handler with AES-256 in CBC and GCM mode, reading and updating of RC4/AES-128 files (`telchar-crypto`) | 7.4.10, 7.6, ISO/TS 32003 | Done (password-based; public-key handlers 7.6.5 are a follow-up) |
+| M13 | Digital signatures and integrity: signature fields, CAdES, time-stamps, certification and field locks, long-term validation data, verification with analysis of later changes, MACs of encrypted files (`telchar-pki`) | 12.7.5.5, 12.8, ISO/TS 32001, 32002, 32004 | Done (limitations in CONFORMANCE.md) |
 | M14 | Linearization, embedded/associated files, optional content | Annex F, 7.11, 14.13, 8.11 | Planned |

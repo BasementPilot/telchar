@@ -6,7 +6,8 @@
 //! - [`syntax`](mod@syntax): objects, lexer, parser, serializer (7.2, 7.3)
 //! - [`file`](mod@file): header, cross-reference table, trailer, incremental updates (7.5), encryption (7.6)
 //! - [`filters`]: stream filters, Flate compression (7.4)
-//! - [`crypto`]: SHA-2, AES, AES-GCM, random numbers for encryption
+//! - [`crypto`]: hash functions, AES, RSA, elliptic curves, random numbers
+//! - [`pki`]: keys, X.509 certificates, CMS signatures, time-stamps
 //! - [`fonts`]: native TrueType font engine: parsing, metrics, subsetting (9)
 //! - [`images`]: native image engine: PNG decoding, JPEG inspection (8.9)
 //! - [`document`](mod@document): catalog, page tree, content streams, graphics (7.7, 7.8, 8)
@@ -30,6 +31,7 @@ pub use telchar_file as file;
 pub use telchar_filters as filters;
 pub use telchar_fonts as fonts;
 pub use telchar_images as images;
+pub use telchar_pki as pki;
 pub use telchar_syntax as syntax;
 
 pub use telchar_syntax::{Error, ErrorKind, Result};

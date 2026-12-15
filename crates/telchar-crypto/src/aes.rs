@@ -225,6 +225,53 @@ impl Aes {
     }
 }
 
+const WRAP_CHECK: [u8; 8] = [0xa6; 8];
+
+/// AES key wrapping without padding (RFC 3394). `None` if the key is shorter
+/// than 16 bytes or its length is no multiple of 8.
+#[must_use]
+pub fn wrap_key(aes: &Aes, key: &[u8]) -> Option<Vec<u8>> {
+    let (chunks, []) = key.as_chunks::<8>() else { return None };
+    if chunks.len() < 2 {
+        return None;
+    }
+    let (mut check, mut blocks) = (WRAP_CHECK, chunks.to_vec());
+    let mut step = 0u64;
+    for _ in 0..6 {
+        for block in &mut blocks {
+            step += 1;
+            let sealed = aes.encrypt_block(&std::array::from_fn(|i| if i < 8 { check[i] } else { block[i - 8] }));
+            let counter = step.to_be_bytes();
+            check = std::array::from_fn(|i| sealed[i] ^ counter[i]);
+            *block = std::array::from_fn(|i| sealed[i + 8]);
+        }
+    }
+    Some([&check[..], blocks.as_flattened()].concat())
+}
+
+/// Reverses [`wrap_key`]; `None` if the wrapped key was changed.
+#[must_use]
+pub fn unwrap_key(aes: &Aes, wrapped: &[u8]) -> Option<Vec<u8>> {
+    let (chunks, []) = wrapped.as_chunks::<8>() else { return None };
+    let (first, rest) = chunks.split_first()?;
+    if rest.len() < 2 {
+        return None;
+    }
+    let (mut check, mut blocks) = (*first, rest.to_vec());
+    let mut step = 6 * blocks.len() as u64;
+    for _ in 0..6 {
+        for block in blocks.iter_mut().rev() {
+            let counter = step.to_be_bytes();
+            let opened =
+                aes.decrypt_block(&std::array::from_fn(|i| if i < 8 { check[i] ^ counter[i] } else { block[i - 8] }));
+            check = std::array::from_fn(|i| opened[i]);
+            *block = std::array::from_fn(|i| opened[i + 8]);
+            step -= 1;
+        }
+    }
+    crate::equal(&check, &WRAP_CHECK).then(|| blocks.as_flattened().to_vec())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -300,5 +347,22 @@ mod tests {
         assert_eq!(bad(uneven), None, "different values");
         assert_eq!(bad([16; 16]), Some(vec![]));
         assert_eq!(aes.decrypt_cbc_padded(&iv, &[]), None);
+    }
+
+    /// Cases computed by OpenSSL.
+    #[test]
+    fn key_wrapping() {
+        for line in include_str!("../../../tests/fixtures/crypto/keywrap.txt").lines() {
+            let f: Vec<Vec<u8>> = line.split(' ').map(unhex).collect();
+            let aes = Aes::new(&f[0]).unwrap();
+            assert_eq!(wrap_key(&aes, &f[1]).unwrap(), f[2]);
+            assert_eq!(unwrap_key(&aes, &f[2]).unwrap(), f[1]);
+            let mut bad = f[2].clone();
+            bad[9] ^= 1;
+            assert!(unwrap_key(&aes, &bad).is_none());
+        }
+        let aes = Aes::new(&[0; 32]).unwrap();
+        assert!(wrap_key(&aes, &[0; 8]).is_none() && wrap_key(&aes, &[0; 20]).is_none());
+        assert!(unwrap_key(&aes, &[]).is_none() && unwrap_key(&aes, &[0; 16]).is_none());
     }
 }

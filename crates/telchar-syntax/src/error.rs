@@ -45,6 +45,9 @@ pub enum ErrorKind {
     InvalidDocument,
     /// A content stream or operator is malformed (7.8.2, clause 8).
     InvalidContent,
+    /// A digital signature or its signature field is malformed, or cannot be
+    /// created (12.7.5.5, 12.8).
+    InvalidSignature,
     /// A value is outside the range the specification permits.
     OutOfRange,
     /// A configured implementation limit was exceeded (Annex C).
@@ -77,6 +80,7 @@ impl ErrorKind {
             Self::InvalidPassword => "7.6.4",
             Self::InvalidDocument => "7.7",
             Self::InvalidContent => "7.8.2",
+            Self::InvalidSignature => "12.8",
             Self::OutOfRange => "-",
             Self::LimitExceeded => "Annex C",
             Self::Unsupported(clause) => clause,

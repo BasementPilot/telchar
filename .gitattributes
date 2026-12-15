@@ -4,3 +4,8 @@
 *.otf binary
 *.png binary
 *.jpg binary
+*.crl binary
+*.ocsp binary
+*.p7s binary
+*.tsq binary
+*.tsr binary
