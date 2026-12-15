@@ -18,7 +18,7 @@ pub struct Metadata {
     pub keywords: Option<String>,
     /// `xmp:CreatorTool`: the application that created the original document.
     pub creator_tool: Option<String>,
-    /// `pdf:Producer`: the PDF writer. Defaults to "Telchar <version>".
+    /// `pdf:Producer`: the PDF writer. Defaults to [`PRODUCER`].
     pub producer: Option<String>,
     /// `xmp:CreateDate` and Info `CreationDate`.
     pub created: Option<PdfDate>,
