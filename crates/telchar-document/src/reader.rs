@@ -1,0 +1,308 @@
+//! Reading document structure: catalog (7.7.2), page tree (7.7.3) with
+//! inherited attributes (7.7.3.4) and page content (7.8.2).
+
+use crate::content::{check_nesting, parse_content};
+use crate::geometry::Rect;
+use telchar_file::{Diagnostic, PdfFile, Version, check_file};
+use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result};
+use std::collections::BTreeSet;
+
+/// Upper bound on page tree nodes visited, guarding against malicious files.
+const MAX_PAGE_TREE_NODES: usize = 10_000_000;
+
+/// A page with its inherited attributes resolved (7.7.3.4).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageInfo {
+    /// The page object's identifier.
+    pub id: ObjectId,
+    /// The page dictionary as stored.
+    pub dict: Dictionary,
+    /// `MediaBox` (required; inheritable).
+    pub media_box: Rect,
+    /// `CropBox` (inheritable; defaults to the media box).
+    pub crop_box: Rect,
+    /// `Rotate` (inheritable; default 0).
+    pub rotate: i64,
+    /// `Resources` (required; inheritable).
+    pub resources: Dictionary,
+}
+
+/// A PDF document opened for reading.
+#[derive(Debug, Clone)]
+pub struct Document<'a> {
+    file: PdfFile<'a>,
+    catalog_id: ObjectId,
+    catalog: Dictionary,
+}
+
+#[derive(Clone)]
+struct Inherited {
+    media_box: Option<Object>,
+    crop_box: Option<Object>,
+    rotate: Option<Object>,
+    resources: Option<Object>,
+}
+
+impl<'a> Document<'a> {
+    /// Parses the file and its catalog.
+    pub fn open(input: &'a [u8]) -> Result<Self> {
+        Self::from_file(PdfFile::parse(input)?)
+    }
+
+    /// Wraps an already parsed file.
+    pub fn from_file(file: PdfFile<'a>) -> Result<Self> {
+        let catalog_id = file.root()?;
+        let catalog = file.get_dictionary(catalog_id)?;
+        Ok(Self { file, catalog_id, catalog })
+    }
+
+    /// The underlying file.
+    #[must_use]
+    pub fn file(&self) -> &PdfFile<'a> {
+        &self.file
+    }
+
+    /// The catalog dictionary.
+    #[must_use]
+    pub fn catalog(&self) -> &Dictionary {
+        &self.catalog
+    }
+
+    /// The catalog's identifier.
+    #[must_use]
+    pub fn catalog_id(&self) -> ObjectId {
+        self.catalog_id
+    }
+
+    /// The document version: the catalog `Version` entry when it is later
+    /// than the header version, otherwise the header version (7.7.2).
+    #[must_use]
+    pub fn version(&self) -> Version {
+        let header = self.file.header_version();
+        match self.catalog.get_name("Version").and_then(|n| Version::parse(n.as_bytes()).ok()) {
+            Some(v) if v > header => v,
+            _ => header,
+        }
+    }
+
+    fn resolve(&self, o: &Object) -> Result<Object> {
+        self.file.resolve(o)
+    }
+
+    /// All pages in document order.
+    ///
+    /// The traversal is iterative and detects page tree cycles and nodes that
+    /// are referenced more than once (7.7.3.2).
+    pub fn pages(&self) -> Result<Vec<PageInfo>> {
+        let root = self
+            .catalog
+            .get_reference("Pages")
+            .ok_or_else(|| Error::new(ErrorKind::InvalidDocument, "catalog Pages shall be an indirect reference"))?;
+        let mut pages = Vec::new();
+        let mut visited = BTreeSet::new();
+        let empty = Inherited { media_box: None, crop_box: None, rotate: None, resources: None };
+        // Stack of (node, inherited attributes, expected parent).
+        let mut stack = vec![(root, empty, None::<ObjectId>)];
+        while let Some((id, inherited, parent)) = stack.pop() {
+            if !visited.insert(id) || visited.len() > MAX_PAGE_TREE_NODES {
+                return Err(Error::new(
+                    ErrorKind::InvalidDocument,
+                    format!("page tree node {id} is referenced more than once or the tree is cyclic (7.7.3.2)"),
+                ));
+            }
+            let dict = self.file.get_dictionary(id)?;
+            let mut inherited = inherited;
+            for (key, slot) in [
+                ("MediaBox", &mut inherited.media_box),
+                ("CropBox", &mut inherited.crop_box),
+                ("Rotate", &mut inherited.rotate),
+                ("Resources", &mut inherited.resources),
+            ] {
+                if let Some(v) = dict.get(key) {
+                    *slot = Some(v.clone());
+                }
+            }
+            let actual_parent = dict.get_reference("Parent");
+            if actual_parent != parent {
+                return Err(Error::new(
+                    ErrorKind::InvalidDocument,
+                    format!("Parent of {id} is {actual_parent:?}, expected {parent:?} (Table 30, Table 31)"),
+                ));
+            }
+            match dict.get_name("Type").map(Name::as_bytes) {
+                Some(b"Pages") => {
+                    let kids = match self.resolve(dict.get("Kids").unwrap_or(&Object::Null))? {
+                        Object::Array(k) => k,
+                        _ => {
+                            return Err(Error::new(ErrorKind::InvalidDocument, format!("node {id} has no Kids array")));
+                        }
+                    };
+                    for kid in kids.iter().rev() {
+                        let Object::Reference(kid_id) = kid else {
+                            return Err(Error::new(
+                                ErrorKind::InvalidDocument,
+                                "Kids shall contain indirect references",
+                            ));
+                        };
+                        stack.push((*kid_id, inherited.clone(), Some(id)));
+                    }
+                }
+                Some(b"Page") => pages.push(self.page_info(id, dict, &inherited)?),
+                _ => {
+                    return Err(Error::new(
+                        ErrorKind::InvalidDocument,
+                        format!("page tree node {id} has Type other than Pages or Page"),
+                    ));
+                }
+            }
+        }
+        Ok(pages)
+    }
+
+    fn page_info(&self, id: ObjectId, dict: Dictionary, inherited: &Inherited) -> Result<PageInfo> {
+        let media_box = match &inherited.media_box {
+            Some(o) => Rect::from_object(&self.resolve(o)?)?,
+            None => return Err(Error::new(ErrorKind::InvalidDocument, format!("page {id} has no MediaBox"))),
+        };
+        let crop_box = match &inherited.crop_box {
+            Some(o) => Rect::from_object(&self.resolve(o)?)?,
+            None => media_box,
+        };
+        let rotate = match &inherited.rotate {
+            Some(o) => self.resolve(o)?.as_integer().ok_or_else(|| {
+                Error::new(ErrorKind::InvalidDocument, format!("Rotate of page {id} is not an integer"))
+            })?,
+            None => 0,
+        };
+        let resources = match &inherited.resources {
+            Some(o) => match self.resolve(o)? {
+                Object::Dictionary(d) => d,
+                _ => return Err(Error::new(ErrorKind::InvalidDocument, format!("Resources of page {id}"))),
+            },
+            None => return Err(Error::new(ErrorKind::InvalidDocument, format!("page {id} has no Resources"))),
+        };
+        Ok(PageInfo { id, dict, media_box, crop_box, rotate, resources })
+    }
+
+    /// The streams making up a page's `Contents`, in order.
+    pub fn content_streams(&self, page: &PageInfo) -> Result<Vec<telchar_syntax::Stream>> {
+        let refs: Vec<ObjectId> = match page.dict.get("Contents") {
+            None => return Ok(Vec::new()),
+            Some(Object::Reference(r)) => match self.file.get(*r)? {
+                Some(IndirectBody::Stream(s)) => return Ok(vec![s]),
+                Some(IndirectBody::Object(Object::Array(items))) => refs_of(&items)?,
+                None => return Ok(Vec::new()),
+                Some(IndirectBody::Object(_)) => {
+                    return Err(Error::new(ErrorKind::InvalidDocument, "Contents shall be a stream or an array"));
+                }
+            },
+            Some(Object::Array(items)) => refs_of(items)?,
+            Some(_) => return Err(Error::new(ErrorKind::InvalidDocument, "Contents shall be a stream or an array")),
+        };
+        let mut out = Vec::new();
+        for r in refs {
+            match self.file.get(r)? {
+                Some(IndirectBody::Stream(s)) => out.push(s),
+                None => {}
+                Some(_) => {
+                    return Err(Error::new(ErrorKind::InvalidDocument, format!("Contents element {r} is not a stream")));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The page's decoded content: all `Contents` streams concatenated with a
+    /// white-space byte between them (Table 31).
+    pub fn page_content(&self, page: &PageInfo) -> Result<Vec<u8>> {
+        let mut data = Vec::new();
+        for (i, s) in self.content_streams(page)?.iter().enumerate() {
+            if i > 0 {
+                data.push(b'\n');
+            }
+            data.extend_from_slice(&crate::decode::decode_stream(s)?);
+        }
+        Ok(data)
+    }
+
+    /// File-structure and document-structure diagnostics.
+    #[must_use]
+    pub fn check(&self) -> Vec<Diagnostic> {
+        let mut out = check_file(&self.file);
+        let mut push = |clause: &'static str, message: String| out.push(Diagnostic { clause, message });
+        if !self.catalog.has_type("Catalog") {
+            push("7.7.2", "catalog Type shall be Catalog".into());
+        }
+        if let Some(v) = self.catalog.get("Version")
+            && !v.as_name().is_some_and(|n| Version::parse(n.as_bytes()).is_ok())
+        {
+            push("7.7.2", "catalog Version shall be a name such as /2.0".into());
+        }
+        match self.pages() {
+            Err(e) => push("7.7.3", e.to_string()),
+            Ok(pages) => {
+                self.check_counts(&mut push);
+                for page in &pages {
+                    if page.rotate % 90 != 0 {
+                        push("7.7.3.3", format!("Rotate of page {} shall be a multiple of 90", page.id));
+                    }
+                    if let Some(Object::Array(a)) = page.dict.get("Contents")
+                        && a.is_empty()
+                    {
+                        push("7.7.3.3", format!("page {} has an empty Contents array", page.id));
+                    }
+                    match self.page_content(page) {
+                        Ok(data) => {
+                            if let Err(e) = parse_content(&data).and_then(|ops| check_nesting(&ops)) {
+                                push("7.8.2", format!("page {}: {e}", page.id));
+                            }
+                        }
+                        Err(e) => push("7.8.2", format!("page {}: {e}", page.id)),
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// Verifies every page tree node's `Count` against its descendants (Table 30).
+    fn check_counts(&self, push: &mut impl FnMut(&'static str, String)) {
+        let Some(root) = self.catalog.get_reference("Pages") else { return };
+        // Post-order traversal computing leaf counts.
+        let mut stack = vec![(root, false)];
+        let mut counts: std::collections::BTreeMap<ObjectId, i64> = std::collections::BTreeMap::new();
+        while let Some((id, expanded)) = stack.pop() {
+            let Ok(dict) = self.file.get_dictionary(id) else { return };
+            if !dict.has_type("Pages") {
+                counts.insert(id, 1);
+                continue;
+            }
+            let kids: Vec<ObjectId> =
+                dict.get_array("Kids").unwrap_or_default().iter().filter_map(Object::as_reference).collect();
+            if expanded {
+                let total: i64 = kids.iter().map(|k| counts.get(k).copied().unwrap_or(0)).sum();
+                if dict.get_integer("Count") != Some(total) {
+                    push(
+                        "7.7.3.2",
+                        format!("Count of {id} is {:?}, but it has {total} descendant pages", dict.get("Count")),
+                    );
+                }
+                counts.insert(id, total);
+            } else {
+                stack.push((id, true));
+                stack.extend(kids.into_iter().map(|k| (k, false)));
+            }
+        }
+    }
+}
+
+fn refs_of(items: &[Object]) -> Result<Vec<ObjectId>> {
+    items
+        .iter()
+        .map(|o| {
+            o.as_reference().ok_or_else(|| {
+                Error::new(ErrorKind::InvalidDocument, "Contents array elements shall be indirect streams")
+            })
+        })
+        .collect()
+}

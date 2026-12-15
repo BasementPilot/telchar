@@ -1,0 +1,369 @@
+//! Building a PDF document: catalog (7.7.2), page tree (7.7.3), pages and
+//! their resources (7.8.3).
+//!
+//! This is the low-level API that higher-level layout engines (for example
+//! a layout library) build on: it accepts finished content streams and resources and
+//! takes care of the document structure.
+
+use crate::content::ContentBuilder;
+use crate::geometry::Rect;
+use telchar_file::{FileWriter, TrailerInfo, Version};
+use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result, Stream};
+
+/// Maximum number of kids per page tree node; larger documents get a
+/// balanced multi-level tree (7.7.3.1 NOTE).
+pub const PAGE_TREE_FANOUT: usize = 32;
+
+/// Resource categories of a resource dictionary (Table 34).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ResourceKind {
+    /// `ExtGState`
+    ExtGState,
+    /// `ColorSpace`
+    ColorSpace,
+    /// `Pattern`
+    Pattern,
+    /// `Shading`
+    Shading,
+    /// `XObject`
+    XObject,
+    /// `Font`
+    Font,
+    /// `Properties`
+    Properties,
+}
+
+impl ResourceKind {
+    fn key(self) -> &'static str {
+        match self {
+            Self::ExtGState => "ExtGState",
+            Self::ColorSpace => "ColorSpace",
+            Self::Pattern => "Pattern",
+            Self::Shading => "Shading",
+            Self::XObject => "XObject",
+            Self::Font => "Font",
+            Self::Properties => "Properties",
+        }
+    }
+
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::ExtGState => "GS",
+            Self::ColorSpace => "CS",
+            Self::Pattern => "P",
+            Self::Shading => "Sh",
+            Self::XObject => "X",
+            Self::Font => "F",
+            Self::Properties => "MC",
+        }
+    }
+}
+
+/// A resource dictionary under construction (7.8.3).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Resources {
+    entries: Vec<(ResourceKind, Name, Object)>,
+}
+
+impl Resources {
+    /// Registers `value` under an automatically chosen name and returns the
+    /// name. Registering the same value twice returns the same name.
+    pub fn add(&mut self, kind: ResourceKind, value: impl Into<Object>) -> Name {
+        let value = value.into();
+        if let Some((_, n, _)) = self.entries.iter().find(|(k, _, v)| *k == kind && *v == value) {
+            return n.clone();
+        }
+        let count = self.entries.iter().filter(|(k, _, _)| *k == kind).count();
+        let name = Name::new(format!("{}{}", kind.prefix(), count + 1).into_bytes())
+            .unwrap_or_else(|_| Name::from_static("R"));
+        self.entries.push((kind, name.clone(), value));
+        name
+    }
+
+    /// Registers `value` under an explicit name. Fails if the name is taken.
+    pub fn insert(&mut self, kind: ResourceKind, name: Name, value: impl Into<Object>) -> Result<()> {
+        if self.entries.iter().any(|(k, n, _)| *k == kind && *n == name) {
+            return Err(Error::new(ErrorKind::InvalidDocument, format!("resource name {name:?} already used")));
+        }
+        self.entries.push((kind, name, value.into()));
+        Ok(())
+    }
+
+    /// Whether no resources are registered.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The resource dictionary.
+    #[must_use]
+    pub fn to_dictionary(&self) -> Dictionary {
+        let mut out = Dictionary::new();
+        let mut kinds: Vec<ResourceKind> = self.entries.iter().map(|(k, _, _)| *k).collect();
+        kinds.sort();
+        kinds.dedup();
+        for kind in kinds {
+            let mut sub = Dictionary::new();
+            for (_, name, value) in self.entries.iter().filter(|(k, _, _)| *k == kind) {
+                sub.insert(name.clone(), value.clone());
+            }
+            out.set(kind.key(), sub);
+        }
+        out
+    }
+}
+
+/// A page under construction.
+#[derive(Debug, Clone)]
+pub struct PageBuilder {
+    media_box: Rect,
+    crop_box: Option<Rect>,
+    rotate: i64,
+    resources: Resources,
+    content: ContentBuilder,
+    extra: Dictionary,
+}
+
+impl PageBuilder {
+    /// A page with the given media box (7.7.3.3, 14.11.2).
+    #[must_use]
+    pub fn new(media_box: Rect) -> Self {
+        Self {
+            media_box,
+            crop_box: None,
+            rotate: 0,
+            resources: Resources::default(),
+            content: ContentBuilder::new(),
+            extra: Dictionary::new(),
+        }
+    }
+
+    /// The page's media box.
+    #[must_use]
+    pub fn media_box(&self) -> Rect {
+        self.media_box
+    }
+
+    /// Sets the crop box.
+    pub fn set_crop_box(&mut self, crop_box: Rect) -> &mut Self {
+        self.crop_box = Some(crop_box);
+        self
+    }
+
+    /// Sets `Rotate`; shall be a multiple of 90 (Table 31).
+    pub fn set_rotate(&mut self, degrees: i64) -> &mut Self {
+        self.rotate = degrees;
+        self
+    }
+
+    /// The content stream builder.
+    pub fn content(&mut self) -> &mut ContentBuilder {
+        &mut self.content
+    }
+
+    /// The page's resources.
+    pub fn resources(&mut self) -> &mut Resources {
+        &mut self.resources
+    }
+
+    /// Registers an XObject (image or form) and returns its resource name.
+    pub fn add_xobject(&mut self, id: ObjectId) -> Name {
+        self.resources.add(ResourceKind::XObject, id)
+    }
+
+    /// Registers a font and returns its resource name.
+    pub fn add_font(&mut self, id: ObjectId) -> Name {
+        self.resources.add(ResourceKind::Font, id)
+    }
+
+    /// Sets an additional page dictionary entry (for example `Annots`).
+    /// Structural entries are managed by the builder and rejected.
+    pub fn set_entry(&mut self, key: &'static str, value: impl Into<Object>) -> Result<()> {
+        if matches!(key, "Type" | "Parent" | "MediaBox" | "CropBox" | "Rotate" | "Resources" | "Contents") {
+            return Err(Error::new(ErrorKind::InvalidDocument, format!("page entry {key} is managed by the builder")));
+        }
+        self.extra.set(key, value);
+        Ok(())
+    }
+}
+
+struct FinishedPage {
+    dict: Dictionary,
+}
+
+/// Builds a complete PDF document.
+pub struct DocumentBuilder {
+    writer: FileWriter,
+    pages: Vec<FinishedPage>,
+    catalog: Dictionary,
+    info: Option<ObjectId>,
+}
+
+impl std::fmt::Debug for DocumentBuilder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DocumentBuilder").field("pages", &self.pages.len()).finish_non_exhaustive()
+    }
+}
+
+impl Default for DocumentBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DocumentBuilder {
+    /// A PDF 2.0 document.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_version(Version::PDF_2_0)
+    }
+
+    /// A document with the given header version.
+    #[must_use]
+    pub fn with_version(version: Version) -> Self {
+        Self { writer: FileWriter::new(version), pages: Vec::new(), catalog: Dictionary::new(), info: None }
+    }
+
+    /// Extra bytes for the file identifier (see [`FileWriter::set_id_entropy`]).
+    pub fn set_id_entropy(&mut self, entropy: impl Into<Vec<u8>>) {
+        self.writer.set_id_entropy(entropy);
+    }
+
+    /// Adds an arbitrary indirect object (image, font, annotation, ...).
+    pub fn add_object(&mut self, body: impl Into<IndirectBody>) -> ObjectId {
+        self.writer.add(body)
+    }
+
+    /// Reserves an object number for a forward reference.
+    pub fn reserve(&mut self) -> ObjectId {
+        self.writer.reserve()
+    }
+
+    /// Defines a reserved object.
+    pub fn set_object(&mut self, id: ObjectId, body: impl Into<IndirectBody>) -> Result<()> {
+        self.writer.set(id, body)
+    }
+
+    /// Sets an additional catalog entry (for example `Lang`, `Metadata`).
+    pub fn set_catalog_entry(&mut self, key: &'static str, value: impl Into<Object>) -> Result<()> {
+        if matches!(key, "Type" | "Pages") {
+            return Err(Error::new(
+                ErrorKind::InvalidDocument,
+                format!("catalog entry {key} is managed by the builder"),
+            ));
+        }
+        self.catalog.set(key, value);
+        Ok(())
+    }
+
+    /// Sets the (deprecated in PDF 2.0, 14.3.3) document information dictionary.
+    pub fn set_info(&mut self, info: Dictionary) {
+        self.info = Some(self.writer.add(info));
+    }
+
+    /// Number of pages added.
+    #[must_use]
+    pub fn page_count(&self) -> usize {
+        self.pages.len()
+    }
+
+    /// Finishes `page` and appends it. Returns the page index.
+    pub fn add_page(&mut self, page: PageBuilder) -> Result<usize> {
+        if !page.media_box.is_finite() || page.media_box.width() <= 0.0 || page.media_box.height() <= 0.0 {
+            return Err(Error::new(ErrorKind::InvalidDocument, "MediaBox shall have a positive width and height"));
+        }
+        if page.rotate % 90 != 0 {
+            return Err(Error::new(ErrorKind::InvalidDocument, "Rotate shall be a multiple of 90 (Table 31)"));
+        }
+        let data = page.content.finish()?;
+        let mut dict =
+            Dictionary::new().with("Type", Object::name("Page")).with("MediaBox", page.media_box.to_object());
+        if let Some(crop) = page.crop_box {
+            dict.set("CropBox", crop.to_object());
+        }
+        if page.rotate != 0 {
+            dict.set("Rotate", page.rotate);
+        }
+        // Resources is required; an empty dictionary when none are used (Table 31).
+        dict.set("Resources", page.resources.to_dictionary());
+        if !data.is_empty() {
+            let contents = self.writer.add(Stream::new(Dictionary::new(), data));
+            dict.set("Contents", contents);
+        }
+        for (k, v) in page.extra.iter() {
+            dict.insert(k.clone(), v.clone());
+        }
+        self.pages.push(FinishedPage { dict });
+        Ok(self.pages.len() - 1)
+    }
+
+    /// Writes the document.
+    pub fn finish(mut self) -> Result<Vec<u8>> {
+        let page_ids: Vec<ObjectId> = (0..self.pages.len()).map(|_| self.writer.reserve()).collect();
+        let root_node = self.build_page_tree(&page_ids)?;
+        let mut catalog = Dictionary::new().with("Type", Object::name("Catalog")).with("Pages", root_node);
+        for (k, v) in self.catalog.iter() {
+            catalog.insert(k.clone(), v.clone());
+        }
+        let root = self.writer.add(catalog);
+        self.writer.write(&TrailerInfo { root, info: self.info })
+    }
+
+    /// Builds a balanced page tree bottom-up and returns the root node.
+    fn build_page_tree(&mut self, page_ids: &[ObjectId]) -> Result<ObjectId> {
+        #[derive(Clone, Copy)]
+        enum Child {
+            Page(usize),
+            Node(usize),
+        }
+        struct Node {
+            id: ObjectId,
+            kids: Vec<ObjectId>,
+            count: usize,
+            parent: Option<ObjectId>,
+        }
+        let mut page_parent: Vec<Option<ObjectId>> = vec![None; page_ids.len()];
+        let mut nodes: Vec<Node> = Vec::new();
+        let mut level: Vec<(ObjectId, usize, Child)> =
+            page_ids.iter().enumerate().map(|(i, &id)| (id, 1, Child::Page(i))).collect();
+        loop {
+            let groups: Vec<&[(ObjectId, usize, Child)]> =
+                if level.is_empty() { vec![&[]] } else { level.chunks(PAGE_TREE_FANOUT).collect() };
+            let mut next = Vec::with_capacity(groups.len());
+            for group in groups {
+                let id = self.writer.reserve();
+                let count = group.iter().map(|(_, c, _)| c).sum();
+                for (_, _, child) in group {
+                    match *child {
+                        Child::Page(i) => page_parent[i] = Some(id),
+                        Child::Node(j) => nodes[j].parent = Some(id),
+                    }
+                }
+                nodes.push(Node { id, kids: group.iter().map(|(k, _, _)| *k).collect(), count, parent: None });
+                next.push((id, count, Child::Node(nodes.len() - 1)));
+            }
+            if next.len() == 1 {
+                break;
+            }
+            level = next;
+        }
+        let root = nodes.last().map(|n| n.id).ok_or_else(|| Error::new(ErrorKind::InvalidDocument, "no page tree"))?;
+        for node in &nodes {
+            let mut d = Dictionary::new()
+                .with("Type", Object::name("Pages"))
+                .with("Kids", Object::Array(node.kids.iter().map(|&k| k.into()).collect()))
+                .with("Count", node.count);
+            if let Some(p) = node.parent {
+                d.set("Parent", p);
+            }
+            self.writer.set(node.id, d)?;
+        }
+        for ((page, id), parent) in self.pages.drain(..).zip(page_ids).zip(page_parent) {
+            let mut dict = page.dict;
+            let parent = parent.ok_or_else(|| Error::new(ErrorKind::InvalidDocument, "page without parent"))?;
+            dict.set("Parent", parent);
+            self.writer.set(*id, dict)?;
+        }
+        Ok(root)
+    }
+}

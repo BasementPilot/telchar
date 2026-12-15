@@ -1,0 +1,32 @@
+//! PDF file structure (ISO 32000-2:2020 clause 7.5): header, body,
+//! cross-reference table, trailer and incremental updates, plus file
+//! identifiers (14.4).
+//!
+//! ```
+//! use telchar_file::{FileWriter, PdfFile, TrailerInfo, Version, check_file};
+//! use telchar_syntax::{Dictionary, Object};
+//!
+//! let mut w = FileWriter::new(Version::PDF_2_0);
+//! let pages = w.reserve();
+//! let root = w.add(Dictionary::new().with("Type", Object::name("Catalog")).with("Pages", pages));
+//! w.set(pages, Dictionary::new().with("Type", Object::name("Pages")).with("Kids", Object::Array(vec![])).with("Count", 0)).unwrap();
+//! let bytes = w.write(&TrailerInfo { root, info: None }).unwrap();
+//!
+//! let file = PdfFile::parse(&bytes).unwrap();
+//! assert_eq!(file.root().unwrap(), root);
+//! assert!(check_file(&file).is_empty());
+//! ```
+#![forbid(unsafe_code)]
+
+pub mod check;
+pub mod header;
+pub mod md5;
+pub mod reader;
+pub mod writer;
+pub mod xref;
+
+pub use check::{Diagnostic, check_file};
+pub use header::{Header, Version, parse_header};
+pub use reader::{PdfFile, Section, parse_startxref};
+pub use writer::{FileWriter, IncrementalUpdate, TrailerInfo};
+pub use xref::{XrefEntry, XrefSection};

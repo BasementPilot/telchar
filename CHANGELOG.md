@@ -1,0 +1,7 @@
+# Changelog
+
+## Unreleased
+
+- M1: PDF objects, lexer, iterative parser and canonical serializer (7.2, 7.3, errata #300/#327/#379).
+- M2: File header, cross-reference table, trailer, reader with Prev chain, writer, incremental updates following Annex H.7, MD5 file identifiers, file-structure diagnostics.
+- M3: Catalog, balanced page tree, inherited page attributes, resources, content stream builder and parser (Annex A operator table), document diagnostics, CLI, vector graphics example.

@@ -1,0 +1,294 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
+//! Integration tests for ISO 32000-2 7.7 and 7.8.
+
+use telchar_document::{
+    Document, DocumentBuilder, FillRule, PAGE_TREE_FANOUT, PageBuilder, Rect, ResourceKind, parse_content,
+};
+use telchar_file::{FileWriter, TrailerInfo, Version};
+use telchar_syntax::{Dictionary, ErrorKind, Name, Object, ObjectId, Stream};
+
+fn simple_page(i: usize) -> PageBuilder {
+    let mut p = PageBuilder::new(Rect::a4());
+    let g = (i % 10) as f64 / 10.0;
+    p.content().fill_gray(g).rect(10.0, 10.0, 50.0, 50.0).fill(FillRule::NonZero);
+    p
+}
+
+#[test]
+fn single_page_document_is_conforming() {
+    let mut doc = DocumentBuilder::new();
+    doc.add_page(simple_page(1)).unwrap();
+    let bytes = doc.finish().unwrap();
+    let d = Document::open(&bytes).unwrap();
+    assert_eq!(d.version(), Version::PDF_2_0);
+    assert_eq!(d.check(), vec![]);
+    let pages = d.pages().unwrap();
+    assert_eq!(pages.len(), 1);
+    assert_eq!(pages[0].media_box, Rect::a4());
+    assert_eq!(pages[0].crop_box, Rect::a4(), "CropBox defaults to MediaBox");
+    let ops = parse_content(&d.page_content(&pages[0]).unwrap()).unwrap();
+    assert_eq!(ops.iter().map(|o| o.operator_str()).collect::<Vec<_>>(), vec!["g", "re", "f"]);
+}
+
+#[test]
+fn empty_document() {
+    let bytes = DocumentBuilder::new().finish().unwrap();
+    let d = Document::open(&bytes).unwrap();
+    assert_eq!(d.pages().unwrap().len(), 0);
+    assert_eq!(d.check(), vec![]);
+}
+
+#[test]
+fn large_documents_get_a_balanced_tree() {
+    for n in [PAGE_TREE_FANOUT, PAGE_TREE_FANOUT + 1, 1500] {
+        let mut doc = DocumentBuilder::new();
+        for i in 0..n {
+            doc.add_page(simple_page(i)).unwrap();
+        }
+        let bytes = doc.finish().unwrap();
+        let d = Document::open(&bytes).unwrap();
+        let pages = d.pages().unwrap();
+        assert_eq!(pages.len(), n);
+        assert_eq!(d.check(), vec![], "n = {n}");
+        // Document order is preserved.
+        for (i, p) in pages.iter().enumerate() {
+            let ops = parse_content(&d.page_content(p).unwrap()).unwrap();
+            let g = ops[0].operands[0].as_number().unwrap();
+            assert!((g - (i % 10) as f64 / 10.0).abs() < 1e-9, "page {i}");
+        }
+        let root = d.file().get_dictionary(d.catalog().get_reference("Pages").unwrap()).unwrap();
+        assert_eq!(root.get_integer("Count"), Some(n as i64));
+        assert!(root.get_array("Kids").unwrap().len() <= PAGE_TREE_FANOUT);
+    }
+}
+
+#[test]
+fn page_options_and_resources() {
+    let mut doc = DocumentBuilder::new();
+    let gs = doc.add_object(Dictionary::new().with("Type", Object::name("ExtGState")).with("ca", 0.5));
+    let mut page = PageBuilder::new(Rect::letter().landscape());
+    page.set_crop_box(Rect::new(10.0, 10.0, 700.0, 500.0)).set_rotate(90);
+    let name = page.resources().add(ResourceKind::ExtGState, gs);
+    assert_eq!(page.resources().add(ResourceKind::ExtGState, gs), name, "same resource, same name");
+    page.content().graphics_state(&name).rect(0.0, 0.0, 10.0, 10.0).fill(FillRule::EvenOdd);
+    page.set_entry("UserUnit", 1.0).unwrap();
+    assert!(page.set_entry("Parent", 1).is_err());
+    doc.add_page(page).unwrap();
+    doc.set_catalog_entry("Lang", telchar_syntax::PdfString::literal(b"de-DE".to_vec())).unwrap();
+    assert!(doc.set_catalog_entry("Pages", 1).is_err());
+    let bytes = doc.finish().unwrap();
+    let d = Document::open(&bytes).unwrap();
+    assert_eq!(d.check(), vec![]);
+    let p = &d.pages().unwrap()[0];
+    assert_eq!(p.rotate, 90);
+    assert_eq!(p.media_box, Rect::new(0.0, 0.0, 792.0, 612.0));
+    assert_eq!(p.crop_box, Rect::new(10.0, 10.0, 700.0, 500.0));
+    let ext = p.resources.get_dictionary("ExtGState").unwrap();
+    assert_eq!(ext.get(name.as_str().unwrap()), Some(&Object::Reference(gs)));
+}
+
+#[test]
+fn invalid_pages_are_rejected() {
+    let mut doc = DocumentBuilder::new();
+    assert!(doc.add_page(PageBuilder::new(Rect::from_size(0.0, 100.0))).is_err());
+    let mut p = PageBuilder::new(Rect::a4());
+    p.set_rotate(45);
+    assert!(doc.add_page(p).is_err());
+    let mut p = PageBuilder::new(Rect::a4());
+    p.content().save();
+    assert_eq!(doc.add_page(p).unwrap_err().kind, ErrorKind::InvalidContent);
+}
+
+/// Hand-built files exercise reader paths the builder never produces.
+struct Raw {
+    w: FileWriter,
+}
+
+impl Raw {
+    fn new() -> Self {
+        Self { w: FileWriter::new(Version::PDF_1_7) }
+    }
+    fn finish(mut self, pages: ObjectId, extra: Dictionary) -> Vec<u8> {
+        let mut cat = Dictionary::new().with("Type", Object::name("Catalog")).with("Pages", pages);
+        for (k, v) in extra.iter() {
+            cat.insert(k.clone(), v.clone());
+        }
+        let root = self.w.add(cat);
+        self.w.write(&TrailerInfo { root, info: None }).unwrap()
+    }
+}
+
+fn arr(ids: &[ObjectId]) -> Object {
+    Object::Array(ids.iter().map(|&i| i.into()).collect())
+}
+
+#[test]
+fn inheritance_7_7_3_4() {
+    let mut r = Raw::new();
+    let root = r.w.reserve();
+    let mid = r.w.reserve();
+    let p1 = r.w.reserve();
+    let p2 = r.w.reserve();
+    let c1 = r.w.add(Stream::new(Dictionary::new(), b"0 g".to_vec()));
+    let c2 = r.w.add(Stream::new(Dictionary::new(), b"1 g".to_vec()));
+    r.w.set(
+        root,
+        Dictionary::new()
+            .with("Type", Object::name("Pages"))
+            .with("Kids", arr(&[mid]))
+            .with("Count", 2)
+            .with("MediaBox", Rect::letter().to_object())
+            .with("Resources", Dictionary::new().with("ProcSet", Object::Array(vec![Object::name("PDF")])))
+            .with("Rotate", 180),
+    )
+    .unwrap();
+    r.w.set(
+        mid,
+        Dictionary::new()
+            .with("Type", Object::name("Pages"))
+            .with("Parent", root)
+            .with("Kids", arr(&[p1, p2]))
+            .with("Count", 2)
+            .with("CropBox", Rect::from_size(100.0, 100.0).to_object()),
+    )
+    .unwrap();
+    r.w.set(p1, Dictionary::new().with("Type", Object::name("Page")).with("Parent", mid).with("Contents", c1)).unwrap();
+    r.w.set(
+        p2,
+        Dictionary::new()
+            .with("Type", Object::name("Page"))
+            .with("Parent", mid)
+            .with("MediaBox", Rect::a4().to_object())
+            .with("Rotate", 0)
+            .with("Contents", Object::Array(vec![c1.into(), c2.into()])),
+    )
+    .unwrap();
+    let bytes = r.finish(root, Dictionary::new().with("Version", Object::name("2.0")));
+    let d = Document::open(&bytes).unwrap();
+    assert_eq!(d.version(), Version::PDF_2_0, "catalog Version overrides an older header");
+    let pages = d.pages().unwrap();
+    assert_eq!(pages[0].media_box, Rect::letter());
+    assert_eq!(pages[0].crop_box, Rect::from_size(100.0, 100.0));
+    assert_eq!(pages[0].rotate, 180);
+    assert!(pages[0].resources.contains_key("ProcSet"));
+    assert_eq!(pages[1].media_box, Rect::a4());
+    assert_eq!(pages[1].rotate, 0);
+    // Contents arrays are concatenated with white-space between streams.
+    assert_eq!(d.page_content(&pages[1]).unwrap(), b"0 g\n1 g");
+    assert_eq!(d.check(), vec![]);
+}
+
+#[test]
+fn missing_required_page_attributes() {
+    let mut r = Raw::new();
+    let root = r.w.reserve();
+    let p = r.w.reserve();
+    r.w.set(root, Dictionary::new().with("Type", Object::name("Pages")).with("Kids", arr(&[p])).with("Count", 1))
+        .unwrap();
+    r.w.set(p, Dictionary::new().with("Type", Object::name("Page")).with("Parent", root)).unwrap();
+    let bytes = r.finish(root, Dictionary::new());
+    let d = Document::open(&bytes).unwrap();
+    assert_eq!(d.pages().unwrap_err().kind, ErrorKind::InvalidDocument);
+    assert!(d.check().iter().any(|x| x.clause == "7.7.3"));
+}
+
+#[test]
+fn cyclic_and_shared_page_trees_are_rejected() {
+    let mut r = Raw::new();
+    let root = r.w.reserve();
+    let p = r.w.reserve();
+    // The page is listed twice.
+    r.w.set(root, Dictionary::new().with("Type", Object::name("Pages")).with("Kids", arr(&[p, p])).with("Count", 2))
+        .unwrap();
+    r.w.set(
+        p,
+        Dictionary::new()
+            .with("Type", Object::name("Page"))
+            .with("Parent", root)
+            .with("MediaBox", Rect::a4().to_object())
+            .with("Resources", Dictionary::new()),
+    )
+    .unwrap();
+    let bytes = r.finish(root, Dictionary::new());
+    assert_eq!(Document::open(&bytes).unwrap().pages().unwrap_err().kind, ErrorKind::InvalidDocument);
+
+    let mut r = Raw::new();
+    let root = r.w.reserve();
+    // The root lists itself.
+    r.w.set(root, Dictionary::new().with("Type", Object::name("Pages")).with("Kids", arr(&[root])).with("Count", 0))
+        .unwrap();
+    let bytes = r.finish(root, Dictionary::new());
+    assert_eq!(Document::open(&bytes).unwrap().pages().unwrap_err().kind, ErrorKind::InvalidDocument);
+}
+
+#[test]
+fn wrong_count_and_parent_are_diagnosed() {
+    let mut r = Raw::new();
+    let root = r.w.reserve();
+    let p = r.w.reserve();
+    r.w.set(root, Dictionary::new().with("Type", Object::name("Pages")).with("Kids", arr(&[p])).with("Count", 5))
+        .unwrap();
+    r.w.set(
+        p,
+        Dictionary::new()
+            .with("Type", Object::name("Page"))
+            .with("Parent", root)
+            .with("MediaBox", Rect::a4().to_object())
+            .with("Resources", Dictionary::new())
+            .with("Rotate", 45),
+    )
+    .unwrap();
+    let bytes = r.finish(root, Dictionary::new().with("Version", 2));
+    let d = Document::open(&bytes).unwrap();
+    let diags = d.check();
+    assert!(diags.iter().any(|x| x.clause == "7.7.3.2"), "{diags:?}");
+    assert!(diags.iter().any(|x| x.clause == "7.7.3.3"), "{diags:?}");
+    assert!(diags.iter().any(|x| x.clause == "7.7.2"), "{diags:?}");
+
+    // A page whose Parent points elsewhere.
+    let mut r = Raw::new();
+    let root = r.w.reserve();
+    let p = r.w.reserve();
+    r.w.set(root, Dictionary::new().with("Type", Object::name("Pages")).with("Kids", arr(&[p])).with("Count", 1))
+        .unwrap();
+    r.w.set(p, Dictionary::new().with("Type", Object::name("Page")).with("Parent", p)).unwrap();
+    let bytes = r.finish(root, Dictionary::new());
+    assert_eq!(Document::open(&bytes).unwrap().pages().unwrap_err().kind, ErrorKind::InvalidDocument);
+}
+
+#[test]
+fn invalid_content_is_diagnosed() {
+    let mut r = Raw::new();
+    let root = r.w.reserve();
+    let p = r.w.reserve();
+    let c = r.w.add(Stream::new(Dictionary::new(), b"q 0 0 10 10 re f".to_vec()));
+    let f = r.w.add(Stream::new(Dictionary::new().with("Filter", Object::name("FlateDecode")), b"xyz".to_vec()));
+    r.w.set(root, Dictionary::new().with("Type", Object::name("Pages")).with("Kids", arr(&[p])).with("Count", 1))
+        .unwrap();
+    r.w.set(
+        p,
+        Dictionary::new()
+            .with("Type", Object::name("Page"))
+            .with("Parent", root)
+            .with("MediaBox", Rect::a4().to_object())
+            .with("Resources", Dictionary::new())
+            .with("Contents", c),
+    )
+    .unwrap();
+    let _ = f;
+    let bytes = r.finish(root, Dictionary::new());
+    let d = Document::open(&bytes).unwrap();
+    let diags = d.check();
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert_eq!(diags[0].clause, "7.8.2");
+}
+
+#[test]
+fn resource_names_are_unique_per_category() {
+    let mut p = PageBuilder::new(Rect::a4());
+    let a = p.add_xobject(ObjectId::new(5, 0).unwrap());
+    let b = p.add_xobject(ObjectId::new(6, 0).unwrap());
+    let f = p.add_font(ObjectId::new(7, 0).unwrap());
+    assert_eq!((a.as_str(), b.as_str(), f.as_str()), (Some("X1"), Some("X2"), Some("F1")));
+    assert!(p.resources().insert(ResourceKind::XObject, Name::from_static("X1"), 1).is_err());
+}

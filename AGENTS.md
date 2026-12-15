@@ -1,0 +1,102 @@
+# Instructions for development sessions (humans and coding agents)
+
+Read this file first. It lets a new session continue without the original
+conversation. Keep it accurate.
+
+## Mission
+
+Build Telchar: a production-grade, standards-driven PDF 2.0 library
+(ISO 32000-2:2020 with errata) in pure Rust. Telchar alone must be able to
+produce complete PDFs with text, images and vector graphics.
+
+## Independence (permanent decision, ADR 0001)
+
+```
+Application or layout library ──► Telchar ──► PDF 2.0
+Telchar = native font engine + graphics engine + image engine + PDF writer
+```
+
+- Telchar is an open source project of its own. It never depends on another
+  project, never waits for one, and contains no placeholder code for one.
+  Public texts (README, guide, documentation of the API) present it as such
+  and do not name projects that may use it.
+- Telchar implements fonts and text itself (crate `telchar-fonts`):
+  TrueType/OpenType parsing, metrics, cmap, advance widths, subsetting,
+  embedding, font descriptors, CIDFontType2, Type 0 fonts, ToUnicode CMaps,
+  text measurement and positioning, text operators.
+- Paragraph layout, line breaking, pagination, tables, XSL-FO, and XML
+  processing such as XSLT are the work of software on top of Telchar's public
+  API. Keep the API low-level, explicit and stable enough for that.
+
+## Non-negotiable rules
+
+1. **Zero third-party dependencies.** Only `std`/`core`/`alloc` and internal
+   workspace crates. No dev-, build- or proc-macro dependencies, no FFI, no
+   vendored code, no network access during build or `cargo test`. Verify with
+   `cargo tree --workspace` and `grep '^name = ' Cargo.lock`.
+   Font files and other test fixtures are input data, not dependencies; they
+   must be appropriately licensed and their licence kept next to them.
+2. Stable Rust, Edition 2024, `#![forbid(unsafe_code)]` in every crate.
+3. No `unwrap`/`expect`/`panic!`/`todo!`/`unimplemented!` in production code
+   (Clippy denies them; test code is exempt).
+4. Follow ISO 32000-2 and its errata; never invent behaviour the standard
+   defines. Read the clause before implementing (see "Specifications").
+   Unimplemented features raise `ErrorKind::Unsupported(clause)` — never a
+   silently wrong result.
+5. Never present incomplete features as complete; keep CONFORMANCE.md honest.
+   Nothing is "Done" until it is tested and, for output features, verified
+   with an independent reader (`tools/verify_pdf.py`).
+6. Do not publish crates, push, or create releases without explicit authorization.
+7. Commits are authored solely by the configured git user (BasementPilot);
+   never add AI co-author trailers.
+8. The licensed specifications live in `spec/` (gitignored, copyrighted).
+   Never commit them or text extracted from them beyond short clause references.
+
+## Specifications (local, `spec/`)
+
+- `ISO_32000-2_sponsored_EC3.pdf` — PDF 2.0 with Errata Collection 3 (June 2026).
+  Text extract for searching: `spec/text/ISO_32000-2_sponsored_EC3.txt`
+  (regenerate with `pdftotext -layout`). Errata pages are at the end; clauses
+  with errata are marked "Goto errata". EBNF grammars from the errata are
+  embedded attachments (extract with PyMuPDF to `spec/attachments/`).
+- ISO/TS 32001 (hash algorithms), 32002 (digital signatures), 32003 (AES-GCM),
+  32004 (integrity protection), 32005 (structure namespace), PDF Association
+  application notes AN001–AN003, Well-Tagged PDF 1.0.
+
+## Architecture in one paragraph
+
+`telchar-syntax` (objects, lexer, parser, serializer; no deps) <-
+`telchar-file` (header, xref, trailer, reader, writer, incremental updates,
+MD5) <- `telchar-document` (catalog, page tree, content streams, graphics
+operators, resources) <- `telchar` (facade) <- `telchar-cli`. Planned:
+`telchar-filters` (7.4), `telchar-fonts` (clause 9), images. Parsers are
+iterative with explicit depth limits. Details: docs/architecture.md;
+decisions: docs/decisions/.
+
+## Workflow
+
+After each meaningful increment:
+
+1. `cargo fmt --all`
+2. `cargo clippy --workspace --all-targets -- -D warnings`
+3. `cargo test --workspace` (includes doctests)
+4. `cargo doc --workspace --no-deps`
+5. Dependency check (rule 1)
+6. Regenerate examples: `cargo run -p telchar --example <name>` and verify:
+   `python -I tools/verify_pdf.py <png-dir> examples/output/*.pdf`
+   (development only; MuPDF and pypdf act as independent readers)
+7. Update CONFORMANCE.md, ROADMAP.md, docs/implementation-plan.md, CHANGELOG.md
+
+Every feature needs positive, negative, edge-case and error tests, using the
+specification's own examples where it has them. Put clause references in
+comments where behaviour is subtle. Scripted edits on Windows must write
+UTF-8 with `\n` line endings.
+
+## Where things are
+
+- Errors (`ErrorKind::clause()`): `crates/telchar-syntax/src/error.rs`
+- Objects / lexer / parser / serializer: `crates/telchar-syntax/src/`
+- Xref, trailer, reader, writer, update, checks: `crates/telchar-file/src/`
+- Catalog, page tree, content, geometry: `crates/telchar-document/src/`
+- Examples: `crates/telchar/examples/` -> `examples/output/`
+- Next tasks: `docs/implementation-plan.md`

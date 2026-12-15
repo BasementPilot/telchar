@@ -1,0 +1,715 @@
+//! Content streams (ISO 32000-2 7.8.2): a builder for graphics operators
+//! (clause 8) and a parser that validates operators against Annex A.
+
+use crate::geometry::{Matrix, Rect};
+use telchar_syntax::{
+    Error, ErrorKind, Item, Name, Object, Parser, ParserOptions, Result, serialize::write_name, serialize::write_object,
+};
+
+/// Operand count of every operator in Annex A, Table A.1. `None` means a
+/// variable number of operands.
+const OPERATORS: &[(&[u8], Option<usize>)] = &[
+    (b"b", Some(0)),
+    (b"B", Some(0)),
+    (b"b*", Some(0)),
+    (b"B*", Some(0)),
+    (b"BDC", Some(2)),
+    (b"BI", Some(0)),
+    (b"BMC", Some(1)),
+    (b"BT", Some(0)),
+    (b"BX", Some(0)),
+    (b"c", Some(6)),
+    (b"cm", Some(6)),
+    (b"CS", Some(1)),
+    (b"cs", Some(1)),
+    (b"d", Some(2)),
+    (b"d0", Some(2)),
+    (b"d1", Some(6)),
+    (b"Do", Some(1)),
+    (b"DP", Some(2)),
+    (b"EI", Some(0)),
+    (b"EMC", Some(0)),
+    (b"ET", Some(0)),
+    (b"EX", Some(0)),
+    (b"f", Some(0)),
+    (b"F", Some(0)),
+    (b"f*", Some(0)),
+    (b"G", Some(1)),
+    (b"g", Some(1)),
+    (b"gs", Some(1)),
+    (b"h", Some(0)),
+    (b"i", Some(1)),
+    (b"ID", Some(0)),
+    (b"j", Some(1)),
+    (b"J", Some(1)),
+    (b"K", Some(4)),
+    (b"k", Some(4)),
+    (b"l", Some(2)),
+    (b"m", Some(2)),
+    (b"M", Some(1)),
+    (b"MP", Some(1)),
+    (b"n", Some(0)),
+    (b"q", Some(0)),
+    (b"Q", Some(0)),
+    (b"re", Some(4)),
+    (b"RG", Some(3)),
+    (b"rg", Some(3)),
+    (b"ri", Some(1)),
+    (b"s", Some(0)),
+    (b"S", Some(0)),
+    (b"SC", None),
+    (b"sc", None),
+    (b"SCN", None),
+    (b"scn", None),
+    (b"sh", Some(1)),
+    (b"T*", Some(0)),
+    (b"Tc", Some(1)),
+    (b"Td", Some(2)),
+    (b"TD", Some(2)),
+    (b"Tf", Some(2)),
+    (b"Tj", Some(1)),
+    (b"TJ", Some(1)),
+    (b"TL", Some(1)),
+    (b"Tm", Some(6)),
+    (b"Tr", Some(1)),
+    (b"Ts", Some(1)),
+    (b"Tw", Some(1)),
+    (b"Tz", Some(1)),
+    (b"v", Some(4)),
+    (b"w", Some(1)),
+    (b"W", Some(0)),
+    (b"W*", Some(0)),
+    (b"y", Some(4)),
+    (b"'", Some(1)),
+    (b"\"", Some(3)),
+];
+
+/// The operand count of a known operator: `Some(Some(n))` for fixed arity,
+/// `Some(None)` for variable arity, `None` for unknown operators.
+#[must_use]
+pub fn operator_arity(op: &[u8]) -> Option<Option<usize>> {
+    OPERATORS.iter().find(|(name, _)| *name == op).map(|(_, arity)| *arity)
+}
+
+/// One operation: operands followed by an operator (7.8.2).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Operation {
+    /// The operator keyword.
+    pub operator: Vec<u8>,
+    /// The operands, in order.
+    pub operands: Vec<Object>,
+}
+
+impl Operation {
+    /// The operator as text.
+    #[must_use]
+    pub fn operator_str(&self) -> &str {
+        std::str::from_utf8(&self.operator).unwrap_or("?")
+    }
+}
+
+/// Parses a decoded content stream into operations.
+///
+/// Unknown operators are errors except inside a `BX`/`EX` compatibility
+/// section, where they are skipped with their operands (Table 33). Operand
+/// counts of known operators are checked against Annex A. Indirect
+/// references are not permitted (7.8.2). Inline images are not supported yet.
+pub fn parse_content(data: &[u8]) -> Result<Vec<Operation>> {
+    let mut parser = Parser::with_options(data, ParserOptions { max_depth: 64, allow_references: false });
+    let mut ops = Vec::new();
+    let mut operands = Vec::new();
+    let mut compat_depth = 0usize;
+    while let Some(item) = parser.parse_item()? {
+        match item {
+            Item::Object(o) => operands.push(o),
+            Item::Keyword(kw, pos) => {
+                match operator_arity(kw) {
+                    None if compat_depth > 0 => {
+                        operands.clear();
+                        continue;
+                    }
+                    None => {
+                        return Err(Error::at(
+                            ErrorKind::InvalidContent,
+                            pos,
+                            format!("unknown operator '{}'", String::from_utf8_lossy(kw)),
+                        ));
+                    }
+                    Some(Some(n)) if n != operands.len() => {
+                        return Err(Error::at(
+                            ErrorKind::InvalidContent,
+                            pos,
+                            format!(
+                                "operator '{}' takes {n} operands, found {}",
+                                String::from_utf8_lossy(kw),
+                                operands.len()
+                            ),
+                        ));
+                    }
+                    _ => {}
+                }
+                match kw {
+                    b"BI" => return Err(Error::unsupported("8.9.7", "inline images are not supported yet")),
+                    b"BX" => compat_depth += 1,
+                    b"EX" => {
+                        compat_depth = compat_depth.checked_sub(1).ok_or_else(|| {
+                            Error::at(ErrorKind::InvalidContent, pos, "EX without matching BX (Table 33)")
+                        })?;
+                    }
+                    _ => {}
+                }
+                ops.push(Operation { operator: kw.to_vec(), operands: std::mem::take(&mut operands) });
+            }
+        }
+    }
+    if !operands.is_empty() {
+        return Err(Error::at(ErrorKind::InvalidContent, data.len(), "operands left over at end of content stream"));
+    }
+    if compat_depth != 0 {
+        return Err(Error::at(ErrorKind::InvalidContent, data.len(), "BX without matching EX (Table 33)"));
+    }
+    Ok(ops)
+}
+
+/// Checks that `q`/`Q` are balanced (8.4.2) and `BT`/`ET` are paired and not
+/// nested (9.4.1).
+pub fn check_nesting(ops: &[Operation]) -> Result<()> {
+    let mut q = 0usize;
+    let mut in_text = false;
+    for op in ops {
+        match op.operator.as_slice() {
+            b"q" => q += 1,
+            b"Q" => {
+                q = q
+                    .checked_sub(1)
+                    .ok_or_else(|| Error::new(ErrorKind::InvalidContent, "Q without matching q (8.4.2)"))?;
+            }
+            b"BT" if in_text => return Err(Error::new(ErrorKind::InvalidContent, "BT inside a text object (9.4.1)")),
+            b"BT" => in_text = true,
+            b"ET" if !in_text => return Err(Error::new(ErrorKind::InvalidContent, "ET without BT (9.4.1)")),
+            b"ET" => in_text = false,
+            _ => {}
+        }
+    }
+    if q != 0 {
+        return Err(Error::new(ErrorKind::InvalidContent, "q and Q are not balanced (8.4.2)"));
+    }
+    if in_text {
+        return Err(Error::new(ErrorKind::InvalidContent, "text object not closed by ET (9.4.1)"));
+    }
+    Ok(())
+}
+
+/// Line cap style (8.4.3.3, Table 53).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineCap {
+    /// 0: butt cap.
+    Butt = 0,
+    /// 1: round cap.
+    Round = 1,
+    /// 2: projecting square cap.
+    ProjectingSquare = 2,
+}
+
+/// Line join style (8.4.3.4, Table 54).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineJoin {
+    /// 0: miter join.
+    Miter = 0,
+    /// 1: round join.
+    Round = 1,
+    /// 2: bevel join.
+    Bevel = 2,
+}
+
+/// Fill rule (8.5.3.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FillRule {
+    /// Non-zero winding number rule.
+    NonZero,
+    /// Even-odd rule.
+    EvenOdd,
+}
+
+/// Builds a content stream. Errors (invalid values, unbalanced `q`/`Q`,
+/// unpainted paths) are collected and reported by [`ContentBuilder::finish`].
+#[derive(Debug, Clone, Default)]
+pub struct ContentBuilder {
+    buf: Vec<u8>,
+    error: Option<Error>,
+    q_depth: usize,
+    in_path: bool,
+    pub(crate) in_text: bool,
+}
+
+impl ContentBuilder {
+    /// An empty content stream.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn fail(&mut self, message: impl Into<String>) {
+        if self.error.is_none() {
+            self.error = Some(Error::new(ErrorKind::InvalidContent, message));
+        }
+    }
+
+    pub(crate) fn num(&mut self, v: f64) {
+        if !v.is_finite() {
+            self.fail(format!("non-finite number {v}"));
+            self.buf.push(b'0');
+            return;
+        }
+        self.buf.extend_from_slice(format_number(v).as_bytes());
+    }
+
+    pub(crate) fn op(&mut self, operands: &[f64], operator: &str) {
+        for &v in operands {
+            self.num(v);
+            self.buf.push(b' ');
+        }
+        self.buf.extend_from_slice(operator.as_bytes());
+        self.buf.push(b'\n');
+    }
+
+    pub(crate) fn raw(&mut self, bytes: &[u8]) {
+        self.buf.extend_from_slice(bytes);
+    }
+
+    #[allow(dead_code)] // used by the text operators of the font milestone
+    pub(crate) fn object(&mut self, o: &Object) {
+        if let Err(e) = write_object(&mut self.buf, o) {
+            self.error.get_or_insert(e);
+        }
+    }
+
+    pub(crate) fn name(&mut self, n: &Name) {
+        write_name(&mut self.buf, n);
+    }
+
+    fn unit(&mut self, values: &[f64], what: &str) -> bool {
+        if values.iter().all(|v| (0.0..=1.0).contains(v)) {
+            true
+        } else {
+            self.fail(format!("{what} components shall be between 0.0 and 1.0 (8.6.8)"));
+            false
+        }
+    }
+
+    fn graphics_state_op(&mut self, what: &str) -> bool {
+        if self.in_path {
+            self.fail(format!("{what} is not allowed inside a path object (8.2, Figure 9)"));
+            return false;
+        }
+        true
+    }
+
+    /// `q`: saves the graphics state (8.4.2).
+    pub fn save(&mut self) -> &mut Self {
+        if self.graphics_state_op("q") {
+            self.q_depth += 1;
+            self.op(&[], "q");
+        }
+        self
+    }
+
+    /// `Q`: restores the graphics state (8.4.2).
+    pub fn restore(&mut self) -> &mut Self {
+        if !self.graphics_state_op("Q") {
+            return self;
+        }
+        if self.q_depth == 0 {
+            self.fail("Q without matching q (8.4.2)");
+        } else {
+            self.q_depth -= 1;
+            self.op(&[], "Q");
+        }
+        self
+    }
+
+    /// `cm`: concatenates `m` to the current transformation matrix (8.4.4).
+    pub fn transform(&mut self, m: Matrix) -> &mut Self {
+        if self.graphics_state_op("cm") {
+            self.op(&m.to_array(), "cm");
+        }
+        self
+    }
+
+    /// `w`: line width (8.4.3.2).
+    pub fn line_width(&mut self, width: f64) -> &mut Self {
+        if width < 0.0 {
+            self.fail("line width shall not be negative");
+        }
+        self.op(&[width], "w");
+        self
+    }
+
+    /// `J`: line cap style.
+    pub fn line_cap(&mut self, cap: LineCap) -> &mut Self {
+        self.op(&[f64::from(cap as u8)], "J");
+        self
+    }
+
+    /// `j`: line join style.
+    pub fn line_join(&mut self, join: LineJoin) -> &mut Self {
+        self.op(&[f64::from(join as u8)], "j");
+        self
+    }
+
+    /// `M`: miter limit (8.4.3.5).
+    pub fn miter_limit(&mut self, limit: f64) -> &mut Self {
+        if limit < 1.0 {
+            self.fail("miter limit shall be at least 1");
+        }
+        self.op(&[limit], "M");
+        self
+    }
+
+    /// `d`: dash pattern (8.4.3.6). An empty array means a solid line.
+    pub fn dash(&mut self, array: &[f64], phase: f64) -> &mut Self {
+        if array.iter().any(|&v| v < 0.0) || (!array.is_empty() && array.iter().all(|&v| v == 0.0)) {
+            self.fail("dash array elements shall be non-negative and not all zero (8.4.3.6)");
+        }
+        self.raw(b"[");
+        for (i, &v) in array.iter().enumerate() {
+            if i > 0 {
+                self.raw(b" ");
+            }
+            self.num(v);
+        }
+        self.raw(b"] ");
+        self.op(&[phase], "d");
+        self
+    }
+
+    /// `m`: begins a new subpath (8.5.2).
+    pub fn move_to(&mut self, x: f64, y: f64) -> &mut Self {
+        self.in_path = true;
+        self.op(&[x, y], "m");
+        self
+    }
+
+    fn require_path(&mut self, op: &str) {
+        if !self.in_path {
+            self.fail(format!("'{op}' requires a current point (8.5.2)"));
+        }
+    }
+
+    /// `l`: straight line segment.
+    pub fn line_to(&mut self, x: f64, y: f64) -> &mut Self {
+        self.require_path("l");
+        self.op(&[x, y], "l");
+        self
+    }
+
+    /// `c`: cubic Bezier curve.
+    pub fn curve_to(&mut self, x1: f64, y1: f64, x2: f64, y2: f64, x3: f64, y3: f64) -> &mut Self {
+        self.require_path("c");
+        self.op(&[x1, y1, x2, y2, x3, y3], "c");
+        self
+    }
+
+    /// `h`: closes the current subpath.
+    pub fn close_path(&mut self) -> &mut Self {
+        self.require_path("h");
+        self.op(&[], "h");
+        self
+    }
+
+    /// `re`: appends a rectangle as a complete subpath.
+    pub fn rect(&mut self, x: f64, y: f64, width: f64, height: f64) -> &mut Self {
+        self.in_path = true;
+        self.op(&[x, y, width, height], "re");
+        self
+    }
+
+    /// Appends a rectangle given as [`Rect`].
+    pub fn rectangle(&mut self, r: Rect) -> &mut Self {
+        self.rect(r.llx, r.lly, r.width(), r.height())
+    }
+
+    /// Appends an approximated ellipse (four Bezier curves) centred at (cx, cy).
+    pub fn ellipse(&mut self, cx: f64, cy: f64, rx: f64, ry: f64) -> &mut Self {
+        // Control point distance for a quarter circle: 4/3 * (sqrt(2) - 1).
+        const K: f64 = 0.552_284_749_830_793_4;
+        let (kx, ky) = (rx * K, ry * K);
+        self.move_to(cx + rx, cy)
+            .curve_to(cx + rx, cy + ky, cx + kx, cy + ry, cx, cy + ry)
+            .curve_to(cx - kx, cy + ry, cx - rx, cy + ky, cx - rx, cy)
+            .curve_to(cx - rx, cy - ky, cx - kx, cy - ry, cx, cy - ry)
+            .curve_to(cx + kx, cy - ry, cx + rx, cy - ky, cx + rx, cy)
+            .close_path()
+    }
+
+    fn paint(&mut self, op: &str) -> &mut Self {
+        self.require_path(op);
+        self.in_path = false;
+        self.op(&[], op);
+        self
+    }
+
+    /// `S`: strokes the path (8.5.3).
+    pub fn stroke(&mut self) -> &mut Self {
+        self.paint("S")
+    }
+
+    /// `s`: closes and strokes the path.
+    pub fn close_stroke(&mut self) -> &mut Self {
+        self.paint("s")
+    }
+
+    /// `f` / `f*`: fills the path.
+    pub fn fill(&mut self, rule: FillRule) -> &mut Self {
+        self.paint(if rule == FillRule::NonZero { "f" } else { "f*" })
+    }
+
+    /// `B` / `B*`: fills and strokes the path.
+    pub fn fill_stroke(&mut self, rule: FillRule) -> &mut Self {
+        self.paint(if rule == FillRule::NonZero { "B" } else { "B*" })
+    }
+
+    /// `b` / `b*`: closes, fills and strokes the path.
+    pub fn close_fill_stroke(&mut self, rule: FillRule) -> &mut Self {
+        self.paint(if rule == FillRule::NonZero { "b" } else { "b*" })
+    }
+
+    /// `n`: ends the path without painting (used after clipping).
+    pub fn end_path(&mut self) -> &mut Self {
+        self.paint("n")
+    }
+
+    /// `W` / `W*`: marks the current path as clipping path; a painting
+    /// operator (usually `n`) must follow (8.5.4).
+    pub fn clip(&mut self, rule: FillRule) -> &mut Self {
+        self.require_path("W");
+        self.op(&[], if rule == FillRule::NonZero { "W" } else { "W*" });
+        self
+    }
+
+    /// `G`: stroking DeviceGray colour (8.6.8).
+    pub fn stroke_gray(&mut self, gray: f64) -> &mut Self {
+        if self.unit(&[gray], "gray") {
+            self.op(&[gray], "G");
+        }
+        self
+    }
+
+    /// `g`: non-stroking DeviceGray colour.
+    pub fn fill_gray(&mut self, gray: f64) -> &mut Self {
+        if self.unit(&[gray], "gray") {
+            self.op(&[gray], "g");
+        }
+        self
+    }
+
+    /// `RG`: stroking DeviceRGB colour.
+    pub fn stroke_rgb(&mut self, r: f64, g: f64, b: f64) -> &mut Self {
+        if self.unit(&[r, g, b], "RGB") {
+            self.op(&[r, g, b], "RG");
+        }
+        self
+    }
+
+    /// `rg`: non-stroking DeviceRGB colour.
+    pub fn fill_rgb(&mut self, r: f64, g: f64, b: f64) -> &mut Self {
+        if self.unit(&[r, g, b], "RGB") {
+            self.op(&[r, g, b], "rg");
+        }
+        self
+    }
+
+    /// `K`: stroking DeviceCMYK colour.
+    pub fn stroke_cmyk(&mut self, c: f64, m: f64, y: f64, k: f64) -> &mut Self {
+        if self.unit(&[c, m, y, k], "CMYK") {
+            self.op(&[c, m, y, k], "K");
+        }
+        self
+    }
+
+    /// `k`: non-stroking DeviceCMYK colour.
+    pub fn fill_cmyk(&mut self, c: f64, m: f64, y: f64, k: f64) -> &mut Self {
+        if self.unit(&[c, m, y, k], "CMYK") {
+            self.op(&[c, m, y, k], "k");
+        }
+        self
+    }
+
+    /// `gs`: applies a named graphics state parameter dictionary (8.4.5).
+    pub fn graphics_state(&mut self, name: &Name) -> &mut Self {
+        self.name(name);
+        self.raw(b" gs\n");
+        self
+    }
+
+    /// `Do`: paints a named XObject (8.8).
+    pub fn draw_xobject(&mut self, name: &Name) -> &mut Self {
+        if self.graphics_state_op("Do") {
+            self.name(name);
+            self.raw(b" Do\n");
+        }
+        self
+    }
+
+    /// Paints an image XObject into the rectangle (x, y, width, height):
+    /// `q width 0 0 height x y cm /Name Do Q` (8.9.5, image space maps to the unit square).
+    pub fn draw_image(&mut self, name: &Name, x: f64, y: f64, width: f64, height: f64) -> &mut Self {
+        self.save();
+        self.transform(Matrix { a: width, b: 0.0, c: 0.0, d: height, e: x, f: y });
+        self.draw_xobject(name);
+        self.restore()
+    }
+
+    /// Finishes the stream; fails on any recorded error, unbalanced `q`/`Q`,
+    /// an open text object or an unpainted path.
+    pub fn finish(self) -> Result<Vec<u8>> {
+        if let Some(e) = self.error {
+            return Err(e);
+        }
+        if self.q_depth != 0 {
+            return Err(Error::new(ErrorKind::InvalidContent, "q and Q are not balanced (8.4.2)"));
+        }
+        if self.in_text {
+            return Err(Error::new(ErrorKind::InvalidContent, "text object not closed by ET (9.4.1)"));
+        }
+        if self.in_path {
+            return Err(Error::new(ErrorKind::InvalidContent, "path constructed but never painted (8.5.3)"));
+        }
+        Ok(self.buf)
+    }
+
+    /// Whether a path object is open.
+    #[must_use]
+    pub fn in_path(&self) -> bool {
+        self.in_path
+    }
+}
+
+/// Formats a number for content streams: at most six decimals, trailing
+/// zeros removed, never exponent notation (7.3.3).
+#[must_use]
+pub fn format_number(v: f64) -> String {
+    let rounded = (v * 1e6).round() / 1e6;
+    if rounded == 0.0 {
+        return "0".into();
+    }
+    let mut s = format!("{rounded:.6}");
+    while s.ends_with('0') {
+        s.pop();
+    }
+    if s.ends_with('.') {
+        s.pop();
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn number_format() {
+        assert_eq!(format_number(72.0), "72");
+        assert_eq!(format_number(0.5), "0.5");
+        assert_eq!(format_number(-0.0000001), "0");
+        assert_eq!(format_number(1.0 / 3.0), "0.333333");
+        assert_eq!(format_number(1e20), "100000000000000000000");
+    }
+
+    #[test]
+    fn build_and_parse_round_trip() {
+        let mut c = ContentBuilder::new();
+        c.save()
+            .line_width(2.0)
+            .line_cap(LineCap::Round)
+            .line_join(LineJoin::Bevel)
+            .miter_limit(4.0)
+            .dash(&[3.0, 2.0], 0.0)
+            .stroke_rgb(1.0, 0.0, 0.0)
+            .fill_cmyk(0.0, 0.5, 1.0, 0.0)
+            .transform(Matrix::translate(10.0, 10.0))
+            .move_to(0.0, 0.0)
+            .line_to(100.0, 0.0)
+            .curve_to(120.0, 0.0, 120.0, 20.0, 100.0, 20.0)
+            .close_path()
+            .fill_stroke(FillRule::EvenOdd)
+            .rect(0.0, 0.0, 10.0, 10.0)
+            .clip(FillRule::NonZero)
+            .end_path()
+            .ellipse(50.0, 50.0, 20.0, 10.0)
+            .fill(FillRule::NonZero)
+            .restore();
+        let bytes = c.finish().unwrap();
+        let ops = parse_content(&bytes).unwrap();
+        check_nesting(&ops).unwrap();
+        let names: Vec<&str> = ops.iter().map(Operation::operator_str).collect();
+        assert_eq!(&names[..8], &["q", "w", "J", "j", "M", "d", "RG", "k"]);
+        assert_eq!(ops[5].operands, vec![Object::Array(vec![3.into(), 2.into()]), 0.into()]);
+        assert_eq!(*names.last().unwrap(), "Q");
+    }
+
+    #[test]
+    fn builder_errors() {
+        let mut c = ContentBuilder::new();
+        c.fill_rgb(1.5, 0.0, 0.0);
+        assert_eq!(c.finish().unwrap_err().kind, ErrorKind::InvalidContent);
+        let mut c = ContentBuilder::new();
+        c.save();
+        assert!(c.finish().is_err());
+        let mut c = ContentBuilder::new();
+        c.restore();
+        assert!(c.finish().is_err());
+        let mut c = ContentBuilder::new();
+        c.line_to(1.0, 1.0);
+        assert!(c.finish().is_err());
+        let mut c = ContentBuilder::new();
+        c.move_to(0.0, 0.0).line_to(1.0, 1.0);
+        assert!(c.finish().is_err(), "unpainted path");
+        let mut c = ContentBuilder::new();
+        c.move_to(0.0, 0.0).save();
+        assert!(c.finish().is_err(), "q inside path object");
+        let mut c = ContentBuilder::new();
+        c.move_to(f64::NAN, 0.0).stroke();
+        assert!(c.finish().is_err());
+        let mut c = ContentBuilder::new();
+        c.dash(&[0.0, 0.0], 0.0);
+        assert!(c.finish().is_err());
+    }
+
+    #[test]
+    fn parse_errors() {
+        assert_eq!(parse_content(b"1 2 3 m").unwrap_err().kind, ErrorKind::InvalidContent);
+        assert_eq!(parse_content(b"foo").unwrap_err().kind, ErrorKind::InvalidContent);
+        assert_eq!(parse_content(b"1 2").unwrap_err().kind, ErrorKind::InvalidContent);
+        assert_eq!(parse_content(b"EX").unwrap_err().kind, ErrorKind::InvalidContent);
+        assert_eq!(parse_content(b"BX").unwrap_err().kind, ErrorKind::InvalidContent);
+        assert_eq!(parse_content(b"BI /W 1 ID x EI").unwrap_err().kind, ErrorKind::Unsupported("8.9.7"));
+        // References are forbidden in content streams: "R" is not an operator.
+        assert_eq!(parse_content(b"1 0 R Do").unwrap_err().kind, ErrorKind::InvalidContent);
+    }
+
+    #[test]
+    fn compatibility_section_skips_unknown_operators() {
+        let ops = parse_content(b"BX 1 2 3 foo /X bar EX 0 g").unwrap();
+        let names: Vec<&str> = ops.iter().map(Operation::operator_str).collect();
+        assert_eq!(names, vec!["BX", "EX", "g"]);
+    }
+
+    #[test]
+    fn nesting_checks() {
+        assert!(check_nesting(&parse_content(b"q Q").unwrap()).is_ok());
+        assert!(check_nesting(&parse_content(b"q").unwrap()).is_err());
+        assert!(check_nesting(&parse_content(b"Q q").unwrap()).is_err());
+        assert!(check_nesting(&parse_content(b"BT BT ET ET").unwrap()).is_err());
+        assert!(check_nesting(&parse_content(b"ET").unwrap()).is_err());
+        assert!(check_nesting(&parse_content(b"BT").unwrap()).is_err());
+    }
+
+    #[test]
+    fn arity_table_matches_annex_a() {
+        assert_eq!(OPERATORS.len(), 73);
+        assert_eq!(operator_arity(b"re"), Some(Some(4)));
+        assert_eq!(operator_arity(b"scn"), Some(None));
+        assert_eq!(operator_arity(b"xyz"), None);
+    }
+}

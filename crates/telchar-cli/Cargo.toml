@@ -1,0 +1,19 @@
+[package]
+name = "telchar-cli"
+description = "Command-line inspection tool for Telchar"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "telchar"
+path = "src/main.rs"
+doc = false
+
+[dependencies]
+telchar.workspace = true
+
+[lints]
+workspace = true

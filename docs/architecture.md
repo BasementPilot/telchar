@@ -1,0 +1,68 @@
+# Architecture
+
+## Overview
+
+```mermaid
+flowchart TD
+    A[Application or layout library] --> D[Telchar]
+    D --> F[Native Font Engine]
+    D --> G[Graphics Engine]
+    D --> I[Image Engine]
+    D --> W[PDF Writer]
+    W --> PDF[PDF 2.0]
+```
+
+Telchar is an independent library (ADR 0001). It contains its own font,
+graphics and image engines and produces complete PDFs without any third-party
+crate or other project. Breaking lines and pages is left to the application
+or to a layout library on top.
+
+## Crates
+
+```
+telchar-syntax      7.2, 7.3   objects, lexer, parser, serializer, Error
+      ^
+telchar-file        7.5, 14.4  header, xref table, trailer, PdfFile reader,
+      ^                         FileWriter, IncrementalUpdate, MD5, check_file
+telchar-document    7.7, 7.8,  catalog, page tree (balanced), inheritance,
+      ^              8          resources, ContentBuilder, content parser
+telchar             facade     re-exports
+      ^
+telchar-cli         binary     info / check / pages / objects
+```
+
+Planned crates: `telchar-filters` (7.4), `telchar-fonts` (clause 9). Images
+live in the document layer once filters exist.
+
+## Design principles
+
+- **Types enforce the standard where possible.** A stream can only be the
+  body of an indirect object (7.3.8.1), so `Object` has no stream variant.
+  Dictionaries treat a null value as an absent key (7.3.7).
+- **Strict parsing, separate diagnostics.** Parsers reject input that is
+  ambiguous or unreadable. Requirements whose violation does not prevent
+  reading are reported by `check_file` / `Document::check` as `Diagnostic`s
+  naming the clause.
+- **Every error names its clause.** `ErrorKind::clause()`; unimplemented
+  features raise `ErrorKind::Unsupported(clause)`.
+- **No recursion on untrusted depth.** Object parsing, serialization and page
+  tree traversal are iterative with explicit limits.
+- **Deterministic output.** Same input, same bytes, including the file
+  identifier (MD5 of the content plus optional caller entropy).
+- **Low-level, composable API.** `DocumentBuilder` accepts finished content
+  streams and resources; layout libraries build on it.
+
+## Reading pipeline
+
+`PdfFile::parse`: locate `%PDF-` (offsets are relative to it), read
+`startxref`, follow `Prev` through every section (cycle-checked), merge
+entries newest-first, reject unsupported features (encryption, xref streams,
+hybrid files). Objects are parsed lazily by `get`, with indirect stream
+lengths resolved through the cross-reference table.
+
+## Writing pipeline
+
+`FileWriter`: header + binary comment, objects in number order, one
+cross-reference section covering 0..=max, trailer with `Size`, `Root`, `ID`.
+`IncrementalUpdate`: appends changed objects, a section with entry 0, changed
+and relinked free entries (as in Annex H.7), and a trailer with `Prev`.

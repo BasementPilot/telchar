@@ -1,0 +1,28 @@
+//! PDF document structure (ISO 32000-2:2020 7.7), content streams (7.8) and
+//! the graphics operators of clause 8.
+//!
+//! ```
+//! use telchar_document::{Document, DocumentBuilder, FillRule, PageBuilder, Rect};
+//!
+//! let mut doc = DocumentBuilder::new();
+//! let mut page = PageBuilder::new(Rect::a4());
+//! page.content().fill_rgb(0.9, 0.2, 0.1).rect(72.0, 72.0, 200.0, 100.0).fill(FillRule::NonZero);
+//! doc.add_page(page).unwrap();
+//! let bytes = doc.finish().unwrap();
+//!
+//! let read = Document::open(&bytes).unwrap();
+//! assert_eq!(read.pages().unwrap().len(), 1);
+//! assert!(read.check().is_empty());
+//! ```
+#![forbid(unsafe_code)]
+
+pub mod builder;
+pub mod content;
+pub mod decode;
+pub mod geometry;
+pub mod reader;
+
+pub use builder::{DocumentBuilder, PAGE_TREE_FANOUT, PageBuilder, ResourceKind, Resources};
+pub use content::{ContentBuilder, FillRule, LineCap, LineJoin, Operation, check_nesting, parse_content};
+pub use geometry::{Matrix, Rect, mm};
+pub use reader::{Document, PageInfo};

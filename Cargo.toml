@@ -1,0 +1,39 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/telchar-syntax",
+    "crates/telchar-file",
+    "crates/telchar-document",
+    "crates/telchar",
+    "crates/telchar-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+repository = "https://github.com/BasementPilot/telchar"
+publish = false
+
+# Telchar has a strict zero third-party dependency policy.
+# Only internal workspace crates may appear here.
+[workspace.dependencies]
+telchar = { path = "crates/telchar" }
+telchar-syntax = { path = "crates/telchar-syntax" }
+telchar-file = { path = "crates/telchar-file" }
+telchar-document = { path = "crates/telchar-document" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+
+[profile.release]
+debug = 1

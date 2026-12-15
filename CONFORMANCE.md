@@ -1,0 +1,55 @@
+# Conformance
+
+Telchar does **not** claim ISO 32000-2 conformance. This file records, clause
+by clause, what is implemented, how it is tested, and what is missing.
+
+Status values: **Done** (implemented, tested, output verified by an
+independent reader where applicable), **Partial** (limitations listed),
+**Unsupported** (raises `ErrorKind::Unsupported(clause)`), **Planned**.
+
+Independent verification: generated examples are opened with MuPDF
+(no repairs, no warnings) and pypdf in strict mode via `tools/verify_pdf.py`.
+
+## Coverage matrix
+
+| Clause | Feature | Status | Tests | Known limitations |
+|---|---|---|---|---|
+| 7.2.2–7.2.3 | Character classes (Tables 1, 2) | Done | syntax `chars` | `{` `}` are regular characters; Type 4 function lexing comes with 7.10.5 |
+| 7.2.4 | Comments | Done | syntax `lexer` | — |
+| 7.3.2 | Booleans | Done | syntax | — |
+| 7.3.3 | Integers and reals (errata #300, #327) | Done | syntax `lexer`, `serialize` | Integers are `i64`; overflow is an error. Reals are written in shortest decimal form, content streams round to 6 decimals |
+| 7.3.4.2 | Literal strings, Table 3 escapes, line continuation, EOL normalisation | Done | syntax (spec examples 1–5) | — |
+| 7.3.4.3 | Hexadecimal strings | Done | syntax | — |
+| 7.3.5 | Names, `#xx` escapes, Table 4 | Done | syntax | Invalid `#` sequences and `#00` are errors |
+| 7.3.6 | Arrays | Done | syntax | Nesting depth limit 256 (configurable) |
+| 7.3.7 | Dictionaries | Done | syntax | Duplicate keys and non-name keys are errors; null value = absent |
+| 7.3.8 | Streams, Table 5, stream extent | Partial | syntax, file | Direct and indirect `Length`; strict EOL rules. External file data (`F`) raises Unsupported; filters see 7.4 |
+| 7.3.9 | Null | Done | syntax, file | Undefined references resolve to null |
+| 7.3.10 | Indirect objects and references (errata #379) | Done | syntax, file | Object/generation number syntax enforced |
+| 7.4 | Filters | Unsupported | document | Planned for M4 |
+| 7.5.2 | File header, binary comment | Done | file | Leading bytes before `%PDF-` supported; missing binary comment is a diagnostic |
+| 7.5.3 | File body | Done | file | — |
+| 7.5.4 | Cross-reference table, free list | Done | file (Examples 2, 3) | Strict 20-byte entries; gaps and free-list errors are diagnostics |
+| 7.5.5 | Trailer, Table 15, startxref, %%EOF | Done | file | `Encrypt` raises Unsupported (7.6) |
+| 7.5.6 | Incremental updates | Done | file (Annex H.7 stages 1–4) | See ADR 0003 for entry 0 |
+| 7.5.7 | Object streams | Unsupported | — | Planned for M5 |
+| 7.5.8 | Cross-reference streams, hybrid files | Unsupported | file | Detected and rejected with Unsupported; M5 |
+| 7.6 | Encryption | Unsupported | file | M12 |
+| 7.7.2 | Catalog (Type, Version, Pages) | Partial | document | Other catalog entries are passed through, not validated |
+| 7.7.3.2 | Page tree nodes, Count, Parent | Done | document | Builder writes balanced trees (fan-out 32); reader detects cycles and shared nodes |
+| 7.7.3.3 | Page objects (MediaBox, CropBox, Rotate, Resources, Contents) | Partial | document | Other page entries pass through via `set_entry` |
+| 7.7.3.4 | Inheritance of page attributes | Done | document | — |
+| 7.8.2 | Content streams, BX/EX, operand counts | Partial | document | Inline images (8.9.7) raise Unsupported |
+| 7.8.3 | Resource dictionaries | Done | document | — |
+| 7.9.5 | Rectangles | Done | document | — |
+| 8.3.3–8.3.4 | Transformation matrices | Done | document | — |
+| 8.4.2 | Graphics state stack, q/Q balance | Done | document | — |
+| 8.4.3–8.4.4 | Line width, cap, join, miter, dash; `cm`, `gs` | Done | document, example | `gs` takes a named ExtGState; ExtGState builder is M10 |
+| 8.5.2 | Path construction (m l c h re) | Partial | document, example | `v`/`y` are parsed but the builder only emits `c` |
+| 8.5.3 | Path painting (S s f f* B B* b b* n) | Done | document, example | `F` (deprecated) is parsed only |
+| 8.5.4 | Clipping (W W*) | Done | example | — |
+| 8.6.8 | Device colour operators (G g RG rg K k) | Done | document, example | Range 0–1 enforced |
+| Annex A | Operator table (73 operators, arity) | Done | document | — |
+| 14.4 | File identifiers (MD5, RFC 1321) | Done | file | Content hash plus optional caller entropy |
+| 9 | Text and fonts | Planned | — | M6 (`telchar-fonts`, ADR 0001) |
+| 8.9 | Images | Planned | — | M7 |

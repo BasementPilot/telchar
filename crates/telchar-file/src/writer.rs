@@ -1,0 +1,347 @@
+//! Writing complete PDF files and incremental updates (ISO 32000-2 7.5).
+
+use crate::header::{Version, write_header};
+use crate::md5::Md5;
+use crate::reader::PdfFile;
+use crate::xref::{XrefEntry, XrefSection, write_xref_section};
+use telchar_syntax::{
+    Dictionary, Error, ErrorKind, IndirectBody, IndirectObject, MAX_GENERATION, Object, ObjectId, PdfString, Result,
+    write_indirect_object, write_object,
+};
+use std::collections::BTreeMap;
+use std::io::Write;
+
+/// Entries the caller supplies for the trailer of a new file (Table 15).
+#[derive(Debug, Clone)]
+pub struct TrailerInfo {
+    /// The catalog dictionary (required).
+    pub root: ObjectId,
+    /// The deprecated document information dictionary (optional).
+    pub info: Option<ObjectId>,
+}
+
+/// Builds a new PDF file: header, body, a single cross-reference section and trailer.
+///
+/// All objects get generation 0, as 7.3.10 requires for newly created files.
+#[derive(Debug, Clone)]
+pub struct FileWriter {
+    version: Version,
+    objects: BTreeMap<u32, Option<IndirectBody>>,
+    next_number: u32,
+    id_entropy: Vec<u8>,
+}
+
+impl FileWriter {
+    /// A writer producing a file with the given header version.
+    #[must_use]
+    pub fn new(version: Version) -> Self {
+        Self { version, objects: BTreeMap::new(), next_number: 1, id_entropy: Vec::new() }
+    }
+
+    /// Extra bytes hashed into the file identifier (for example the current
+    /// time and the file's location, as 14.4 suggests). Without it the
+    /// identifier depends only on the file contents, which keeps output
+    /// reproducible.
+    pub fn set_id_entropy(&mut self, entropy: impl Into<Vec<u8>>) {
+        self.id_entropy = entropy.into();
+    }
+
+    /// Reserves an object number, for forward references. The object must be
+    /// defined with [`FileWriter::set`] before writing.
+    pub fn reserve(&mut self) -> ObjectId {
+        let number = self.next_number;
+        self.next_number += 1;
+        self.objects.insert(number, None);
+        ObjectId { number, generation: 0 }
+    }
+
+    /// Defines a previously reserved object.
+    pub fn set(&mut self, id: ObjectId, body: impl Into<IndirectBody>) -> Result<()> {
+        if id.generation != 0 {
+            return Err(Error::new(ErrorKind::InvalidObjectNumber, "new files use generation 0 only (7.3.10)"));
+        }
+        match self.objects.get_mut(&id.number) {
+            Some(slot) => {
+                *slot = Some(body.into());
+                Ok(())
+            }
+            None => Err(Error::new(ErrorKind::InvalidObjectNumber, format!("object {id} was not reserved"))),
+        }
+    }
+
+    /// Adds an object and returns its identifier.
+    pub fn add(&mut self, body: impl Into<IndirectBody>) -> ObjectId {
+        let id = self.reserve();
+        self.objects.insert(id.number, Some(body.into()));
+        id
+    }
+
+    /// Number of objects reserved or added.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.objects.len()
+    }
+
+    /// Whether no objects were added.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.objects.is_empty()
+    }
+
+    /// Serializes the file.
+    pub fn write(&self, trailer: &TrailerInfo) -> Result<Vec<u8>> {
+        for id in [Some(trailer.root), trailer.info].into_iter().flatten() {
+            if !matches!(self.objects.get(&id.number), Some(Some(_))) || id.generation != 0 {
+                return Err(Error::new(ErrorKind::InvalidTrailer, format!("trailer refers to undefined object {id}")));
+            }
+        }
+        let mut out = Vec::new();
+        write_header(&mut out, self.version, true);
+        let mut section = XrefSection::new();
+        let max = self.objects.keys().next_back().copied().unwrap_or(0);
+        for (&number, body) in &self.objects {
+            let Some(body) = body else {
+                return Err(Error::new(
+                    ErrorKind::InvalidObjectNumber,
+                    format!("object {number} reserved but not set"),
+                ));
+            };
+            section.insert(number, XrefEntry::InUse { offset: out.len() as u64, generation: 0 });
+            write_indirect_object(
+                &mut out,
+                &IndirectObject { id: ObjectId { number, generation: 0 }, body: body.clone() },
+            )?;
+        }
+        // Every number from 0 to max has an entry; 0 heads an empty free list.
+        section.insert(0, XrefEntry::Free { next: 0, generation: MAX_GENERATION });
+        for n in 1..=max {
+            section.entry(n).or_insert(XrefEntry::Free { next: 0, generation: MAX_GENERATION });
+        }
+        let mut hasher = Md5::new();
+        hasher.update(&out);
+        hasher.update(&self.id_entropy);
+        let id = hasher.finish();
+        let mut dict = Dictionary::new()
+            .with("Size", i64::from(max) + 1)
+            .with("Root", trailer.root)
+            .with("ID", Object::Array(vec![PdfString::hex(id.to_vec()).into(), PdfString::hex(id.to_vec()).into()]));
+        if let Some(info) = trailer.info {
+            dict.set("Info", info);
+        }
+        finish(&mut out, 0, &section, &dict)?;
+        Ok(out)
+    }
+}
+
+/// Appends `xref`, `trailer`, `startxref` and `%%EOF`. `base` is the header offset.
+fn finish(out: &mut Vec<u8>, base: usize, section: &XrefSection, trailer: &Dictionary) -> Result<()> {
+    let xref_offset = out.len() - base;
+    write_xref_section(out, section)?;
+    out.extend_from_slice(b"trailer\n");
+    write_object(out, &Object::Dictionary(trailer.clone()))?;
+    let _ = write!(out, "\nstartxref\n{xref_offset}\n%%EOF\n");
+    Ok(())
+}
+
+/// A change made by an incremental update.
+#[derive(Debug, Clone)]
+enum Change {
+    /// Allocated but not yet defined.
+    Allocated,
+    Set(IndirectBody),
+    Delete,
+}
+
+/// Appends an incremental update to an existing file (7.5.6).
+///
+/// The original bytes stay intact. The new cross-reference section lists the
+/// changed objects, entry 0 and every free entry whose link changed, as in
+/// Annex H.7. Freed object numbers are reused with their incremented
+/// generation numbers.
+#[derive(Debug)]
+pub struct IncrementalUpdate<'f, 'a> {
+    file: &'f PdfFile<'a>,
+    changes: BTreeMap<u32, (u16, Change)>,
+    next_new: u32,
+    trailer_entries: Dictionary,
+    id_entropy: Vec<u8>,
+}
+
+impl<'f, 'a> IncrementalUpdate<'f, 'a> {
+    /// Starts an update of `file`.
+    #[must_use]
+    pub fn new(file: &'f PdfFile<'a>) -> Self {
+        let max_existing = file.xref().keys().next_back().copied().unwrap_or(0);
+        let size = file.size().and_then(|s| u32::try_from(s).ok()).unwrap_or(0);
+        let next_new = size.max(max_existing.saturating_add(1)).max(1);
+        Self { file, changes: BTreeMap::new(), next_new, trailer_entries: Dictionary::new(), id_entropy: Vec::new() }
+    }
+
+    /// Extra bytes hashed into the new second file identifier (14.4).
+    pub fn set_id_entropy(&mut self, entropy: impl Into<Vec<u8>>) {
+        self.id_entropy = entropy.into();
+    }
+
+    /// Allocates an identifier for a new object, reusing the lowest free
+    /// object number whose generation is below 65535 (7.5.4, Annex H.7.5).
+    /// Numbers freed by this same update are not reused.
+    pub fn allocate(&mut self) -> ObjectId {
+        let reusable = self.file.xref().iter().find_map(|(&n, e)| match e {
+            XrefEntry::Free { generation, .. }
+                if n != 0 && *generation < MAX_GENERATION && !self.changes.contains_key(&n) =>
+            {
+                Some(ObjectId { number: n, generation: *generation })
+            }
+            _ => None,
+        });
+        let id = reusable.unwrap_or_else(|| {
+            let id = ObjectId { number: self.next_new, generation: 0 };
+            self.next_new += 1;
+            id
+        });
+        self.changes.insert(id.number, (id.generation, Change::Allocated));
+        id
+    }
+
+    /// Adds a new object.
+    pub fn add(&mut self, body: impl Into<IndirectBody>) -> ObjectId {
+        let id = self.allocate();
+        self.changes.insert(id.number, (id.generation, Change::Set(body.into())));
+        id
+    }
+
+    /// Replaces an existing in-use object, or defines an allocated one.
+    pub fn set(&mut self, id: ObjectId, body: impl Into<IndirectBody>) -> Result<()> {
+        let allocated = matches!(self.changes.get(&id.number), Some((g, Change::Allocated | Change::Set(_))) if *g == id.generation);
+        if !allocated && !self.is_in_use(id) {
+            return Err(Error::new(ErrorKind::InvalidObjectNumber, format!("object {id} is not in use")));
+        }
+        self.changes.insert(id.number, (id.generation, Change::Set(body.into())));
+        Ok(())
+    }
+
+    /// Deletes an in-use object: its entry becomes free with the generation
+    /// number incremented (7.5.4).
+    pub fn delete(&mut self, id: ObjectId) -> Result<()> {
+        if !self.is_in_use(id) {
+            return Err(Error::new(ErrorKind::InvalidObjectNumber, format!("object {id} is not in use")));
+        }
+        self.changes.insert(id.number, (id.generation, Change::Delete));
+        Ok(())
+    }
+
+    /// Sets an additional trailer entry (for example a new `Root` or `Info`).
+    /// `Size`, `Prev` and `ID` are maintained automatically.
+    pub fn set_trailer_entry(&mut self, key: &'static str, value: impl Into<Object>) -> Result<()> {
+        if matches!(key, "Size" | "Prev" | "ID" | "XRefStm") {
+            return Err(Error::new(ErrorKind::InvalidTrailer, format!("{key} is maintained by the writer")));
+        }
+        self.trailer_entries.set(key, value);
+        Ok(())
+    }
+
+    fn is_in_use(&self, id: ObjectId) -> bool {
+        matches!(self.file.xref().get(&id.number), Some(XrefEntry::InUse { generation, .. }) if *generation == id.generation)
+    }
+
+    /// Returns the original file with the update appended.
+    pub fn write(&self) -> Result<Vec<u8>> {
+        let input = self.file.input();
+        let base = self.file.header().base;
+        let mut out = input.to_vec();
+        if !out.last().is_some_and(|&b| b == b'\n' || b == b'\r') {
+            out.push(b'\n');
+        }
+        let appended_start = out.len();
+        let mut section = XrefSection::new();
+        // State after the update: number -> entry (offsets filled below).
+        let mut state: BTreeMap<u32, XrefEntry> = self.file.xref().clone();
+        for (&number, (generation, change)) in &self.changes {
+            let id = ObjectId { number, generation: *generation };
+            match change {
+                Change::Allocated => {
+                    return Err(Error::new(
+                        ErrorKind::InvalidObjectNumber,
+                        format!("object {id} allocated but not set"),
+                    ));
+                }
+                Change::Set(body) => {
+                    let entry = XrefEntry::InUse { offset: (out.len() - base) as u64, generation: *generation };
+                    write_indirect_object(&mut out, &IndirectObject { id, body: body.clone() })?;
+                    state.insert(number, entry);
+                    section.insert(number, entry);
+                }
+                Change::Delete => {
+                    let next_generation = generation.saturating_add(1);
+                    let entry = XrefEntry::Free { next: 0, generation: next_generation };
+                    state.insert(number, entry);
+                    section.insert(number, entry);
+                }
+            }
+        }
+        // Rebuild the linked list of free entries: 0 -> a -> b -> ... -> 0.
+        // Entries with generation 65535 can never be reused; they link to 0
+        // outside the list (7.5.4 "second mechanism").
+        let members: Vec<u32> = state
+            .iter()
+            .filter_map(|(&n, e)| match e {
+                XrefEntry::Free { generation, .. } if n != 0 && *generation < MAX_GENERATION => Some(n),
+                _ => None,
+            })
+            .collect();
+        let mut links: Vec<(u32, u64)> = Vec::with_capacity(members.len() + 1);
+        links.push((0, members.first().map_or(0, |&n| u64::from(n))));
+        for (i, &n) in members.iter().enumerate() {
+            links.push((n, members.get(i + 1).map_or(0, |&m| u64::from(m))));
+        }
+        for (n, next) in links {
+            let generation = if n == 0 { MAX_GENERATION } else { state.get(&n).map_or(0, XrefEntry::generation) };
+            let entry = XrefEntry::Free { next, generation };
+            // Annex H.7 always rewrites entry 0; others only when they change.
+            if n == 0 || state.get(&n) != Some(&entry) || section.contains_key(&n) {
+                section.insert(n, entry);
+            }
+            state.insert(n, entry);
+        }
+        for (&n, e) in &state {
+            if let XrefEntry::Free { generation: MAX_GENERATION, next } = e
+                && n != 0
+                && *next != 0
+            {
+                let entry = XrefEntry::Free { next: 0, generation: MAX_GENERATION };
+                section.insert(n, entry);
+            }
+        }
+
+        // Trailer: all previous entries except Prev, plus Prev, new Size and ID.
+        let previous = self.file.trailer();
+        let mut trailer = Dictionary::new();
+        for (k, v) in previous.iter() {
+            if !matches!(k.as_bytes(), b"Prev" | b"XRefStm") {
+                trailer.insert(k.clone(), v.clone());
+            }
+        }
+        for (k, v) in self.trailer_entries.iter() {
+            trailer.insert(k.clone(), v.clone());
+        }
+        let max = state.keys().next_back().copied().unwrap_or(0);
+        let previous_size = self.file.size().unwrap_or(0);
+        let size = previous_size.max(u64::from(max) + 1);
+        trailer.set("Size", i64::try_from(size).unwrap_or(i64::MAX));
+        trailer.set("Prev", i64::try_from(self.file.startxref()).unwrap_or(i64::MAX));
+        let mut hasher = Md5::new();
+        hasher.update(&out[appended_start..]);
+        hasher.update(&self.id_entropy);
+        let changing = PdfString::hex(hasher.finish().to_vec());
+        let permanent = match previous.get("ID") {
+            Some(Object::Array(ids)) => match ids.first() {
+                Some(Object::String(s)) => s.clone(),
+                _ => changing.clone(),
+            },
+            _ => changing.clone(),
+        };
+        trailer.set("ID", Object::Array(vec![permanent.into(), changing.into()]));
+        finish(&mut out, base, &section, &trailer)?;
+        Ok(out)
+    }
+}
