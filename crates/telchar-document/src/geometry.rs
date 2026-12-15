@@ -99,6 +99,16 @@ pub fn number(v: f64) -> Object {
     if v.fract() == 0.0 && v.abs() < 1e15 { Object::Integer(v as i64) } else { Object::Real(v) }
 }
 
+/// An array of numbers.
+pub(crate) fn numbers(v: &[f64]) -> Object {
+    Object::Array(v.iter().map(|&x| number(x)).collect())
+}
+
+/// Whether `[min, max]` is a finite interval with min <= max.
+pub(crate) fn is_increasing(interval: &[f64; 2]) -> bool {
+    interval[0].is_finite() && interval[1].is_finite() && interval[0] <= interval[1]
+}
+
 /// A transformation matrix `[a b c d e f]` (8.3.3).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Matrix {

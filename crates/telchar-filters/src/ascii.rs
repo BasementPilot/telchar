@@ -122,16 +122,15 @@ pub fn encode_ascii85(data: &[u8]) -> Vec<u8> {
             line += 1;
         }
     };
-    let mut chunks = data.chunks_exact(4);
-    for chunk in &mut chunks {
-        let v = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+    let (chunks, rest) = data.as_chunks::<4>();
+    for chunk in chunks {
+        let v = u32::from_be_bytes(*chunk);
         if v == 0 {
             push(&mut out, b"z");
         } else {
             push(&mut out, &digits(v));
         }
     }
-    let rest = chunks.remainder();
     if !rest.is_empty() {
         let mut padded = [0u8; 4];
         padded[..rest.len()].copy_from_slice(rest);

@@ -1,6 +1,7 @@
 //! Content streams (ISO 32000-2 7.8.2): a builder for graphics operators
 //! (clause 8) and a parser that validates operators against Annex A.
 
+use crate::color::PaintSpaces;
 use crate::geometry::{Matrix, Rect};
 use telchar_syntax::{
     Error, ErrorKind, Item, Name, Object, Parser, ParserOptions, Result, serialize::write_name, serialize::write_object,
@@ -280,6 +281,9 @@ pub struct ContentBuilder {
     in_path: bool,
     pub(crate) in_text: bool,
     pub(crate) marks: Vec<Mark>,
+    pub(crate) spaces: PaintSpaces,
+    space_stack: Vec<PaintSpaces>,
+    uncolored: bool,
 }
 
 impl ContentBuilder {
@@ -287,6 +291,12 @@ impl ContentBuilder {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The content of an uncoloured tiling pattern, in which colour
+    /// operators are errors (8.7.3.3).
+    pub(crate) fn uncolored() -> Self {
+        Self { uncolored: true, ..Self::default() }
     }
 
     pub(crate) fn fail(&mut self, message: impl Into<String>) {
@@ -344,10 +354,30 @@ impl ContentBuilder {
         true
     }
 
+    /// Whether a colour operator is allowed here; records an error if not.
+    pub(crate) fn color_op(&mut self) -> bool {
+        if self.uncolored {
+            self.fail("an uncoloured tiling pattern shall not specify colours (8.7.3.3)");
+            return false;
+        }
+        self.graphics_state_op("a colour operator")
+    }
+
+    /// Writes a device colour operator and notes the space it selects.
+    fn device_color(&mut self, values: &[f64], what: &str, operator: &str, stroke: bool) -> &mut Self {
+        if self.color_op() && self.unit(values, what) {
+            self.op(values, operator);
+            let ranges = Some(vec![[0.0, 1.0]; values.len()].into());
+            if stroke { self.spaces.stroke = ranges } else { self.spaces.fill = ranges }
+        }
+        self
+    }
+
     /// `q`: saves the graphics state (8.4.2).
     pub fn save(&mut self) -> &mut Self {
         if self.graphics_state_op("q") {
             self.q_depth += 1;
+            self.space_stack.push(self.spaces.clone());
             self.op(&[], "q");
         }
         self
@@ -362,6 +392,7 @@ impl ContentBuilder {
             self.fail("Q without matching q (8.4.2)");
         } else {
             self.q_depth -= 1;
+            self.spaces = self.space_stack.pop().unwrap_or_default();
             self.op(&[], "Q");
         }
         self
@@ -528,56 +559,40 @@ impl ContentBuilder {
 
     /// `G`: stroking DeviceGray colour (8.6.8).
     pub fn stroke_gray(&mut self, gray: f64) -> &mut Self {
-        if self.unit(&[gray], "gray") {
-            self.op(&[gray], "G");
-        }
-        self
+        self.device_color(&[gray], "gray", "G", true)
     }
 
     /// `g`: non-stroking DeviceGray colour.
     pub fn fill_gray(&mut self, gray: f64) -> &mut Self {
-        if self.unit(&[gray], "gray") {
-            self.op(&[gray], "g");
-        }
-        self
+        self.device_color(&[gray], "gray", "g", false)
     }
 
     /// `RG`: stroking DeviceRGB colour.
     pub fn stroke_rgb(&mut self, r: f64, g: f64, b: f64) -> &mut Self {
-        if self.unit(&[r, g, b], "RGB") {
-            self.op(&[r, g, b], "RG");
-        }
-        self
+        self.device_color(&[r, g, b], "RGB", "RG", true)
     }
 
     /// `rg`: non-stroking DeviceRGB colour.
     pub fn fill_rgb(&mut self, r: f64, g: f64, b: f64) -> &mut Self {
-        if self.unit(&[r, g, b], "RGB") {
-            self.op(&[r, g, b], "rg");
-        }
-        self
+        self.device_color(&[r, g, b], "RGB", "rg", false)
     }
 
     /// `K`: stroking DeviceCMYK colour.
     pub fn stroke_cmyk(&mut self, c: f64, m: f64, y: f64, k: f64) -> &mut Self {
-        if self.unit(&[c, m, y, k], "CMYK") {
-            self.op(&[c, m, y, k], "K");
-        }
-        self
+        self.device_color(&[c, m, y, k], "CMYK", "K", true)
     }
 
     /// `k`: non-stroking DeviceCMYK colour.
     pub fn fill_cmyk(&mut self, c: f64, m: f64, y: f64, k: f64) -> &mut Self {
-        if self.unit(&[c, m, y, k], "CMYK") {
-            self.op(&[c, m, y, k], "k");
-        }
-        self
+        self.device_color(&[c, m, y, k], "CMYK", "k", false)
     }
 
     /// `gs`: applies a named graphics state parameter dictionary (8.4.5).
     pub fn graphics_state(&mut self, name: &Name) -> &mut Self {
-        self.name(name);
-        self.raw(b" gs\n");
+        if self.graphics_state_op("gs") {
+            self.name(name);
+            self.raw(b" gs\n");
+        }
         self
     }
 

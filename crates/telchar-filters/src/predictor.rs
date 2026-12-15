@@ -171,7 +171,7 @@ fn decode_tiff(data: &[u8], p: &PredictorParams) -> Result<Vec<u8>> {
 pub fn encode_png(data: &[u8], p: &PredictorParams) -> Result<Vec<u8>> {
     let row = p.row_bytes()?;
     let bpp = p.pixel_bytes();
-    if row == 0 || data.len() % row != 0 {
+    if row == 0 || !data.len().is_multiple_of(row) {
         return Err(err("data length is not a whole number of rows"));
     }
     let zero = vec![0u8; row];

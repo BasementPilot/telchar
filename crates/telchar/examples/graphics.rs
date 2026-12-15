@@ -5,8 +5,8 @@
 #![allow(clippy::unwrap_used, missing_docs)]
 
 use telchar::document::{
-    BlendMode, DeviceColorSpace, DocumentBuilder, ExtGState, FillRule, FormBuilder, Function, Matrix, PageBuilder,
-    Rect, ResourceKind, Shading,
+    BlendMode, ColorSpace, DocumentBuilder, ExtGState, FillRule, FormBuilder, Function, Matrix, PageBuilder, Rect,
+    ResourceKind, Shading,
 };
 
 fn main() -> telchar::Result<()> {
@@ -15,7 +15,7 @@ fn main() -> telchar::Result<()> {
 
     // 1. Axial shading red -> blue from x=50 to x=250, clipped to a rectangle (y 300-350).
     let axial = doc.add_shading(&Shading::axial(
-        DeviceColorSpace::Rgb,
+        ColorSpace::DeviceRgb,
         (50.0, 0.0),
         (250.0, 0.0),
         Function::linear(&[1.0, 0.0, 0.0], &[0.0, 0.0, 1.0]),
@@ -25,7 +25,7 @@ fn main() -> telchar::Result<()> {
 
     // 2. Radial pattern: white centre to dark green edge, filling a circle at (325, 325) r 50.
     let radial = Shading::radial(
-        DeviceColorSpace::Rgb,
+        ColorSpace::DeviceRgb,
         (325.0, 325.0, 0.0),
         (325.0, 325.0, 50.0),
         Function::gradient(&[(0.0, vec![1.0, 1.0, 1.0]), (0.5, vec![0.2, 0.8, 0.2]), (1.0, vec![0.0, 0.3, 0.0])])?,

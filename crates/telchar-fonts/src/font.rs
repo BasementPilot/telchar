@@ -409,7 +409,7 @@ impl Font {
             let Some(bytes) = name.get(storage + offset..storage + offset + length) else { continue };
             let (rank, text) = match (platform, encoding) {
                 (3, 1) | (3, 10) | (0, _) => {
-                    let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+                    let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes(*c)).collect();
                     (2, String::from_utf16_lossy(&units))
                 }
                 (1, 0) => (1, bytes.iter().map(|&b| char::from(b)).collect()),

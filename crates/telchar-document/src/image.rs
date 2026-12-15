@@ -59,6 +59,26 @@ fn color_space_object(c: &ColorSpace) -> Object {
     }
 }
 
+/// The colour space of the image's samples when its colours are given in
+/// `space`.
+pub(crate) fn sample_space(source: &ImageSource, space: &crate::color::ColorSpace) -> Result<crate::color::ColorSpace> {
+    use crate::color::ColorSpace as Space;
+    let (components, samples) = match source {
+        ImageSource::Raw(Image { color: ColorSpace::Indexed { palette }, .. }) => {
+            (3, Space::Indexed { base: Box::new(space.clone()), lookup: palette.clone() })
+        }
+        ImageSource::Raw(i) => (i.color.components(), space.clone()),
+        ImageSource::Jpeg { info, .. } => (usize::from(info.components), space.clone()),
+    };
+    if matches!(space, Space::Pattern(_)) || space.components() != components {
+        return Err(telchar_syntax::Error::new(
+            telchar_syntax::ErrorKind::InvalidContent,
+            format!("the image has {components} colour components, {} has {}", space.family(), space.components()),
+        ));
+    }
+    Ok(samples)
+}
+
 /// Encodes packed samples: Flate with PNG prediction (Predictor 15) when
 /// compression is on (7.4.4.4), raw otherwise.
 fn sample_stream(
@@ -104,6 +124,7 @@ fn base_dict(width: u32, height: u32) -> Dictionary {
 /// `add_smask` stores the soft mask and returns its reference.
 pub(crate) fn image_streams(
     source: &ImageSource,
+    space: Option<Object>,
     compress: bool,
     mut add_smask: impl FnMut(Stream) -> telchar_syntax::ObjectId,
 ) -> Result<Stream> {
@@ -112,10 +133,12 @@ pub(crate) fn image_streams(
             let mut dict = base_dict(u32::from(info.width), u32::from(info.height))
                 .with(
                     "ColorSpace",
-                    Object::name(match info.components {
-                        1 => "DeviceGray",
-                        3 => "DeviceRGB",
-                        _ => "DeviceCMYK",
+                    space.unwrap_or_else(|| {
+                        Object::name(match info.components {
+                            1 => "DeviceGray",
+                            3 => "DeviceRGB",
+                            _ => "DeviceCMYK",
+                        })
                     }),
                 )
                 .with("BitsPerComponent", 8)
@@ -132,7 +155,7 @@ pub(crate) fn image_streams(
         ImageSource::Raw(img) => {
             img.validate()?;
             let mut dict = base_dict(img.width, img.height)
-                .with("ColorSpace", color_space_object(&img.color))
+                .with("ColorSpace", space.unwrap_or_else(|| color_space_object(&img.color)))
                 .with("BitsPerComponent", i64::from(img.bits));
             if let Some(key) = &img.color_key {
                 // Colour key mask: [min1 max1 ... minn maxn] (8.9.6.4).

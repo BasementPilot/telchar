@@ -18,8 +18,8 @@ Current state: M1–M11 done (see CONFORMANCE.md). Next, in order:
 ## (done) M9 navigation
 ## (done) M10 ExtGState, functions, shadings, patterns, form XObjects
 ## (done) M11 tagged PDF (ADR 0004). Follow-ups: PDF/UA-2 identification schema, content items inside form XObjects, ClassMap, remaining Layout attributes
+## (done) M10b colour spaces, tiling patterns, all shadings, functions, groups, soft masks, output intents (ADR 0005). Follow-ups: PDF/A identification schema, stencil and explicit masks (8.9.6.2, 8.9.6.3), ICC profiles from PNG `iCCP` and JPEG APP2
 ## Next, in order:
-1. M10b ICCBased colour with an embedded sRGB profile and OutputIntents (14.11.5), needed for PDF/A-style output.
-2. M12 AES-256 encryption (7.6.4, 7.6.5): SHA-256/384/512 and AES in pure Rust.
-3. M13 signatures (12.8, ISO/TS 32001/32002).
-4. M14 linearization, associated/embedded files, optional content.
+1. M12 AES-256 encryption (7.6.4, 7.6.5): SHA-256/384/512 and AES in pure Rust.
+2. M13 signatures (12.8, ISO/TS 32001/32002).
+3. M14 linearization, associated/embedded files, optional content.

@@ -18,35 +18,53 @@
 
 pub mod attributes;
 pub mod builder;
+pub mod calculator;
+pub mod color;
 pub mod content;
 pub mod decode;
+pub mod function;
 pub mod geometry;
 pub mod graphics;
+pub mod icc;
 pub mod image;
 pub mod marked;
 pub mod metadata;
 pub mod navigation;
+pub mod output_intent;
+pub mod pattern;
 pub mod reader;
+pub mod shading;
 pub mod standard;
 pub mod structure;
 mod structure_rules;
 pub mod tags;
 pub mod text;
+pub mod transparency;
 pub mod wtpdf;
 
 pub use attributes::{Attributes, Layout, ListNumbering, NoteType, Placement, Scope, TableAttributes, TextAlign};
 pub use builder::{DocumentBuilder, PAGE_TREE_FANOUT, PageBuilder, ResourceKind, Resources};
+pub use calculator::Calculator;
+pub use color::{
+    ColorSpace, DeviceN, DeviceNAttributes, EmbeddedColorSpace, MixingHints, NamedColorSpace, WHITE_D50, WHITE_D65,
+};
 pub use content::{ContentBuilder, FillRule, LineCap, LineJoin, Operation, check_nesting, parse_content};
 pub use telchar_file::XrefMode;
+pub use function::{Function, Sampled};
 pub use geometry::{Matrix, Rect, mm};
-pub use graphics::{BlendMode, DeviceColorSpace, ExtGState, FormBuilder, Function, RenderingIntent, Shading};
+pub use graphics::{BlendMode, ExtGState, FormBuilder, RenderingIntent};
+pub use icc::{IccClass, IccColorSpace, IccProfile, ToneCurve};
 pub use image::ImageSource;
 pub use marked::{Artifact, ArtifactSubtype, ArtifactType, Edge, SpanProperties};
 pub use metadata::Metadata;
 pub use navigation::{Destination, LabelStyle, Link, OutlineItem, PageLabel, Target, View};
+pub use output_intent::{OutputIntent, OutputIntentSubtype};
+pub use pattern::{TilingPattern, TilingType};
 pub use reader::{Document, LinkEntry, OutlineEntry, PageInfo};
+pub use shading::{ColorFunction, Geometry, MeshEdge, MeshVertex, Patch, Shading};
 pub use standard::StandardType;
 pub use structure::{Element, ElementId, ElementType, NamespaceId};
 pub use tags::{StructureElement, StructureKid, StructureTree};
 pub use text::{FontId, ShapedText, TextRenderingMode};
+pub use transparency::{SoftMask, TransparencyGroup};
 pub use wtpdf::WtpdfLevel;

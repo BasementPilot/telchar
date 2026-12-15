@@ -32,7 +32,9 @@ telchar-images      8.9        PNG decoding, JPEG inspection, image samples
       ^
 telchar-document    7.7, 7.8,  catalog, page tree (balanced), inheritance,
       ^              8, 12.3,   resources, ContentBuilder, content parser,
-                     14.6-14.9  navigation, structure tree, WTPDF checks
+                     14.6-14.9  navigation, structure tree, WTPDF checks,
+                     7.10, 11   colour spaces, ICC, functions, shadings,
+                                patterns, transparency groups, soft masks
 telchar             facade     re-exports
       ^
 telchar-cli         binary     info / check / wtpdf / tags / pages /
@@ -41,8 +43,8 @@ telchar-cli         binary     info / check / wtpdf / tags / pages /
 
 `telchar-fonts` (clause 9) depends only on `telchar-syntax` for errors and
 is usable on its own; `telchar-document` turns its subsets into Type 0 /
-CIDFontType2 fonts. Images
-live in the document layer once filters exist.
+CIDFontType2 fonts. `telchar-images` supplies samples;
+`telchar-document` writes them as image XObjects in any colour space.
 
 ## Design principles
 

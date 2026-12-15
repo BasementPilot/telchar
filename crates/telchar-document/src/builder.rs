@@ -5,13 +5,18 @@
 //! a layout library) build on: it accepts finished content streams and resources and
 //! takes care of the document structure.
 
+use crate::color::{ColorSpace, EmbeddedColorSpace};
 use crate::content::ContentBuilder;
 use crate::content::MarkKind;
-use crate::geometry::{Matrix, Rect};
+use crate::function::Function;
+use crate::geometry::{Matrix, Rect, numbers};
+use crate::icc::{IccColorSpace, IccProfile};
 use crate::navigation::{Destination, Link, OutlineItem, PageLabel, Target, Targets, View};
+use crate::output_intent::OutputIntent;
 use crate::standard::StandardType;
 use crate::structure::{Element, ElementId, NamespaceId, PageRef, PageTags, Resolved, Structure, err};
 use crate::text::{EmbeddedFont, FontId, ShapedText};
+use crate::transparency::TransparencyGroup;
 use telchar_file::{FileWriter, TrailerInfo, Version, XrefMode};
 use telchar_filters::flate_stream;
 use telchar_fonts::Font;
@@ -131,6 +136,8 @@ pub struct PageBuilder {
     extra: Dictionary,
     links: Vec<(Link, bool)>,
     tags: PageTags,
+    group: Option<TransparencyGroup>,
+    output_intents: Vec<ObjectId>,
 }
 
 impl PageBuilder {
@@ -146,7 +153,23 @@ impl PageBuilder {
             extra: Dictionary::new(),
             links: Vec::new(),
             tags: PageTags::default(),
+            group: None,
+            output_intents: Vec::new(),
         }
+    }
+
+    /// Sets the attributes of the page group, in particular the colour space
+    /// in which the page is composited (11.4.7).
+    pub fn set_group(&mut self, group: TransparencyGroup) -> &mut Self {
+        self.group = Some(group);
+        self
+    }
+
+    /// Adds an output intent for this page only (PDF 2.0, 14.11.5), created
+    /// with [`DocumentBuilder::create_output_intent`].
+    pub fn add_output_intent(&mut self, intent: ObjectId) -> &mut Self {
+        self.output_intents.push(intent);
+        self
     }
 
     /// The page's media box.
@@ -278,6 +301,8 @@ impl PageBuilder {
                 | "Contents"
                 | "Annots"
                 | "StructParents"
+                | "Group"
+                | "OutputIntents"
         ) {
             return Err(Error::new(ErrorKind::InvalidDocument, format!("page entry {key} is managed by the builder")));
         }
@@ -315,6 +340,11 @@ pub struct DocumentBuilder {
     kerning: bool,
     fonts: Vec<EmbeddedFont>,
     structure: Structure,
+    color_spaces: Vec<(ColorSpace, ObjectId)>,
+    profiles: Vec<(IccProfile, ObjectId)>,
+    output_intents: Vec<ObjectId>,
+    /// Transparency groups among the form XObjects, for soft masks.
+    pub(crate) form_groups: std::collections::BTreeMap<ObjectId, TransparencyGroup>,
 }
 
 impl std::fmt::Debug for DocumentBuilder {
@@ -351,6 +381,10 @@ impl DocumentBuilder {
             outline: Vec::new(),
             named_destinations: std::collections::BTreeMap::new(),
             page_labels: Vec::new(),
+            color_spaces: Vec::new(),
+            profiles: Vec::new(),
+            output_intents: Vec::new(),
+            form_groups: std::collections::BTreeMap::new(),
         }
     }
 
@@ -438,36 +472,116 @@ impl DocumentBuilder {
     /// (11.6.5.2) if it has alpha. Returns the XObject to register in a
     /// page's resources.
     pub fn add_image(&mut self, image: &crate::image::ImageSource) -> Result<ObjectId> {
+        self.write_image(image, None)
+    }
+
+    /// Embeds an image whose samples are colours of `space`, for example an
+    /// RGB image with an ICC profile or a gray image as tints of a spot
+    /// colour. The space shall have as many components as the image; for a
+    /// palette image it replaces the palette's base space.
+    pub fn add_image_in(&mut self, image: &crate::image::ImageSource, space: &ColorSpace) -> Result<ObjectId> {
+        let samples = crate::image::sample_space(image, space)?;
+        let object = self.color_space_object(&samples)?;
+        self.write_image(image, Some(object))
+    }
+
+    fn write_image(&mut self, image: &crate::image::ImageSource, space: Option<Object>) -> Result<ObjectId> {
         let compress = self.compress;
         let writer = &mut self.writer;
-        let stream = crate::image::image_streams(image, compress, |smask| writer.add(smask))?;
+        let stream = crate::image::image_streams(image, space, compress, |smask| writer.add(smask))?;
         Ok(self.writer.add(stream))
+    }
+
+    /// Writes a colour space (8.6); equal colour spaces are written once.
+    /// Register it with [`Resources::add_color_space`] to paint with it.
+    pub fn add_color_space(&mut self, space: &ColorSpace) -> Result<EmbeddedColorSpace> {
+        Ok(EmbeddedColorSpace { object: self.color_space_object(space)?, space: space.clone() })
+    }
+
+    /// The name of a device space or a reference to any other space.
+    pub(crate) fn color_space_object(&mut self, space: &ColorSpace) -> Result<Object> {
+        if let Some((_, id)) = self.color_spaces.iter().find(|(s, _)| s == space) {
+            return Ok((*id).into());
+        }
+        let object = space.write(self)?;
+        if matches!(object, Object::Name(_)) {
+            return Ok(object);
+        }
+        let id = self.writer.add(object);
+        self.color_spaces.push((space.clone(), id));
+        Ok(id.into())
+    }
+
+    /// The profile stream (Table 65); equal profiles are written once.
+    pub(crate) fn icc_stream(&mut self, profile: &IccProfile) -> ObjectId {
+        if let Some((_, id)) = self.profiles.iter().find(|(p, _)| p == profile) {
+            return *id;
+        }
+        let mut dict = Dictionary::new().with("N", profile.components());
+        if profile.color_space() == IccColorSpace::Lab {
+            dict.set("Range", Object::Array([0, 100, -128, 127, -128, 127].map(Object::Integer).to_vec()));
+        }
+        let id = self.add_stream(dict, profile.data());
+        self.profiles.push((profile.clone(), id));
+        id
+    }
+
+    /// Writes a function object (7.10), for example for a transfer function.
+    /// Types 0 and 4 are returned as references to streams.
+    pub fn add_function(&mut self, function: &Function) -> Result<Object> {
+        function.write(self)
+    }
+
+    /// Adds an output intent to the document catalog (14.11.5).
+    pub fn add_output_intent(&mut self, intent: &OutputIntent) -> Result<ObjectId> {
+        let id = intent.write(self)?;
+        self.output_intents.push(id);
+        Ok(id)
+    }
+
+    /// Writes an output intent without adding it to the catalog, for
+    /// [`PageBuilder::add_output_intent`].
+    pub fn create_output_intent(&mut self, intent: &OutputIntent) -> Result<ObjectId> {
+        intent.write(self)
     }
 
     /// Adds a graphics state parameter dictionary (8.4.5); register it on a
     /// page with [`ResourceKind::ExtGState`] and select it with `gs`.
     pub fn add_ext_gstate(&mut self, state: &crate::graphics::ExtGState) -> Result<ObjectId> {
-        Ok(self.writer.add(state.to_dictionary()?))
+        let dict = state.write(self)?;
+        Ok(self.writer.add(dict))
     }
 
-    /// Adds a shading dictionary (8.7.4.3) for use with `sh`.
-    pub fn add_shading(&mut self, shading: &crate::graphics::Shading) -> Result<ObjectId> {
-        Ok(self.writer.add(shading.to_dictionary()?))
+    /// Adds a shading (8.7.4.3) for use with `sh`.
+    pub fn add_shading(&mut self, shading: &crate::shading::Shading) -> Result<ObjectId> {
+        shading.write(self)
     }
 
-    /// Adds a shading pattern (8.7.4) for use as a fill or stroke colour.
+    /// Adds a tiling pattern (8.7.3) for use as a fill or stroke colour.
+    pub fn add_tiling_pattern(&mut self, pattern: crate::pattern::TilingPattern) -> Result<ObjectId> {
+        pattern.write(self)
+    }
+
+    /// Adds a shading pattern (PatternType 2, 8.7.4) for use as a fill or
+    /// stroke colour.
     pub fn add_shading_pattern(
         &mut self,
-        shading: &crate::graphics::Shading,
+        shading: &crate::shading::Shading,
         matrix: Option<Matrix>,
     ) -> Result<ObjectId> {
-        Ok(self.writer.add(shading.pattern(matrix)?))
+        let mut d = Dictionary::new()
+            .with("Type", Object::name("Pattern"))
+            .with("PatternType", 2)
+            .with("Shading", shading.write(self)?);
+        if let Some(m) = matrix {
+            d.set("Matrix", numbers(&m.to_array()));
+        }
+        Ok(self.writer.add(d))
     }
 
     /// Adds a form XObject (8.10) and returns it for use with `Do`.
     pub fn add_form(&mut self, form: crate::graphics::FormBuilder) -> Result<ObjectId> {
-        let (dict, data) = form.finish()?;
-        Ok(self.writer.add(crate::graphics::form_stream(dict, data, self.compress)))
+        form.write(self)
     }
 
     /// Adds an arbitrary indirect object (image, font, annotation, ...).
@@ -552,6 +666,15 @@ impl DocumentBuilder {
             let contents = self.add_stream(Dictionary::new(), &data);
             dict.set("Contents", contents);
         }
+        if let Some(group) = &page.group {
+            dict.set("Group", group.write(self, true)?);
+        }
+        if !page.output_intents.is_empty() {
+            if self.writer.version() < Version::PDF_2_0 {
+                return Err(err("output intents of a page require PDF 2.0 (Table 31)"));
+            }
+            dict.set("OutputIntents", Object::Array(page.output_intents.iter().map(|&i| i.into()).collect()));
+        }
         for (k, v) in page.extra.iter() {
             dict.insert(k.clone(), v.clone());
         }
@@ -573,6 +696,12 @@ impl DocumentBuilder {
             catalog.set("StructTreeRoot", root);
         }
         self.write_navigation(targets, &mut catalog)?;
+        if !self.output_intents.is_empty() {
+            if self.catalog.contains_key("OutputIntents") {
+                return Err(err("OutputIntents is managed by the builder"));
+            }
+            catalog.set("OutputIntents", Object::Array(self.output_intents.iter().map(|&i| i.into()).collect()));
+        }
         for (k, v) in self.catalog.iter() {
             catalog.insert(k.clone(), v.clone());
         }

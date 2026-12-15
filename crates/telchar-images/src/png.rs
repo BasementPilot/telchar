@@ -90,7 +90,7 @@ pub fn decode_png(data: &[u8], max_pixels: u64) -> Result<Image> {
         match tag {
             b"IHDR" => header = Some(parse_ihdr(body, max_pixels)?),
             b"PLTE" => {
-                if body.is_empty() || body.len() % 3 != 0 || body.len() > 768 {
+                if body.is_empty() || !body.len().is_multiple_of(3) || body.len() > 768 {
                     return Err(err("invalid PLTE length"));
                 }
                 palette = Some(body.to_vec());

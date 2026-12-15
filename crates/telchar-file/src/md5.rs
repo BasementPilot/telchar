@@ -112,11 +112,11 @@ impl Md5 {
                 self.buffer.clear();
             }
         }
-        let mut chunks = data.chunks_exact(64);
-        for chunk in &mut chunks {
+        let (chunks, rest) = data.as_chunks::<64>();
+        for chunk in chunks {
             self.block(chunk);
         }
-        self.buffer.extend_from_slice(chunks.remainder());
+        self.buffer.extend_from_slice(rest);
     }
 
     /// Finishes and returns the 16-byte digest.

@@ -19,7 +19,7 @@ single failure: Telchar does not write the PDF/UA identification schema.
 
 | Clause | Feature | Status | Tests | Known limitations |
 |---|---|---|---|---|
-| 7.2.2–7.2.3 | Character classes (Tables 1, 2) | Done | syntax `chars` | `{` `}` are regular characters; Type 4 function lexing comes with 7.10.5 |
+| 7.2.2–7.2.3 | Character classes (Tables 1, 2) | Done | syntax `chars` | `{` `}` are regular characters; Type 4 functions have their own tokenizer (`calculator`) |
 | 7.2.4 | Comments | Done | syntax `lexer` | — |
 | 7.3.2 | Booleans | Done | syntax | — |
 | 7.3.3 | Integers and reals (errata #300, #327) | Done | syntax `lexer`, `serialize` | Integers are `i64`; overflow is an error. Reals are written in shortest decimal form, content streams round to 6 decimals |
@@ -60,18 +60,24 @@ single failure: Telchar does not write the PDF/UA identification schema.
 | 8.3.3–8.3.4 | Transformation matrices | Done | document | — |
 | 8.4.2 | Graphics state stack, q/Q balance | Done | document | — |
 | 8.4.3–8.4.4 | Line width, cap, join, miter, dash; `cm`, `gs` | Done | document, example | — |
-| 8.4.5 | Graphics state parameter dictionaries (Table 57): LW LC LJ ML D RI OP op OPM FL SM SA BM CA ca AIS TK | Done | document `graphics`, pixel check `tools/verify_graphics.py` | Font, BG/BG2, UCR/UCR2, TR/TR2, HT, SMask (soft mask dictionaries) are not written |
+| 8.4.5 | Graphics state parameter dictionaries (Table 57): LW LC LJ ML D RI OP op OPM FL SM SA BM SMask CA ca AIS TK UseBlackPtComp | Done | document `graphics`, pixel checks `tools/verify_graphics.py`, `tools/verify_color.py` | Font, BG/BG2, UCR/UCR2, TR/TR2, HT, HTO are not written |
 | 11.3.5 | Blend modes (all 16 non-deprecated names) | Done | document, pixel check (Multiply) | — |
-| 11.3.7 / 11.6.4 | Constant alpha (CA, ca) | Done | pixel check | Transparency groups and soft-mask dictionaries not implemented |
-| 7.10.3 / 7.10.4 | Type 2 (exponential) and Type 3 (stitching) functions, with evaluation | Done | document, pixel check | Type 0 (sampled) and Type 4 (PostScript calculator) functions not implemented |
-| 8.7.4.5.3–8.7.4.5.4 | Axial and radial shadings (`sh`) | Done | document, pixel check | Function-based and mesh shadings (types 1, 4–7) not implemented |
-| 8.7.4 | Shading patterns (PatternType 2), `/Pattern cs ... scn` | Done | pixel check | Tiling patterns (8.7.3) not implemented |
-| 8.10 | Form XObjects (BBox, Matrix, own Resources) | Done | pixel check | Group (transparency group) and reference XObjects not written |
+| 11.3.7 / 11.6.4 | Constant alpha (CA, ca) | Done | pixel check | — |
+| 11.4, 11.6.6 | Transparency group XObjects and page groups: isolated, knockout, blending colour spaces (11.3.4) | Done | document `transparency`, pixel check `tools/verify_color.py` | Groups are written, not composited (no renderer) |
+| 11.5, 11.6.5.1 | Soft-mask dictionaries: Alpha, Luminosity, backdrop, transfer function, None | Done | document `transparency`, pixel check `tools/verify_color.py` | — |
+| 7.10 | Functions of types 0 (sampled), 2 (exponential), 3 (stitching) and 4 (PostScript calculator, Annex B), written and evaluated | Done | document `function`, `calculator`, pixel check `tools/verify_color.py` | `Range` of types 2 and 3 and `Order 3` (cubic interpolation) are not written; functions are not read from files |
+| 8.7.4.5 | Shadings of all types: 1 function-based, 2 axial, 3 radial, 4 and 5 triangle meshes, 6 Coons, 7 tensor-product; Background, BBox, AntiAlias (`sh`) | Done | document `shading`, pixel check `tools/verify_color.py` | Mesh data uses whole bytes (ADR 0005). Background with meshes is unverified by rendering: MuPDF and Windows do not paint it |
+| 8.7.4 | Shading patterns (PatternType 2), `/Pattern cs ... scn` | Done | pixel check | `ExtGState` entry not written |
+| 8.7.3 | Tiling patterns, coloured and uncoloured; tiling types 1–3 | Done | document `pattern`, pixel check `tools/verify_color.py` | Colour operators in uncoloured cells are errors; images in them are not detected |
+| 8.10 | Form XObjects (BBox, Matrix, own Resources, Group) | Done | pixel check | Reference XObjects are not written |
 | 8.5.2 | Path construction (m l c h re) | Partial | document, example | `v`/`y` are parsed but the builder only emits `c` |
 | 8.5.3 | Path painting (S s f f* B B* b b* n) | Done | document, example | `F` (deprecated) is parsed only |
 | 8.5.4 | Clipping (W W*) | Done | example | — |
-| 8.6.8 | Device colour operators (G g RG rg K k) | Done | document, example | Range 0–1 enforced |
-| 8.6.5 | CIE-based colour spaces (ICCBased, CalRGB, Lab), Separation, DeviceN | Planned | — | Images use device spaces and Indexed only |
+| 8.6.8 | Colour operators (G g RG rg K k CS cs SCN scn) | Done | document, pixel check `tools/verify_color.py` | Component count and range enforced; `SC`/`sc` are parsed only |
+| 8.6.5.2–8.6.5.4 | CalGray, CalRGB, Lab | Done | document `color`, pixel check `tools/verify_color.py` | — |
+| 8.6.5.5 | ICCBased: profiles of ICC versions 2–4 (Table 67), generated sRGB, RGB and gray profiles | Done | document `icc`, pixel check `tools/verify_color.py`, LittleCMS | Profiles are checked, not evaluated; `Alternate` and `Metadata` are not written |
+| 8.6.5.6 | Default colour spaces (DefaultGray, DefaultRGB, DefaultCMYK) | Done | pixel check `tools/verify_color.py` | — |
+| 8.6.6.4–8.6.6.5 | Separation, DeviceN and NChannel with colourants, process and mixing hints | Done | document `color`, pixel check `tools/verify_color.py` (Separation, DeviceN) | NChannel attributes are tested structurally only |
 | Annex A | Operator table (73 operators, arity) | Done | document | — |
 | 14.4 | File identifiers (MD5, RFC 1321) | Done | file | Content hash plus optional caller entropy |
 | 7.9.2 | Text strings: PDFDocEncoding (Table D.3), UTF-16BE and UTF-8 with BOM, language escapes | Done | syntax `text`, document | Writer uses PDFDocEncoding or UTF-16BE |
@@ -107,11 +113,12 @@ single failure: Telchar does not write the PDF/UA identification schema.
 | 9.9.2 | Font subsets, unique six-letter tags; no tag for fonts embedded whole | Done | document | — |
 | 9.10.3 | ToUnicode CMaps (bfchar, UTF-16BE) | Done | document, MuPDF text extraction | One character per code. CFF fonts whose characters share a glyph use an embedded encoding CMap: correct per 9.7.5.3, but pypdf and pdfminer.six cannot extract such text and MuPDF merges the characters |
 | 9.6.2.2 | Standard 14 fonts | Not used | — | PDF 2.0 requires widths and descriptors; Telchar embeds fonts instead (ADR 0001) |
-| 8.9.3–8.9.5 | Image XObjects (Table 87): DeviceGray/RGB/CMYK, 1–16 bit, Flate with PNG predictor | Done | images, document `images`, pixel check `tools/verify_images.py` | `Decode` arrays other than the CMYK JPEG inversion, `Interpolate`, `Intent`, `Alternates` are not written |
-| 8.6.6.3 | Indexed colour spaces (palette images) | Done | images, document | Base space DeviceRGB only |
+| 8.9.3–8.9.5 | Image XObjects (Table 87): device spaces or any other with matching components, 1–16 bit, Flate with PNG predictor | Done | images, document `images`, pixel check `tools/verify_images.py` | `Decode` arrays other than the CMYK JPEG inversion, `Interpolate`, `Intent`, `Alternates` are not written |
+| 8.6.6.3 | Indexed colour spaces | Done | images, document `color`, pixel check `tools/verify_color.py` | The table is written as a string, not as a stream |
 | 8.9.6.4 | Colour key masking (`Mask` array) | Done | document, pixel check | From PNG `tRNS` (exact values) |
 | 8.9.6.2–8.9.6.3 | Stencil masks, explicit masks | Planned | — | — |
 | 11.6.5.2 | Soft-mask images (`SMask`, DeviceGray, 8/16 bit) | Done | document, pixel check | `Matte` is not written |
 | 7.4.8 | DCTDecode pass-through of baseline JPEG; Adobe APP14 CMYK inversion | Done | images, document, MuPDF comparison | Progressive and other non-baseline JPEGs raise Unsupported; JPEGs are not decoded |
 | PNG (ISO/IEC 15948) | Decoding: all colour types and depths, PLTE, tRNS, Adam7, CRC-32 | Done | images (17 fixtures cross-checked with Pillow) | Gamma, ICC and other ancillary chunks are ignored |
 | 8.9.7 | Inline images | Unsupported | document | Parsing raises Unsupported; the builder writes image XObjects |
+| 14.11.5 | Output intents of documents and pages (Table 401) | Done | document `output_intent`, veraPDF (PDF/A-4 rules) | `DestOutputProfileRef`, `MixingHints` and `SpectralData` are not written |

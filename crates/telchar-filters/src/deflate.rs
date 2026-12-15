@@ -226,7 +226,7 @@ pub(crate) fn code_lengths(freqs: &[u32], limit: usize) -> Vec<u8> {
     let mut current = leaf_items.clone();
     for _ in 1..limit {
         let mut packages = Vec::with_capacity(current.len() / 2);
-        for pair in current.chunks_exact(2) {
+        for pair in current.as_chunks::<2>().0 {
             let mut syms = pair[0].1.clone();
             syms.extend_from_slice(&pair[1].1);
             packages.push((pair[0].0 + pair[1].0, syms));
