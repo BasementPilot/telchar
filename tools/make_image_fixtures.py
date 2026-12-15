@@ -31,7 +31,7 @@ def pack_row(samples, bits):
 
 ADAM7 = [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)]
 
-def png(name, color_type, bits, pixel, channels, plte=None, trns=None, interlace=False):
+def png(name, color_type, bits, pixel, channels, plte=None, trns=None, interlace=False, icc=None):
     raw = bytearray()
     def rows(xs, ys):
         for y in ys:
@@ -53,6 +53,8 @@ def png(name, color_type, bits, pixel, channels, plte=None, trns=None, interlace
     else:
         rows(range(W), range(H))
     data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, bits, color_type, 0, 0, int(interlace)))
+    if icc:
+        data += chunk(b"iCCP", b"swapped\0\0" + zlib.compress(icc, 9))
     if plte:
         data += chunk(b"PLTE", bytes(c for rgb in plte for c in rgb))
     if trns is not None:
@@ -95,7 +97,27 @@ expected("rgba8_interlaced", lambda x, y: [x * 19, y * 28, 100, 255 - x * 10])
 png("gray1_interlaced", 0, 1, lambda x, y: [(x ^ y) & 1], 1, interlace=True)
 expected("gray1_interlaced", lambda x, y: [255 * ((x ^ y) & 1)] * 3 + [255])
 
-from PIL import Image
+from PIL import Image, ImageCms
+
+def swapped_profile():
+    """sRGB as LittleCMS creates it, but with red and blue exchanged, so that
+    a reader that ignores the profile is easy to notice."""
+    icc = bytearray(ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes())
+    icc[24:36] = struct.pack(">6H", 2026, 1, 1, 0, 0, 0)  # reproducible
+    icc[84:100] = bytes(16)  # the optional profile ID
+    for i in range(struct.unpack(">I", icc[128:132])[0]):
+        at = 132 + 12 * i
+        tag = bytes(icc[at:at + 4])
+        icc[at:at + 4] = {b"rXYZ": b"bXYZ", b"bXYZ": b"rXYZ"}.get(tag, tag)
+    return bytes(icc)
+
+SWAPPED = swapped_profile()
+smooth = lambda x, y: [x * 21, y * 31, 255 - x * 21]
+png("rgb_icc", 2, 8, smooth, 3, icc=SWAPPED)
+expected("rgb_icc", lambda x, y: smooth(x, y) + [255])
+png("palette_icc", 3, 8, lambda x, y: [(x + y) % 4], 1, plte=palette, icc=SWAPPED)
+expected("palette_icc", lambda x, y: list(palette[(x + y) % 4]) + [255])
+
 img = Image.new("RGB", (40, 24))
 for y in range(24):
     for x in range(40):
@@ -104,4 +126,14 @@ img.save(f"{OUT}/rgb.jpg", quality=90)
 img.convert("L").save(f"{OUT}/gray.jpg", quality=90)
 img.convert("CMYK").save(f"{OUT}/cmyk.jpg", quality=90)
 img.save(f"{OUT}/progressive.jpg", quality=90, progressive=True)
+img.save(f"{OUT}/icc.jpg", quality=90, icc_profile=SWAPPED)
+# RGB samples whose components are named R, G and B, without the marker of
+# Adobe that says so.
+buffer = BytesIO()
+img.save(buffer, "JPEG", quality=90, keep_rgb=True)
+data = buffer.getvalue()
+at = data.index(b"\xff\xee")
+length = struct.unpack(">H", data[at + 2:at + 4])[0]
+assert data[at + 4:at + 9] == b"Adobe"
+open(f"{OUT}/plain_rgb.jpg", "wb").write(data[:at] + data[at + 2 + length:])
 print(sorted(os.listdir(OUT)))

@@ -40,6 +40,7 @@ pub mod geometry;
 pub mod graphics;
 pub mod icc;
 pub mod image;
+mod image_check;
 pub mod marked;
 pub mod metadata;
 mod modification;
@@ -77,6 +78,7 @@ pub use color::{
 };
 pub use content::{ContentBuilder, FillRule, LineCap, LineJoin, Operation, check_nesting, parse_content};
 pub use telchar_file::{Access, Encryption, EncryptionAlgorithm, EncryptionInfo, Permissions, XrefMode};
+pub use telchar_images::StencilMask;
 pub use field_font::FieldFont;
 pub use fields::{FormField, LockedFields};
 pub use form::{

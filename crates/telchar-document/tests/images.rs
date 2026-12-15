@@ -1,10 +1,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
-//! Image XObjects (ISO 32000-2 8.9.5, 8.9.6.4, 8.6.6.3, 11.6.5.2, 7.4.8).
+//! Image XObjects (ISO 32000-2 8.9.5, 8.9.6, 8.6.6.3, 11.6.5.2, 7.4.8).
 
-use telchar_document::{Document, DocumentBuilder, ImageSource, PageBuilder, Rect};
+use telchar_document::{
+    Document, DocumentBuilder, IccProfile, ImageSource, PageBuilder, Rect, StencilMask, TilingPattern, ToneCurve,
+};
+use telchar_file::IncrementalUpdate;
 use telchar_filters::{DecodeLimits, decode_stream};
 use telchar_images::{ColorSpace, Image};
-use telchar_syntax::{Dictionary, ErrorKind, IndirectBody, Object, ObjectId, Stream};
+use telchar_syntax::{IndirectBody, Object, ObjectId, Stream};
 
 fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(format!("{}/../../tests/fixtures/images/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
@@ -113,6 +116,166 @@ fn in_memory_images_and_errors() {
     assert_eq!(stream(&d, id).dict.get_name("ColorSpace").unwrap(), "DeviceCMYK");
     assert_eq!(d.check(), vec![]);
     assert!(ImageSource::from_bytes(b"GIF89a").is_err());
-    assert_eq!(ImageSource::from_bytes(&fixture("progressive.jpg")).unwrap_err().kind, ErrorKind::Unsupported("7.4.8"));
-    let _ = Dictionary::new();
+}
+
+#[test]
+fn progressive_and_plain_rgb_jpeg() {
+    for (name, transform) in [("progressive.jpg", None), ("plain_rgb.jpg", Some(0))] {
+        let data = fixture(name);
+        let (bytes, id) = embed(&ImageSource::from_bytes(&data).unwrap(), true);
+        let d = Document::open(&bytes).unwrap();
+        assert_eq!(d.check(), vec![]);
+        let s = stream(&d, id);
+        assert_eq!(s.data, data);
+        // Table 13: the default for three components is YCbCr.
+        let parameters = s.dict.get_dictionary("DecodeParms");
+        assert_eq!(parameters.and_then(|p| p.get_integer("ColorTransform")), transform, "{name}");
+    }
+}
+
+#[test]
+fn embedded_profiles() {
+    let mut doc = DocumentBuilder::new();
+    let ids = ["rgb_icc.png", "icc.jpg", "palette_icc.png"]
+        .map(|name| doc.add_image(&ImageSource::from_bytes(&fixture(name)).unwrap()).unwrap());
+    let plain = ImageSource::from_bytes(&fixture("icc.jpg")).unwrap().without_icc_profile();
+    assert!(plain.icc_profile().is_none());
+    let plain = doc.add_image(&plain).unwrap();
+    doc.add_page(PageBuilder::new(Rect::a5())).unwrap();
+    let bytes = doc.finish().unwrap();
+    let d = Document::open(&bytes).unwrap();
+    assert_eq!(d.check(), vec![]);
+    let space = |id| stream(&d, id).dict.get("ColorSpace").unwrap().clone();
+    // All share one colour space and one profile.
+    assert_eq!(space(ids[0]), space(ids[1]));
+    let icc = d.file().resolve(&space(ids[0])).unwrap();
+    let icc = icc.as_array().unwrap();
+    assert_eq!(icc[0], Object::name("ICCBased"));
+    let profile = stream(&d, icc[1].as_reference().unwrap());
+    assert_eq!(profile.dict.get_integer("N"), Some(3));
+    let data = decode_stream(&profile, &DecodeLimits::default()).unwrap();
+    assert_eq!(Some(&data[..]), ImageSource::from_bytes(&fixture("icc.jpg")).unwrap().icc_profile());
+    let indexed = d.file().resolve(&space(ids[2])).unwrap();
+    assert_eq!(indexed.as_array().unwrap()[..2], [Object::name("Indexed"), space(ids[0])]);
+    assert_eq!(space(plain), Object::name("DeviceRGB"));
+}
+
+#[test]
+fn unusable_profiles() {
+    let image = |color: ColorSpace, profile: &[u8]| {
+        let data = vec![0; color.components()];
+        let image = Image::new(1, 1, color, 8, data).unwrap();
+        ImageSource::Raw(Image { icc_profile: Some(profile.to_vec()), ..image })
+    };
+    let gray = IccProfile::gray("Gray", ToneCurve::Gamma(2.2)).unwrap();
+    let mut doc = DocumentBuilder::new();
+    assert!(doc.add_image(&image(ColorSpace::Gray, gray.data())).is_ok());
+    for wrong in [
+        image(ColorSpace::Rgb, gray.data()),
+        image(ColorSpace::Cmyk, gray.data()),
+        image(ColorSpace::Gray, &gray.data()[..200]),
+        image(ColorSpace::Gray, b""),
+    ] {
+        let error = doc.add_image(&wrong).unwrap_err().to_string();
+        assert!(error.contains("without_icc_profile"), "{error}");
+        // The caller's choice replaces the profile, so it does not matter.
+        doc.add_image(&wrong.without_icc_profile()).unwrap();
+    }
+}
+
+fn mask() -> StencilMask {
+    StencilMask::from_alpha(3, 2, &[255, 0, 255, 0, 255, 0], 128).unwrap()
+}
+
+#[test]
+fn stencil_and_explicit_masks() {
+    for compress in [true, false] {
+        let mut doc = DocumentBuilder::new();
+        doc.set_compress(compress);
+        let ones = doc.add_stencil_mask(&mask()).unwrap();
+        let zeros = doc.add_stencil_mask(&StencilMask { painted: false, ..mask() }).unwrap();
+        let photo = ImageSource::from_bytes(&fixture("icc.jpg")).unwrap();
+        let masked = doc.add_masked_image(&photo, None, ones).unwrap();
+        let in_space = doc.add_masked_image(&photo, Some(&telchar_document::ColorSpace::DeviceRgb), zeros).unwrap();
+
+        // 8.9.6.3: only stencil masks, and no second kind of mask.
+        assert!(doc.add_masked_image(&photo, None, masked).is_err());
+        for name in ["rgba8.png", "rgb_trns.png"] {
+            let transparent = ImageSource::from_bytes(&fixture(name)).unwrap();
+            assert!(doc.add_masked_image(&transparent, None, ones).is_err());
+        }
+        assert!(doc.add_stencil_mask(&StencilMask { width: 9, ..mask() }).is_err());
+
+        // 8.7.3.3: an uncoloured pattern may only paint stencil masks.
+        for (image, allowed) in [(ones, true), (masked, false)] {
+            let mut pattern = TilingPattern::uncolored(Rect::from_size(9.0, 9.0), 9.0, 9.0);
+            let name = pattern.resources().add(telchar_document::ResourceKind::XObject, image);
+            pattern.content().draw_image(&name, 0.0, 0.0, 9.0, 9.0);
+            assert_eq!(doc.add_tiling_pattern(pattern).is_ok(), allowed);
+        }
+
+        let mut page = PageBuilder::new(Rect::a5());
+        page.content().fill_rgb(1.0, 0.0, 0.0);
+        page.draw_image(ones, 0.0, 0.0, 30.0, 20.0).draw_image(masked, 50.0, 0.0, 30.0, 20.0);
+        doc.add_page(page).unwrap();
+        let bytes = doc.finish().unwrap();
+        let d = Document::open(&bytes).unwrap();
+        assert_eq!(d.check(), vec![]);
+        let s = stream(&d, ones);
+        assert_eq!(s.dict.get("ImageMask"), Some(&Object::Boolean(true)));
+        assert!(!s.dict.contains_key("ColorSpace"));
+        assert_eq!(s.dict.get_array("Decode").unwrap(), [1.into(), 0.into()]);
+        assert_eq!(decode_stream(&s, &DecodeLimits::default()).unwrap(), [0b1010_0000, 0b0100_0000]);
+        assert!(!stream(&d, zeros).dict.contains_key("Decode"), "the default paints zeros");
+        assert_eq!(stream(&d, masked).dict.get_reference("Mask"), Some(ones));
+        assert_eq!(stream(&d, in_space).dict.get_name("ColorSpace").unwrap(), "DeviceRGB");
+    }
+}
+
+#[test]
+fn diagnostics_of_images() {
+    let mut doc = DocumentBuilder::new();
+    let stencil = doc.add_stencil_mask(&mask()).unwrap();
+    let gray = doc.add_image(&ImageSource::from_bytes(&fixture("gray8.png")).unwrap()).unwrap();
+    let alpha = doc.add_image(&ImageSource::from_bytes(&fixture("rgba8.png")).unwrap()).unwrap();
+    let jpeg = doc.add_image(&ImageSource::from_bytes(&fixture("rgb.jpg")).unwrap()).unwrap();
+    doc.add_page(PageBuilder::new(Rect::a5())).unwrap();
+    let bytes = doc.finish().unwrap();
+    let d = Document::open(&bytes).unwrap();
+    assert_eq!(d.check(), vec![]);
+
+    let array = |values: &[i64]| Object::Array(values.iter().map(|&v| v.into()).collect());
+    let soft = stream(&d, alpha).dict.get_reference("SMask").unwrap();
+    for (id, key, value, clauses) in [
+        (stencil, "ColorSpace", Object::name("DeviceGray"), &["8.9.6.2"][..]),
+        (stencil, "Mask", array(&[0, 0]), &["8.9.6.2"]),
+        (stencil, "BitsPerComponent", 8.into(), &["8.9.6.2"]),
+        (stencil, "Decode", array(&[0, 2]), &["8.9.6.2"]),
+        (stencil, "Decode", Object::name("X"), &["8.9.6.2"]),
+        (gray, "Width", 0.into(), &["8.9.5.1"]),
+        (gray, "Height", Object::Null, &["8.9.5.1"]),
+        (gray, "ColorSpace", Object::Null, &["8.9.5.1"]),
+        (gray, "BitsPerComponent", 3.into(), &["8.9.5.1"]),
+        (gray, "Decode", array(&[0, 1, 0]), &["8.9.5.2"]),
+        (gray, "Decode", array(&[1, 0]), &[]),
+        (gray, "Mask", array(&[0, 256]), &["8.9.6.4"]),
+        (gray, "Mask", array(&[0, 1, 2, 3]), &["8.9.6.4"]),
+        (gray, "Mask", array(&[3, 9]), &[]),
+        (gray, "Mask", gray.into(), &["8.9.6.3"]),
+        (gray, "Mask", stencil.into(), &[]),
+        (gray, "SMask", d.catalog().get("Pages").unwrap().clone(), &["11.6.5.2"]),
+        (soft, "ColorSpace", Object::name("DeviceRGB"), &["11.6.5.2"]),
+        (soft, "Mask", stencil.into(), &["11.6.5.2"]),
+        (jpeg, "Width", 41.into(), &["8.9.5.1"]),
+        (jpeg, "ColorSpace", Object::name("DeviceGray"), &["8.9.5.1"]),
+        (jpeg, "BitsPerComponent", 4.into(), &["8.9.5.1"]),
+    ] {
+        let mut update = IncrementalUpdate::new(d.file());
+        let mut changed = stream(&d, id);
+        changed.dict.set(key, value.clone());
+        update.set(id, changed).unwrap();
+        let bytes = update.write().unwrap();
+        let found: Vec<_> = Document::open(&bytes).unwrap().check().into_iter().map(|d| d.clause).collect();
+        assert_eq!(found, clauses, "{key} {value:?}");
+    }
 }

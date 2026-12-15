@@ -1,6 +1,6 @@
 # Implementation plan
 
-Current state: M1–M16 done (see CONFORMANCE.md), so every milestone of ROADMAP.md is. What follows are
+Current state: M1–M17 done (see CONFORMANCE.md), so every milestone of ROADMAP.md is. What follows are
 follow-ups.
 
 ## (done) M4 Filters (7.4) — crate `telchar-filters`
@@ -19,14 +19,14 @@ follow-ups.
 ## (done) M9 navigation
 ## (done) M10 ExtGState, functions, shadings, patterns, form XObjects
 ## (done) M11 tagged PDF (ADR 0004). Follow-ups: PDF/UA-2 identification schema, content items inside form XObjects, ClassMap, remaining Layout attributes
-## (done) M10b colour spaces, tiling patterns, all shadings, functions, groups, soft masks, output intents (ADR 0005). Follow-ups: PDF/A identification schema, stencil and explicit masks (8.9.6.2, 8.9.6.3), ICC profiles from PNG `iCCP` and JPEG APP2
+## (done) M10b colour spaces, tiling patterns, all shadings, functions, groups, soft masks, output intents (ADR 0005). Follow-ups: PDF/A identification schema
 ## (done) M12 encryption with passwords (ADR 0006). Follow-ups: public-key security handlers (7.6.5), unencrypted wrapper documents (7.6.7)
 ## (done) M13 signatures and integrity (ADR 0007). Follow-ups: PKCS #12 keys, legal attestations (12.8.7), seed values
 ## (done) M14 linearization, attached files, layers (ADR 0008). Follow-ups: portable collections (7.11.6), related files, hint tables for threads, thumbnails and renditions
 ## (done) M15 interactive forms (ADR 0009). Follow-ups: FDF (12.7.8), import-data actions, button icons, rich text
 ## (done) M16 annotations (ADR 0010). Follow-ups: applying redactions, rich text, measurements, curved paths, screen, 3D and rich media annotations, tagging annotations in existing files
+## (done) M17 image gaps (ADR 0011). Follow-ups: inline images (8.9.7), `Interpolate`, colour chunks of PNG without a profile
 ## Next, in order:
-1. Image gaps: stencil and explicit masks (8.9.6.2, 8.9.6.3), progressive JPEG pass-through, embedded ICC profiles.
-2. Font gaps: CFF subsetting, CID-keyed CFF, vertical writing.
-3. PDF/A-4 and PDF/UA-2 identification schemas, checked with veraPDF.
-4. Public-key security handlers (7.6.5), PKCS #12 keys.
+1. Font gaps: CFF subsetting, CID-keyed CFF, vertical writing.
+2. PDF/A-4 and PDF/UA-2 identification schemas, checked with veraPDF.
+3. Public-key security handlers (7.6.5), PKCS #12 keys.

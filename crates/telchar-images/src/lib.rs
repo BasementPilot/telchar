@@ -6,10 +6,12 @@
 pub mod image;
 pub mod jpeg;
 pub mod png;
+pub mod stencil;
 
 pub use image::{ColorSpace, Image, read_sample, row_bytes, write_sample};
 pub use jpeg::{JpegInfo, inspect_jpeg, is_jpeg};
 pub use png::{crc32, decode_png, is_png};
+pub use stencil::StencilMask;
 
 /// Default limit on decoded pixels (width x height): 256 megapixels.
 pub const DEFAULT_MAX_PIXELS: u64 = 256 * 1024 * 1024;

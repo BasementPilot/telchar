@@ -3,13 +3,16 @@
 //! Chunk CRCs are verified, IHDR is validated, unknown critical chunks are
 //! errors, Adam7 interlacing is supported, alpha is split into a soft mask,
 //! palette transparency becomes an 8-bit soft mask and grey/RGB `tRNS`
-//! becomes a colour key mask (8.9.6.4).
+//! becomes a colour key mask (8.9.6.4). The ICC profile (`iCCP`) is kept;
+//! `gAMA`, `cHRM`, `sRGB` and other ancillary chunks are ignored.
 
 use crate::image::{ColorSpace, Image, read_sample, row_bytes, write_sample};
 use telchar_filters::{PredictorParams, decode_predictor, decode_zlib};
 use telchar_syntax::{Error, ErrorKind, Result};
 
 const SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+/// Limit on the size of a decompressed ICC profile.
+const MAX_PROFILE: usize = 16 * 1024 * 1024;
 /// Adam7 passes: (x0, y0, dx, dy).
 const ADAM7: [(u32, u32, u32, u32); 7] =
     [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)];
@@ -66,6 +69,7 @@ pub fn decode_png(data: &[u8], max_pixels: u64) -> Result<Image> {
     let mut header: Option<Header> = None;
     let mut palette: Option<Vec<u8>> = None;
     let mut trns: Option<Vec<u8>> = None;
+    let mut profile: Option<Vec<u8>> = None;
     let mut idat = Vec::new();
     let mut seen_idat = false;
     let mut idat_closed = false;
@@ -96,6 +100,12 @@ pub fn decode_png(data: &[u8], max_pixels: u64) -> Result<Image> {
                 palette = Some(body.to_vec());
             }
             b"tRNS" => trns = Some(body.to_vec()),
+            b"iCCP" => {
+                if profile.is_some() || palette.is_some() || seen_idat {
+                    return Err(err("iCCP shall occur once, before PLTE and IDAT"));
+                }
+                profile = Some(parse_iccp(body)?);
+            }
             b"IDAT" => {
                 if idat_closed {
                     return Err(err("IDAT chunks shall be consecutive"));
@@ -135,7 +145,18 @@ pub fn decode_png(data: &[u8], max_pixels: u64) -> Result<Image> {
     let full_row = row_bytes(h.width, channels, h.bits);
     let pixels = if h.interlaced { deinterlace(&raw, &h)? } else { decode_predictor(&raw, &params(&h, h.width))? };
     debug_assert_eq!(pixels.len(), full_row * h.height as usize);
-    split(&h, pixels, palette, trns)
+    let mut image = split(&h, pixels, palette, trns)?;
+    image.icc_profile = profile;
+    Ok(image)
+}
+
+/// The profile after its name and the compression method.
+fn parse_iccp(body: &[u8]) -> Result<Vec<u8>> {
+    let name = body.iter().position(|&b| b == 0).filter(|n| (1..=79).contains(n));
+    let Some([0, compressed @ ..]) = name.and_then(|n| body.get(n + 1..)) else {
+        return Err(err("invalid iCCP chunk"));
+    };
+    decode_zlib(compressed, MAX_PROFILE)
 }
 
 fn parse_ihdr(body: &[u8], max_pixels: u64) -> Result<Header> {

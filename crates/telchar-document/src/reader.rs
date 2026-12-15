@@ -421,6 +421,7 @@ impl<'a> Document<'a> {
         self.check_signatures(&mut push);
         self.check_form(&mut push);
         self.check_layers(&mut push);
+        self.check_images(&mut push);
         if let Err(e) = self.outline() {
             push("12.3.3", e.to_string());
         }

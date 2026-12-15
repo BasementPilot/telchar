@@ -50,6 +50,9 @@ pub struct Image {
     pub alpha_bits: u8,
     /// Optional colour key: one exact value per component (8.9.6.4).
     pub color_key: Option<Vec<u16>>,
+    /// The ICC profile of the colours (of the palette, if there is one), as
+    /// found in the file and not checked.
+    pub icc_profile: Option<Vec<u8>>,
 }
 
 /// Bytes per packed row of `width` samples with `components` x `bits`.
@@ -61,7 +64,8 @@ pub fn row_bytes(width: u32, components: usize, bits: u8) -> usize {
 impl Image {
     /// Creates an image from packed samples, validating sizes (8.9.3, Table 87).
     pub fn new(width: u32, height: u32, color: ColorSpace, bits: u8, data: Vec<u8>) -> Result<Self> {
-        let img = Self { width, height, color, bits, data, alpha: None, alpha_bits: 8, color_key: None };
+        let img =
+            Self { width, height, color, bits, data, alpha: None, alpha_bits: 8, color_key: None, icc_profile: None };
         img.validate()?;
         Ok(img)
     }

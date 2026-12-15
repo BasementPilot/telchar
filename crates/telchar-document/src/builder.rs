@@ -26,6 +26,7 @@ use crate::transparency::TransparencyGroup;
 use telchar_file::{Encryption, FileWriter, IncrementalUpdate, TrailerInfo, Version, XrefMode};
 use telchar_filters::flate_stream;
 use telchar_fonts::Font;
+use telchar_images::StencilMask;
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result, Stream};
 
 /// Maximum number of kids per page tree node; larger documents get a
@@ -714,8 +715,44 @@ impl DocumentBuilder {
     /// Embeds an image as an image XObject (8.9.5), with its soft mask
     /// (11.6.5.2) if it has alpha. Returns the XObject to register in a
     /// page's resources.
+    ///
+    /// If the image has an ICC profile, its colours are given in that colour
+    /// space. A profile that does not fit the image or the standard is an
+    /// error; [`ImageSource::without_icc_profile`] removes it.
+    ///
+    /// [`ImageSource::without_icc_profile`]: crate::ImageSource::without_icc_profile
     pub fn add_image(&mut self, image: &crate::image::ImageSource) -> Result<ObjectId> {
-        self.write_image(image, None)
+        self.write_image(image, None, None)
+    }
+
+    /// Embeds a stencil mask (8.9.6.2). Painted like an image, it applies
+    /// the current non-stroking colour or pattern through the mask.
+    pub fn add_stencil_mask(&mut self, mask: &StencilMask) -> Result<ObjectId> {
+        let stream = crate::image::stencil_stream(mask, self.compress)?;
+        Ok(self.writer.add(stream))
+    }
+
+    /// Embeds an image that is only painted where `mask` is (8.9.6.3). The
+    /// mask comes from [`DocumentBuilder::add_stencil_mask`], covers the
+    /// whole image and may have another resolution. Its `painted` samples
+    /// show the image. `space` is the colour space of the samples as for
+    /// [`DocumentBuilder::add_image_in`], if it is not the one of the image.
+    ///
+    /// Images with alpha or a colour key have a mask already and are errors.
+    pub fn add_masked_image(
+        &mut self,
+        image: &crate::image::ImageSource,
+        space: Option<&ColorSpace>,
+        mask: ObjectId,
+    ) -> Result<ObjectId> {
+        let bad = |m: &str| Err(Error::new(ErrorKind::InvalidContent, m));
+        if !crate::image::is_stencil(self.object(mask)) {
+            return bad("an explicit mask shall be a stencil mask (8.9.6.3)");
+        }
+        if matches!(image, crate::image::ImageSource::Raw(i) if i.alpha.is_some() || i.color_key.is_some()) {
+            return bad("the image has transparent parts already; it cannot have an explicit mask as well (Table 87)");
+        }
+        self.write_image(image, space, Some(mask))
     }
 
     /// Embeds an image whose samples are colours of `space`, for example an
@@ -723,15 +760,26 @@ impl DocumentBuilder {
     /// colour. The space shall have as many components as the image; for a
     /// palette image it replaces the palette's base space.
     pub fn add_image_in(&mut self, image: &crate::image::ImageSource, space: &ColorSpace) -> Result<ObjectId> {
-        let samples = crate::image::sample_space(image, space)?;
-        let object = self.color_space_object(&samples)?;
-        self.write_image(image, Some(object))
+        self.write_image(image, Some(space), None)
     }
 
-    fn write_image(&mut self, image: &crate::image::ImageSource, space: Option<Object>) -> Result<ObjectId> {
+    fn write_image(
+        &mut self,
+        image: &crate::image::ImageSource,
+        space: Option<&ColorSpace>,
+        mask: Option<ObjectId>,
+    ) -> Result<ObjectId> {
+        let embedded = if space.is_none() { image.embedded_space()? } else { None };
+        let space = match space.or(embedded.as_ref()) {
+            Some(space) => Some(self.color_space_object(&crate::image::sample_space(image, space)?)?),
+            None => None,
+        };
         let compress = self.compress;
         let writer = &mut self.writer;
-        let stream = crate::image::image_streams(image, space, compress, |smask| writer.add(smask))?;
+        let mut stream = crate::image::image_streams(image, space, compress, |smask| writer.add(smask))?;
+        if let Some(mask) = mask {
+            stream.dict.set("Mask", mask);
+        }
         Ok(self.writer.add(stream))
     }
 

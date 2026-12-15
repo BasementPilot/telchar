@@ -169,12 +169,12 @@ independent validator was available.
 | 9.9.2 | Font subsets, unique six-letter tags; no tag for fonts embedded whole | Done | document | — |
 | 9.10.3 | ToUnicode CMaps (bfchar, UTF-16BE) | Done | document, MuPDF text extraction | One character per code. CFF fonts whose characters share a glyph use an embedded encoding CMap: correct per 9.7.5.3, but pypdf and pdfminer.six cannot extract such text and MuPDF merges the characters |
 | 9.6.2.2 | Standard 14 fonts | Not used | — | PDF 2.0 requires widths and descriptors; Telchar embeds fonts instead (ADR 0001) |
-| 8.9.3–8.9.5 | Image XObjects (Table 87): device spaces or any other with matching components, 1–16 bit, Flate with PNG predictor | Done | images, document `images`, pixel check `tools/verify_images.py` | `Decode` arrays other than the CMYK JPEG inversion, `Interpolate`, `Intent`, `Alternates` are not written |
+| 8.9.3–8.9.5 | Image XObjects (Table 87): device spaces, the ICC profile of the PNG or JPEG file, or any other space with matching components, 1–16 bit, Flate with PNG predictor; diagnostics for image dictionaries | Done | images, document `images`, pixel check `tools/verify_images.py` | `Decode` arrays other than the CMYK JPEG inversion, `Interpolate`, `Intent`, `Alternates` are not written; `gAMA`, `cHRM`, `sRGB` and `cICP` of PNG files are ignored (ADR 0011) |
 | 8.6.6.3 | Indexed colour spaces | Done | images, document `color`, pixel check `tools/verify_color.py` | The table is written as a string, not as a stream |
 | 8.9.6.4 | Colour key masking (`Mask` array) | Done | document, pixel check | From PNG `tRNS` (exact values) |
-| 8.9.6.2–8.9.6.3 | Stencil masks, explicit masks | Planned | — | — |
+| 8.9.6.2–8.9.6.3 | Stencil masks (also in uncoloured patterns), explicit masks | Done | images, document `images`, `tools/verify_images.py` (MuPDF, Windows PDF engine) | Not written with `Interpolate` |
 | 11.6.5.2 | Soft-mask images (`SMask`, DeviceGray, 8/16 bit) | Done | document, pixel check | `Matte` is not written |
-| 7.4.8 | DCTDecode pass-through of baseline JPEG; Adobe APP14 CMYK inversion | Done | images, document, MuPDF comparison | Progressive and other non-baseline JPEGs raise Unsupported; JPEGs are not decoded |
+| 7.4.8 | DCTDecode pass-through of baseline and progressive JPEG; Adobe APP14 CMYK inversion; `ColorTransform` for plain RGB | Done | images, document `images`, `tools/verify_images.py` (MuPDF, Windows PDF engine) | Extended, lossless, hierarchical and arithmetic-coded JPEGs raise Unsupported; JPEGs are not decoded |
 | PNG (ISO/IEC 15948) | Decoding: all colour types and depths, PLTE, tRNS, Adam7, CRC-32 | Done | images (17 fixtures cross-checked with Pillow) | Gamma, ICC and other ancillary chunks are ignored |
 | 8.9.7 | Inline images | Unsupported | document | Parsing raises Unsupported; the builder writes image XObjects |
 | 14.11.5 | Output intents of documents and pages (Table 401) | Done | document `output_intent`, veraPDF (PDF/A-4 rules) | `DestOutputProfileRef`, `MixingHints` and `SpectralData` are not written |

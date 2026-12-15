@@ -756,9 +756,7 @@ impl DocumentBuilder {
         match stamp {
             Stamp::Image(image) => {
                 self.require_2_0("the intent of stamps (Table 184)")?;
-                let is_image = matches!(self.object(*image), Some(IndirectBody::Stream(s))
-                    if s.dict.get_name("Subtype").is_some_and(|s| *s == "Image"));
-                if !is_image {
+                if !crate::image::is_image(self.object(*image)) {
                     return Err(err("the stamp shall show an image XObject"));
                 }
                 d.entries.set("IT", Object::name("StampImage"));
