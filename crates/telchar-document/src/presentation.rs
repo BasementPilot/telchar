@@ -481,6 +481,12 @@ pub(crate) struct PageView {
     pub(crate) viewports: Vec<Viewport>,
 }
 
+impl PageView {
+    pub(crate) fn has_beads(&self) -> bool {
+        !self.beads.is_empty()
+    }
+}
+
 /// The settings of a document that are written with its catalog.
 #[derive(Debug, Default)]
 pub(crate) struct DocumentView {

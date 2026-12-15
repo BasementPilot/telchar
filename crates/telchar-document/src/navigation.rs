@@ -546,15 +546,52 @@ impl PageLabel {
 }
 
 /// Reads all key/value pairs of a name or number tree in order, checking
-/// sort order and `Limits` (7.9.6, 7.9.7). Iterative, cycle-checked.
+/// that the keys are sorted (7.9.6, 7.9.7). Iterative, cycle-checked.
+///
+/// Errors in the entries that only speed up the search, such as `Limits`, do
+/// not prevent reading; [`Document::check`](crate::Document::check) reports
+/// them.
 pub fn read_tree(file: &PdfFile<'_>, root: &Object, number_tree: bool) -> Result<Vec<(Object, Object)>> {
+    walk_tree(file, root, number_tree, &mut |_| {})
+}
+
+/// [`read_tree`] with reports of errors that do not prevent reading.
+pub(crate) fn walk_tree(
+    file: &PdfFile<'_>,
+    root: &Object,
+    number_tree: bool,
+    report: &mut dyn FnMut(String),
+) -> Result<Vec<(Object, Object)>> {
+    enum Step {
+        Node(Object, bool),
+        /// The limits of a node whose first entry has the given index.
+        Limits(String, Option<Object>, usize),
+    }
     let key = if number_tree { "Nums" } else { "Names" };
     let bad = |m: String| Error::new(ErrorKind::InvalidDocument, m);
     let mut out: Vec<(Object, Object)> = Vec::new();
     let mut seen = BTreeSet::new();
-    // (node, expected limits, is_root)
-    let mut stack = vec![(root.clone(), true)];
-    while let Some((node, is_root)) = stack.pop() {
+    let mut stack = vec![Step::Node(root.clone(), true)];
+    while let Some(step) = stack.pop() {
+        let (node, is_root) = match step {
+            Step::Node(node, is_root) => (node, is_root),
+            Step::Limits(name, limits, start) => {
+                let (Some(first), Some(last)) = (out.get(start), out.last()) else {
+                    report(format!("{name} has no entries"));
+                    continue;
+                };
+                match limits.map(|l| file.resolve(&l)).transpose()? {
+                    None => report(format!("{name} shall have Limits")),
+                    Some(Object::Array(limits)) if limits.len() == 2 => {
+                        if file.resolve(&limits[0])? != first.0 || file.resolve(&limits[1])? != last.0 {
+                            report(format!("Limits of {name} are not its least and greatest keys"));
+                        }
+                    }
+                    Some(_) => report(format!("Limits of {name} shall be an array of two keys")),
+                }
+                continue;
+            }
+        };
         if let Object::Reference(id) = node
             && !seen.insert(id)
         {
@@ -563,11 +600,18 @@ pub fn read_tree(file: &PdfFile<'_>, root: &Object, number_tree: bool) -> Result
         let Object::Dictionary(d) = file.resolve(&node)? else {
             return Err(bad("tree nodes shall be dictionaries".into()));
         };
-        if is_root && d.contains_key("Limits") {
-            return Err(bad("the root of a name or number tree shall not have Limits".into()));
+        if is_root {
+            if d.contains_key("Limits") {
+                report("the root of a name or number tree shall not have Limits".into());
+            }
+        } else {
+            let name = node.as_reference().map_or_else(|| "a direct node".to_owned(), |id| format!("node {id}"));
+            if node.as_reference().is_none() {
+                report("Kids shall be an array of indirect references".into());
+            }
+            stack.push(Step::Limits(name, d.get("Limits").cloned(), out.len()));
         }
-        let before = out.len();
-        match (d.get(key), d.get_array("Kids")) {
+        match (d.get(key), d.get("Kids")) {
             (Some(pairs), None) => {
                 let Object::Array(pairs) = file.resolve(pairs)? else {
                     return Err(bad(format!("{key} shall be an array")));
@@ -576,22 +620,14 @@ pub fn read_tree(file: &PdfFile<'_>, root: &Object, number_tree: bool) -> Result
                     return Err(bad(format!("{key} shall contain key/value pairs")));
                 }
                 for pair in pairs.chunks(2) {
-                    out.push((pair[0].clone(), pair[1].clone()));
+                    out.push((file.resolve(&pair[0])?, pair[1].clone()));
                 }
             }
             (None, Some(kids)) => {
-                for k in kids.iter().rev() {
-                    stack.push((k.clone(), false));
-                }
+                let Object::Array(kids) = file.resolve(kids)? else { return Err(bad("Kids shall be an array".into())) };
+                stack.extend(kids.into_iter().rev().map(|k| Step::Node(k, false)));
             }
             _ => return Err(bad(format!("a tree node shall have exactly one of {key} and Kids"))),
-        }
-        if !is_root
-            && let Some(limits) = d.get_array("Limits")
-            && out.len() > before
-            && (limits.len() != 2 || limits[0] != out[before].0 || limits[1] != out[out.len() - 1].0)
-        {
-            return Err(bad("leaf Limits do not match its keys".into()));
         }
     }
     // Keys sorted ascending: bytes for name trees, integers for number trees.

@@ -32,10 +32,16 @@ fn single_page_document_is_conforming() {
 
 #[test]
 fn empty_document() {
-    let bytes = DocumentBuilder::new().finish().unwrap();
+    // At least one page (Table 30, with errata).
+    assert!(DocumentBuilder::new().finish().unwrap_err().message.contains("at least one page"));
+    let mut file = telchar_file::FileWriter::new(Version::PDF_2_0);
+    let tree = file.add(Dictionary::new().with("Type", Object::name("Pages")).with("Kids", vec![]).with("Count", 0));
+    let root = file.add(Dictionary::new().with("Type", Object::name("Catalog")).with("Pages", tree));
+    let bytes = file.write(&telchar_file::TrailerInfo { root, info: None }).unwrap();
     let d = Document::open(&bytes).unwrap();
     assert_eq!(d.pages().unwrap().len(), 0);
-    assert_eq!(d.check(), vec![]);
+    let found: Vec<_> = d.check().into_iter().map(|d| d.clause).collect();
+    assert_eq!(found, ["7.7.3.2"]);
 }
 
 #[test]

@@ -149,6 +149,7 @@ UTF-8 with `\n` line endings.
 - Halftones, transfer functions, reference XObjects, checks of graphics states and patterns, `crates/telchar-document/src/`: `halftone`, `reference`, `graphics_check` (ADR 0023);
   `python -I tools/verify_print_control.py [<CMYK profile> <file.pdf>]` (see its first lines)
 - Reading colour spaces, output intents, print production, `crates/telchar-document/src/`: `color_reader`, `output_intent`, `production` (separations, `Trapped`, printer's marks), `xml` (reader for rich text and spectral data) (ADR 0024); `python -I tools/verify_production.py [<page rendered by another engine>]`
+- Metadata and document data, `crates/telchar-document/src/`: `metadata` (simple form), `xmp` (data), `metadata_reader`, `page_piece`, `names` (name dictionary, templates), `language`, `catalog_check` (entries that no other check examines), `crates/telchar-file/src/extension.rs` (ADR 0025); `python -I tools/verify_document_data.py`
 - Pixel check of the colour example: `python -I tools/verify_color.py` (MuPDF); second engine:
   `powershell -File tools/render_windows.ps1 examples/output/color.pdf <dir>`, then
   `python -I tools/verify_color.py <dir>`

@@ -115,6 +115,9 @@ pub struct AttachedFile {
     modified: Option<PdfDate>,
     items: Vec<(String, CollectionItem)>,
     thumbnail: Option<ObjectId>,
+    related: Vec<(String, Vec<u8>)>,
+    identifier: Option<[Vec<u8>; 2]>,
+    volatile: bool,
 }
 
 impl AttachedFile {
@@ -129,6 +132,9 @@ impl AttachedFile {
             modified: None,
             items: Vec::new(),
             thumbnail: None,
+            related: Vec::new(),
+            identifier: None,
+            volatile: false,
         }
     }
 
@@ -209,6 +215,32 @@ impl AttachedFile {
         self
     }
 
+    /// Adds a file that belongs to an embedded file (`RF`, 7.11.4.2), such
+    /// as a plate of a separated image whose name only differs in the
+    /// extension. The list in the document begins with the file itself.
+    #[must_use]
+    pub fn with_related(mut self, name: impl Into<String>, data: impl Into<Vec<u8>>) -> Self {
+        self.related.push((name.into(), data.into()));
+        self
+    }
+
+    /// Sets the file identifier (14.4) of a PDF file outside of the
+    /// document, by which readers notice that it is another file or was
+    /// changed: the two strings of [`Document::identifier`] of that file.
+    #[must_use]
+    pub fn with_identifier(mut self, identifier: [Vec<u8>; 2]) -> Self {
+        self.identifier = Some(identifier);
+        self
+    }
+
+    /// States that the file changes frequently, so that readers shall not
+    /// keep a copy of it (`V`).
+    #[must_use]
+    pub fn volatile(mut self) -> Self {
+        self.volatile = true;
+        self
+    }
+
     /// The file specification dictionary without `EF` (Table 43).
     fn specification(&self, version: Version) -> Result<Dictionary> {
         if self.name.is_empty() {
@@ -236,6 +268,15 @@ impl AttachedFile {
         }
         if let Some(text) = &self.description {
             d.set("Desc", encode_text_string(text));
+        }
+        if let Some(identifier) = &self.identifier {
+            if identifier.iter().any(Vec::is_empty) {
+                return Err(err("the parts of a file identifier shall not be empty (14.4)"));
+            }
+            d.set("ID", Object::Array(identifier.iter().map(|id| PdfString::hex(id.clone()).into()).collect()));
+        }
+        if self.volatile {
+            d.set("V", true);
         }
         if version >= Version::PDF_2_0 {
             d.set("AFRelationship", Name::new(self.relationship.name().as_bytes().to_vec())?);
@@ -306,7 +347,23 @@ impl DocumentBuilder {
             let stream = file.stream(data, self.compress())?;
             let stream = self.add_object(stream);
             spec.set("EF", Dictionary::new().with("F", stream).with("UF", stream));
+            if !file.related.is_empty() {
+                let mut names = std::collections::BTreeSet::from([file.name.as_str()]);
+                let mut list = vec![encode_text_string(&file.name).into(), stream.into()];
+                for (name, data) in &file.related {
+                    if name.is_empty() || !names.insert(name) {
+                        return Err(err(format!("the related file '{name}' has no name of its own (7.11.4.2)")));
+                    }
+                    let related = AttachedFile { modified: file.modified, ..AttachedFile::embedded(name.as_str(), "") };
+                    let stream = related.stream(data, self.compress())?;
+                    list.extend([encode_text_string(name).into(), self.add_object(stream).into()]);
+                }
+                let list = self.add_object(Object::Array(list));
+                spec.set("RF", Dictionary::new().with("F", list).with("UF", list));
+            }
             complete = file.modified.is_some();
+        } else if !file.related.is_empty() {
+            return Err(err("only embedded files have related files (Table 43)"));
         } else if file.media_type.is_some() || file.created.is_some() || file.modified.is_some() {
             return Err(err("media type and dates are only stored for embedded files (Table 44)"));
         }
@@ -551,6 +608,13 @@ pub struct FileEntry {
     pub modified: Option<PdfDate>,
     /// The MD5 checksum stated by the document.
     pub checksum: Option<Vec<u8>>,
+    /// The files that belong to the embedded file, usually with that file
+    /// itself (`RF`): names and streams, for [`Document::embedded_data`].
+    pub related: Vec<(String, ObjectId)>,
+    /// The identifier of the PDF file (`ID`).
+    pub identifier: Option<[Vec<u8>; 2]>,
+    /// Whether the file changes frequently (`V`).
+    pub volatile: bool,
 }
 
 impl Document<'_> {
@@ -612,6 +676,9 @@ impl Document<'_> {
             created: None,
             modified: None,
             checksum: None,
+            related: Vec::new(),
+            identifier: None,
+            volatile: false,
         };
         let d = match self.file().resolve(object)? {
             Object::String(s) => {
@@ -640,6 +707,18 @@ impl Document<'_> {
         if let Some(name) = d.get_name("AFRelationship") {
             entry.relationship = Relationship::from_name(name);
         }
+        match d.get("V").map(|v| self.file().resolve(v)).transpose()? {
+            None | Some(Object::Null) => {}
+            Some(Object::Boolean(volatile)) => entry.volatile = volatile,
+            Some(_) => return Err(err("V of a file specification shall be a boolean (Table 43)")),
+        }
+        entry.identifier =
+            match d.get("ID").map(|id| self.file().resolve(id)).transpose()? {
+                None | Some(Object::Null) => None,
+                Some(id) => Some(self.read_identifier(&id).ok_or_else(|| {
+                    err("ID of a file specification shall be an array of two byte strings (Table 43)")
+                })?),
+            };
         let Some(Object::Dictionary(ef)) = d.get("EF").map(|ef| self.file().resolve(ef)).transpose()? else {
             return Ok(entry);
         };
@@ -660,7 +739,56 @@ impl Document<'_> {
                 entry.checksum = Some(sum.as_bytes().to_vec());
             }
         }
+        entry.related = self.related_files(&d, &ef)?;
         Ok(entry)
+    }
+
+    fn read_identifier(&self, id: &Object) -> Option<[Vec<u8>; 2]> {
+        let part = |o: &Object| match self.file().resolve(o) {
+            Ok(Object::String(s)) => Some(s.as_bytes().to_vec()),
+            _ => None,
+        };
+        match id.as_array()? {
+            [a, b] => Some([part(a)?, part(b)?]),
+            _ => None,
+        }
+    }
+
+    /// The file identifier of this document (14.4): a permanent one, and one
+    /// that changes with each update.
+    #[must_use]
+    pub fn identifier(&self) -> Option<[Vec<u8>; 2]> {
+        self.read_identifier(&self.file().resolve(self.file().trailer().get("ID")?).ok()?)
+    }
+
+    /// Reads `RF` (7.11.4.2).
+    fn related_files(&self, spec: &Dictionary, ef: &Dictionary) -> Result<Vec<(String, ObjectId)>> {
+        let Some(rf) = self.resolved_dictionary(spec, "RF")? else { return Ok(Vec::new()) };
+        let mut out = Vec::new();
+        for (index, (key, list)) in rf.iter().enumerate() {
+            if ef.get_bytes(key.as_bytes()).is_none() {
+                return Err(err(format!("{key:?} is in RF, but not in EF (Table 43)")));
+            }
+            let Object::Array(list) = self.file().resolve(list)? else {
+                return Err(err("RF shall contain related files arrays (7.11.4.2)"));
+            };
+            let (pairs, []) = list.as_chunks::<2>() else {
+                return Err(err("a related files array shall have pairs of names and files (7.11.4.2)"));
+            };
+            for [name, stream] in pairs {
+                let (Object::String(name), Some(id)) = (self.file().resolve(name)?, stream.as_reference()) else {
+                    return Err(err("a related files array shall have names and embedded files (7.11.4.2)"));
+                };
+                if self.file().stream_dictionary(id)?.is_none() {
+                    return Err(err(format!("the related file {id} is not a stream (7.11.4.2)")));
+                }
+                // The same files for another platform.
+                if index == 0 {
+                    out.push((byte_name(name.as_bytes()), id));
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// The content of an embedded file; `None` if the file is not embedded.
@@ -669,9 +797,14 @@ impl Document<'_> {
     /// protects against nothing but errors of the writer;
     /// [`Document::check`] reports differences.
     pub fn file_data(&self, file: &FileEntry) -> Result<Option<Vec<u8>>> {
-        let Some(id) = file.stream else { return Ok(None) };
+        file.stream.map(|id| self.embedded_data(id)).transpose()
+    }
+
+    /// The content of an embedded file stream, such as that of a
+    /// [related file](FileEntry::related).
+    pub fn embedded_data(&self, id: ObjectId) -> Result<Vec<u8>> {
         match self.file().get(id)? {
-            Some(IndirectBody::Stream(s)) => crate::decode::decode_stream(&s).map(Some),
+            Some(IndirectBody::Stream(s)) => crate::decode::decode_stream(&s),
             _ => Err(err(format!("the embedded file {id} is not a stream (7.11.4)"))),
         }
     }
@@ -691,7 +824,7 @@ impl Document<'_> {
             // password is not known cannot be examined.
             let Ok(Some(body)) = self.file().get(id) else { continue };
             let Some(d) = body.dictionary() else { continue };
-            if d.has_type("Filespec") || d.get_dictionary("EF").is_some() {
+            if d.has_type("Filespec") || d.get_dictionary("EF").is_some() || d.get_dictionary("RF").is_some() {
                 self.check_specification(id, d, push);
             }
             // A resource dictionary can contain a resource with the name AF.
@@ -710,6 +843,9 @@ impl Document<'_> {
             Ok(entry) => entry,
             Err(e) => return push("7.11.3", format!("file specification {id}: {}", e.message)),
         };
+        if d.contains_key("RF") && !d.contains_key("EF") {
+            push("7.11.3", format!("file specification {id} with RF shall have EF (Table 43)"));
+        }
         if entry.relationship == Relationship::EncryptedPayload && !d.contains_key("EP") {
             push("7.11.3", format!("file specification {id} of an encrypted payload shall have an EP entry"));
         }

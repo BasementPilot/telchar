@@ -184,6 +184,80 @@ impl PdfDate {
         Ok(d)
     }
 
+    /// Parses a date of XMP (ISO 16684-1): `YYYY`, `YYYY-MM`, `YYYY-MM-DD`,
+    /// or a date and time such as `2026-12-15T10:30Z`, with or without
+    /// seconds, their fractions (which are dropped) and the time zone.
+    pub fn parse_iso8601(s: &str) -> Result<Self> {
+        fn number(s: &str, length: usize) -> Result<u16> {
+            if s.len() != length || !s.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(err("the form is YYYY-MM-DDThh:mm:ss+hh:mm (ISO 16684-1)"));
+            }
+            s.parse().map_err(|_| err("digits expected"))
+        }
+        let two = |s: &str| number(s, 2).map(|v| v as u8);
+        let (date, time) = s.split_once('T').map_or((s, None), |(date, time)| (date, Some(time)));
+        let mut parts = date.split('-');
+        let year = number(parts.next().unwrap_or_default(), 4)?;
+        let mut d = Self { year, month: 1, day: 1, hour: 0, minute: 0, second: 0, offset: UtOffset::Unspecified };
+        let month = parts.next();
+        let day = parts.next();
+        d.month = month.map_or(Ok(1), two)?;
+        d.day = day.map_or(Ok(1), two)?;
+        if parts.next().is_some() || (time.is_some() && day.is_none()) {
+            return Err(err("a time needs a complete date (ISO 16684-1)"));
+        }
+        if let Some(time) = time {
+            let zone = time.find(['Z', '+', '-']).unwrap_or(time.len());
+            let (time, zone) = time.split_at(zone);
+            let mut parts = time.split(':');
+            d.hour = two(parts.next().unwrap_or_default())?;
+            d.minute = two(parts.next().unwrap_or_default())?;
+            if let Some(seconds) = parts.next() {
+                let (seconds, fraction) = seconds.split_once('.').unwrap_or((seconds, "0"));
+                if fraction.is_empty() || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(err("digits expected"));
+                }
+                d.second = two(seconds)?;
+            }
+            if parts.next().is_some() {
+                return Err(err("trailing characters"));
+            }
+            d.offset = match zone.split_at_checked(1) {
+                None => UtOffset::Unspecified,
+                Some(("Z", "")) => UtOffset::Utc,
+                Some((sign @ ("+" | "-"), zone)) => {
+                    let (hours, minutes) = zone.split_once(':').unwrap_or((zone, "00"));
+                    UtOffset::Offset { positive: sign == "+", hours: two(hours)?, minutes: two(minutes)? }
+                }
+                Some(_) => return Err(err("invalid time zone")),
+            };
+        }
+        d.validate()?;
+        Ok(d)
+    }
+
+    /// Seconds since 1970-01-01T00:00:00Z, the opposite of
+    /// [`PdfDate::from_unix`]. Dates with different offsets can be the same
+    /// time. Without an offset the time is GMT (7.9.4).
+    #[must_use]
+    pub fn unix_seconds(&self) -> i64 {
+        // Days-from-civil (proleptic Gregorian).
+        let (month, day) = (i64::from(self.month), i64::from(self.day));
+        let year = i64::from(self.year) - i64::from(month <= 2);
+        let era = year.div_euclid(400);
+        let yoe = year - era * 400;
+        let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+        let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+        let local = days * 86_400 + i64::from(self.hour) * 3600 + i64::from(self.minute) * 60 + i64::from(self.second);
+        match self.offset {
+            UtOffset::Unspecified | UtOffset::Utc => local,
+            UtOffset::Offset { positive, hours, minutes } => {
+                let offset = i64::from(hours) * 3600 + i64::from(minutes) * 60;
+                if positive { local - offset } else { local + offset }
+            }
+        }
+    }
+
     /// The date as an XMP / ISO 8601 date-time (ISO 16684-1).
     #[must_use]
     pub fn to_iso8601(&self) -> String {
@@ -248,6 +322,54 @@ mod tests {
         // Legacy terminating apostrophe (NOTE 2) and Z with zero offsets (NOTE 3).
         assert!(PdfDate::parse("D:20261215103000+01'00'").is_ok());
         assert_eq!(PdfDate::parse("D:20261215103000Z00'00").unwrap().offset, UtOffset::Utc);
+    }
+
+    #[test]
+    fn xmp_dates() {
+        let z = UtOffset::Utc;
+        let plus = UtOffset::Offset { positive: true, hours: 5, minutes: 30 };
+        for (text, fields, offset) in [
+            ("2026", (2026, 1, 1, 0, 0, 0), UtOffset::Unspecified),
+            ("2026-12", (2026, 12, 1, 0, 0, 0), UtOffset::Unspecified),
+            ("2026-12-15", (2026, 12, 15, 0, 0, 0), UtOffset::Unspecified),
+            ("2026-12-15T10:30Z", (2026, 12, 15, 10, 30, 0), z),
+            ("2026-12-15T10:30:07.123456789+05:30", (2026, 12, 15, 10, 30, 7), plus),
+            ("2026-12-15T10:30:07", (2026, 12, 15, 10, 30, 7), UtOffset::Unspecified),
+        ] {
+            let d = PdfDate::parse_iso8601(text).unwrap();
+            assert_eq!((d.year, d.month, d.day, d.hour, d.minute, d.second), fields, "{text}");
+            assert_eq!(d.offset, offset, "{text}");
+        }
+        for bad in [
+            "",
+            "26",
+            "2026-13",
+            "2026-02-30",
+            "2026-12T10:00Z",
+            "2026-12-15T10",
+            "2026-12-15T10:30:07.",
+            "2026-12-15T10:30z",
+            "2026-12-15T10:30:07:01Z",
+            "2026-12-15T10:30+5",
+            "2026-12-15-01",
+            "2026-12-15T10:30Z0",
+            "2026-12-15T10:30é",
+            "D:2026",
+        ] {
+            assert!(PdfDate::parse_iso8601(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn seconds_since_1970() {
+        for seconds in [0, 951_782_399, 951_782_400, 1_797_331_200, 4_102_444_799] {
+            assert_eq!(PdfDate::from_unix(seconds).unix_seconds(), seconds as i64);
+        }
+        let at = |text| PdfDate::parse(text).unwrap().unix_seconds();
+        assert_eq!(at("D:20261215103000+01'00"), at("D:20261215093000Z"));
+        assert_eq!(at("D:20261215103000-01'30"), at("D:20261215120000"));
+        assert_eq!(at("D:19691231235959Z"), -1);
+        assert!(at("D:0000") < at("D:0001"));
     }
 
     #[test]

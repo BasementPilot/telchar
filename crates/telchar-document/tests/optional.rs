@@ -262,6 +262,7 @@ fn requirements_for_writing() {
         let mut doc = DocumentBuilder::new();
         let layers = ["a", "b"].map(|n| doc.add_layer(Layer::new(n)).unwrap());
         change(&mut doc, layers);
+        doc.add_page(PageBuilder::new(Rect::a4())).unwrap();
         doc.finish().is_err()
     };
     assert!(!fails(&|_, _| {}));
@@ -281,7 +282,9 @@ fn requirements_for_writing() {
     }
     assert!(doc.add_visibility(&deep).is_err());
 
-    let base = finish(DocumentBuilder::new());
+    let mut base = DocumentBuilder::new();
+    base.add_page(PageBuilder::new(Rect::a4())).unwrap();
+    let base = finish(base);
     let file = PdfFile::parse(&base).unwrap();
     let mut source = DocumentBuilder::new();
     let layer = source.add_layer(Layer::new("a")).unwrap();

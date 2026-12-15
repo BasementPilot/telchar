@@ -64,17 +64,17 @@ independent validator was available.
 | 7.6.5 | Public-key security handlers | Unsupported | file | Follow-up of M13 |
 | 7.6.6 | Crypt filters, `Identity`, unencrypted metadata, encryption of embedded files only | Done | file `security`, document `attachments`, example `attachments-encrypted.pdf` | Written: one filter for everything, optionally without metadata, or for embedded files only. MuPDF ignores `EFF`; the result was checked with pypdf and `cryptography` |
 | 7.6.7 | Unencrypted wrapper documents: writing, reading, diagnostics | Done | document `collections`, `tools/verify_collections.py` (pypdf, MuPDF) | The payload is the caller's encrypted file; its security handler is not checked against the stated filter |
-| 7.11.1–7.11.3, 7.11.5 | File specifications: strings and dictionaries, paths, URLs, `UF`, `Desc`, `AFRelationship` | Done | document `attachment`, `attachments` | `RF` (related files), `ID` and `V` are not written |
+| 7.11.1–7.11.3, 7.11.5 | File specifications: strings and dictionaries, paths, URLs, `UF`, `Desc`, `AFRelationship`, `RF` (related files), `ID`, `V`; diagnostics | Done | document `attachment`, `attachments`, `document_data`, `tools/verify_document_data.py` (pypdf, MuPDF, PDFium, qpdf) | — |
 | 7.11.4 | Embedded files: media type, size, dates, checksum; `EmbeddedFiles` name tree | Done | document `attachments`, `tools/verify_attachments.py` (pypdf, MuPDF) | — |
 | 7.11.6 | Collection items and subitems of files and folders | Done | document `collections`, `tools/verify_collections.py` (pypdf) | — |
 | ISO/TS 32003 | AES-256-GCM (`AESV4`, `V` 6, `R` 7) with extension declaration | Done | crypto, file `security`, example `encrypted-gcm.pdf` | Verified with a decryptor in Python (`tools/verify_encryption.py`), as no available reader supports it |
-| 7.12 | Extensions dictionary | Partial | file `extension` | Written for ISO/TS 32001 to 32004; extensions of other developers are kept, not created |
+| 7.12 | Extensions dictionary: writing and reading extensions of any developer, diagnostics | Done | file `extension`, document `document_data` | ISO/TS 32001 to 32004 are declared automatically |
 | ISO/TS 32001 | SHA-3 and SHAKE256 in signatures and time-stamps | Done | crypto, pki, document `signature` | — |
 | ISO/TS 32002 | ECDSA (NIST and Brainpool curves), Ed25519, Ed448 | Done | crypto, pki, document `signature` (all nine key types) | Checked with OpenSSL, EdDSA with `cryptography` |
 | ISO/TS 32004 | MAC tokens, standalone and attached to signatures | Done | pki `mac`, file `integrity`, example `signed-encrypted.pdf` | The attached token was checked with an independent implementation; no reader that supports this was available |
-| 7.7.2 | Catalog: Type, Version, Pages, page mode and layout, `OpenAction`, base URI and the entries in the rows below | Partial | document | Other entries are passed through, not validated |
+| 7.7.2 | Catalog: Type, Version, Pages, page mode and layout, `OpenAction`, base URI and the entries in the rows below; types of all entries of Table 29 checked | Done | document, `document_data` | `SpiderInfo` and `NeedsRendering` are deprecated: checked, not written by an API. `Legal` (12.8.5) is only checked to be a dictionary |
 | 7.7.3.2 | Page tree nodes, Count, Parent | Done | document | Builder writes balanced trees (fan-out 32); reader detects cycles and shared nodes |
-| 7.7.3.3 | Page objects: boundaries, Rotate, Resources, Contents, `UserUnit`, `Dur`, `Trans`, `Thumb`, `B`, `AA`, `PresSteps` | Partial | document | Other page entries pass through via `set_entry`; `DPart` comes from the document parts; `VP`: see 12.9; `PieceInfo` and `SeparationInfo` are not supported |
+| 7.7.3.3 | Page objects: boundaries, Rotate, Resources, Contents, `UserUnit`, `Dur`, `Trans`, `Thumb`, `B`, `AA`, `PresSteps`, `Metadata`, `PieceInfo`, `LastModified`, `TemplateInstantiated`; types of all entries of Table 31 checked | Done | document, `document_data` | `PZ` and the deprecated `ID` only with `set_entry`; `DPart` comes from the document parts; `VP`: see 12.9; `SeparationInfo`: see 14.11.4 |
 | 7.7.3.4 | Inheritance of page attributes | Done | document | — |
 | 7.8.2 | Content streams, BX/EX, operand counts, inline images | Done | document | — |
 | 7.8.3 | Resource dictionaries | Done | document | — |
@@ -107,9 +107,9 @@ independent validator was available.
 | 14.4 | File identifiers (MD5, RFC 1321) | Done | file | Content hash plus optional caller entropy |
 | 7.9.2 | Text strings: PDFDocEncoding (Table D.3), UTF-16BE and UTF-8 with BOM, language escapes | Done | syntax `text`, document | Writer uses PDFDocEncoding or UTF-16BE |
 | 7.9.4 | Dates (parse, format, validation, legacy apostrophe) | Done | syntax `date` | — |
-| 14.3.2 | Metadata streams (XMP, ISO 16684-1) written natively | Done | document, pypdf XMP parser, MuPDF | dc:title/creator/description/language, pdf:Keywords/Producer, xmp:CreatorTool/CreateDate/ModifyDate/MetadataDate; reading returns the XML text only |
+| 14.3.2 | Metadata streams (XMP, ISO 16684-1) of the document, pages, images, forms, fonts and other objects: writing and reading as properties with structures, arrays, language alternatives and qualifiers; diagnostics | Done | document `xmp`, `document_data`, `tools/verify_document_data.py` (pypdf, MuPDF, PDFium, qpdf) | RDF beyond ISO 16684-1 (`rdf:nodeID`, references between descriptions) is an error; the types of properties are not checked against their schemas |
 | 14.3.3 | Document information dictionary | Done | document | Builder writes only CreationDate and ModDate, and before PDF 2.0 Trapped (others deprecated in 2.0); reader decodes all entries and diagnoses invalid ones |
-| 7.9.6 / 7.9.7 | Name and number trees: balanced writing with Limits, reading with order and Limits checks | Done | document `navigation` | Intermediate-node Limits are written but only leaf Limits are verified when reading |
+| 7.9.6 / 7.9.7 | Name and number trees: balanced writing with Limits, reading with checks of order and of the Limits of all nodes | Done | document `navigation`, `document_data` | Wrong `Limits` are reported and do not prevent reading |
 | 12.2 | Viewer preferences (Table 147), page mode, page layout | Done | document `actions`, `tools/verify_presentation.py` (MuPDF, pypdf) | — |
 | 12.3.2 | Explicit destinations (all Table 149 forms), named destinations (Dests name tree, catalog Dests) | Done | document, MuPDF, pypdf | — |
 | 12.3.2.3 | Structure destinations (`SD` with `D`) for links, outline items and named destinations | Done | document `structure`, MuPDF (page destination) | — |
@@ -171,7 +171,7 @@ independent validator was available.
 | WTPDF 1.0 | Machine-checkable subset for both conformance levels | Partial | document `structure`, example `tagged.pdf`, cross-checked with veraPDF on valid and faulty files | Not a conformance check: no judgement of reading order or descriptions; header association and contrast are not covered; form fields and annotations only in part |
 | 14.13 | Associated files of the document, pages, document parts, structure elements, XObjects, annotations and marked content | Done | document `attachments`, pypdf | Requires PDF 2.0. Associations of graphics objects are read (`associated_files`), not written |
 | Annex F | Linearized files: writing with tables, streams and object streams, encryption and MAC; checks of all structures and of the page and shared object hint tables | Done | file `linearized`, document `linearized` (random documents, damaged tables), `tools/verify_linearization.py` | Threads, thumbnails and renditions raise Unsupported; no overflow hint stream; when reading, the tables of F.4.5 to F.4.7 are not checked |
-| 14.9.2 | Catalog `Lang` | Partial | document | Set from metadata language; not validated against BCP 47 |
+| 14.9.2 | Languages: catalog `Lang`, structure elements, marked content, layers, font descriptors; `MultiLanguageText`; tags checked against the syntax of BCP 47 when writing and reading | Done | document `language`, `document_data` | Subtags are not looked up in the registry |
 | 9.2.4 | Glyph metrics, text measurement (`measure`, `ShapedText::width`) | Done | fonts, document `text` | Widths from `hmtx` plus pair kerning; no complex shaping (GSUB ligatures, contextual forms, bidi) |
 | 9.3 | Text state operators Tc Tw Tz TL Tf Tr Ts | Done | document, example `text.pdf` | `Tw` has no effect on 2-byte codes (9.3.3); use `TJ` |
 | 9.4 | Text objects BT/ET, Td TD Tm T*, Tj TJ ' " | Done | document, example, `tools/verify_print_control.py` | `'` and `"` cannot show kerned text |
@@ -201,8 +201,8 @@ independent validator was available.
 | 8.9.5.4 | Alternate images, also by layer; diagnostics | Done | document `images`, `tools/verify_image_options.py` (pypdf) | Which version is shown is up to the viewer; no program here chooses another one |
 | 8.10.4 | Reference XObjects: writing, reading, finding the page in the target, diagnostics | Done | document `reference`, `tools/verify_print_control.py` (pypdf) | Nothing tested shows the referenced page; all programs show the proxy |
 | 10.4–10.7 | Transfer functions, black generation, undercolour removal, halftones of types 1, 5, 6, 10 and 16 with all predefined spot functions, flatness, smoothness: written, read, diagnostics | Partial | document `halftone`, `tools/verify_print_control.py` (pypdf) | Colour conversion, halftoning and scan conversion themselves are work of a renderer. No program that applies halftones was available for tests |
-| 12.7.7 | Named pages | Planned | — | — |
-| 7.7.4 | Name dictionary | Partial | document | `Dests`, `EmbeddedFiles` and `JavaScript`; the other name trees are neither written nor checked |
+| 12.7.7 | Named pages and templates: writing, reading, diagnostics | Partial | document `document_data`, `tools/verify_document_data.py` (pypdf, MuPDF, PDFium, qpdf) | Form fields on templates are refused; making pages from templates in existing files is not implemented |
+| 7.7.4 | Name dictionary: all trees read and checked; `Dests`, `AP`, `JavaScript`, `Pages`, `Templates`, `EmbeddedFiles` written | Partial | document `names`, `document_data` | `Renditions` not written (multimedia, M38); the deprecated `IDS`, `URLS` and `AlternatePresentations` will not be written |
 | 8.6.5.8, 8.6.5.9, 8.6.7 | Rendering intents, black point compensation, overprint control as entries of graphics states, and as operator `ri` | Done | document `graphics`, `content`, `color`, `tools/verify_print_control.py`: separations of overprinted colours with MuPDF; colours of all intents with a CMYK profile, compared with LittleCMS | — |
 | 9.7.5.3 | Embedded CMap files | Planned | — | Only the predefined CMaps of 9.7.5.2 |
 | 14.9.6 | Pronunciation hints | Planned | — | — |
@@ -212,7 +212,9 @@ independent validator was available.
 | 12.11 | Document requirements: writing, reading with penalties, versions and handlers, diagnostics | Partial | document `parts`, `tools/verify_parts.py` (pypdf) | Not written: `Encryption`, `DigSig` dictionaries, types and extensions of vendors (ADR 0015). Listed, not evaluated |
 | 13 | Multimedia, 3D artwork, rich media | Planned | — | Sound and movies are deprecated |
 | 14.2 | Procedure sets (deprecated) | Not used | — | — |
-| 14.3.4, 14.5, 14.10 | Metadata of objects other than the document, page-piece dictionaries, web capture | Planned | — | Web capture is deprecated and will not be written |
+| 14.3.4 | Dates of the metadata and of the information dictionary: compared by the checks | Done | document `document_data` | — |
+| 14.5 | Page-piece dictionaries of documents, pages and forms, with dates that show whether they are current; diagnostics | Done | document `document_data`, `tools/verify_document_data.py` (pypdf, MuPDF, PDFium, qpdf) | — |
+| 14.10 | Web capture (deprecated) | Not used | — | Will not be written; the name trees and page entries are checked for their types |
 | 14.11.4 | Separation dictionaries (deprecated) | Done | document `production`, `tools/verify_production.py` (pypdf) | Written only to files before PDF 2.0; read from all |
 | 14.11.6 | Trapping: `Trapped` | Done | document `production`, `tools/verify_production.py` (pypdf) | In the information dictionary (deprecated) only before PDF 2.0. Trap networks (deprecated) are not written; their number and place are checked |
 | 14.12 | Document parts: hierarchy, levels, metadata, associated files, metadata streams; reading, diagnostics | Done | document `parts`, `tools/verify_parts.py` (pypdf) | Parts of existing files cannot be changed. The independent readers do not interpret parts; the script checks the rules on their objects |

@@ -35,7 +35,7 @@ pub use telchar_crypto::{Hash, Random, md5};
 pub use telchar_pki as pki;
 
 pub use check::{Diagnostic, check_file};
-pub use extension::IsoExtension;
+pub use extension::{DeveloperExtension, IsoExtension};
 pub use fdf::FdfFile;
 pub use header::{Header, Version, parse_header};
 pub use integrity::{ByteRange, UnsignedFile};

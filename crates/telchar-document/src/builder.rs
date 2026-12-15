@@ -18,9 +18,11 @@ use crate::function::Function;
 use crate::geometry::{Matrix, Rect, numbers};
 use crate::icc::{IccColorSpace, IccProfile};
 use crate::image::{AlternateImage, ImageOptions, ImageSource};
+use crate::names::Names;
 use crate::navigation::{Destination, Link, OutlineItem, PageLabel, Target, Targets, View};
 use crate::optional::{LayerSet, OptionalContent};
 use crate::output_intent::OutputIntent;
+use crate::page_piece::PagePiece;
 use crate::part::Parts;
 use crate::presentation::{DocumentView, PageBox, PageView};
 use crate::requirement::Requirement;
@@ -30,12 +32,13 @@ use crate::structure::{Element, ElementId, NamespaceId, PageRef, PageTags, Resol
 use crate::text::{EmbeddedFont, FontId, ShapedText};
 use crate::transparency::TransparencyGroup;
 use crate::type3::Type3Entry;
+use crate::xmp::Xmp;
 use telchar_file::{Encryption, FileWriter, IncrementalUpdate, TrailerInfo, Version, XrefMode};
 use telchar_filters::Jbig2Image;
 use telchar_filters::flate_stream;
 use telchar_fonts::Font;
 use telchar_images::StencilMask;
-use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result, Stream};
+use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, PdfDate, Result, Stream};
 
 /// Maximum number of kids per page tree node; larger documents get a
 /// balanced multi-level tree (7.7.3.1 NOTE).
@@ -154,6 +157,9 @@ pub struct PageBuilder {
     group: Option<TransparencyGroup>,
     output_intents: Vec<ObjectId>,
     files: Vec<FileId>,
+    pub(crate) metadata: Option<Xmp>,
+    pub(crate) pieces: Vec<PagePiece>,
+    pub(crate) last_modified: Option<PdfDate>,
     pub(crate) view: PageView,
 }
 
@@ -182,6 +188,9 @@ impl PageBuilder {
             group: None,
             output_intents: Vec::new(),
             files: Vec::new(),
+            metadata: None,
+            pieces: Vec::new(),
+            last_modified: None,
             view: PageView::default(),
         }
     }
@@ -536,6 +545,21 @@ impl PageBuilder {
         self.extra.set(key, value);
         Ok(())
     }
+
+    /// An error if the page has something that a template cannot have.
+    pub(crate) fn check_template(&self) -> Result<()> {
+        if !self.tags.mcids.is_empty() || self.links.iter().any(|(_, tagged)| *tagged) {
+            return Err(err("a template is not part of the document, so it has no tagged content (12.7.7)"));
+        }
+        if self.links.iter().any(|(annotation, _)| matches!(annotation, PageAnnotation::Widget(_))) {
+            let what = "12.7.7: form fields on templates";
+            return Err(Error::new(ErrorKind::Unsupported("12.7.7"), what));
+        }
+        if self.view.has_beads() || self.extra.contains_key("B") {
+            return Err(err("a template shall have no parts of articles (12.7.7, Table 31)"));
+        }
+        Ok(())
+    }
 }
 
 /// A font of the document being built.
@@ -588,6 +612,9 @@ enum NamedDestination {
 pub struct DocumentBuilder {
     writer: FileWriter,
     pages: Vec<FinishedPage>,
+    /// Pages that are not shown.
+    templates: Vec<FinishedPage>,
+    pub(crate) names: Names,
     catalog: Dictionary,
     info: Option<ObjectId>,
     outline: Vec<OutlineItem>,
@@ -639,6 +666,8 @@ impl DocumentBuilder {
         Self {
             writer: FileWriter::new(version),
             pages: Vec::new(),
+            templates: Vec::new(),
+            names: Names::default(),
             catalog: Dictionary::new(),
             info: None,
             compress: true,
@@ -756,6 +785,14 @@ impl DocumentBuilder {
             FontEntry::Program(entry) => entry.id,
             FontEntry::Type3(entry) => entry.id,
         })
+    }
+
+    pub(crate) fn set_font_file_metadata(&mut self, font: FontId, metadata: ObjectId) -> Result<()> {
+        match self.fonts.get_mut(font.0).ok_or_else(|| unknown_font(font))? {
+            FontEntry::Program(entry) => entry.metadata = Some(metadata),
+            FontEntry::Type3(_) => return Err(type3_has_no("font program")),
+        }
+        Ok(())
     }
 
     /// The Type 0 font dictionary of the same font for vertical writing. It
@@ -1206,17 +1243,25 @@ impl DocumentBuilder {
         Ok(())
     }
 
+    pub(crate) fn catalog_entry(&self, key: &str) -> Option<&Object> {
+        self.catalog.get(key)
+    }
+
+    pub(crate) fn catalog_mut(&mut self) -> &mut Dictionary {
+        &mut self.catalog
+    }
+
     /// Sets the document metadata: an XMP metadata stream referenced from the
     /// catalog (14.3.2), the catalog `Lang` entry, and an information
     /// dictionary holding only CreationDate and ModDate (14.3.3), and before
     /// PDF 2.0 `Trapped`.
     pub fn set_metadata(&mut self, metadata: &crate::metadata::Metadata) -> Result<()> {
+        if let Some(language) = &metadata.language {
+            crate::language::require_identifier(language)?;
+        }
         // The metadata stream stays unfiltered so that tools that do not
         // understand PDF can still find the XMP packet.
-        let stream = Stream::new(
-            Dictionary::new().with("Type", Object::name("Metadata")).with("Subtype", Object::name("XML")),
-            metadata.to_xmp().into_bytes(),
-        );
+        let stream = Stream::new(crate::metadata_reader::stream_entries(), metadata.to_xmp().into_bytes());
         let id = self.writer.add(stream);
         self.catalog.set("Metadata", id);
         if let Some(lang) = metadata.lang() {
@@ -1247,6 +1292,23 @@ impl DocumentBuilder {
 
     /// Finishes `page` and appends it. Returns the page index.
     pub fn add_page(&mut self, page: PageBuilder) -> Result<usize> {
+        let page = self.finish_page(page)?;
+        self.pages.push(page);
+        Ok(self.pages.len() - 1)
+    }
+
+    pub(crate) fn template_count(&self) -> usize {
+        self.templates.len()
+    }
+
+    pub(crate) fn finish_template(&mut self, page: PageBuilder) -> Result<()> {
+        let mut page = self.finish_page(page)?;
+        page.dict.set("Type", Object::name("Template"));
+        self.templates.push(page);
+        Ok(())
+    }
+
+    fn finish_page(&mut self, page: PageBuilder) -> Result<FinishedPage> {
         if !page.media_box.is_finite() || page.media_box.width() <= 0.0 || page.media_box.height() <= 0.0 {
             return Err(Error::new(ErrorKind::InvalidDocument, "MediaBox shall have a positive width and height"));
         }
@@ -1278,20 +1340,30 @@ impl DocumentBuilder {
         if !page.files.is_empty() {
             dict.set("AF", self.associations(&page.files)?);
         }
+        if let Some(xmp) = &page.metadata {
+            dict.set("Metadata", self.add_metadata_stream(xmp)?);
+        }
+        crate::page_piece::write_page(&page.pieces, page.last_modified, &mut dict)?;
         for (k, v) in page.extra.iter() {
             if dict.get_bytes(k.as_bytes()).is_some() {
                 return Err(err(format!("the page entry {} is set twice", String::from_utf8_lossy(k.as_bytes()))));
             }
             dict.insert(k.clone(), v.clone());
         }
-        self.pages.push(FinishedPage { dict, links: page.links, tags: page.tags, view: page.view });
-        Ok(self.pages.len() - 1)
+        Ok(FinishedPage { dict, links: page.links, tags: page.tags, view: page.view })
     }
 
-    /// Writes the document.
+    /// Writes the document, which shall have at least one page.
     pub fn finish(mut self) -> Result<Vec<u8>> {
+        if self.pages.is_empty() {
+            return Err(err("a document shall have at least one page (Table 30, with errata)"));
+        }
         let page_ids: Vec<ObjectId> = (0..self.pages.len()).map(|_| self.writer.reserve()).collect();
+        let template_ids: Vec<ObjectId> = self.templates.iter().map(|_| self.writer.reserve()).collect();
         let resolved = self.resolve_structure()?;
+        // Templates are written like the pages up to their annotations.
+        self.pages.append(&mut self.templates);
+        let all_ids = [page_ids.as_slice(), &template_ids].concat();
         let annotations = self.pages.iter().flat_map(|p| &p.links).filter_map(|(annotation, _)| match annotation {
             PageAnnotation::Ready(id, _) => Some(*id),
             _ => None,
@@ -1306,13 +1378,16 @@ impl DocumentBuilder {
         };
         let targets = Targets { pages: &page_ids, structure: &resolved, known: &known };
         self.number_fields();
-        for (index, &id) in page_ids.iter().enumerate() {
+        for (index, &id) in all_ids.iter().enumerate() {
             let view = std::mem::take(&mut self.pages[index].view);
             let mut dict = std::mem::take(&mut self.pages[index].dict);
             self.write_page_actions(&view, id, targets, &mut dict)?;
             self.pages[index].dict = dict;
         }
-        let structure_root = self.write_links(targets)?;
+        let structure_root = self.write_links(targets, &all_ids)?;
+        for (page, id) in self.pages.split_off(page_ids.len()).into_iter().zip(&template_ids) {
+            self.writer.set(*id, page.dict)?;
+        }
         let mut catalog = Dictionary::new().with("Type", Object::name("Catalog"));
         for (page, part) in self.write_parts(targets, &mut catalog)?.into_iter().enumerate() {
             let dict = &mut self.pages[page].dict;
@@ -1336,7 +1411,7 @@ impl DocumentBuilder {
             catalog.set("MarkInfo", Dictionary::new().with("Marked", true));
             catalog.set("StructTreeRoot", root);
         }
-        self.write_navigation(targets, &mut catalog)?;
+        self.write_navigation(targets, &template_ids, &mut catalog)?;
         self.write_view(targets, &mut catalog)?;
         for key in [
             "PageMode",
@@ -1458,7 +1533,7 @@ impl DocumentBuilder {
 
     /// Writes each page's link annotations, assigns the parent tree keys
     /// (14.7.5.4) and writes the structure tree, if there is one.
-    fn write_links(&mut self, targets: Targets<'_>) -> Result<Option<ObjectId>> {
+    fn write_links(&mut self, targets: Targets<'_>, ids: &[ObjectId]) -> Result<Option<ObjectId>> {
         let tagged = !self.structure.is_empty();
         let mut next_key = 0i64;
         let mut key = || {
@@ -1467,7 +1542,7 @@ impl DocumentBuilder {
         };
         let mut placed = Vec::with_capacity(self.pages.len());
         let mut pages = std::mem::take(&mut self.pages);
-        for (page, &id) in pages.iter_mut().zip(targets.pages) {
+        for (page, &id) in pages.iter_mut().zip(ids) {
             let page_key = (!page.tags.mcids.is_empty()).then(&mut key);
             if let Some(k) = page_key {
                 page.dict.set("StructParents", k);
@@ -1547,7 +1622,12 @@ impl DocumentBuilder {
     }
 
     /// Writes the outline, the name trees and `PageLabels`.
-    fn write_navigation(&mut self, targets: Targets<'_>, catalog: &mut Dictionary) -> Result<()> {
+    fn write_navigation(
+        &mut self,
+        targets: Targets<'_>,
+        templates: &[ObjectId],
+        catalog: &mut Dictionary,
+    ) -> Result<()> {
         if !self.outline.is_empty() {
             let items = std::mem::take(&mut self.outline);
             let writer = std::cell::RefCell::new(&mut self.writer);
@@ -1556,7 +1636,7 @@ impl DocumentBuilder {
             let root = crate::navigation::write_outline(&items, targets, &mut reserve, &mut set)?;
             catalog.set("Outlines", root);
         }
-        let mut trees = Vec::new();
+        let mut trees = self.write_names(targets.pages, templates)?;
         if !self.named_destinations.is_empty() {
             let mut entries = Vec::new();
             for (name, dest) in &self.named_destinations {

@@ -632,6 +632,36 @@ fn traces_elsewhere_are_reported() {
     assert_eq!(result.report.unsearched, ["Names.EmbeddedFiles.Names.EF.F"]);
 }
 
+/// Templates and named appearances are not shown, but they are in the file.
+#[test]
+fn traces_in_templates_and_appearances() {
+    let shown = "BT /F 10 Tf 50 100 Td (John Smith) Tj ET";
+    let resources = "/Resources<</Font<</F 6 0 R>>>>";
+    let mut source = Source::new(shown, "", "40 90 200 120");
+    source.object(1, "<</Type/Catalog/Pages 2 0 R/Names 10 0 R>>");
+    source.object(10, "<</Templates<</Names[(Letter) 11 0 R]>>/AP<</Names[(Stamp) 13 0 R]>>>>");
+    let template =
+        |annotations: &str| format!("<</Type/Template/MediaBox[0 0 400 400]/Contents 12 0 R{resources}{annotations}>>");
+    source.object(11, &template("/PieceInfo<</A<</LastModified(D:2026)/Private 14 0 R>>>>"));
+    source.stream(12, "<<>>", shown.as_bytes());
+    source.stream(13, &format!("<</Type/XObject/Subtype/Form/BBox[0 0 400 400]{resources}>>"), shown.as_bytes());
+    source.stream(14, "<<>>", b"private");
+    // Associated files whose streams have no Type.
+    source.object(15, "<</Type/Filespec/F(a)/UF(a)/EF<</F 16 0 R>>/RF<</F[(a) 16 0 R(b) 17 0 R]>>>>");
+    source.stream(16, "<<>>", b"John Smith").stream(17, "<<>>", b"John Smith");
+    source.object(2, "<</Type/Pages/Kids[3 0 R]/Count 1/AF[15 0 R]>>");
+    let result = source.apply();
+    let places: Vec<&str> = result.report.traces.iter().map(|t| t.place.as_str()).collect();
+    assert_eq!(places, ["appearance Stamp", "template Letter"]);
+    let private = "Names.Templates.Names.PieceInfo.A.Private";
+    assert_eq!(result.report.unsearched, [private, "Pages.AF.EF.F", "Pages.AF.RF.F"]);
+
+    source.object(11, &template("/Annots[18 0 R]"));
+    source.object(18, "<</Type/Annot/Subtype/Redact/Rect[40 90 200 120]>>");
+    let error = source.apply_with(&RedactionOptions::new()).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Unsupported("12.7.7"));
+}
+
 #[test]
 fn earlier_revisions_and_unused_objects_are_gone() {
     let mut source = Source::new("BT /F 10 Tf 50 100 Td (secret) Tj ET", "", "40 90 200 120");

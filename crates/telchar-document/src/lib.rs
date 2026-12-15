@@ -28,6 +28,7 @@ pub mod attachment;
 pub mod attributes;
 pub mod builder;
 pub mod calculator;
+mod catalog_check;
 pub mod collection;
 pub mod collection_reader;
 pub mod color;
@@ -56,14 +57,18 @@ mod image_check;
 mod image_color;
 mod inline_image;
 mod jpeg2000;
+pub mod language;
 pub mod marked;
 pub mod measure;
 pub mod measure_reader;
 pub mod metadata;
+pub mod metadata_reader;
 mod modification;
+pub mod names;
 pub mod navigation;
 pub mod optional;
 pub mod output_intent;
+pub mod page_piece;
 pub mod part;
 pub mod pattern;
 pub mod presentation;
@@ -93,6 +98,7 @@ mod type3_check;
 pub mod verify;
 pub mod wtpdf;
 mod xml;
+pub mod xmp;
 
 pub use action::{
     Action, DocumentEvent, EmbeddedStep, FieldEvent, HideTarget, LayerChange, NamedAction, PageEvent, RemoteArticle,
@@ -120,7 +126,9 @@ pub use color::{
     ColorSpace, DeviceN, DeviceNAttributes, EmbeddedColorSpace, MixingHints, NamedColorSpace, WHITE_D50, WHITE_D65,
 };
 pub use content::{ContentBuilder, FillRule, LineCap, LineJoin, Operation, check_nesting, parse_content};
-pub use telchar_file::{Access, Encryption, EncryptionAlgorithm, EncryptionInfo, Permissions, XrefMode};
+pub use telchar_file::{
+    Access, DeveloperExtension, Encryption, EncryptionAlgorithm, EncryptionInfo, Permissions, XrefMode,
+};
 pub use telchar_filters::{CcittParams, Jbig2Image, JpxChannel, JpxChannelKind, JpxColorSpace, JpxImage};
 pub use telchar_images::StencilMask;
 pub use fdf::{Fdf, FdfAnnotation, FdfField, FdfValue, FlagChange};
@@ -142,17 +150,21 @@ pub use halftone::{
 pub use icc::{IccClass, IccColorSpace, IccProfile, ToneCurve};
 pub use image::{AlternateImage, ImageOptions, ImageSource};
 pub use inline_image::InlineImage;
+pub use language::{MultiLanguageText, is_language_identifier, is_language_tag};
 pub use marked::{Artifact, ArtifactSubtype, ArtifactType, Edge, SpanProperties};
 pub use measure::{
     FractionStyle, Measure, NumberFormat, RectilinearMeasure, Ruler, Viewport, format_measurement, viewport_at,
 };
 pub use metadata::Metadata;
+pub use metadata_reader::ObjectMetadata;
+pub use names::NameTree;
 pub use navigation::{Destination, LabelStyle, Link, OutlineItem, PageLabel, Target, View};
 pub use optional::{
     BaseState, Intent, Layer, LayerConfiguration, LayerContext, LayerEvent, LayerId, LayerInfo, LayerList, LayerUsage,
     Layers, OptionalContent, PageElement, UserKind, Visibility, VisibleContent,
 };
 pub use output_intent::{OutputIntent, OutputIntentSubtype, ProfileReference, SpectralData};
+pub use page_piece::{PagePiece, PieceInfo};
 pub use part::{DocumentPart, PartId, PartInfo, PartTree, PartValue};
 pub use pattern::{TilingPattern, TilingType};
 pub use presentation::{
@@ -176,3 +188,4 @@ pub use transparency::{SoftMask, TransparencyGroup};
 pub use type3::{Type3Font, Type3Glyph};
 pub use verify::{SignatureInfo, SignatureKind, SignatureProblem, SignatureReport, TimeSource, VerificationOptions};
 pub use wtpdf::WtpdfLevel;
+pub use xmp::{Xmp, XmpItem, XmpProperty, XmpValue};

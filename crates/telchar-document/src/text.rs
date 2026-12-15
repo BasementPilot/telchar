@@ -94,6 +94,8 @@ pub(crate) struct EmbeddedFont {
     vertical_id: Option<ObjectId>,
     /// The codes used in vertical text.
     vertical: BTreeSet<u16>,
+    /// The metadata stream of the font program.
+    pub(crate) metadata: Option<ObjectId>,
 }
 
 impl EmbeddedFont {
@@ -111,6 +113,7 @@ impl EmbeddedFont {
             aliases: BTreeMap::new(),
             vertical_id: None,
             vertical: BTreeSet::new(),
+            metadata: None,
         })
     }
 
@@ -256,7 +259,7 @@ impl EmbeddedFont {
         let base = if whole { self.base_name() } else { format!("{tag}+{}", self.base_name()) };
         // Table 124 / 125: FontFile2 (with Length1) for TrueType outlines,
         // FontFile3 /CIDFontType0C for CFF outlines.
-        let (file_key, file_dict, program) = if cff {
+        let (file_key, mut file_dict, program) = if cff {
             let mut cids: BTreeMap<u16, u16> = self.used.iter().map(|(&code, &(g, _))| (code, g)).collect();
             if whole {
                 for g in 0..self.font.num_glyphs() {
@@ -270,6 +273,9 @@ impl EmbeddedFont {
             let program = subset(&self.font, &used)?;
             ("FontFile2", Dictionary::new().with("Length1", program.len()), program)
         };
+        if let Some(metadata) = self.metadata {
+            file_dict.set("Metadata", metadata);
+        }
         let base_name = Name::new(base.clone().into_bytes())?;
         let font_file = add(stream(file_dict, &program));
         let latin = self.used.values().all(|&(_, c)| is_standard_latin(c));

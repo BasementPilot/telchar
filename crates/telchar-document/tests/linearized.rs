@@ -279,13 +279,9 @@ fn unusual_structures() {
     }
     let error = build(Version::PDF_2_0, &|file, _, pages| pages[1].set("Thumb", file.add(Dictionary::new())));
     assert!(matches!(error.unwrap_err().kind, ErrorKind::Unsupported(_)));
-    assert!(
-        DocumentBuilder::new().finish().is_err() || {
-            let mut doc = DocumentBuilder::new();
-            doc.set_linearized(true);
-            doc.finish().is_err()
-        }
-    );
+    let mut empty = DocumentBuilder::new();
+    empty.set_linearized(true);
+    assert!(empty.finish().is_err(), "there is no first page");
 }
 
 /// Random objects that refer to each other, without any order.

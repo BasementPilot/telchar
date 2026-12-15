@@ -240,6 +240,7 @@ impl LayerUsage {
             d.set("CreatorInfo", info);
         }
         if let Some((language, preferred)) = &self.language {
+            crate::language::require_identifier(language)?;
             let mut info = Dictionary::new().with("Lang", encode_text_string(language));
             if *preferred {
                 info.set("Preferred", state(true));
@@ -1285,6 +1286,16 @@ impl Document<'_> {
                 && !known.is_empty()
             {
                 self.check_optional(&format!("{place}: the property list of OC"), &content, known, push);
+            }
+            let span = match operation.operands.as_slice() {
+                [Object::Name(tag), Object::Dictionary(list)] if *tag == "Span" => Some(list.clone()),
+                _ => property_list(self, resources, operation, "Span")
+                    .ok()
+                    .flatten()
+                    .and_then(|list| self.file().resolve(&list).ok()?.as_dictionary().cloned()),
+            };
+            if let Some(span) = span {
+                self.check_language(&format!("{place}: a marked-content sequence"), &span, push);
             }
             if let Ok(Some(files)) = property_list(self, resources, operation, "AF") {
                 if operator == "DP" {

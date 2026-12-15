@@ -9,6 +9,7 @@ use crate::field_font::read_font;
 use crate::fields::{FormField, fields, form};
 use crate::geometry::{Matrix, Rect, numbers};
 use crate::marked::{Artifact, ArtifactSubtype};
+use crate::names::NameTree;
 use crate::reader::{Document, PageInfo};
 use crate::redact_content::{Cleaner, Found, Fragments, State, TEXT_ENTRIES, used_resources};
 use crate::redact_image::plain_stream;
@@ -123,7 +124,8 @@ pub struct RedactedPage {
 /// Removed text in another place of the new file.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct RedactionTrace {
-    /// Where: the number of a page, such as `page 3`, or the keys that lead
+    /// Where: the number of a page, such as `page 3`, the name of a template
+    /// or appearance, such as `template Letter`, or the keys that lead
     /// to the text, such as `Outlines.First.Title`.
     pub place: String,
     /// The removed text.
@@ -231,6 +233,14 @@ impl Document<'_> {
                 .map_err(context)?;
             report.pages.push(page_report);
             marked.push(page.id);
+        }
+        for (_, template) in self.name_tree(NameTree::Templates).unwrap_or_default() {
+            let Object::Dictionary(template) = objects.resolve(&template)? else { continue };
+            let list = objects.entry(&template, "Annots")?;
+            let annotations = annotations(&objects, list.as_array().unwrap_or_default())?;
+            if annotations.iter().any(|a| has_subtype(&a.dict, "Redact")) {
+                return Err(Error::new(ErrorKind::Unsupported("12.7.7"), "redactions of a template"));
+            }
         }
         if report.marks == 0 {
             return Err(err("the document has no redaction annotations (12.5.6.23)"));
@@ -505,7 +515,10 @@ impl Document<'_> {
                 Some(IndirectBody::Object(object)) => strings(&object, &path, &mut look),
                 Some(IndirectBody::Stream(stream)) => {
                     strings(&stream.dict.clone().into(), &path, &mut look);
-                    if stream.dict.has_type("EmbeddedFile") {
+                    // `Type` of an embedded file is optional, and the private
+                    // data of applications can have any form.
+                    let unknown = [".EF.", ".RF.", ".PieceInfo."].iter().any(|key| format!(".{path}").contains(key));
+                    if unknown || stream.dict.has_type("EmbeddedFile") {
                         report.unsearched.push(path);
                     } else if stream.dict.has_type("Metadata") || has_text(&path) {
                         match objects.decode(&stream) {
@@ -517,10 +530,22 @@ impl Document<'_> {
             }
         }
 
-        for (name, page) in names.iter().zip(pages) {
+        // Pages, and what looks like a page but is not shown (7.7.4).
+        let mut places: Vec<(String, ObjectId)> = names.iter().cloned().zip(pages.iter().map(|page| page.id)).collect();
+        for (tree, place) in [(NameTree::Templates, "template"), (NameTree::Appearances, "appearance")] {
+            let Ok(entries) = self.name_tree(tree) else {
+                report.unsearched.push(format!("Names.{}", tree.key()));
+                continue;
+            };
+            for (name, value) in entries {
+                let name = decode_text_string(&name).map_or_else(|_| format!("{name:?}"), |text| text.text);
+                places.extend(value.as_reference().map(|id| (format!("{place} {name}"), id)));
+            }
+        }
+        for (name, id) in &places {
             let mut cleaner = Cleaner::new(objects, Vec::new());
             let mut is_complete = true;
-            for (data, resources, matrix) in page_contents(cleaner.objects, page.id)? {
+            for (data, resources, matrix) in page_contents(cleaner.objects, *id)? {
                 cleaner.all_text = Some(Fragments::default());
                 let state = State::new(matrix);
                 is_complete &= data.is_ok_and(|data| cleaner.content(&data, &resources, state, None).is_ok());
@@ -542,9 +567,16 @@ impl Document<'_> {
 
 type Content = (Result<Vec<u8>>, Dictionary, Matrix);
 
-/// The content of a page and of the appearances of its annotations.
+/// The content of a page and of the appearances of its annotations, or of a
+/// form XObject.
 fn page_contents(objects: &Rewrite<'_, '_>, page: ObjectId) -> Result<Vec<Content>> {
-    let Some(IndirectBody::Object(Object::Dictionary(page))) = objects.get(page)? else { return Ok(Vec::new()) };
+    let page = match objects.get(page)? {
+        Some(IndirectBody::Object(Object::Dictionary(page))) => page,
+        Some(IndirectBody::Stream(form)) => {
+            return Ok(vec![(objects.decode(&form), objects.dictionary(&form.dict, "Resources")?, Matrix::IDENTITY)]);
+        }
+        _ => return Ok(Vec::new()),
+    };
     let mut out: Vec<Content> = Vec::new();
     let mut form = |stream: &Stream| -> Result<()> {
         let resources = objects.dictionary(&stream.dict, "Resources")?;

@@ -8,6 +8,7 @@ use telchar_syntax::{Dictionary, Object, PdfDate, PdfString};
 #[test]
 fn metadata_round_trip() {
     let meta = Metadata {
+        properties: Vec::new(),
         title: Some("Prüfbericht — Ω".into()),
         authors: vec!["Ada".into(), "Grace".into()],
         subject: Some("Metadata test".into()),

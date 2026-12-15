@@ -8,6 +8,9 @@
 //! telchar tags <file>      the structure tree (tagged PDF)
 //! telchar pages <file>     page boxes and rotation
 //! telchar objects <file>   every indirect object
+//! telchar metadata <file>  the metadata (XMP) of the document and of objects,
+//!                           private data of applications, and extensions
+//! telchar names <file>     the named objects, pages and templates
 //! telchar files <file> [--extract <folder>]
 //!                           attached files; writes them to the folder
 //! telchar collection <file>
@@ -50,7 +53,8 @@
 use telchar::document::{AllowedChanges, SignatureKind, SignatureReport, TimeSource, VerificationOptions};
 use telchar::document::{
     AnnotationInfo, ChoiceKind, CollectionFile, CollectionValue, Document, Fdf, FieldInfo, FieldSelection, FieldType,
-    FieldValue, FileEntry, Measure, Permissions, Redacted, RedactionOptions, StructureKid, WtpdfLevel,
+    FieldValue, FileEntry, Measure, NameTree, Permissions, PieceInfo, Redacted, RedactionOptions, StructureKid,
+    WtpdfLevel, XmpProperty, XmpValue,
 };
 use telchar::file::CryptMethod;
 use telchar::pki::{Certificate, chain::Store};
@@ -90,7 +94,7 @@ fn main() -> ExitCode {
     let password = password.or_else(|| std::env::var("TELCHAR_PASSWORD").ok()).unwrap_or_default();
     let (Some(command), Some(path)) = (args.first(), args.get(1)) else {
         eprintln!(
-            "usage: telchar <info|check|wtpdf|tags|pages|objects|files|collection|layers|parts|requirements|measures|annotations|actions|fields|fill|export|import|redact|signatures> <file.pdf> [<name>=<value>...|<data.fdf>] [--password <password>] [--trust <certificates.pem>] [--extract <folder>] [--output <file.pdf>] [--font <file>]"
+            "usage: telchar <info|check|wtpdf|tags|pages|objects|metadata|names|files|collection|layers|parts|requirements|measures|annotations|actions|fields|fill|export|import|redact|signatures> <file.pdf> [<name>=<value>...|<data.fdf>] [--password <password>] [--trust <certificates.pem>] [--extract <folder>] [--output <file.pdf>] [--font <file>]"
         );
         return ExitCode::from(2);
     };
@@ -222,6 +226,50 @@ fn describe_measure(measure: &Measure) -> String {
     }
 }
 
+/// Prints a property with its parts.
+fn print_property(name: &str, value: &XmpValue, qualifiers: &[XmpProperty], depth: usize) {
+    let indent = "  ".repeat(depth);
+    let qualifiers: Vec<String> = qualifiers
+        .iter()
+        .map(|q| format!(" [{}: {}]", printable(q.name()), printable(q.value.as_text().unwrap_or("..."))))
+        .collect();
+    let qualifiers = qualifiers.concat();
+    if let Some(text) = value.as_text() {
+        println!("{indent}{}: {}{qualifiers}", printable(name), printable(text));
+        return;
+    }
+    println!("{indent}{}:{qualifiers}", printable(name));
+    if let XmpValue::Structure(fields) = value {
+        for field in fields {
+            print_property(field.name(), &field.value, &field.qualifiers, depth + 1);
+        }
+    }
+    for item in value.items() {
+        print_property("-", &item.value, &item.qualifiers, depth + 1);
+    }
+}
+
+/// Prints the properties, ordered by namespace.
+fn print_properties(properties: &[XmpProperty]) {
+    let mut namespaces: Vec<&str> = properties.iter().map(XmpProperty::namespace).collect();
+    namespaces.sort_unstable();
+    namespaces.dedup();
+    for namespace in namespaces {
+        println!("  {}", printable(namespace));
+        for property in properties.iter().filter(|p| p.namespace() == namespace) {
+            print_property(property.name(), &property.value, &property.qualifiers, 2);
+        }
+    }
+}
+
+fn print_pieces(owner: &str, pieces: &[PieceInfo]) {
+    for piece in pieces {
+        let state = if piece.is_current { "" } else { ", may be out of date" };
+        let modified = piece.modified.map_or("no date".to_owned(), |d| d.to_iso8601());
+        println!("data of {} for {owner}: {modified}{state}", printable(&piece.name));
+    }
+}
+
 /// Prints an attached file.
 fn print_file(file: &FileEntry) {
     print!("{}", printable(&file.name));
@@ -237,6 +285,10 @@ fn print_file(file: &FileEntry) {
     println!();
     if let Some(description) = &file.description {
         println!("  {}", printable(description));
+    }
+    // The first one is the file itself.
+    for (name, _) in file.related.iter().skip(1) {
+        println!("  related file: {}", printable(name));
     }
 }
 
@@ -613,6 +665,58 @@ fn run(
                     ),
                     None => {}
                 }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        "metadata" => {
+            match doc.xmp()? {
+                Some(xmp) => {
+                    println!("the document");
+                    print_properties(&xmp.properties);
+                }
+                None => println!("no metadata of the document"),
+            }
+            for found in doc.object_metadata() {
+                println!("object {}", found.object);
+                match doc.metadata_stream(found.stream) {
+                    Ok(xmp) => print_properties(&xmp.properties),
+                    Err(error) => println!("  {error}"),
+                }
+            }
+            print_pieces("the document", &doc.document_pieces()?);
+            for (index, page) in doc.pages()?.iter().enumerate() {
+                print_pieces(&format!("page {}", index + 1), &doc.page_pieces(page)?);
+            }
+            for id in doc.file().object_ids() {
+                if let Some(IndirectBody::Stream(form)) = doc.file().get(id)?
+                    && form.dict.get_name("Subtype").is_some_and(|name| *name == "Form")
+                {
+                    print_pieces(&format!("form {id}"), &doc.form_pieces(id)?);
+                }
+            }
+            for extension in doc.extensions()? {
+                print!("extension {} {}", printable(&extension.prefix), extension.base_version);
+                print!(", level {}", extension.level);
+                println!("  {}", printable(&extension.url));
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        "names" => {
+            let mut found = false;
+            for tree in NameTree::ALL {
+                for (name, value) in doc.name_tree(tree)? {
+                    found = true;
+                    let name = decode_text_string(&name)
+                        .map_or_else(|_| String::from_utf8_lossy(&name).into_owned(), |text| text.text);
+                    print!("{}: {}", tree.key(), printable(&name));
+                    match value.as_reference() {
+                        Some(id) => println!("  {id}"),
+                        None => println!(),
+                    }
+                }
+            }
+            if !found {
+                println!("no names");
             }
             Ok(ExitCode::SUCCESS)
         }

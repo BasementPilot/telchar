@@ -326,6 +326,7 @@ impl DocumentBuilder {
             let Some(text) = text else { continue };
             if key == "Lang" {
                 self.require_2_0("the language of an annotation (Table 166)")?;
+                crate::language::require_identifier(text)?;
             }
             // Paragraphs are separated by carriage returns (12.5.6.2).
             let text = text.replace("\r\n", "\r").replace('\n', "\r");

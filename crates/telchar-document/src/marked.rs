@@ -204,6 +204,12 @@ impl ContentBuilder {
             ("E", &properties.expansion),
         ] {
             if let Some(v) = value {
+                if key == "Lang"
+                    && let Err(e) = crate::language::require_identifier(v)
+                {
+                    self.fail(e.message);
+                    return self;
+                }
                 d.set(key, encode_text_string(v));
             }
         }

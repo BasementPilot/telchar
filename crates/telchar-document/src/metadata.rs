@@ -3,6 +3,7 @@
 //! entries PDF 2.0 still allows (CreationDate, ModDate; 14.3.3).
 
 use crate::production::Trapped;
+use crate::xmp::{PACKET_START, XmpProperty, write_description};
 use telchar_syntax::{Dictionary, Object, PdfDate, encode_text_string};
 use std::fmt::Write as _;
 
@@ -34,6 +35,8 @@ pub struct Metadata {
     /// `pdf:Trapped`: whether the document includes traps (14.11.6). Files
     /// before PDF 2.0 also have it in the information dictionary.
     pub trapped: Option<Trapped>,
+    /// Properties other than those above, for example of an organisation.
+    pub properties: Vec<XmpProperty>,
 }
 
 /// Declaration of the Well-Tagged PDF 1.0 conformance level for reuse (6.1.2,
@@ -58,7 +61,9 @@ pub fn xml_escape(s: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
-            '\t' | '\n' | '\r' => out.push(c),
+            // A reader would turn it into a line feed.
+            '\r' => out.push_str("&#xD;"),
+            '\t' | '\n' => out.push(c),
             '\u{0}'..='\u{1F}' | '\u{FFFE}' | '\u{FFFF}' => {}
             _ => out.push(c),
         }
@@ -70,11 +75,9 @@ impl Metadata {
     /// The XMP packet (ISO 16684-1) for these values.
     #[must_use]
     pub fn to_xmp(&self) -> String {
-        let mut x = String::from(
-            "<?xpacket begin=\"\u{FEFF}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n\
-             <x:xmpmeta xmlns:x=\"adobe:ns:meta/\">\n\
-             <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n\
-             <rdf:Description rdf:about=\"\"\n  xmlns:dc=\"http://purl.org/dc/elements/1.1/\"\n  \
+        let mut x = String::from(PACKET_START);
+        x.push_str(
+            "<rdf:Description rdf:about=\"\"\n  xmlns:dc=\"http://purl.org/dc/elements/1.1/\"\n  \
              xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\"\n  xmlns:pdf=\"http://ns.adobe.com/pdf/1.3/\">\n\
              <dc:format>application/pdf</dc:format>\n",
         );
@@ -130,7 +133,11 @@ impl Metadata {
             }
             x.push_str("</rdf:Bag></pdfd:declarations>\n");
         }
-        x.push_str("</rdf:Description>\n</rdf:RDF>\n</x:xmpmeta>\n");
+        x.push_str("</rdf:Description>\n");
+        if !self.properties.is_empty() {
+            write_description(&mut x, "", &self.properties);
+        }
+        x.push_str("</rdf:RDF>\n</x:xmpmeta>\n");
         // Padding lets tools update the packet in place.
         for _ in 0..20 {
             x.push_str(&" ".repeat(99));

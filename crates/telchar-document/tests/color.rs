@@ -75,6 +75,7 @@ fn functions_are_compressed_streams() {
     let mut doc = DocumentBuilder::new();
     let f = Sampled::from_fn(vec![[0.0, 1.0]], vec![[0.0, 1.0]], vec![256], 8, |x| vec![x[0] * x[0]]).unwrap();
     let f = doc.add_function(&Function::Sampled(f)).unwrap().as_reference().unwrap();
+    doc.add_page(page()).unwrap();
     let bytes = doc.finish().unwrap();
     let d = Document::open(&bytes).unwrap();
     let body = d.file().get(f).unwrap().unwrap();
@@ -109,6 +110,7 @@ fn page_groups_and_intents() {
     let mut doc = DocumentBuilder::new();
     doc.add_output_intent(&OutputIntent::srgb().unwrap()).unwrap();
     doc.set_catalog_entry("OutputIntents", vec![]).unwrap();
+    doc.add_page(page()).unwrap();
     assert!(doc.finish().is_err(), "two sources of OutputIntents");
 }
 

@@ -42,8 +42,8 @@ impl Trapped {
         }
     }
 
-    fn from_name(name: &Name) -> Option<Self> {
-        [Self::True, Self::False, Self::Unknown].into_iter().find(|t| *name == *t.name())
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        [Self::True, Self::False, Self::Unknown].into_iter().find(|t| t.name() == name)
     }
 }
 
@@ -171,9 +171,10 @@ impl Document<'_> {
         let info = self.resolved_dictionary(self.file().trailer(), "Info")?.unwrap_or_default();
         match info.get("Trapped").map(|o| self.file().resolve(o)).transpose()? {
             None | Some(Object::Null) => Ok(Trapped::Unknown),
-            Some(Object::Name(name)) => {
-                Trapped::from_name(&name).ok_or_else(|| bad("Trapped shall be True, False or Unknown (Table 349)"))
-            }
+            Some(Object::Name(name)) => name
+                .as_str()
+                .and_then(Trapped::from_name)
+                .ok_or_else(|| bad("Trapped shall be True, False or Unknown (Table 349)")),
             Some(_) => Err(bad("Trapped shall be a name (Table 349)")),
         }
     }

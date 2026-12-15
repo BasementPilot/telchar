@@ -344,8 +344,7 @@ impl DocumentBuilder {
                 d.set("AF", self.associations(&node.part.files)?);
             }
             if let Some(metadata) = &node.part.metadata {
-                let dict =
-                    Dictionary::new().with("Type", Object::name("Metadata")).with("Subtype", Object::name("XML"));
+                let dict = crate::metadata_reader::stream_entries();
                 d.set("Metadata", self.add_object(Stream::new(dict, metadata.to_xmp().into_bytes())));
             }
             self.set_object(node.id, d)?;

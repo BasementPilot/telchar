@@ -583,6 +583,9 @@ impl Structure {
             ("ActualText", &e.actual_text),
         ] {
             if let Some(v) = v {
+                if key == "Lang" {
+                    crate::language::require_identifier(v)?;
+                }
                 d.set(key, encode_text_string(v));
             }
         }
