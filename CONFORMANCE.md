@@ -10,8 +10,10 @@ independent reader where applicable), **Partial** (limitations listed),
 Independent verification: generated examples are opened with MuPDF
 (no repairs, no warnings) and pypdf in strict mode via `tools/verify_pdf.py`.
 The structure of tagged files is walked independently by `tools/verify_tags.py`
-(pypdf for the tree, pdfminer.six for the marked content). No PDF/UA or WTPDF
-validator such as veraPDF has been run yet.
+(pypdf for the tree, pdfminer.six for the marked content). veraPDF
+1.30.4 reports the declared variant of `tagged.pdf` as compliant with both WTPDF
+1.0 profiles (machine-checkable rules only). Its PDF/UA-2 profile reports a
+single failure: Telchar does not write the PDF/UA identification schema.
 
 ## Coverage matrix
 
@@ -90,7 +92,7 @@ validator such as veraPDF has been run yet.
 | 14.8.4, Annex L, ISO/TS 32005 | Standard structure types and nesting rules, enforced when writing, diagnosed when reading | Done | document `standard`, `structure` | See ADR 0004 for two contradictions in the standards |
 | 14.8.5 | Standard attributes: List, Table, Artifact, FENote, common Layout attributes | Partial | document `structure` | Other Layout attributes only through `Attributes::Custom`; PrintField is missing with form fields (12.7) |
 | 14.9.3–14.9.5 | Alt, ActualText, E | Done | document `structure`, `marked` | — |
-| WTPDF 1.0 | Machine-checkable subset for both conformance levels | Partial | document `structure`, example `tagged.pdf` | Not a conformance check: no judgement of reading order or descriptions; header association, contrast, form fields, annotations other than links and embedded files are not covered |
+| WTPDF 1.0 | Machine-checkable subset for both conformance levels | Partial | document `structure`, example `tagged.pdf`, cross-checked with veraPDF on valid and faulty files | Not a conformance check: no judgement of reading order or descriptions; header association, contrast, form fields, annotations other than links and embedded files are not covered |
 | 14.9.2 | Catalog `Lang` | Partial | document | Set from metadata language; not validated against BCP 47 |
 | 9.2.4 | Glyph metrics, text measurement (`measure`, `ShapedText::width`) | Done | fonts, document `text` | Widths from `hmtx` plus pair kerning; no complex shaping (GSUB ligatures, contextual forms, bidi) |
 | 9.3 | Text state operators Tc Tw Tz TL Tf Tr Ts | Done | document, example `text.pdf` | `Tw` has no effect on 2-byte codes (9.3.3); use `TJ` |

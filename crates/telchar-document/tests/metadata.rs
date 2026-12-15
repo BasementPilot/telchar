@@ -28,7 +28,7 @@ fn metadata_round_trip() {
     let xmp = d.metadata_xml().unwrap().unwrap();
     assert!(xmp.contains("Prüfbericht — Ω"));
     assert!(xmp.contains("<rdf:li>Ada</rdf:li><rdf:li>Grace</rdf:li>"));
-    assert!(xmp.contains("<pdfd:conformsTo>http://pdfa.org/declarations/wtpdf/#reuse1.0</pdfd:conformsTo>"));
+    assert!(xmp.contains("<pdfd:conformsTo>http://pdfa.org/declarations/wtpdf#reuse1.0</pdfd:conformsTo>"));
     // 14.3.3: only the two non-deprecated Info entries are written.
     let info = d.info().unwrap();
     assert_eq!(

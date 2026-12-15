@@ -17,7 +17,7 @@ Current state: M1–M11 done (see CONFORMANCE.md). Next, in order:
 ## (done) M8 metadata and text strings
 ## (done) M9 navigation
 ## (done) M10 ExtGState, functions, shadings, patterns, form XObjects
-## (done) M11 tagged PDF (ADR 0004). Follow-ups: veraPDF run, content items inside form XObjects, ClassMap, remaining Layout attributes
+## (done) M11 tagged PDF (ADR 0004). Follow-ups: PDF/UA-2 identification schema, content items inside form XObjects, ClassMap, remaining Layout attributes
 ## Next, in order:
 1. M10b ICCBased colour with an embedded sRGB profile and OutputIntents (14.11.5), needed for PDF/A-style output.
 2. M12 AES-256 encryption (7.6.4, 7.6.5): SHA-256/384/512 and AES in pure Rust.

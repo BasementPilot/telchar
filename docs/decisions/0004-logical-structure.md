@@ -37,3 +37,14 @@ such map and use an embedded encoding CMap.
 **WTPDF checks are a subset.** `Document::check_wtpdf` covers rules a program
 can decide. An empty result is not a conformance claim, and Telchar never
 writes a PDF Declaration unless the caller asks for it in `Metadata`.
+
+**Comparison with veraPDF 1.30.4** on deliberately faulty files. Differences
+that remain on purpose, because the text of WTPDF supports our reading: a row
+fully covered by row spans from above has the same number of logical cells and
+is regular (8.2.5.26; veraPDF reports it); a `RowSpan` beyond the last row
+(8.2.5.26), private use characters in text strings (8.6) and an `FENote`
+without citations (8.2.5.14.1) are reported here but not by veraPDF.
+
+**Declaration URIs** follow PDF Association erratum 395
+(`http://pdfa.org/declarations/wtpdf#reuse1.0`); the original WTPDF 1.0 text
+has a slash before `#`.

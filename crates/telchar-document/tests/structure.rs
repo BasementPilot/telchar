@@ -403,12 +403,17 @@ fn wtpdf_rules() {
         let page = telchar_document::Destination { page: 0, view: View::Fit };
         d.set_outline(vec![OutlineItem::new("x", Target::Destination(page))]);
     });
-    // An untagged link to a page violates two rules.
-    let found = findings(A, |_, _, p| {
+    // An untagged link is an artifact (8.9.2.2), but its destination counts.
+    one(A, "8.8", |_, _, p| {
         let page = telchar_document::Destination { page: 0, view: View::Fit };
         p.add_link(Rect::new(0.0, 0.0, 1.0, 1.0), Target::Destination(page));
     });
-    assert!(found.len() == 2 && found[0].contains("8.2.5.20") && found[1].contains("8.8"), "{found:?}");
+    // A link inside an element other than Link, Reference or Artifact.
+    let mut bytes = sample();
+    let at = bytes.windows(7).position(|w| w == b"/S /Lin").unwrap();
+    bytes[at..at + 8].copy_from_slice(b"/S /Code");
+    let found = wtpdf(&bytes, A);
+    assert!(found.iter().any(|m| m.contains("8.2.5.20")), "{found:?}");
 }
 
 /// Regularity of tables with spans (WTPDF 8.2.5.26).

@@ -4,9 +4,12 @@
 //!
 //! The file passes `Document::check_wtpdf`, which covers the
 //! machine-checkable subset of Well-Tagged PDF. It carries no conformance
-//! declaration, because that also needs human judgement.
+//! declaration, because that also needs human judgement. With an output path
+//! as argument, the example writes a variant with both declarations there, as
+//! input for a validator such as veraPDF.
 #![allow(clippy::unwrap_used, missing_docs)]
 
+use telchar::document::metadata::{WTPDF_ACCESSIBILITY, WTPDF_REUSE};
 use telchar::document::{
     Artifact, ArtifactSubtype, Attributes, Document, DocumentBuilder, Element, ElementId, FillRule, FontId, Layout,
     Link, ListNumbering, Metadata, NoteType, OutlineItem, PageBuilder, Placement, Rect, Scope, StandardType as T,
@@ -47,11 +50,17 @@ fn furniture(doc: &mut DocumentBuilder, page: &mut PageBuilder, font: FontId, nu
 
 fn main() -> telchar::Result<()> {
     let font_path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/fonts/Inter-Regular.ttf");
+    let declared = std::env::args().nth(1);
     let mut doc = DocumentBuilder::new();
     let f = doc.add_font(std::fs::read(font_path)?)?;
     doc.set_metadata(&Metadata {
         title: Some("Tagged PDF with Telchar".into()),
         language: Some("en-GB".into()),
+        declarations: if declared.is_some() {
+            vec![WTPDF_REUSE.into(), WTPDF_ACCESSIBILITY.into()]
+        } else {
+            Vec::new()
+        },
         ..Metadata::default()
     })?;
     doc.set_display_doc_title();
@@ -196,7 +205,10 @@ fn main() -> telchar::Result<()> {
         println!("{d}");
     }
     assert!(problems.is_empty(), "the example shall pass its own checks");
-    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/output/tagged.pdf");
+    let out = match declared {
+        Some(path) => path.into(),
+        None => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/output/tagged.pdf"),
+    };
     std::fs::write(&out, &bytes)?;
     println!("wrote {} ({} bytes)", out.display(), bytes.len());
     Ok(())

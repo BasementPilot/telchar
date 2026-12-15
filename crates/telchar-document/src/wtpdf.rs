@@ -152,7 +152,8 @@ impl Document<'_> {
                 }
                 let name = a.as_reference().map_or_else(|| "a direct link".into(), |r| format!("link {r}"));
                 let owner = a.as_reference().and_then(|r| owners.get(&r));
-                if !owner.is_some_and(|e| matches!(e.standard, Some(T::Link | T::Reference | T::Artifact))) {
+                // Annotations outside the structure tree are artifacts (8.9.2.2).
+                if owner.is_some_and(|e| !matches!(e.standard, Some(T::Link | T::Reference | T::Artifact))) {
                     push("WTPDF 8.2.5.20", format!("{name} shall be enclosed in a Link or Reference element"));
                 }
                 if d.get("Dest").or_else(|| d.get("A")).is_some_and(|t| self.is_page_destination(t)) {

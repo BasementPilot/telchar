@@ -32,10 +32,12 @@ pub struct Metadata {
     pub declarations: Vec<String>,
 }
 
-/// Declaration of the Well-Tagged PDF 1.0 conformance level for reuse.
-pub const WTPDF_REUSE: &str = "http://pdfa.org/declarations/wtpdf/#reuse1.0";
-/// Declaration of the Well-Tagged PDF 1.0 conformance level for accessibility.
-pub const WTPDF_ACCESSIBILITY: &str = "http://pdfa.org/declarations/wtpdf/#accessibility1.0";
+/// Declaration of the Well-Tagged PDF 1.0 conformance level for reuse (6.1.2,
+/// as corrected by PDF Association erratum 395: no slash before `#`).
+pub const WTPDF_REUSE: &str = "http://pdfa.org/declarations/wtpdf#reuse1.0";
+/// Declaration of the Well-Tagged PDF 1.0 conformance level for accessibility
+/// (6.1.3, erratum 395).
+pub const WTPDF_ACCESSIBILITY: &str = "http://pdfa.org/declarations/wtpdf#accessibility1.0";
 
 /// The producer name written when none is given.
 pub const PRODUCER: &str = concat!("Telchar ", env!("CARGO_PKG_VERSION"));
