@@ -1,13 +1,17 @@
 //! Image XObjects (ISO 32000-2 8.9.5), soft masks (11.6.5.2), colour key
-//! masks (8.9.6.4), Indexed colour spaces (8.6.6.3) and JPEG pass-through
-//! (7.4.8), stencil and explicit masks (8.9.6.2, 8.9.6.3).
+//! masks (8.9.6.4), Indexed colour spaces (8.6.6.3), stencil and explicit
+//! masks (8.9.6.2, 8.9.6.3), and data that are embedded as they are: JPEG
+//! (7.4.8), facsimile (7.4.6) and JBIG2 (7.4.7).
 
 use crate::geometry::numbers;
 use crate::graphics::RenderingIntent;
 use crate::icc::{IccColorSpace, IccProfile};
 use crate::image_color::{code_point_profile, stated_intent, stated_profile};
 use crate::optional::OptionalContent;
-use telchar_filters::{PredictorParams, encode_png, encode_zlib};
+use telchar_filters::{
+    CcittParams, DecodeLimits, Jbig2Image, PredictorParams, decode_ccitt, decode_jbig2, encode_ccitt, encode_png,
+    encode_zlib,
+};
 use telchar_images::{ColorChunks, ColorSpace, Image, JpegInfo, StencilMask, inspect_jpeg};
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Object, ObjectId, PdfString, Result, Stream};
 
@@ -23,6 +27,15 @@ pub enum ImageSource {
         /// The JPEG file.
         data: Vec<u8>,
     },
+    /// A black-and-white image in facsimile coding, see [`ImageSource::fax`].
+    Fax {
+        /// The size and the coding. `rows` is known.
+        params: CcittParams,
+        /// The coded lines.
+        data: Vec<u8>,
+    },
+    /// A black-and-white image as JBIG2 data, see [`ImageSource::jbig2`].
+    Jbig2(Jbig2Image),
 }
 
 /// How an image is painted, apart from its samples (Table 87), for
@@ -81,15 +94,68 @@ impl AlternateImage {
 }
 
 impl ImageSource {
-    /// Detects PNG or JPEG data and prepares it for embedding.
+    /// Detects PNG, JPEG or JBIG2 data and prepares it for embedding. Of
+    /// JBIG2 files it takes the first page; [`Jbig2Image::from_file`] is for
+    /// others.
     pub fn from_bytes(data: &[u8]) -> Result<Self> {
         if telchar_images::is_png(data) {
             Ok(Self::Raw(telchar_images::decode_png(data, telchar_images::DEFAULT_MAX_PIXELS)?))
         } else if telchar_images::is_jpeg(data) {
             Ok(Self::Jpeg { info: inspect_jpeg(data)?, data: data.to_vec() })
+        } else if Jbig2Image::is_file(data) {
+            Self::jbig2(Jbig2Image::from_file(data, 1)?)
         } else {
-            Err(Error::new(ErrorKind::InvalidContent, "image data is neither PNG nor JPEG"))
+            Err(Error::new(ErrorKind::InvalidContent, "image data is neither PNG nor JPEG nor JBIG2"))
         }
+    }
+
+    /// Facsimile data (CCITT Group 3 or 4) to be embedded as they are, for
+    /// example a strip of a TIFF file. They are decoded once to see that they
+    /// are complete. If `rows` is 0, the height follows from the data.
+    ///
+    /// The image is gray: black and white have their usual meaning, and
+    /// `black_is_1` has no effect. [`add_stencil_image`] paints its black
+    /// pixels in any colour.
+    ///
+    /// [`add_stencil_image`]: crate::DocumentBuilder::add_stencil_image
+    pub fn fax(data: Vec<u8>, mut params: CcittParams) -> Result<Self> {
+        params.black_is_1 = false;
+        let pixels = decode_ccitt(&data, &params, DecodeLimits::default().max_output)?;
+        let rows = pixels.len() / telchar_images::row_bytes(params.columns, 1, 1);
+        if rows == 0 || (params.rows != 0 && params.rows as usize != rows) {
+            return Err(bad(format!("the fax data has {rows} lines, not {}", params.rows)));
+        }
+        params.rows = u32::try_from(rows).map_err(|_| bad("the fax data has too many lines"))?;
+        Ok(Self::Fax { params, data })
+    }
+
+    /// Codes a black-and-white image as Group 4 data, which are often smaller
+    /// than with the usual compression. The image is gray with 1 bit, and
+    /// has neither transparency nor stated colours.
+    pub fn to_fax(image: &Image) -> Result<Self> {
+        image.validate()?;
+        let plain = image.color == ColorSpace::Gray
+            && image.bits == 1
+            && image.alpha.is_none()
+            && image.color_key.is_none()
+            && image.icc_profile.is_none()
+            && image.color_chunks == ColorChunks::default();
+        if !plain {
+            return Err(bad("only plain gray images with 1 bit can be facsimile data (7.4.6)"));
+        }
+        let params = CcittParams::group4(image.width, image.height);
+        Ok(Self::Fax { data: encode_ccitt(&image.data, &params)?, params })
+    }
+
+    /// JBIG2 data to be embedded as they are. They are decoded once to see
+    /// that they are complete. Pages of a file share their global segments.
+    pub fn jbig2(image: Jbig2Image) -> Result<Self> {
+        let pixels = decode_jbig2(&image.data, image.globals.as_deref(), DecodeLimits::default().max_output)?;
+        let length = telchar_images::row_bytes(image.width, 1, 1).checked_mul(image.height as usize);
+        if length != Some(pixels.len()) {
+            return Err(bad("the JBIG2 data do not have the stated size"));
+        }
+        Ok(Self::Jbig2(image))
     }
 
     /// Width and height in samples.
@@ -98,6 +164,8 @@ impl ImageSource {
         match self {
             Self::Raw(i) => (i.width, i.height),
             Self::Jpeg { info, .. } => (u32::from(info.width), u32::from(info.height)),
+            Self::Fax { params, .. } => (params.columns, params.rows),
+            Self::Jbig2(image) => (image.width, image.height),
         }
     }
 
@@ -106,6 +174,7 @@ impl ImageSource {
         match self {
             Self::Raw(image) => image.color.components(),
             Self::Jpeg { info, .. } => usize::from(info.components),
+            Self::Fax { .. } | Self::Jbig2(_) => 1,
         }
     }
 
@@ -128,6 +197,7 @@ impl ImageSource {
         match self {
             Self::Raw(image) => image.icc_profile.as_deref(),
             Self::Jpeg { info, .. } => info.icc_profile.as_deref(),
+            Self::Fax { .. } | Self::Jbig2(_) => None,
         }
     }
 
@@ -141,6 +211,7 @@ impl ImageSource {
                 image.color_chunks = ColorChunks::default();
             }
             Self::Jpeg { info, .. } => info.icc_profile = None,
+            Self::Fax { .. } | Self::Jbig2(_) => {}
         }
         self
     }
@@ -222,8 +293,7 @@ pub(crate) fn sample_space(source: &ImageSource, space: &crate::color::ColorSpac
         ImageSource::Raw(Image { color: ColorSpace::Indexed { palette }, .. }) => {
             (3, Space::Indexed { base: Box::new(space.clone()), lookup: palette.clone() })
         }
-        ImageSource::Raw(i) => (i.color.components(), space.clone()),
-        ImageSource::Jpeg { info, .. } => (usize::from(info.components), space.clone()),
+        other => (other.sample_components(), space.clone()),
     };
     if matches!(space, Space::Pattern(_)) || space.components() != components {
         return Err(Error::new(
@@ -321,6 +391,11 @@ pub(crate) fn image_streams(
             }
             Ok(Stream::new(dict, data.clone()))
         }
+        ImageSource::Fax { .. } | ImageSource::Jbig2(_) => {
+            let (dict, data) = bilevel_stream(source)?;
+            let space = space.unwrap_or_else(|| Object::name("DeviceGray"));
+            Ok(Stream::new(dict.with("ColorSpace", space), data))
+        }
         ImageSource::Raw(img) => {
             img.validate()?;
             let mut dict = base_dict(img.width, img.height)
@@ -342,6 +417,28 @@ pub(crate) fn image_streams(
             sample_stream(dict, &img.data, img.width, img.color.components(), img.bits, compress)
         }
     }
+}
+
+/// The entries and the data of a black-and-white image that is coded. Black
+/// is 0. The entry for global segments is up to the caller.
+fn bilevel_stream(source: &ImageSource) -> Result<(Dictionary, Vec<u8>)> {
+    let (width, height) = source.size();
+    let dict = base_dict(width, height).with("BitsPerComponent", 1);
+    Ok(match source {
+        ImageSource::Fax { params, data } => {
+            let params = CcittParams { black_is_1: false, ..params.clone() }.to_dict();
+            let dict = dict.with("Filter", Object::name("CCITTFaxDecode"));
+            (if params.is_empty() { dict } else { dict.with("DecodeParms", params) }, data.clone())
+        }
+        ImageSource::Jbig2(image) => (dict.with("Filter", Object::name("JBIG2Decode")), image.data.clone()),
+        _ => return Err(bad("only facsimile and JBIG2 data can be a stencil mask as they are (8.9.6.2)")),
+    })
+}
+
+/// The image XObject of a stencil mask that paints the black pixels.
+pub(crate) fn stencil_image_stream(source: &ImageSource) -> Result<Stream> {
+    let (dict, data) = bilevel_stream(source)?;
+    Ok(Stream::new(dict.with("ImageMask", true), data))
 }
 
 /// The image XObject of a stencil mask (8.9.6.2).

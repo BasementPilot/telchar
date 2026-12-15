@@ -31,6 +31,7 @@ use crate::text::{EmbeddedFont, FontId, ShapedText};
 use crate::transparency::TransparencyGroup;
 use crate::type3::Type3Entry;
 use telchar_file::{Encryption, FileWriter, IncrementalUpdate, TrailerInfo, Version, XrefMode};
+use telchar_filters::Jbig2Image;
 use telchar_filters::flate_stream;
 use telchar_fonts::Font;
 use telchar_images::StencilMask;
@@ -598,6 +599,8 @@ pub struct DocumentBuilder {
     structure: Structure,
     color_spaces: Vec<(ColorSpace, ObjectId)>,
     profiles: Vec<(IccProfile, ObjectId)>,
+    /// Global segments of JBIG2 data.
+    jbig2_globals: Vec<(Vec<u8>, ObjectId)>,
     output_intents: Vec<ObjectId>,
     /// Transparency groups among the form XObjects, for soft masks.
     pub(crate) form_groups: std::collections::BTreeMap<ObjectId, TransparencyGroup>,
@@ -646,6 +649,7 @@ impl DocumentBuilder {
             page_labels: Vec::new(),
             color_spaces: Vec::new(),
             profiles: Vec::new(),
+            jbig2_globals: Vec::new(),
             output_intents: Vec::new(),
             form_groups: std::collections::BTreeMap::new(),
             form: FormState::default(),
@@ -886,6 +890,7 @@ impl DocumentBuilder {
             mask = Some(id);
             id
         })?;
+        self.set_jbig2_globals(image, &mut stream.dict);
         if let Some(id) = mask {
             stream.dict.set("SMask", id);
             let dict = self.object_dictionary(id)?;
@@ -914,6 +919,19 @@ impl DocumentBuilder {
             stream.dict.set("Alternates", alternates);
         }
         Ok(self.writer.add(stream))
+    }
+
+    /// The parameters of JBIG2Decode (Table 12); equal segments are written
+    /// once.
+    fn set_jbig2_globals(&mut self, image: &ImageSource, dict: &mut Dictionary) {
+        let ImageSource::Jbig2(Jbig2Image { globals: Some(globals), .. }) = image else { return };
+        let known = self.jbig2_globals.iter().find(|(data, _)| data == globals).map(|(_, id)| *id);
+        let id = known.unwrap_or_else(|| {
+            let id = self.writer.add(Stream::new(Dictionary::new(), globals.clone()));
+            self.jbig2_globals.push((globals.clone(), id));
+            id
+        });
+        dict.set("DecodeParms", Dictionary::new().with("JBIG2Globals", id));
     }
 
     /// The entry `Alternates` (Table 89).
@@ -963,6 +981,18 @@ impl DocumentBuilder {
         }
         if let Some(alternates) = self.alternates(alternates)? {
             stream.dict.set("Alternates", alternates);
+        }
+        Ok(self.writer.add(stream))
+    }
+
+    /// Embeds facsimile or JBIG2 data as a stencil mask (8.9.6.2), which
+    /// paints the black pixels in the current colour and leaves the others
+    /// transparent: for scanned text, also over a photograph.
+    pub fn add_stencil_image(&mut self, image: &ImageSource, interpolate: bool) -> Result<ObjectId> {
+        let mut stream = crate::image::stencil_image_stream(image)?;
+        self.set_jbig2_globals(image, &mut stream.dict);
+        if interpolate {
+            stream.dict.set("Interpolate", true);
         }
         Ok(self.writer.add(stream))
     }

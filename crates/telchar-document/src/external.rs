@@ -4,10 +4,11 @@
 
 use crate::attachment::{FileEntry, FileId};
 use crate::builder::DocumentBuilder;
+use crate::decode::resolved_pipeline;
 use crate::reader::Document;
 use crate::structure::err;
-use telchar_filters::{DecodeLimits, decode_data, filter_pipeline};
-use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, Result, Stream};
+use telchar_filters::{DecodeLimits, decode_data};
+use telchar_syntax::{IndirectBody, Object, ObjectId, Result, Stream};
 
 impl DocumentBuilder {
     /// Moves the data of a stream, for example of a large image, out of the
@@ -58,35 +59,7 @@ impl Document<'_> {
         if self.external_data(stream)?.is_none() {
             return Err(err("the data of the stream is not in another file (7.3.8.2)"));
         }
-        let mut dict = Dictionary::new();
-        for (external, key) in [("FFilter", "Filter"), ("FDecodeParms", "DecodeParms")] {
-            if let Some(value) = stream.dict.get(external) {
-                dict.set(key, self.resolved(value)?);
-            }
-        }
-        decode_data(content, &filter_pipeline(&dict)?, &DecodeLimits::default())
-    }
-
-    /// A filter entry without references: they can be in arrays and in the
-    /// parameters.
-    fn resolved(&self, value: &Object) -> Result<Object> {
-        let flat = |dict: Dictionary| -> Result<Object> {
-            let mut out = Dictionary::new();
-            for (key, value) in dict.iter() {
-                out.insert(key.clone(), self.file().resolve(value)?);
-            }
-            Ok(out.into())
-        };
-        Ok(match self.file().resolve(value)? {
-            Object::Dictionary(dict) => flat(dict)?,
-            Object::Array(items) => {
-                let items = items.iter().map(|item| match self.file().resolve(item)? {
-                    Object::Dictionary(dict) => flat(dict),
-                    other => Ok(other),
-                });
-                Object::Array(items.collect::<Result<_>>()?)
-            }
-            other => other,
-        })
+        let pipeline = resolved_pipeline(self, &stream.dict, ["FFilter", "FDecodeParms"])?;
+        decode_data(content, &pipeline, &DecodeLimits::default())
     }
 }

@@ -1,7 +1,7 @@
 //! Copying an existing document to a new file without anything that is no
 //! longer in use: earlier revisions, unused objects and deleted ones.
 
-use crate::decode::decode_stream;
+use crate::decode::{Objects, decode_with};
 use telchar_file::{Encryption, FileWriter, PdfFile, TrailerInfo, Version, XrefMode};
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Object, ObjectId, Result, Stream};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -12,6 +12,16 @@ pub(crate) struct Rewrite<'f, 'a> {
     changed: BTreeMap<ObjectId, IndirectBody>,
     pub(crate) deleted: BTreeSet<ObjectId>,
     next: u32,
+}
+
+impl Objects for Rewrite<'_, '_> {
+    fn follow(&self, object: &Object) -> Result<Object> {
+        self.resolve(object)
+    }
+
+    fn body(&self, id: ObjectId) -> Result<Option<IndirectBody>> {
+        self.get(id)
+    }
 }
 
 impl<'f, 'a> Rewrite<'f, 'a> {
@@ -79,20 +89,7 @@ impl<'f, 'a> Rewrite<'f, 'a> {
 
     /// The decoded data of a stream, whose filters can be indirect objects.
     pub(crate) fn decode(&self, stream: &Stream) -> Result<Vec<u8>> {
-        let mut direct = stream.clone();
-        for key in ["Filter", "DecodeParms"] {
-            match self.entry(&stream.dict, key)? {
-                Object::Null => {
-                    direct.dict.remove(key.as_bytes());
-                }
-                Object::Array(items) => {
-                    let items = items.iter().map(|o| self.resolve(o)).collect::<Result<_>>()?;
-                    direct.dict.set(key, Object::Array(items));
-                }
-                other => direct.dict.set(key, other),
-            }
-        }
-        decode_stream(&direct)
+        decode_with(self, stream)
     }
 
     /// The objects that can be reached, each with the keys that lead to it.

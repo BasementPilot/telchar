@@ -36,4 +36,5 @@ clause-level status.
 | M25 | Rich text of fields and annotations | 12.7.4.3, 12.5.6.2, 12.5.6.6 | Done (limitations in CONFORMANCE.md) |
 | M26 | Applying redactions | 12.5.6.23 | Done (limitations in CONFORMANCE.md) |
 | M27 | Images: `Decode`, `Interpolate`, alternate images, matte colours, colours of PNG files, data in external files | 7.3.8, 8.9.3–8.9.7, 11.6.5.2 | Done (limitations in CONFORMANCE.md) |
-| M28–M39 | The remaining gaps, listed in docs/implementation-plan.md | 7–14 | Planned |
+| M28 | Image filters: CCITTFax and JBIG2 (done), JPX, decoding DCT | 7.4.6–7.4.9 | In progress |
+| M29–M39 | The remaining gaps, listed in docs/implementation-plan.md | 7–14 | Planned |

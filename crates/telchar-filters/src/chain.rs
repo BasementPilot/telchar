@@ -1,8 +1,10 @@
 //! Filter pipelines (7.3.8.2 Table 5, 7.4.1 Table 6).
 
 use crate::ascii::{decode_ascii_hex, decode_ascii85};
+use crate::ccitt::{CcittParams, decode_ccitt};
 use crate::deflate::{Level, encode_zlib};
 use crate::inflate::decode_zlib;
+use crate::jbig2::decode_jbig2;
 use crate::lzw::decode_lzw;
 use crate::predictor::{PredictorParams, decode_predictor};
 use crate::run_length::decode_run_length;
@@ -31,6 +33,10 @@ pub struct FilterSpec {
     pub name: Name,
     /// The parameter dictionary, if any.
     pub params: Option<Dictionary>,
+    /// For JBIG2Decode: the decoded data of the stream `JBIG2Globals`, if
+    /// the parameters refer to one (Table 12). [`filter_pipeline`] cannot follow
+    /// the reference and leaves this empty.
+    pub globals: Option<Vec<u8>>,
 }
 
 /// Reads `Filter` and `DecodeParms` (Table 5) into a pipeline, in the order
@@ -58,7 +64,7 @@ pub fn filter_pipeline(dict: &Dictionary) -> Result<Vec<FilterSpec>> {
             .collect::<Result<_>>()?,
         Some(_) => return Err(bad("DecodeParms shall match Filter: one dictionary or an array of the same length")),
     };
-    Ok(names.into_iter().zip(params).map(|(name, params)| FilterSpec { name, params }).collect())
+    Ok(names.into_iter().zip(params).map(|(name, params)| FilterSpec { name, params, globals: None }).collect())
 }
 
 fn bad(message: &str) -> Error {
@@ -67,10 +73,10 @@ fn bad(message: &str) -> Error {
 
 /// Decodes a stream's data through its whole filter pipeline.
 ///
-/// Image-specific filters (DCTDecode, JPXDecode, JBIG2Decode, CCITTFaxDecode)
-/// raise `Unsupported`; callers that only pass image data through
-/// should check [`is_image_filter`] first. External streams (`F`) are not
-/// supported.
+/// DCTDecode and JPXDecode raise `Unsupported`; callers that only pass image
+/// data through should check [`is_image_filter`] first. JBIG2 data with global
+/// segments need [`decode_data`], which can be given these. External streams
+/// (`F`) are not supported.
 pub fn decode_stream(stream: &Stream, limits: &DecodeLimits) -> Result<Vec<u8>> {
     if stream.is_external() {
         return Err(Error::unsupported("7.3.8.1", "streams with external data (F) are not supported"));
@@ -115,8 +121,14 @@ fn decode_one(data: &[u8], spec: &FilterSpec, limits: &DecodeLimits) -> Result<V
         }
         b"DCTDecode" => Err(Error::unsupported("7.4.8", "DCTDecode (JPEG) decoding is not implemented")),
         b"JPXDecode" => Err(Error::unsupported("7.4.9", "JPXDecode (JPEG 2000) decoding is not implemented")),
-        b"JBIG2Decode" => Err(Error::unsupported("7.4.7", "JBIG2Decode decoding is not implemented")),
-        b"CCITTFaxDecode" => Err(Error::unsupported("7.4.6", "CCITTFaxDecode decoding is not implemented")),
+        b"JBIG2Decode" => {
+            let refers = params.and_then(|d| d.get("JBIG2Globals")).is_some_and(|o| *o != Object::Null);
+            if refers && spec.globals.is_none() {
+                return Err(bad("the stream JBIG2Globals is needed to decode JBIG2 data (Table 12)"));
+            }
+            decode_jbig2(data, spec.globals.as_deref(), limits.max_output)
+        }
+        b"CCITTFaxDecode" => decode_ccitt(data, &CcittParams::from_dict(params)?, limits.max_output),
         // The file layer decrypts streams and removes other crypt filters
         // than Identity, which passes data through (Table 26).
         b"Crypt" => match params.and_then(|d| d.get_name("Name")) {

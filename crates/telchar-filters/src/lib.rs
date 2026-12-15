@@ -14,17 +14,24 @@
 #![forbid(unsafe_code)]
 
 pub mod ascii;
+mod bits;
+pub mod ccitt;
+mod ccitt_tables;
 pub mod chain;
 pub mod deflate;
 pub mod inflate;
+pub mod jbig2;
 pub mod lzw;
+mod mq;
 pub mod predictor;
 pub mod run_length;
 
 pub use ascii::{decode_ascii_hex, decode_ascii85, encode_ascii_hex, encode_ascii85};
+pub use ccitt::{CcittParams, decode_ccitt, encode_ccitt};
 pub use chain::{DecodeLimits, FilterSpec, decode_data, decode_stream, filter_pipeline, flate_stream, is_image_filter};
 pub use deflate::{Level, deflate, encode_zlib};
 pub use inflate::{adler32, decode_zlib, inflate};
+pub use jbig2::{Jbig2Image, decode_jbig2};
 pub use lzw::{decode_lzw, encode_lzw};
 pub use predictor::{PredictorParams, decode_predictor, encode_png};
 pub use run_length::{decode_run_length, encode_run_length};

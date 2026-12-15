@@ -314,8 +314,7 @@ impl InlineImage {
     pub fn in_space(image: &ImageSource, space: &NamedColorSpace) -> Result<Self> {
         let components = match image {
             ImageSource::Raw(i) if matches!(i.color, Samples::Indexed { .. }) => 0,
-            ImageSource::Raw(i) => i.color.components(),
-            ImageSource::Jpeg { info, .. } => usize::from(info.components),
+            other => other.sample_components(),
         };
         if space.image_components() != Some(components) {
             return Err(Error::new(
@@ -363,6 +362,9 @@ impl InlineImage {
                 ErrorKind::InvalidContent,
                 "an inline image cannot have transparent parts (Table 91)",
             ));
+        }
+        if matches!(image, ImageSource::Jbig2(_)) {
+            return Err(Error::new(ErrorKind::InvalidContent, "JBIG2 data shall not be inline images (7.4.7)"));
         }
         // Without alpha there is no soft mask to be added.
         let none = telchar_syntax::ObjectId { number: 0, generation: 0 };

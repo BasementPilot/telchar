@@ -355,6 +355,8 @@ fn inline_images_round_trip() {
                 assert_eq!(image.dict.get_integer("Width"), Some(i64::from(raw.width)));
             }
             ImageSource::Jpeg { data, .. } => assert_eq!(&image.data, data),
+            ImageSource::Fax { data, .. } => assert_eq!(&image.data, data),
+            ImageSource::Jbig2(jbig2) => assert_eq!(image.data, jbig2.data),
         }
     }
     assert!(found[8].dict.contains_key("DecodeParms") && found[8].data.len() < 200);

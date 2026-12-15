@@ -1,10 +1,12 @@
 //! Diagnostics for image XObjects in existing files (ISO 32000-2 8.9.5,
 //! 8.9.6, 11.6.5.2), and for stream entries about their data (7.3.8.2).
 
+use crate::decode::resolved_pipeline;
 use crate::reader::Document;
 use crate::tags::Push;
-use telchar_images::inspect_jpeg;
-use telchar_syntax::{Dictionary, IndirectBody, Object, Result, Stream};
+use telchar_filters::{CcittParams, DecodeLimits, Jbig2Image, decode_ccitt, decode_data};
+use telchar_images::{inspect_jpeg, row_bytes};
+use telchar_syntax::{Dictionary, ErrorKind, IndirectBody, Object, Result, Stream};
 
 impl Document<'_> {
     pub(crate) fn check_images(&self, push: &mut Push<'_>) {
@@ -131,6 +133,44 @@ impl Document<'_> {
         Ok(())
     }
 
+    /// Checks facsimile and JBIG2 data, which are the last filter of `stream`.
+    fn check_bilevel(
+        &self,
+        stream: &Stream,
+        clause: &'static str,
+        size: [Option<i64>; 2],
+        push: &mut Push<'_>,
+    ) -> Result<()> {
+        let mut pipeline = resolved_pipeline(self, &stream.dict, ["Filter", "DecodeParms"])?;
+        let Some(last) = pipeline.pop() else { return Ok(()) };
+        let limits = DecodeLimits::default();
+        let data = decode_data(&stream.data, &pipeline, &limits)?;
+        let (stated, pixels) = if clause == "7.4.7" {
+            match Jbig2Image::from_segments(data.clone(), last.globals.clone()) {
+                Ok(image) => ([image.width, image.height].map(i64::from), decode_data(&data, &[last], &limits)),
+                Err(e) => {
+                    push(clause, e.message);
+                    return Ok(());
+                }
+            }
+        } else {
+            let params = CcittParams::from_dict(last.params.as_ref())?;
+            let pixels = decode_ccitt(&data, &params, limits.max_output);
+            let rows = pixels.as_ref().map_or(0, Vec::len) / row_bytes(params.columns, 1, 1);
+            ([i64::from(params.columns), rows as i64], pixels)
+        };
+        match pixels {
+            Err(e) if matches!(e.kind, ErrorKind::Unsupported(_)) => {}
+            Err(e) => push(clause, e.message),
+            Ok(_) if size != stated.map(Some) => {
+                let [width, height] = stated;
+                push("8.9.5.1", format!("the data has {width} x {height} samples, unlike Width and Height"));
+            }
+            Ok(_) => {}
+        }
+        Ok(())
+    }
+
     pub(crate) fn check_image(&self, stream: &Stream, push: &mut Push<'_>) -> Result<()> {
         let dict = &stream.dict;
         let integer = |key: &str| Ok::<_, telchar_syntax::Error>(self.entry(dict, key)?.and_then(|o| o.as_integer()));
@@ -174,6 +214,11 @@ impl Document<'_> {
             }
             if decode.is_some_and(|d| !matches!(d.as_deref(), Some([0.0, 1.0] | [1.0, 0.0]))) {
                 push("8.9.6.2", "Decode of a stencil mask shall be [0 1] or [1 0]".into());
+            }
+            for (name, clause) in [("CCITTFaxDecode", "7.4.6"), ("JBIG2Decode", "7.4.7")] {
+                if filtered(name) && !stream.is_external() {
+                    self.check_bilevel(stream, clause, size, push)?;
+                }
             }
             return Ok(());
         }
@@ -240,6 +285,17 @@ impl Document<'_> {
                     self.check_matte(dict, &mask.dict, space.as_ref(), components, push)?;
                 }
                 _ => push("11.6.5.2", "SMask shall be an image".into()),
+            }
+        }
+        for (name, clause) in [("CCITTFaxDecode", "7.4.6"), ("JBIG2Decode", "7.4.7")] {
+            if filtered(name) && !stream.is_external() {
+                if bits.is_some_and(|b| b != 1) {
+                    push("8.9.5.1", format!("BitsPerComponent shall be 1, as {name} delivers such samples (Table 87)"));
+                }
+                if components.is_some_and(|n| n != 1) {
+                    push("8.9.5.1", format!("{name} delivers samples with one component, unlike the ColorSpace"));
+                }
+                self.check_bilevel(stream, clause, size, push)?;
             }
         }
         // The data of other filter chains would have to be decoded first.
