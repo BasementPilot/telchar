@@ -6,6 +6,7 @@
 //! therefore never proves conformance; it only means that none of the rules
 //! checked here is violated.
 
+use crate::annotation_writer::flags;
 use crate::geometry::Rect;
 use crate::reader::{Document, PageInfo};
 use crate::standard::{NAMESPACE_PDF_2_0, StandardType as T};
@@ -22,8 +23,9 @@ pub enum WtpdfLevel {
     Accessibility,
 }
 
-/// Markup annotations (WTPDF 8.9.2.3).
-const MARKUP: [&str; 16] = [
+/// Markup annotations (WTPDF 8.9.2.3), and watermarks, to which the same
+/// rules apply (8.9.2.4.16).
+const MARKUP: [&str; 18] = [
     "Text",
     "FreeText",
     "Line",
@@ -40,6 +42,8 @@ const MARKUP: [&str; 16] = [
     "Ink",
     "FileAttachment",
     "Redact",
+    "Projection",
+    "Watermark",
 ];
 
 fn is_private_use(c: char) -> bool {
@@ -112,7 +116,7 @@ impl Document<'_> {
             push("WTPDF 8.11.2", "ViewerPreferences shall contain DisplayDocTitle true".into());
         }
 
-        self.wtpdf_annotations(tree, pages, push)?;
+        self.wtpdf_annotations(tree, pages, level, push)?;
         self.wtpdf_form(push)?;
 
         // 8.14.1: attachments have descriptions.
@@ -158,7 +162,13 @@ impl Document<'_> {
         }
     }
 
-    fn wtpdf_annotations(&self, tree: &StructureTree, pages: &[PageInfo], push: &mut Push<'_>) -> Result<()> {
+    fn wtpdf_annotations(
+        &self,
+        tree: &StructureTree,
+        pages: &[PageInfo],
+        level: WtpdfLevel,
+        push: &mut Push<'_>,
+    ) -> Result<()> {
         // Annotation -> enclosing element.
         let mut owners = std::collections::BTreeMap::new();
         for (i, e) in tree.elements.iter().enumerate() {
@@ -179,9 +189,22 @@ impl Document<'_> {
                 let owner_index = a.as_reference().and_then(|r| owners.get(&r)).copied();
                 let owner = owner_index.map(|i| &tree.elements[i]);
                 let Some(subtype) = d.get_name("Subtype") else { continue };
+                let name = a.as_reference().map_or_else(|| "a direct annotation".into(), |r| format!("annotation {r}"));
+                // Annotations outside the structure tree are artifacts (8.9.2.2).
+                if let Some(element) = owner.filter(|e| e.standard != Some(T::Artifact)) {
+                    self.wtpdf_real_annotation(&d, element.alt.as_deref(), level, &name, push)?;
+                }
+                for (deprecated, clause) in
+                    [("Sound", "WTPDF 8.9.2.4.11"), ("Movie", "WTPDF 8.9.2.4.11"), ("TrapNet", "WTPDF 8.9.2.4.15")]
+                {
+                    if *subtype == deprecated {
+                        push(clause, format!("{name} has the deprecated type {deprecated}"));
+                    }
+                }
+                if *subtype == "Popup" && owner.is_some() {
+                    push("WTPDF 8.9.2.4.9", format!("{name} is a popup window and shall not be in the structure"));
+                }
                 if MARKUP.iter().any(|m| *subtype == *m) {
-                    let name =
-                        a.as_reference().map_or_else(|| "a direct annotation".into(), |r| format!("annotation {r}"));
                     if owner.is_some_and(|e| !matches!(e.standard, Some(T::Annot | T::Artifact))) {
                         push("WTPDF 8.9.2.3", format!("{name} shall be enclosed in an Annot element"));
                     }
@@ -209,11 +232,47 @@ impl Document<'_> {
                 if d.get("Dest").or_else(|| d.get("A")).is_some_and(|t| self.is_page_destination(t)) {
                     push("WTPDF 8.8", format!("{name} shall use a structure destination"));
                 }
-                if let (Some(Object::String(c)), Some(alt)) = (d.get("Contents"), owner.and_then(|e| e.alt.as_ref()))
-                    && telchar_syntax::decode_text_string(c.as_bytes())?.text != *alt
-                {
-                    push("WTPDF 8.9.4.2", format!("Contents of {name} and Alt of its element shall be identical"));
-                }
+            }
+        }
+        Ok(())
+    }
+
+    /// An annotation that is real content, whatever its type.
+    fn wtpdf_real_annotation(
+        &self,
+        annotation: &Dictionary,
+        alt: Option<&str>,
+        level: WtpdfLevel,
+        name: &str,
+        push: &mut Push<'_>,
+    ) -> Result<()> {
+        let is = |names: &[&str]| annotation.get_name("Subtype").is_some_and(|s| names.iter().any(|n| *s == **n));
+        let contents = match annotation.get("Contents").map(|o| self.file().resolve(o)).transpose()? {
+            Some(Object::String(text)) => Some(telchar_syntax::decode_text_string(text.as_bytes())?.text),
+            _ => None,
+        };
+        let described = contents.as_ref().is_some_and(|c| !c.trim().is_empty());
+        if let (Some(contents), Some(alt)) = (&contents, alt)
+            && contents != alt
+        {
+            push("WTPDF 8.9.4.2", format!("Contents of {name} and Alt of its element shall be identical"));
+        }
+        let bits = annotation.get_integer("F").unwrap_or(0);
+        if bits & flags::INVISIBLE != 0 || bits & flags::NO_VIEW != 0 && bits & flags::TOGGLE_NO_VIEW == 0 {
+            push("WTPDF 8.9.2.2", format!("{name} has the flag Invisible or NoView and shall be an artifact"));
+        }
+        if is(&["PrinterMark"]) {
+            push("WTPDF 8.9.2.4.14", format!("{name} is a printer's mark and shall be an artifact"));
+        }
+        if is(&["Screen"]) && contents.is_none() {
+            push("WTPDF 8.9.2.4.12", format!("{name} is a screen annotation and shall have Contents"));
+        }
+        if level == WtpdfLevel::Accessibility && !described {
+            if is(&["Ink"]) {
+                push("WTPDF 8.9.2.4.8", format!("{name} is a drawing and shall have Contents"));
+            }
+            if is(&["3D", "RichMedia"]) {
+                push("WTPDF 8.9.2.4.19", format!("{name} shall have an alternate description in Contents"));
             }
         }
         Ok(())

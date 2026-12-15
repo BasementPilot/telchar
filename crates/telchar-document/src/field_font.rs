@@ -162,7 +162,7 @@ impl DocumentBuilder {
         let available: BTreeSet<char> =
             latin.keys().copied().chain(characters.chars()).filter(|&c| font.glyph_index(c).is_some()).collect();
         let index = self.form.fonts.len();
-        let name = Name::new(format!("FF{}", index + 1).into_bytes())?;
+        let name = Name::new(format!("FF{}", self.form.first_font + index + 1).into_bytes())?;
         let id = self.reserve();
         let mut codes = BTreeMap::new();
         if simple {

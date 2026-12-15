@@ -11,6 +11,8 @@
 //! telchar files <file> [--extract <folder>]
 //!                           attached files; writes them to the folder
 //! telchar layers <file>    the layers (optional content) and their states
+//! telchar annotations <file>
+//!                           the annotations of each page
 //! telchar fields <file>    the form fields with their values
 //! telchar fill <file> <name>=<value>... --output <new file> [--font <file>]
 //!                           fills in the form. Check boxes are "on" or
@@ -29,7 +31,8 @@
 
 use telchar::document::{AllowedChanges, SignatureKind, SignatureReport, TimeSource, VerificationOptions};
 use telchar::document::{
-    ChoiceKind, Document, FieldInfo, FieldType, FieldValue, FileEntry, Permissions, StructureKid, WtpdfLevel,
+    AnnotationInfo, ChoiceKind, Document, FieldInfo, FieldType, FieldValue, FileEntry, Permissions, StructureKid,
+    WtpdfLevel,
 };
 use telchar::file::CryptMethod;
 use telchar::pki::{Certificate, chain::Store};
@@ -54,7 +57,7 @@ fn main() -> ExitCode {
     let password = password.or_else(|| std::env::var("TELCHAR_PASSWORD").ok()).unwrap_or_default();
     let (Some(command), Some(path)) = (args.first(), args.get(1)) else {
         eprintln!(
-            "usage: telchar <info|check|wtpdf|tags|pages|objects|files|layers|fields|fill|signatures> <file.pdf> [<name>=<value>...] [--password <password>] [--trust <certificates.pem>] [--extract <folder>] [--output <file.pdf>] [--font <file>]"
+            "usage: telchar <info|check|wtpdf|tags|pages|objects|files|layers|annotations|fields|fill|signatures> <file.pdf> [<name>=<value>...] [--password <password>] [--trust <certificates.pem>] [--extract <folder>] [--output <file.pdf>] [--font <file>]"
         );
         return ExitCode::from(2);
     };
@@ -192,6 +195,30 @@ fn safe_name(name: &str, index: usize) -> String {
     let device = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str())
         || ["COM", "LPT"].iter().any(|p| stem.strip_prefix(p).is_some_and(|n| n.chars().count() == 1));
     if clean.is_empty() || device { format!("attachment-{}", index + 1) } else { clean.to_owned() }
+}
+
+/// Prints an annotation; `number` finds the number of another one.
+fn print_annotation(annotation: &AnnotationInfo, number: impl Fn(&AnnotationInfo) -> Option<usize>) {
+    let rect = [annotation.rect.llx, annotation.rect.lly, annotation.rect.urx, annotation.rect.ury];
+    let rect = rect.map(|v| ((v * 100.0).round() / 100.0).to_string()).join(" ");
+    print!("  {} [{rect}]", printable(&annotation.subtype));
+    if let Some(author) = &annotation.author {
+        print!(", by {}", printable(author));
+    }
+    if let Some(target) = number(annotation) {
+        print!(", {} number {target}", if annotation.grouped { "grouped with" } else { "answers" });
+    }
+    if let Some(state) = &annotation.state {
+        print!(", state {}", printable(state));
+    }
+    // The flag Hidden (Table 167).
+    if annotation.flags & 2 != 0 {
+        print!(", hidden");
+    }
+    println!();
+    for line in annotation.contents.iter().flat_map(|c| c.split(['\r', '\n'])).filter(|line| !line.is_empty()) {
+        println!("       {}", printable(line));
+    }
 }
 
 /// Prints a form field.
@@ -453,6 +480,27 @@ fn run(
             }
             for (index, name) in layers.configurations(&doc)?.iter().enumerate() {
                 println!("configuration {}: {}", index + 1, name.as_deref().unwrap_or("(no name)"));
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        "annotations" => {
+            let mut none = true;
+            for (index, page) in doc.pages()?.iter().enumerate() {
+                let all = doc.annotations(page)?;
+                if !all.is_empty() {
+                    println!("page {}", index + 1);
+                    none = false;
+                }
+                for (number, annotation) in all.iter().enumerate() {
+                    print!("{:>4}", number + 1);
+                    print_annotation(annotation, |a| {
+                        let target = a.reply_to?;
+                        all.iter().position(|other| other.id == Some(target)).map(|at| at + 1)
+                    });
+                }
+            }
+            if none {
+                println!("no annotations");
             }
             Ok(ExitCode::SUCCESS)
         }

@@ -3,9 +3,9 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use telchar_document::{
-    AllowedChanges, Document, DocumentBuilder, Encryption, Field, FieldLock, FillRule, FormBuilder, LockedFields,
-    PageBuilder, Rect, SignatureFormat, SignatureKind, SignatureOptions, SignatureProblem, SignatureReport, TextField,
-    TextStyle, TimeSource, VerificationOptions, Widget, XrefMode,
+    AllowedChanges, Annotation, Document, DocumentBuilder, Encryption, Field, FieldLock, FillRule, FormBuilder,
+    LockedFields, NoteIcon, PageBuilder, Rect, SignatureFormat, SignatureKind, SignatureOptions, SignatureProblem,
+    SignatureReport, TextField, TextStyle, TimeSource, VerificationOptions, Widget, XrefMode,
 };
 use telchar_file::pki::chain::Store;
 use telchar_file::pki::cms::{Invalid, KeySigner};
@@ -80,21 +80,10 @@ fn with_form(lock: Option<&FieldLock>) -> Vec<u8> {
         let field = doc.add_field(Field::text(name, TextField::new(TextStyle::new(font, 10.0)))).unwrap();
         first.add_widget(&mut doc, field, Widget::new(Rect::new(10.0, 150.0, 100.0, 170.0))).unwrap();
     }
+    let note = Annotation::note(200.0, 170.0, NoteIcon::Note).with_contents("note");
+    first.add_annotation(&mut doc, note).unwrap();
     doc.add_page(first).unwrap();
-    let bytes = doc.finish().unwrap();
-    update(&bytes, |document, update| {
-        let page = &document.pages().unwrap()[0];
-        let mut annotations = page.dict.get_array("Annots").unwrap().to_vec();
-        let note = Dictionary::new()
-            .with("Type", Object::name("Annot"))
-            .with("Subtype", Object::name("Text"))
-            .with("Rect", Rect::new(200.0, 150.0, 220.0, 170.0).to_object())
-            .with("Contents", PdfString::literal("note"));
-        annotations.push(update.add(note).into());
-        let mut dict = page.dict.clone();
-        dict.set("Annots", Object::Array(annotations));
-        update.set(page.id, dict).unwrap();
-    })
+    doc.finish().unwrap()
 }
 
 /// Appends an incremental update, as an attacker or another program would.
@@ -534,6 +523,36 @@ fn filling_in_signed_forms() {
     assert!(form.set_text("a", "x").unwrap_err().to_string().contains("locks"));
     form.set_text("b", "x").unwrap();
     assert_eq!(forbidden(&form.finish().unwrap()), [] as [String; 0]);
+}
+
+#[test]
+fn annotating_signed_documents() {
+    let note = || Annotation::caret(Rect::new(10.0, 10.0, 30.0, 30.0)).with_contents("Note");
+    // Only the third level of certification permits annotations.
+    for changes in [AllowedChanges::None, AllowedChanges::FillForms] {
+        let signed = sign(&with_form(None), "p256", options().certify(changes));
+        assert!(Document::open(&signed).unwrap().annotate().is_err(), "{changes:?}");
+    }
+    let signed = sign(&with_form(None), "p256", options().certify(AllowedChanges::Annotate));
+    let document = Document::open(&signed).unwrap();
+    let mut annotator = document.annotate().unwrap();
+    annotator.add(0, note()).unwrap();
+    let font = annotator.builder().add_font(INTER).unwrap();
+    let font = annotator.builder().add_field_font(font).unwrap();
+    let rect = Rect::new(100.0, 10.0, 200.0, 50.0);
+    annotator.add(0, Annotation::free_text(rect, TextStyle::new(font, 10.0), "Text")).unwrap();
+    let annotated = annotator.finish().unwrap();
+    assert_eq!(forbidden(&annotated), [] as [String; 0]);
+    assert!(verify(&annotated)[0].is_trusted());
+
+    // And removing them.
+    let document = Document::open(&annotated).unwrap();
+    let page = document.pages().unwrap().remove(0);
+    let caret = document.annotations(&page).unwrap().into_iter().find(|a| a.subtype == "Caret").unwrap();
+    let mut annotator = document.annotate().unwrap();
+    annotator.remove(caret.id.unwrap()).unwrap();
+    let removed = annotator.finish().unwrap();
+    assert_eq!(forbidden(&removed), [] as [String; 0]);
 }
 
 #[test]

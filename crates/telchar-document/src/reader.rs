@@ -442,6 +442,7 @@ impl<'a> Document<'a> {
             Err(e) => push("7.7.3", e.to_string()),
             Ok(pages) => {
                 self.check_counts(&mut push);
+                self.check_annotations(&pages, &mut push);
                 for page in &pages {
                     if page.rotate % 90 != 0 {
                         push("7.7.3.3", format!("Rotate of page {} shall be a multiple of 90", page.id));

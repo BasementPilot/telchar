@@ -95,9 +95,9 @@ def verify(path):
                 print("  " * (depth + 1) + f"[page {page + 1}] {texts[key]!r}")
             elif value.get("/Type") == "/OBJR":
                 annotation = value["/Obj"]
-                assert parents[annotation["/StructParent"]].idnum == ref.idnum, "parent tree is wrong for a link"
+                assert parents[annotation["/StructParent"]].idnum == ref.idnum, "parent tree is wrong for an annotation"
                 links.add(value.raw_get("/Obj").idnum)
-                print("  " * (depth + 1) + f"[link] {annotation.get('/Contents')!r}")
+                print("  " * (depth + 1) + f"[{annotation['/Subtype'][1:]}] {annotation.get('/Contents')!r}")
             else:
                 walk(kid, ref.idnum, depth + 1)
 
@@ -105,9 +105,13 @@ def verify(path):
     for kid in top if isinstance(top, list) else [top]:
         walk(kid, catalog.raw_get("/StructTreeRoot").idnum, 0)
     assert used == set(texts), f"content items missing from the structure: {set(texts) - used}"
-    annotations = {a.idnum for p in reader.pages for a in p.get("/Annots", [])}
-    assert annotations == links, "links missing from the structure"
-    print(f"ok   {path}: {len(used)} content items, {len(links)} links")
+    annotations = {a.idnum: a.get_object() for p in reader.pages for a in p.get("/Annots", [])}
+    tagged = {number for number, a in annotations.items() if "/StructParent" in a}
+    assert tagged == links, "annotations missing from the structure"
+    artifacts = sorted(a["/Subtype"][1:] for number, a in annotations.items() if number not in tagged)
+    if artifacts:
+        print("annotations that are artifacts:", ", ".join(artifacts))
+    print(f"ok   {path}: {len(used)} content items, {len(links)} annotations")
 
 
 if __name__ == "__main__":

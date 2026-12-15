@@ -1,0 +1,510 @@
+//! Reading annotations, and adding them to existing documents (ISO 32000-2
+//! 12.5) as incremental updates.
+
+use crate::annotation::{Annotation, AnnotationId, Point, Quad};
+use crate::annotation_writer::check_reply;
+use crate::appearance::DeviceColor;
+use crate::builder::DocumentBuilder;
+use crate::fields::form;
+use crate::geometry::Rect;
+use crate::reader::{Document, PageInfo};
+use crate::signature::AllowedChanges;
+use crate::structure::err;
+use telchar_file::{Access, IncrementalUpdate, PdfFile, Random};
+use telchar_syntax::{
+    Dictionary, Error, ErrorKind, Name, Object, ObjectId, PdfDate, Result, decode_text_string, encode_text_string,
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// An annotation as read from a page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnnotationInfo {
+    /// Its identifier; `None` if the dictionary is directly in `Annots`.
+    pub id: Option<AnnotationId>,
+    /// `Subtype`, such as `Highlight` (Table 171).
+    pub subtype: String,
+    /// The rectangle.
+    pub rect: Rect,
+    /// `Contents`: the text or a description.
+    pub contents: Option<String>,
+    /// `T`: who added it.
+    pub author: Option<String>,
+    /// `Subj`
+    pub subject: Option<String>,
+    /// `NM`
+    pub name: Option<String>,
+    /// `CreationDate`, if it is valid.
+    pub created: Option<PdfDate>,
+    /// `M`, which may be any text. [`PdfDate::parse`] reads proper dates.
+    pub modified: Option<String>,
+    /// `C`
+    pub color: Option<DeviceColor>,
+    /// `CA`
+    pub opacity: f64,
+    /// `F` (Table 167).
+    pub flags: i64,
+    /// `IRT`: the annotation that this one answers or belongs to.
+    pub reply_to: Option<AnnotationId>,
+    /// Whether `reply_to` is the primary annotation of a group.
+    pub grouped: bool,
+    /// `State`, if this says what the author thinks of `reply_to`.
+    pub state: Option<String>,
+    /// `Popup`: the window of this annotation.
+    pub popup: Option<AnnotationId>,
+    /// Whether it has an appearance.
+    pub has_appearance: bool,
+    /// `QuadPoints`: the areas of marked text.
+    pub quads: Vec<Quad>,
+    /// The points of lines, polygons and drawings. Curves are represented by
+    /// their end points.
+    pub paths: Vec<Vec<Point>>,
+    /// All entries.
+    pub dict: Dictionary,
+}
+
+pub(crate) fn numbers_of(file: &PdfFile<'_>, object: Option<&Object>) -> Result<Option<Vec<f64>>> {
+    let Some(Object::Array(items)) = object.map(|o| file.resolve(o)).transpose()? else { return Ok(None) };
+    items.iter().map(|o| Ok(file.resolve(o)?.as_number())).collect()
+}
+
+fn points(values: &[f64]) -> Vec<Point> {
+    values.as_chunks().0.iter().map(|&[x, y]| (x, y)).collect()
+}
+
+fn text(file: &PdfFile<'_>, dict: &Dictionary, key: &str) -> Result<Option<String>> {
+    match dict.get(key).map(|o| file.resolve(o)).transpose()? {
+        Some(Object::String(s)) => Ok(Some(decode_text_string(s.as_bytes())?.text)),
+        _ => Ok(None),
+    }
+}
+
+/// The corners counterclockwise from the start of the text. Many programs
+/// write them line by line: first the upper, then the lower corners.
+fn quad(values: &[f64]) -> Option<Quad> {
+    let [a, b, c, d] = points(values)[..] else { return None };
+    // The edges from b to c and from d to a cross in that order.
+    let side = |p: Point, q: Point, r: Point| (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0);
+    let crossed = side(b, c, d) * side(b, c, a) < 0.0 && side(d, a, b) * side(d, a, c) < 0.0;
+    Some(Quad(if crossed { [c, d, b, a] } else { [a, b, c, d] }))
+}
+
+/// The entries of `Annots` of a page.
+pub(crate) fn annotation_list(file: &PdfFile<'_>, page: &PageInfo) -> Result<Vec<Object>> {
+    let list = page.dict.get("Annots").map(|o| file.resolve(o)).transpose()?;
+    Ok(list.as_ref().and_then(Object::as_array).unwrap_or_default().to_vec())
+}
+
+/// Changes the list of annotations of a page in an update. `entries` are
+/// set in the page as well.
+pub(crate) fn update_annotations(
+    file: &PdfFile<'_>,
+    update: &mut IncrementalUpdate<'_, '_>,
+    page: &PageInfo,
+    removed: &BTreeSet<ObjectId>,
+    added: &[ObjectId],
+    entries: Dictionary,
+) -> Result<()> {
+    let mut list = match page.dict.get("Annots").map(|o| file.resolve(o)).transpose()? {
+        None | Some(Object::Null) => Vec::new(),
+        Some(Object::Array(items)) => items,
+        Some(_) => return Err(err("Annots shall be an array (Table 31)")),
+    };
+    list.retain(|o| !o.as_reference().is_some_and(|id| removed.contains(&id)));
+    list.extend(added.iter().map(|&id| Object::from(id)));
+    let mut dict = page.dict.clone();
+    match page.dict.get("Annots") {
+        Some(Object::Reference(id)) => update.set(*id, Object::Array(list))?,
+        _ => dict.set("Annots", Object::Array(list)),
+    }
+    for (key, value) in entries.iter() {
+        dict.insert(key.clone(), value.clone());
+    }
+    if dict != page.dict {
+        update.set(page.id, dict)?;
+    }
+    Ok(())
+}
+
+impl Document<'_> {
+    /// The annotations of a page in their order (12.5.2), including links,
+    /// widgets and popup windows. Entries that are no annotations are
+    /// skipped; [`Document::check`] reports them.
+    pub fn annotations(&self, page: &PageInfo) -> Result<Vec<AnnotationInfo>> {
+        let mut out = Vec::new();
+        for object in annotation_list(self.file(), page)? {
+            let Object::Dictionary(dict) = self.file().resolve(&object)? else { continue };
+            if dict.get_name("Subtype").is_some() {
+                out.push(self.annotation_info(object.as_reference(), dict)?);
+            }
+        }
+        Ok(out)
+    }
+
+    fn annotation_info(&self, id: Option<ObjectId>, dict: Dictionary) -> Result<AnnotationInfo> {
+        let file = self.file();
+        let existing = |object| AnnotationId { object, existing: true };
+        let get = |key: &str| dict.get(key).map(|o| file.resolve(o)).transpose();
+        let name = |key: &str| Ok::<_, Error>(get(key)?.as_ref().and_then(Object::as_name).cloned());
+        let numbers = |key: &str| numbers_of(file, dict.get(key));
+        let mut paths = Vec::new();
+        for key in ["L", "Vertices"] {
+            paths.extend(numbers(key)?.map(|v| points(&v)));
+        }
+        if let Some(Object::Array(lines)) = get("InkList")? {
+            for line in &lines {
+                paths.extend(numbers_of(file, Some(line))?.map(|v| points(&v)));
+            }
+        }
+        if let Some(Object::Array(segments)) = get("Path")?
+            && paths.is_empty()
+        {
+            let mut path = Vec::new();
+            for segment in &segments {
+                path.extend(numbers_of(file, Some(segment))?.and_then(|v| points(&v).last().copied()));
+            }
+            paths.push(path);
+        }
+        let created = text(file, &dict, "CreationDate")?;
+        Ok(AnnotationInfo {
+            id: id.map(existing),
+            subtype: name("Subtype")?.map(|n| String::from_utf8_lossy(n.as_bytes()).into_owned()).unwrap_or_default(),
+            rect: Rect::from_object(&get("Rect")?.unwrap_or(Object::Null))?,
+            contents: text(file, &dict, "Contents")?,
+            author: text(file, &dict, "T")?,
+            subject: text(file, &dict, "Subj")?,
+            name: text(file, &dict, "NM")?,
+            created: created.and_then(|d| PdfDate::parse(&d).ok()),
+            modified: text(file, &dict, "M")?,
+            color: numbers("C")?.and_then(|v| DeviceColor::from_components(&v)),
+            opacity: get("CA")?.and_then(|o| o.as_number()).unwrap_or(1.0),
+            flags: get("F")?.and_then(|o| o.as_integer()).unwrap_or(0),
+            reply_to: dict.get_reference("IRT").map(existing),
+            grouped: name("RT")?.is_some_and(|n| n == "Group"),
+            state: text(file, &dict, "State")?,
+            popup: dict.get_reference("Popup").map(existing),
+            has_appearance: get("AP")?.is_some_and(|ap| ap.as_dictionary().is_some_and(|d| d.contains_key("N"))),
+            quads: numbers("QuadPoints")?
+                .unwrap_or_default()
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .filter_map(|q| quad(q))
+                .collect(),
+            paths,
+            dict: dict.clone(),
+        })
+    }
+
+    /// Begins to add or remove annotations. See [`Annotator`].
+    ///
+    /// Fails if the encryption of the document or a signature does not
+    /// permit that.
+    pub fn annotate(&self) -> Result<Annotator<'_, '_>> {
+        if let Some(encryption) = self.file().encryption()
+            && encryption.access != Access::Owner
+            && !encryption.permissions.annotate
+        {
+            return Err(Error::new(
+                ErrorKind::InvalidPassword,
+                "the file does not permit annotations; open it with the owner password (Table 22)",
+            ));
+        }
+        if self.allowed_changes()? < AllowedChanges::Annotate {
+            return Err(err("a signature does not permit annotations (12.8.2.2)"));
+        }
+        let mut builder = DocumentBuilder::with_version(self.version());
+        builder.form.first_font = self.form_font_names()?;
+        let pages = self.pages()?;
+        Ok(Annotator {
+            document: self,
+            page_ids: vec![None; pages.len()],
+            pages,
+            builder,
+            existing: BTreeMap::new(),
+            added: Vec::new(),
+            removed: BTreeSet::new(),
+            random: None,
+        })
+    }
+
+    /// The default resources of the form (`DR`) and their fonts.
+    fn form_fonts(&self, form: &Dictionary) -> Result<(Dictionary, Dictionary)> {
+        let resources = self.resolved_dictionary(form, "DR")?.unwrap_or_default();
+        let fonts = self.resolved_dictionary(&resources, "Font")?.unwrap_or_default();
+        Ok((resources, fonts))
+    }
+
+    /// The highest number of a font `FF1`, `FF2`, … in the form.
+    fn form_font_names(&self) -> Result<usize> {
+        let Some(form) = form(self.file(), self.catalog())? else { return Ok(0) };
+        let (_, fonts) = self.form_fonts(&form)?;
+        let number = |name: &Name| std::str::from_utf8(name.as_bytes().strip_prefix(b"FF")?).ok()?.parse().ok();
+        Ok(fonts.iter().filter_map(|(name, _)| number(name)).max().unwrap_or(0).min(1_000_000))
+    }
+}
+
+/// Adds annotations to an existing document, and removes them.
+///
+/// ```no_run
+/// # fn example(pdf: &[u8]) -> Result<Vec<u8>, telchar_syntax::Error> {
+/// use telchar_document::{Annotation, AnnotationState, Document, Rect, TextMarkup};
+///
+/// let document = Document::open(pdf)?;
+/// let mut annotator = document.annotate()?;
+/// let marked = Annotation::markup(TextMarkup::StrikeOut, [Rect::new(72.0, 700.0, 130.0, 712.0)]);
+/// let marked = annotator.add(0, marked.with_author("Ada"))?;
+/// annotator.add(0, Annotation::state(AnnotationState::Accepted, "Grace", marked))?;
+/// annotator.finish()
+/// # }
+/// ```
+///
+/// Fonts, images and forms for annotations are created with the builder
+/// that [`Annotator::builder`] returns. In tagged documents the new
+/// annotations are artifacts: they are not added to the structure.
+pub struct Annotator<'d, 'a> {
+    document: &'d Document<'a>,
+    pages: Vec<PageInfo>,
+    /// Holds the new objects.
+    builder: DocumentBuilder,
+    /// Identifiers in the builder that stand for pages.
+    page_ids: Vec<Option<ObjectId>>,
+    /// Identifiers in the builder that stand for objects of the document.
+    existing: BTreeMap<ObjectId, ObjectId>,
+    /// New annotations with their page, and their popup windows.
+    added: Vec<(usize, ObjectId)>,
+    removed: BTreeSet<ObjectId>,
+    random: Option<Random>,
+}
+
+impl std::fmt::Debug for Annotator<'_, '_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Annotator")
+            .field("added", &self.added.len())
+            .field("removed", &self.removed)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Annotator<'_, '_> {
+    /// Creates fonts, images and form XObjects for the new annotations.
+    /// Pages and layers cannot be added.
+    pub fn builder(&mut self) -> &mut DocumentBuilder {
+        &mut self.builder
+    }
+
+    /// Supplies random numbers for encrypted documents instead of those of
+    /// the operating system.
+    pub fn set_random(&mut self, random: Random) -> &mut Self {
+        self.random = Some(random);
+        self
+    }
+
+    /// The identifier in the builder that stands for an object of the file.
+    fn placeholder(&mut self, object: ObjectId) -> ObjectId {
+        if let Some((&id, _)) = self.existing.iter().find(|(_, o)| **o == object) {
+            return id;
+        }
+        let id = self.builder.reserve();
+        self.existing.insert(id, object);
+        id
+    }
+
+    fn page(&self, page: usize) -> Result<&PageInfo> {
+        self.pages.get(page).ok_or_else(|| err(format!("the document has no page {page}")))
+    }
+
+    /// Adds an annotation to a page, counted from 0.
+    pub fn add(&mut self, page: usize, mut annotation: Annotation) -> Result<AnnotationId> {
+        let file = self.document.file();
+        let info = self.page(page)?;
+        let page_object = info.id;
+        let on_page = annotation_list(file, info)?;
+        if annotation.visibility.is_some() {
+            return Err(err("annotations that are added to a document cannot use layers (8.11.4.2)"));
+        }
+        if let Some(name) = &annotation.name {
+            let mut names: Vec<Option<String>> = Vec::new();
+            for other in &on_page {
+                if let (Object::Dictionary(dict), false) =
+                    (file.resolve(other)?, other.as_reference().is_some_and(|id| self.removed.contains(&id)))
+                {
+                    names.push(text(file, &dict, "NM")?);
+                }
+            }
+            let new = Object::from(encode_text_string(name));
+            let taken = self.added.iter().any(|&(on, id)| {
+                on == page
+                    && self
+                        .builder
+                        .object(id)
+                        .and_then(|body| match body {
+                            telchar_syntax::IndirectBody::Object(Object::Dictionary(d)) => d.get("NM"),
+                            _ => None,
+                        })
+                        .is_some_and(|other| *other == new)
+            });
+            if taken || names.contains(&Some(name.clone())) {
+                return Err(err("the name NM of an annotation shall be unique on its page (Table 166)"));
+            }
+        }
+        if let Some(mut reply) = annotation.reply {
+            let target = if reply.to.existing {
+                let id = reply.to.object;
+                let found = !self.removed.contains(&id) && on_page.iter().any(|o| o.as_reference() == Some(id));
+                let dict = found.then(|| file.get_dictionary(id)).transpose()?;
+                reply.to.object = self.placeholder(id);
+                dict
+            } else if self.added.contains(&(page, reply.to.object)) {
+                Some(self.builder.object_dictionary(reply.to.object)?.clone())
+            } else {
+                None
+            };
+            annotation.reply = Some(reply);
+            check_reply(&annotation, target.as_ref())?;
+        }
+        let parent = self.page_ids[page].unwrap_or_else(|| self.placeholder(page_object));
+        self.page_ids[page] = Some(parent);
+        let id = self.builder.reserve();
+        let built = self.builder.build_annotation(&annotation, id)?;
+        self.builder.set_object(id, built.dict.with("P", parent))?;
+        self.added.push((page, id));
+        if let Some((window, dict)) = built.popup {
+            self.builder.set_object(window, dict.with("P", parent))?;
+            self.added.push((page, window));
+        }
+        Ok(AnnotationId::new(id))
+    }
+
+    /// Removes an annotation of the document, its window, all replies to it,
+    /// and the members of its group.
+    ///
+    /// Widgets belong to form fields and cannot be removed. Neither can
+    /// annotations that belong to the logical structure of the document.
+    pub fn remove(&mut self, annotation: AnnotationId) -> Result<&mut Self> {
+        if !annotation.existing {
+            return Err(err("only annotations of the original document can be removed"));
+        }
+        let file = self.document.file();
+        let mut on_page = Vec::new();
+        for page in &self.pages {
+            let list: Vec<ObjectId> = annotation_list(file, page)?.iter().filter_map(Object::as_reference).collect();
+            if list.contains(&annotation.object) {
+                on_page = list;
+                break;
+            }
+        }
+        if on_page.is_empty() {
+            return Err(err(format!("{} is not an annotation of the document", annotation.object)));
+        }
+        let mut removed = BTreeSet::from([annotation.object]);
+        loop {
+            let before = removed.len();
+            for &id in &on_page {
+                let dict = file.get_dictionary(id)?;
+                let depends = |key| dict.get_reference(key).is_some_and(|other| removed.contains(&other));
+                if depends("IRT") || depends("Parent") && dict.get_name("Subtype").is_some_and(|s| *s == "Popup") {
+                    removed.insert(id);
+                }
+            }
+            if removed.len() == before {
+                break;
+            }
+        }
+        for &id in &removed {
+            let dict = file.get_dictionary(id)?;
+            if dict.get_name("Subtype").is_some_and(|s| *s == "Widget") {
+                return Err(err("widget annotations belong to form fields and cannot be removed (12.5.6.19)"));
+            }
+            if dict.contains_key("StructParent") {
+                return Err(Error::new(
+                    ErrorKind::Unsupported("14.7.5.3"),
+                    "removing an annotation that belongs to the logical structure",
+                ));
+            }
+        }
+        if self.existing.iter().any(|(_, object)| removed.contains(object)) {
+            return Err(err("the annotation has a new reply"));
+        }
+        self.removed.append(&mut removed);
+        Ok(self)
+    }
+
+    /// Writes the document with the changes as an incremental update.
+    pub fn finish(mut self) -> Result<Vec<u8>> {
+        let file = self.document.file();
+        if self.added.is_empty() && self.removed.is_empty() {
+            return Ok(file.input().to_vec());
+        }
+        let mut update = IncrementalUpdate::new(file);
+        if let Some(random) = self.random.take() {
+            update.set_random(random);
+        }
+        let mut roots: Vec<ObjectId> = self.added.iter().map(|(_, id)| *id).collect();
+        let fonts: Vec<(Name, ObjectId)> = if self.builder.form.fonts_in_use {
+            self.builder.form.fonts.iter().map(|f| (f.name.clone(), f.id)).collect()
+        } else {
+            Vec::new()
+        };
+        roots.extend(fonts.iter().map(|(_, id)| *id));
+        let ids = self.builder.copy_all(&roots, &self.existing, &mut update)?;
+        let (annotations, font_ids) = ids.split_at(self.added.len());
+
+        let mut catalog = self.document.catalog().clone();
+        if !fonts.is_empty() {
+            let mut form = form(file, &catalog)?.unwrap_or_default();
+            let (mut resources, mut all) = self.document.form_fonts(&form)?;
+            for ((name, _), id) in fonts.iter().zip(font_ids) {
+                all.insert(name.clone(), *id);
+            }
+            resources.set("Font", all);
+            form.set("DR", resources);
+            if !form.contains_key("Fields") {
+                form.set("Fields", Object::Array(Vec::new()));
+            }
+            match catalog.get("AcroForm") {
+                Some(Object::Reference(id)) => update.set(*id, form)?,
+                _ => {
+                    catalog.set("AcroForm", form);
+                    update.set(self.document.catalog_id(), catalog)?;
+                }
+            }
+        }
+
+        // Structure order for keyboard navigation (Table 31), as far as no
+        // signature covers the page.
+        let tagged = self.document.is_tagged()? && self.document.signatures()?.is_empty();
+        for (index, page) in self.pages.iter().enumerate() {
+            let on_page = self.added.iter().zip(annotations).filter(|((on, _), _)| *on == index);
+            let added: Vec<ObjectId> = on_page.map(|(_, id)| *id).collect();
+            let touched = annotation_list(file, page)?
+                .iter()
+                .any(|o| o.as_reference().is_some_and(|id| self.removed.contains(&id)));
+            if added.is_empty() && !touched {
+                continue;
+            }
+            let mut entries = Dictionary::new();
+            if tagged && !page.dict.contains_key("Tabs") {
+                entries.set("Tabs", Object::name("S"));
+            }
+            update_annotations(file, &mut update, page, &self.removed, &added, entries)?;
+        }
+        for &id in &self.removed {
+            update.delete(id)?;
+        }
+        update.write()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quads_in_other_orders() {
+        let expected = Quad::from(Rect::new(1.0, 2.0, 11.0, 6.0));
+        // The order of the standard, and the one of many programs.
+        assert_eq!(quad(&[1.0, 2.0, 11.0, 2.0, 11.0, 6.0, 1.0, 6.0]), Some(expected));
+        assert_eq!(quad(&[1.0, 6.0, 11.0, 6.0, 1.0, 2.0, 11.0, 2.0]), Some(expected));
+        assert_eq!(quad(&[1.0, 2.0]), None);
+    }
+}

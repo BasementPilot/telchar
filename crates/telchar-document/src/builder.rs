@@ -5,6 +5,7 @@
 //! a layout library) build on: it accepts finished content streams and resources and
 //! takes care of the document structure.
 
+use crate::annotation::{Annotation, AnnotationId, AnnotationKind};
 use crate::attachment::{FileAttachment, FileId, Files};
 use crate::color::{ColorSpace, EmbeddedColorSpace};
 use crate::content::ContentBuilder;
@@ -153,6 +154,8 @@ enum PageAnnotation {
     Link(Link),
     File(FileAttachment),
     Widget(PlacedId),
+    /// Complete except for `P` and `StructParent`.
+    Ready(ObjectId, Dictionary),
 }
 
 impl PageBuilder {
@@ -291,6 +294,52 @@ impl PageBuilder {
         doc.structure.attach_annotation(element, &mut self.tags, self.links.len())?;
         self.links.push((PageAnnotation::File(attachment), true));
         Ok(self)
+    }
+
+    /// Adds an annotation, for example a note or a highlight (12.5.6), and
+    /// returns its identifier, to which replies can refer. In tagged
+    /// documents, an annotation that is added this way is an artifact; use
+    /// [`PageBuilder::add_tagged_annotation`] for all others.
+    pub fn add_annotation(&mut self, doc: &mut DocumentBuilder, annotation: Annotation) -> Result<AnnotationId> {
+        let mut others = self.links.iter().filter_map(|(a, _)| match a {
+            PageAnnotation::Ready(id, dict) => Some((*id, dict)),
+            _ => None,
+        });
+        if let Some(name) = &annotation.name {
+            let name = Object::from(telchar_syntax::encode_text_string(name));
+            if others.clone().any(|(_, dict)| dict.get("NM") == Some(&name)) {
+                return Err(err("the name NM of an annotation shall be unique on its page (Table 166)"));
+            }
+        }
+        let target = annotation.reply.filter(|r| !r.to.existing);
+        let target = target.and_then(|r| others.find(|(id, _)| *id == r.to.object)).map(|(_, dict)| dict);
+        crate::annotation_writer::check_reply(&annotation, target)?;
+        let id = doc.reserve();
+        let built = doc.build_annotation(&annotation, id)?;
+        self.links.push((PageAnnotation::Ready(id, built.dict), false));
+        if let Some((window, dict)) = built.popup {
+            self.links.push((PageAnnotation::Ready(window, dict), false));
+        }
+        Ok(AnnotationId::new(id))
+    }
+
+    /// Adds an annotation that belongs to `element`, an `Annot` structure
+    /// element (14.8.4.7.2).
+    pub fn add_tagged_annotation(
+        &mut self,
+        doc: &mut DocumentBuilder,
+        element: ElementId,
+        annotation: Annotation,
+    ) -> Result<AnnotationId> {
+        if matches!(annotation.kind, AnnotationKind::PrinterMark { .. }) {
+            return Err(err("printer's marks are artifacts (14.8.2.2, WTPDF 8.9.2.4.14)"));
+        }
+        doc.structure.check_annotation(element)?;
+        let index = self.links.len();
+        let id = self.add_annotation(doc, annotation)?;
+        doc.structure.attach_annotation(element, &mut self.tags, index)?;
+        self.links[index].1 = true;
+        Ok(id)
     }
 
     /// Associates a file with the page (14.13.4).
@@ -953,14 +1002,30 @@ impl DocumentBuilder {
     /// This is the way to add text with embedded fonts, images and other
     /// content to an existing file: create it here, for example as a form
     /// XObject, and refer to it in the update.
-    pub fn copy_to_update(mut self, object: ObjectId, update: &mut IncrementalUpdate<'_, '_>) -> Result<ObjectId> {
+    pub fn copy_to_update(self, object: ObjectId, update: &mut IncrementalUpdate<'_, '_>) -> Result<ObjectId> {
+        let ids = self.copy_all(&[object], &std::collections::BTreeMap::new(), update)?;
+        ids.first().copied().ok_or_else(|| err("nothing was copied"))
+    }
+
+    /// Copies several objects. `existing` maps reserved identifiers of this
+    /// builder to objects that are in the updated file already.
+    pub(crate) fn copy_all(
+        mut self,
+        roots: &[ObjectId],
+        existing: &std::collections::BTreeMap<ObjectId, ObjectId>,
+        update: &mut IncrementalUpdate<'_, '_>,
+    ) -> Result<Vec<ObjectId>> {
         if !self.layers.is_empty() {
             return Err(err("layers cannot be copied to another document, which has its own (8.11.4.2)"));
         }
         self.write_fonts()?;
+        // Placeholders need a body.
+        for &id in existing.keys() {
+            self.writer.set(id, Object::Null)?;
+        }
         let mut objects = self.writer.into_objects()?;
-        let mut numbers = std::collections::BTreeMap::new();
-        let mut pending = vec![object];
+        let mut numbers = existing.clone();
+        let mut pending = roots.to_vec();
         let mut copied = Vec::new();
         while let Some(id) = pending.pop() {
             if numbers.contains_key(&id) {
@@ -981,7 +1046,7 @@ impl DocumentBuilder {
             }
             update.set(numbers[&id], body)?;
         }
-        Ok(numbers[&object])
+        Ok(roots.iter().map(|id| numbers[id]).collect())
     }
 
     /// Validates the logical structure and assigns its object numbers.
@@ -1022,6 +1087,15 @@ impl DocumentBuilder {
                 let mut d = match link {
                     PageAnnotation::Link(link) => crate::navigation::link_annotation(link, id, targets)?,
                     PageAnnotation::File(file) => self.file_annotation(file)?.with("P", id),
+                    PageAnnotation::Ready(annotation, dict) => {
+                        let mut dict = dict.clone().with("P", id);
+                        if let Some(k) = link_key {
+                            dict.set("StructParent", k);
+                        }
+                        self.writer.set(*annotation, dict)?;
+                        links.push((*annotation, link_key));
+                        continue;
+                    }
                     PageAnnotation::Widget(widget) => {
                         links.push((self.write_widget(*widget, id, link_key, targets)?, link_key));
                         continue;

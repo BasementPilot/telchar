@@ -316,12 +316,19 @@ impl Structure {
         Ok(())
     }
 
-    /// Attaches annotation number `index` of a page, which is not a link,
+    /// Fails if no annotation other than links and widgets can be attached
     /// to `id`.
-    pub(crate) fn attach_annotation(&mut self, id: ElementId, tags: &mut PageTags, index: usize) -> Result<()> {
+    pub(crate) fn check_annotation(&self, id: ElementId) -> Result<()> {
         if self.standard(id)? != Some(StandardType::Annot) {
             return Err(err("annotations other than links belong in Annot elements (14.8.4.7.2)"));
         }
+        Ok(())
+    }
+
+    /// Attaches annotation number `index` of a page, which is not a link,
+    /// to `id`.
+    pub(crate) fn attach_annotation(&mut self, id: ElementId, tags: &mut PageTags, index: usize) -> Result<()> {
+        self.check_annotation(id)?;
         let page = self.token(tags);
         self.nodes[id.0].kids.push(Kid::Link { page, index });
         Ok(())

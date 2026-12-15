@@ -54,6 +54,10 @@ struct FieldEntry {
 #[derive(Debug, Default)]
 pub(crate) struct FormState {
     pub(crate) fonts: Vec<FieldFontEntry>,
+    /// Whether annotations that are no widgets refer to the default resources.
+    pub(crate) fonts_in_use: bool,
+    /// The number of the first font name that the document does not use.
+    pub(crate) first_font: usize,
     fields: Vec<FieldEntry>,
     /// The fields' identifiers, assigned when the document is finished.
     ids: Vec<ObjectId>,
@@ -96,11 +100,11 @@ impl Flags {
 }
 
 impl DocumentBuilder {
-    fn field_font(&self, style: &TextStyle) -> Result<&FieldFontEntry> {
+    pub(crate) fn field_font(&self, style: &TextStyle) -> Result<&FieldFontEntry> {
         self.form.fonts.get(style.font.0).ok_or_else(|| err("the field font was not added to this document"))
     }
 
-    fn style_entries(&self, dict: &mut Dictionary, style: &TextStyle) -> Result<()> {
+    pub(crate) fn style_entries(&self, dict: &mut Dictionary, style: &TextStyle) -> Result<()> {
         if !style.size.is_finite() || style.size < 0.0 {
             return Err(err("the font size of a form field shall not be negative"));
         }
@@ -473,7 +477,8 @@ impl DocumentBuilder {
     /// Writes the field hierarchy and returns the interactive form
     /// dictionary (Table 224).
     pub(crate) fn write_form(&mut self) -> Result<Option<Dictionary>> {
-        if self.form.fields.is_empty() {
+        // The fonts of text annotations are in the form, too (12.7.4.3).
+        if self.form.fields.is_empty() && !self.form.fonts_in_use {
             return Ok(None);
         }
         for entry in &self.form.fields {

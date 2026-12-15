@@ -52,7 +52,7 @@ impl DeviceColor {
         }
     }
 
-    fn fill(self, content: &mut ContentBuilder) {
+    pub(crate) fn fill(self, content: &mut ContentBuilder) {
         match self {
             Self::Gray(g) => content.fill_gray(g),
             Self::Rgb(r, g, b) => content.fill_rgb(r, g, b),
@@ -60,7 +60,7 @@ impl DeviceColor {
         };
     }
 
-    fn stroke(self, content: &mut ContentBuilder) {
+    pub(crate) fn stroke(self, content: &mut ContentBuilder) {
         match self {
             Self::Gray(g) => content.stroke_gray(g),
             Self::Rgb(r, g, b) => content.stroke_rgb(r, g, b),

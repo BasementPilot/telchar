@@ -1,6 +1,6 @@
 # Implementation plan
 
-Current state: M1–M15 done (see CONFORMANCE.md), so every milestone of ROADMAP.md is. What follows are
+Current state: M1–M16 done (see CONFORMANCE.md), so every milestone of ROADMAP.md is. What follows are
 follow-ups.
 
 ## (done) M4 Filters (7.4) — crate `telchar-filters`
@@ -24,9 +24,9 @@ follow-ups.
 ## (done) M13 signatures and integrity (ADR 0007). Follow-ups: PKCS #12 keys, legal attestations (12.8.7), seed values
 ## (done) M14 linearization, attached files, layers (ADR 0008). Follow-ups: portable collections (7.11.6), related files, hint tables for threads, thumbnails and renditions
 ## (done) M15 interactive forms (ADR 0009). Follow-ups: FDF (12.7.8), import-data actions, button icons, rich text
+## (done) M16 annotations (ADR 0010). Follow-ups: applying redactions, rich text, measurements, curved paths, screen, 3D and rich media annotations, tagging annotations in existing files
 ## Next, in order:
-1. The remaining annotation types (12.5.6).
-2. Image gaps: stencil and explicit masks (8.9.6.2, 8.9.6.3), progressive JPEG pass-through, embedded ICC profiles.
-3. Font gaps: CFF subsetting, CID-keyed CFF, vertical writing.
-4. PDF/A-4 and PDF/UA-2 identification schemas, checked with veraPDF.
-5. Public-key security handlers (7.6.5), PKCS #12 keys.
+1. Image gaps: stencil and explicit masks (8.9.6.2, 8.9.6.3), progressive JPEG pass-through, embedded ICC profiles.
+2. Font gaps: CFF subsetting, CID-keyed CFF, vertical writing.
+3. PDF/A-4 and PDF/UA-2 identification schemas, checked with veraPDF.
+4. Public-key security handlers (7.6.5), PKCS #12 keys.

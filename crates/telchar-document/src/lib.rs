@@ -16,6 +16,11 @@
 //! ```
 #![forbid(unsafe_code)]
 
+pub mod annotation;
+mod annotation_check;
+pub mod annotation_reader;
+mod annotation_shapes;
+mod annotation_writer;
 mod appearance;
 pub mod attachment;
 pub mod attributes;
@@ -55,6 +60,11 @@ pub mod transparency;
 pub mod verify;
 pub mod wtpdf;
 
+pub use annotation::{
+    Annotation, AnnotationId, AnnotationKind, AnnotationState, Callout, Caption, FixedPrint, FreeText, Leaders,
+    LineEnding, LineShape, NoteIcon, Overlay, Point, Popup, Quad, Reply, Stamp, StampName, TextMarkup,
+};
+pub use annotation_reader::{AnnotationInfo, Annotator};
 pub use appearance::{BorderStyle, DeviceColor, Mark};
 pub use attachment::{AttachedFile, AttachmentIcon, FileAttachment, FileEntry, FileId, Relationship};
 pub use attributes::{
