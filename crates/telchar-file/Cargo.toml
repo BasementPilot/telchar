@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 telchar-syntax.workspace = true
+telchar-filters.workspace = true
 
 [lints]
 workspace = true

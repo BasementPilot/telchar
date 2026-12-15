@@ -245,20 +245,54 @@ fn replace(bytes: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
 #[test]
 fn unsupported_features_are_reported() {
     let bytes = minimal_file();
-    let encrypted = replace(&bytes, b"trailer\n<<", b"trailer\n<</Encrypt 9 0 R ");
+    let encrypted = replace(
+        &bytes,
+        b"trailer
+<<",
+        b"trailer
+<</Encrypt 9 0 R ",
+    );
     // The startxref offset is unchanged because the edit is after the xref keyword.
     assert_eq!(PdfFile::parse(&encrypted).unwrap_err().kind, ErrorKind::Unsupported("7.6"));
-    let hybrid = replace(&bytes, b"trailer\n<<", b"trailer\n<</XRefStm 0 ");
-    assert_eq!(PdfFile::parse(&hybrid).unwrap_err().kind, ErrorKind::Unsupported("7.5.8.4"));
-    // startxref pointing at an object (cross-reference stream).
+}
+
+#[test]
+fn startxref_must_point_at_xref_or_xref_stream() {
+    let bytes = minimal_file();
     let file = PdfFile::parse(&bytes).unwrap();
-    let obj_offset = match file.xref()[&1] {
-        XrefEntry::InUse { offset, .. } => offset,
-        XrefEntry::Free { .. } => unreachable!(),
-    };
-    let tail = format!("startxref\n{}\n%%EOF\n", file.startxref());
-    let xstream = replace(&bytes, tail.as_bytes(), format!("startxref\n{obj_offset}\n%%EOF\n").as_bytes());
-    assert_eq!(PdfFile::parse(&xstream).unwrap_err().kind, ErrorKind::Unsupported("7.5.8"));
+    let XrefEntry::InUse { offset, .. } = file.xref()[&1] else { panic!("in use") };
+    let tail = format!(
+        "startxref
+{}
+%%EOF
+",
+        file.startxref()
+    );
+    // Object 1 is a dictionary, not a cross-reference stream.
+    let wrong = replace(
+        &bytes,
+        tail.as_bytes(),
+        format!(
+            "startxref
+{offset}
+%%EOF
+"
+        )
+        .as_bytes(),
+    );
+    assert_eq!(PdfFile::parse(&wrong).unwrap_err().kind, ErrorKind::InvalidXref);
+    // XRefStm pointing at an ordinary object.
+    let hybrid = replace(
+        &bytes,
+        b"trailer
+<<",
+        format!(
+            "trailer
+<</XRefStm {offset} "
+        )
+        .as_bytes(),
+    );
+    assert_eq!(PdfFile::parse(&hybrid).unwrap_err().kind, ErrorKind::InvalidXref);
 }
 
 #[test]

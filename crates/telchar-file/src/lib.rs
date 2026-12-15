@@ -27,6 +27,6 @@ pub mod xref;
 
 pub use check::{Diagnostic, check_file};
 pub use header::{Header, Version, parse_header};
-pub use reader::{PdfFile, Section, parse_startxref};
-pub use writer::{FileWriter, IncrementalUpdate, TrailerInfo};
-pub use xref::{XrefEntry, XrefSection};
+pub use reader::{PdfFile, Section, SectionKind, parse_startxref};
+pub use writer::{FileWriter, IncrementalUpdate, OBJECTS_PER_STREAM, TrailerInfo, XrefMode};
+pub use xref::{XrefEntry, XrefSection, XrefStreamLayout};

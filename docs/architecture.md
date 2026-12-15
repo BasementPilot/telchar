@@ -58,9 +58,11 @@ live in the document layer once filters exist.
 
 `PdfFile::parse`: locate `%PDF-` (offsets are relative to it), read
 `startxref`, follow `Prev` through every section (cycle-checked), merge
-entries newest-first, reject unsupported features (encryption, xref streams,
-hybrid files). Objects are parsed lazily by `get`, with indirect stream
-lengths resolved through the cross-reference table.
+entries newest-first, reject unsupported features (encryption,
+cross-reference streams and hybrid `XRefStm` sections are decoded with the
+filters crate. Objects are parsed lazily by `get`, with indirect stream
+lengths resolved through the cross-reference table; compressed objects are
+read from cached, decoded object streams.
 
 ## Writing pipeline
 

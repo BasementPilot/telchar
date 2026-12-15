@@ -1,8 +1,8 @@
 # Implementation plan
 
-Current state: M1–M4 done (see CONFORMANCE.md). Next, in order:
+Current state: M1–M5 done (see CONFORMANCE.md). Next, in order:
 
-## M4 Filters (7.4) — crate `telchar-filters`
+## (done) M4 Filters (7.4) — crate `telchar-filters`
 - ASCIIHexDecode, ASCII85Decode (encode + decode), RunLengthDecode, LZWDecode
   (EarlyChange), FlateDecode (RFC 1950/1951 inflate; deflate with fixed and
   dynamic Huffman + LZ77), PNG and TIFF predictors (7.4.4.4).
@@ -10,6 +10,6 @@ Current state: M1–M4 done (see CONFORMANCE.md). Next, in order:
   only (raise Unsupported when decoding is required).
 - Writer: Flate-compress content streams by default.
 
-## M5 Object and cross-reference streams (7.5.7, 7.5.8)
+## (done) M5 Object and cross-reference streams (7.5.7, 7.5.8)
 ## M6 Fonts and text (`telchar-fonts`, ADR 0001)
 ## M7 Images

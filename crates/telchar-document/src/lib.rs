@@ -24,5 +24,6 @@ pub mod reader;
 
 pub use builder::{DocumentBuilder, PAGE_TREE_FANOUT, PageBuilder, ResourceKind, Resources};
 pub use content::{ContentBuilder, FillRule, LineCap, LineJoin, Operation, check_nesting, parse_content};
+pub use telchar_file::XrefMode;
 pub use geometry::{Matrix, Rect, mm};
 pub use reader::{Document, PageInfo};

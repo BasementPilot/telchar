@@ -7,7 +7,7 @@
 
 use crate::content::ContentBuilder;
 use crate::geometry::Rect;
-use telchar_file::{FileWriter, TrailerInfo, Version};
+use telchar_file::{FileWriter, TrailerInfo, Version, XrefMode};
 use telchar_filters::flate_stream;
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result, Stream};
 
@@ -235,6 +235,12 @@ impl DocumentBuilder {
     /// Extra bytes for the file identifier (see [`FileWriter::set_id_entropy`]).
     pub fn set_id_entropy(&mut self, entropy: impl Into<Vec<u8>>) {
         self.writer.set_id_entropy(entropy);
+    }
+
+    /// Selects the cross-reference format (7.5.4 table, 7.5.8 stream, or
+    /// stream with object streams, 7.5.7). Stream modes need PDF 1.5+.
+    pub fn set_xref_mode(&mut self, mode: XrefMode) -> Result<()> {
+        self.writer.set_xref_mode(mode)
     }
 
     /// Whether content streams are Flate-compressed (default: true).

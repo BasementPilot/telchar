@@ -74,8 +74,13 @@ fn main() -> telchar::Result<()> {
     c.restore();
     doc.add_page(page)?;
 
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/output");
+    let compact = std::env::args().any(|a| a == "--object-streams");
+    if compact {
+        doc.set_xref_mode(telchar::document::XrefMode::ObjectStreams)?;
+    }
     let bytes = doc.finish()?;
-    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/output/vector-graphics.pdf");
+    let out = dir.join(if compact { "vector-graphics-objstm.pdf" } else { "vector-graphics.pdf" });
     std::fs::write(&out, &bytes)?;
     println!("wrote {} ({} bytes)", out.display(), bytes.len());
     Ok(())

@@ -1,31 +1,61 @@
-//! Reading a PDF file through its trailer and cross-reference table
-//! (ISO 32000-2 7.5.4 to 7.5.6).
+//! Reading a PDF file through its trailer and cross-reference information
+//! (ISO 32000-2 7.5.4 to 7.5.8).
 
 use crate::header::{Header, Version, parse_header, rfind};
-use crate::xref::{XrefEntry, XrefSection, parse_xref_section};
+use crate::xref::{XrefEntry, XrefSection, XrefStreamLayout, parse_xref_section, parse_xref_stream_data};
+use telchar_filters::{DecodeLimits, decode_stream};
 use telchar_syntax::{
     Dictionary, Error, ErrorKind, IndirectBody, Object, ObjectId, Parser, Result,
     chars::{is_eol, is_whitespace},
 };
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 /// Maximum number of `Prev` links followed (guards against cycles and abuse).
 const MAX_SECTIONS: usize = 10_000;
 /// Maximum length of a chain of objects consisting only of a reference.
 const MAX_REFERENCE_CHAIN: usize = 64;
+/// Maximum number of objects in one object stream.
+const MAX_OBJECTS_PER_STREAM: usize = 1_000_000;
+
+/// How a cross-reference section is stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SectionKind {
+    /// A cross-reference table with `trailer` (7.5.4, 7.5.5).
+    Table,
+    /// A cross-reference stream (7.5.8); the identifier is the stream's.
+    Stream(ObjectId),
+}
 
 /// A cross-reference section together with its trailer, as found in the file.
 #[derive(Debug, Clone)]
 pub struct Section {
-    /// Offset of the `xref` keyword, relative to the header.
+    /// Offset of the `xref` keyword or the cross-reference stream object,
+    /// relative to the header.
     pub offset: u64,
+    /// Table or stream.
+    pub kind: SectionKind,
     /// The section's entries.
     pub entries: XrefSection,
-    /// The section's trailer dictionary.
+    /// The trailer dictionary (for streams: the stream dictionary).
     pub trailer: Dictionary,
+    /// Entries of the cross-reference stream named by `XRefStm` in a
+    /// hybrid-reference file (7.5.8.4); searched after `entries` and before
+    /// the previous section.
+    pub hybrid: Option<XrefSection>,
 }
 
-/// A parsed PDF file. Objects are parsed lazily on access.
+/// A decoded object stream (7.5.7).
+#[derive(Debug)]
+struct ObjectStream {
+    data: Vec<u8>,
+    /// (object number, absolute offset in `data`).
+    objects: Vec<(u32, usize)>,
+}
+
+/// A parsed PDF file. Objects are parsed lazily on access; decoded object
+/// streams are cached.
 #[derive(Debug, Clone)]
 pub struct PdfFile<'a> {
     input: &'a [u8],
@@ -33,12 +63,19 @@ pub struct PdfFile<'a> {
     startxref: u64,
     sections: Vec<Section>,
     xref: BTreeMap<u32, XrefEntry>,
+    limits: DecodeLimits,
+    object_streams: RefCell<BTreeMap<u32, Rc<ObjectStream>>>,
 }
 
 impl<'a> PdfFile<'a> {
     /// Parses the header, `startxref`, and every cross-reference section and
-    /// trailer reachable through `Prev`.
+    /// trailer reachable through `Prev` (tables, streams and hybrid files).
     pub fn parse(input: &'a [u8]) -> Result<Self> {
+        Self::parse_with_limits(input, DecodeLimits::default())
+    }
+
+    /// Like [`PdfFile::parse`] with explicit decoding limits.
+    pub fn parse_with_limits(input: &'a [u8], limits: DecodeLimits) -> Result<Self> {
         let header = parse_header(input)?;
         let startxref = parse_startxref(input)?;
         let mut sections = Vec::new();
@@ -51,7 +88,23 @@ impl<'a> PdfFile<'a> {
             if sections.len() >= MAX_SECTIONS {
                 return Err(Error::new(ErrorKind::LimitExceeded, "too many cross-reference sections"));
             }
-            let section = read_section(input, header.base, offset)?;
+            let mut section = read_section(input, header.base, offset, &limits)?;
+            if section.kind == SectionKind::Table
+                && let Some(x) = section.trailer.get("XRefStm")
+            {
+                let at = x
+                    .as_integer()
+                    .and_then(|v| u64::try_from(v).ok())
+                    .ok_or_else(|| Error::new(ErrorKind::InvalidTrailer, "XRefStm shall be a non-negative integer"))?;
+                let stream = read_section(input, header.base, at, &limits)?;
+                if stream.kind == SectionKind::Table {
+                    return Err(Error::new(
+                        ErrorKind::InvalidTrailer,
+                        "XRefStm shall point at a cross-reference stream",
+                    ));
+                }
+                section.hybrid = Some(stream.entries);
+            }
             next = match section.trailer.get("Prev") {
                 None => None,
                 Some(Object::Integer(p)) => {
@@ -61,30 +114,22 @@ impl<'a> PdfFile<'a> {
             };
             sections.push(section);
         }
-        // The most recent copy of each object wins (7.5.6).
+        // The most recent entry for each object wins (7.5.6); in hybrid files
+        // the XRefStm stream is searched before the previous section (7.5.8.4).
         let mut xref = BTreeMap::new();
         for section in &sections {
-            for (&n, &e) in &section.entries {
-                xref.entry(n).or_insert(e);
+            for part in std::iter::once(&section.entries).chain(section.hybrid.as_ref()) {
+                for (&n, &e) in part {
+                    xref.entry(n).or_insert(e);
+                }
             }
         }
-        let file = Self { input, header, startxref, sections, xref };
-        file.reject_unsupported()?;
-        Ok(file)
-    }
-
-    fn reject_unsupported(&self) -> Result<()> {
-        let trailer = self.trailer();
-        if trailer.contains_key("Encrypt") {
+        let file =
+            Self { input, header, startxref, sections, xref, limits, object_streams: RefCell::new(BTreeMap::new()) };
+        if file.trailer().contains_key("Encrypt") {
             return Err(Error::unsupported("7.6", "encrypted documents are not supported yet"));
         }
-        if self.sections.iter().any(|s| s.trailer.contains_key("XRefStm")) {
-            return Err(Error::unsupported(
-                "7.5.8.4",
-                "hybrid-reference files (XRefStm) are not supported yet; objects in compressed streams would be missing",
-            ));
-        }
-        Ok(())
+        Ok(file)
     }
 
     /// The raw input.
@@ -151,6 +196,9 @@ impl<'a> PdfFile<'a> {
             XrefEntry::InUse { generation, .. } if number != 0 && u64::from(number) < size => {
                 Some(ObjectId { number, generation: *generation })
             }
+            XrefEntry::Compressed { .. } if number != 0 && u64::from(number) < size => {
+                Some(ObjectId { number, generation: 0 })
+            }
             _ => None,
         })
     }
@@ -161,24 +209,35 @@ impl<'a> PdfFile<'a> {
         self.get_inner(id, true)
     }
 
-    fn offset_of(&self, id: ObjectId) -> Option<usize> {
+    fn entry_of(&self, id: ObjectId) -> Option<XrefEntry> {
         // Objects numbered at or above Size are missing (Table 15).
         if self.size().is_some_and(|s| u64::from(id.number) >= s) {
             return None;
         }
-        match self.xref.get(&id.number)? {
-            XrefEntry::InUse { offset, generation } if *generation == id.generation => {
-                usize::try_from(*offset).ok()?.checked_add(self.header.base)
-            }
-            _ => None,
-        }
+        self.xref.get(&id.number).copied()
     }
 
     fn get_inner(&self, id: ObjectId, allow_stream_length_lookup: bool) -> Result<Option<IndirectBody>> {
-        let Some(pos) = self.offset_of(id) else { return Ok(None) };
-        if pos >= self.input.len() {
-            return Err(Error::at(ErrorKind::InvalidXref, pos, format!("offset of object {id} is beyond the file")));
+        match self.entry_of(id) {
+            Some(XrefEntry::InUse { offset, generation }) if generation == id.generation => {
+                let pos = usize::try_from(offset)
+                    .ok()
+                    .and_then(|o| o.checked_add(self.header.base))
+                    .filter(|&p| p < self.input.len())
+                    .ok_or_else(|| {
+                        Error::new(ErrorKind::InvalidXref, format!("offset of object {id} is beyond the file"))
+                    })?;
+                self.parse_at(id, pos, allow_stream_length_lookup).map(Some)
+            }
+            // Compressed objects have generation 0 (7.5.7).
+            Some(XrefEntry::Compressed { stream, index }) if id.generation == 0 => self
+                .compressed_object(id, stream, index, allow_stream_length_lookup)
+                .map(|o| Some(IndirectBody::Object(o))),
+            _ => Ok(None),
         }
+    }
+
+    fn parse_at(&self, id: ObjectId, pos: usize, allow_stream_length_lookup: bool) -> Result<IndirectBody> {
         let mut parser = Parser::at(self.input, pos);
         let mut resolve = |length_id: ObjectId| -> Result<Option<i64>> {
             if !allow_stream_length_lookup {
@@ -197,7 +256,83 @@ impl<'a> PdfFile<'a> {
                 format!("cross-reference entry for {id} points at object {}", obj.id),
             ));
         }
-        Ok(Some(obj.body))
+        Ok(obj.body)
+    }
+
+    fn compressed_object(&self, id: ObjectId, stream: u32, index: u32, allow: bool) -> Result<Object> {
+        let objstm = self.object_stream(stream, allow)?;
+        let i = usize::try_from(index).unwrap_or(usize::MAX);
+        let &(number, start) = objstm.objects.get(i).ok_or_else(|| {
+            Error::new(ErrorKind::InvalidXref, format!("object stream {stream} has no object at index {index}"))
+        })?;
+        if number != id.number {
+            return Err(Error::new(
+                ErrorKind::InvalidXref,
+                format!("object stream {stream} index {index} holds object {number}, not {}", id.number),
+            ));
+        }
+        // Each object ends before the next object's offset or at the end of
+        // the stream (7.5.7 NOTE 7).
+        let end = objstm.objects.get(i + 1).map_or(objstm.data.len(), |&(_, s)| s);
+        let slice =
+            objstm.data.get(start..end).ok_or_else(|| Error::new(ErrorKind::InvalidXref, "object stream offset"))?;
+        let mut parser = Parser::new(slice);
+        let obj = parser.parse_object()?;
+        if !parser.at_end()? {
+            return Err(Error::new(
+                ErrorKind::InvalidXref,
+                format!("trailing data after object {id} in object stream"),
+            ));
+        }
+        Ok(obj)
+    }
+
+    fn object_stream(&self, number: u32, allow: bool) -> Result<Rc<ObjectStream>> {
+        if let Some(s) = self.object_streams.borrow().get(&number) {
+            return Ok(Rc::clone(s));
+        }
+        let id = ObjectId { number, generation: 0 };
+        // An object stream is an uncompressed indirect stream.
+        let stream = match self.entry_of(id) {
+            Some(XrefEntry::InUse { .. }) => match self.get_inner(id, allow)? {
+                Some(IndirectBody::Stream(s)) => s,
+                _ => return Err(Error::new(ErrorKind::InvalidXref, format!("object {id} is not an object stream"))),
+            },
+            _ => return Err(Error::new(ErrorKind::InvalidXref, format!("object stream {id} is not an in-use object"))),
+        };
+        if !stream.dict.has_type("ObjStm") {
+            return Err(Error::new(ErrorKind::InvalidXref, format!("object {id} does not have Type ObjStm")));
+        }
+        let int = |key: &str| -> Result<usize> {
+            stream.dict.get_integer(key).and_then(|v| usize::try_from(v).ok()).ok_or_else(|| {
+                Error::new(ErrorKind::InvalidXref, format!("object stream {key} shall be a non-negative integer"))
+            })
+        };
+        let (n, first) = (int("N")?, int("First")?);
+        if n > MAX_OBJECTS_PER_STREAM {
+            return Err(Error::new(ErrorKind::LimitExceeded, "too many objects in object stream"));
+        }
+        let data = decode_stream(&stream, &self.limits)?;
+        let header =
+            data.get(..first).ok_or_else(|| Error::new(ErrorKind::InvalidXref, "object stream First beyond data"))?;
+        let mut parser = Parser::new(header);
+        let mut objects = Vec::with_capacity(n);
+        for _ in 0..n {
+            let (Object::Integer(num), Object::Integer(off)) = (parser.parse_object()?, parser.parse_object()?) else {
+                return Err(Error::new(ErrorKind::InvalidXref, "object stream header shall contain integer pairs"));
+            };
+            let num = u32::try_from(num).map_err(|_| Error::new(ErrorKind::InvalidXref, "object number"))?;
+            let off = usize::try_from(off).map_err(|_| Error::new(ErrorKind::InvalidXref, "object offset"))?;
+            let abs = first.checked_add(off).filter(|&a| a <= data.len());
+            let abs = abs.ok_or_else(|| Error::new(ErrorKind::InvalidXref, "object offset beyond data"))?;
+            if objects.last().is_some_and(|&(_, prev)| prev > abs) {
+                return Err(Error::new(ErrorKind::InvalidXref, "object stream offsets shall increase"));
+            }
+            objects.push((num, abs));
+        }
+        let parsed = Rc::new(ObjectStream { data, objects });
+        self.object_streams.borrow_mut().insert(number, Rc::clone(&parsed));
+        Ok(parsed)
     }
 
     /// Follows references until a direct object is reached. Missing objects
@@ -237,32 +372,57 @@ impl<'a> PdfFile<'a> {
 }
 
 /// Reads one cross-reference section and its trailer at `offset` (relative to `base`).
-fn read_section(input: &[u8], base: usize, offset: u64) -> Result<Section> {
+fn read_section(input: &[u8], base: usize, offset: u64, limits: &DecodeLimits) -> Result<Section> {
     let pos = usize::try_from(offset)
         .ok()
         .and_then(|o| o.checked_add(base))
         .filter(|&p| p < input.len())
         .ok_or_else(|| Error::new(ErrorKind::InvalidTrailer, format!("xref offset {offset} is beyond the file")))?;
-    if !input[pos..].starts_with(b"xref") {
-        // A cross-reference stream starts with `n g obj` (7.5.8).
-        if Parser::at(input, pos).parse_object_header().is_ok() {
-            return Err(Error::unsupported("7.5.8", "cross-reference streams are not supported yet"));
-        }
-        return Err(Error::at(ErrorKind::InvalidXref, pos, "startxref/Prev does not point at 'xref'"));
+    if input[pos..].starts_with(b"xref") {
+        let (entries, trailer_pos) = parse_xref_section(input, pos)?;
+        let mut parser = Parser::at(input, trailer_pos + 7);
+        let trailer = match parser.parse_object()? {
+            Object::Dictionary(d) => d,
+            other => {
+                return Err(Error::at(
+                    ErrorKind::InvalidTrailer,
+                    trailer_pos,
+                    format!("trailer shall be a dictionary, found {}", other.type_name()),
+                ));
+            }
+        };
+        return Ok(Section { offset, kind: SectionKind::Table, entries, trailer, hybrid: None });
     }
-    let (entries, trailer_pos) = parse_xref_section(input, pos)?;
-    let mut parser = Parser::at(input, trailer_pos + 7);
-    let trailer = match parser.parse_object()? {
-        Object::Dictionary(d) => d,
-        other => {
+    // Otherwise a cross-reference stream object (7.5.8).
+    let mut parser = Parser::at(input, pos);
+    let Ok(obj) = parser.parse_indirect_object(&mut |_| {
+        Err(Error::new(ErrorKind::InvalidXref, "the Length of a cross-reference stream shall be direct"))
+    }) else {
+        return Err(Error::at(
+            ErrorKind::InvalidXref,
+            pos,
+            "startxref/Prev points at neither 'xref' nor a cross-reference stream",
+        ));
+    };
+    let IndirectBody::Stream(stream) = obj.body else {
+        return Err(Error::at(ErrorKind::InvalidXref, pos, "startxref/Prev points at an object that is not a stream"));
+    };
+    if !stream.dict.has_type("XRef") {
+        return Err(Error::at(ErrorKind::InvalidXref, pos, "cross-reference stream shall have Type XRef"));
+    }
+    for key in ["Filter", "DecodeParms"] {
+        if matches!(stream.dict.get(key), Some(Object::Reference(_))) {
             return Err(Error::at(
-                ErrorKind::InvalidTrailer,
-                trailer_pos,
-                format!("trailer shall be a dictionary, found {}", other.type_name()),
+                ErrorKind::InvalidXref,
+                pos,
+                format!("{key} of a cross-reference stream shall be direct"),
             ));
         }
-    };
-    Ok(Section { offset, entries, trailer })
+    }
+    let layout = XrefStreamLayout::from_dict(&stream.dict).map_err(|e| e.with_offset(pos))?;
+    let data = decode_stream(&stream, limits)?;
+    let entries = parse_xref_stream_data(&data, &layout)?;
+    Ok(Section { offset, kind: SectionKind::Stream(obj.id), entries, trailer: stream.dict, hybrid: None })
 }
 
 /// Parses the final `startxref` / offset / `%%EOF` lines (7.5.5).

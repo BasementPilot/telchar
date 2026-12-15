@@ -11,7 +11,7 @@ clause-level status.
 | M2 | File structure: header, xref table, trailer, incremental updates, file identifiers | 7.5.1–7.5.6, 14.4 | Done |
 | M3 | Document structure and vector graphics: catalog, page tree, inheritance, resources, content streams, path/colour/state operators | 7.7.1–7.7.3, 7.8, 7.9.5, 8.2–8.6 (device colour), Annex A | Done |
 | M4 | Filters: ASCIIHex, ASCII85, RunLength, LZW, Flate (inflate + deflate), predictors; filtered stream writing | 7.4 | Done |
-| M5 | Compressed file structure: object streams, cross-reference streams, hybrid files | 7.5.7, 7.5.8 | Planned |
+| M5 | Compressed file structure: object streams, cross-reference streams, hybrid files | 7.5.7, 7.5.8 | Done |
 | M6 | Native fonts and text (`telchar-fonts`): TrueType/OpenType parsing, metrics, cmap, subsetting, embedding, CIDFontType2, Type 0, ToUnicode, text operators, measurement | 9.2–9.10 | Planned |
 | M7 | Images: image XObjects, SMask, PNG decoding, JPEG pass-through (DCTDecode) | 8.9, 11.6.5 | Planned |
 | M8 | Text strings, dates, metadata (XMP written natively), document information | 7.9.2–7.9.4, 14.3 | Planned |

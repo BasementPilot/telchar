@@ -6,3 +6,4 @@
 - M2: File header, cross-reference table, trailer, reader with Prev chain, writer, incremental updates following Annex H.7, MD5 file identifiers, file-structure diagnostics.
 - M3: Catalog, balanced page tree, inherited page attributes, resources, content stream builder and parser (Annex A operator table), document diagnostics, CLI, vector graphics example.
 - M4: `telchar-filters`: ASCIIHex, ASCII85, LZW, Flate (native inflate and deflate with package-merge Huffman codes), RunLength, TIFF and PNG predictors, filter pipelines with limits; content streams are Flate-compressed by default.
+- M5: Object streams and cross-reference streams (read and write), hybrid-reference files (read), stream-based incremental updates, `XrefMode` for `FileWriter` and `DocumentBuilder`.

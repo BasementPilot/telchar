@@ -3,10 +3,12 @@
 use crate::header::{Version, write_header};
 use crate::md5::Md5;
 use crate::reader::PdfFile;
-use crate::xref::{XrefEntry, XrefSection, write_xref_section};
+use crate::reader::SectionKind;
+use crate::xref::{XrefEntry, XrefSection, write_xref_section, write_xref_stream_data};
+use telchar_filters::flate_stream;
 use telchar_syntax::{
     Dictionary, Error, ErrorKind, IndirectBody, IndirectObject, MAX_GENERATION, Object, ObjectId, PdfString, Result,
-    write_indirect_object, write_object,
+    Stream, write_indirect_object, write_object,
 };
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -20,6 +22,23 @@ pub struct TrailerInfo {
     pub info: Option<ObjectId>,
 }
 
+/// How cross-reference information and objects are stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum XrefMode {
+    /// A classic cross-reference table and trailer (7.5.4, 7.5.5).
+    #[default]
+    Table,
+    /// A Flate-compressed cross-reference stream (7.5.8).
+    Stream,
+    /// A cross-reference stream, with every eligible object stored in
+    /// Flate-compressed object streams (7.5.7).
+    ObjectStreams,
+}
+
+/// Maximum number of objects per object stream written by [`FileWriter`]
+/// (7.5.7 NOTE 4 recommends limiting it).
+pub const OBJECTS_PER_STREAM: usize = 200;
+
 /// Builds a new PDF file: header, body, a single cross-reference section and trailer.
 ///
 /// All objects get generation 0, as 7.3.10 requires for newly created files.
@@ -29,13 +48,24 @@ pub struct FileWriter {
     objects: BTreeMap<u32, Option<IndirectBody>>,
     next_number: u32,
     id_entropy: Vec<u8>,
+    mode: XrefMode,
 }
 
 impl FileWriter {
     /// A writer producing a file with the given header version.
     #[must_use]
     pub fn new(version: Version) -> Self {
-        Self { version, objects: BTreeMap::new(), next_number: 1, id_entropy: Vec::new() }
+        Self { version, objects: BTreeMap::new(), next_number: 1, id_entropy: Vec::new(), mode: XrefMode::Table }
+    }
+
+    /// Selects how cross-reference information is written. Stream modes
+    /// require PDF 1.5 or later.
+    pub fn set_xref_mode(&mut self, mode: XrefMode) -> Result<()> {
+        if mode != XrefMode::Table && self.version < (Version { major: 1, minor: 5 }) {
+            return Err(Error::new(ErrorKind::InvalidXref, "cross-reference streams require PDF 1.5 or later"));
+        }
+        self.mode = mode;
+        Ok(())
     }
 
     /// Extra bytes hashed into the file identifier (for example the current
@@ -95,42 +125,121 @@ impl FileWriter {
                 return Err(Error::new(ErrorKind::InvalidTrailer, format!("trailer refers to undefined object {id}")));
             }
         }
+        let mut bodies: Vec<(u32, &IndirectBody)> = Vec::with_capacity(self.objects.len());
+        for (&number, body) in &self.objects {
+            let body = body.as_ref().ok_or_else(|| {
+                Error::new(ErrorKind::InvalidObjectNumber, format!("object {number} reserved but not set"))
+            })?;
+            bodies.push((number, body));
+        }
         let mut out = Vec::new();
         write_header(&mut out, self.version, true);
         let mut section = XrefSection::new();
-        let max = self.objects.keys().next_back().copied().unwrap_or(0);
-        for (&number, body) in &self.objects {
-            let Some(body) = body else {
-                return Err(Error::new(
-                    ErrorKind::InvalidObjectNumber,
-                    format!("object {number} reserved but not set"),
-                ));
-            };
+        let mut next_number = self.objects.keys().next_back().copied().unwrap_or(0) + 1;
+
+        // Objects that go into object streams: non-stream objects that are
+        // not a bare reference (7.5.7). All are generation 0 here.
+        let (compressed, direct): (Vec<_>, Vec<_>) = bodies.into_iter().partition(|(_, body)| {
+            self.mode == XrefMode::ObjectStreams
+                && matches!(body, IndirectBody::Object(o) if !matches!(o, Object::Reference(_)))
+        });
+        for (number, body) in direct {
             section.insert(number, XrefEntry::InUse { offset: out.len() as u64, generation: 0 });
             write_indirect_object(
                 &mut out,
                 &IndirectObject { id: ObjectId { number, generation: 0 }, body: body.clone() },
             )?;
         }
-        // Every number from 0 to max has an entry; 0 heads an empty free list.
-        section.insert(0, XrefEntry::Free { next: 0, generation: MAX_GENERATION });
-        for n in 1..=max {
-            section.entry(n).or_insert(XrefEntry::Free { next: 0, generation: MAX_GENERATION });
+        for chunk in compressed.chunks(OBJECTS_PER_STREAM) {
+            let stream_number = next_number;
+            next_number += 1;
+            let mut header = Vec::new();
+            let mut body_bytes = Vec::new();
+            for (index, (number, body)) in chunk.iter().enumerate() {
+                let _ = write!(header, "{number} {} ", body_bytes.len());
+                if let IndirectBody::Object(o) = body {
+                    write_object(&mut body_bytes, o)?;
+                }
+                body_bytes.push(b'\n');
+                section.insert(*number, XrefEntry::Compressed { stream: stream_number, index: index as u32 });
+            }
+            let first = header.len();
+            header.extend_from_slice(&body_bytes);
+            let dict =
+                Dictionary::new().with("Type", Object::name("ObjStm")).with("N", chunk.len()).with("First", first);
+            section.insert(stream_number, XrefEntry::InUse { offset: out.len() as u64, generation: 0 });
+            write_indirect_object(
+                &mut out,
+                &IndirectObject {
+                    id: ObjectId { number: stream_number, generation: 0 },
+                    body: flate_stream(dict, &header).into(),
+                },
+            )?;
         }
+
         let mut hasher = Md5::new();
         hasher.update(&out);
         hasher.update(&self.id_entropy);
         let id = hasher.finish();
         let mut dict = Dictionary::new()
-            .with("Size", i64::from(max) + 1)
             .with("Root", trailer.root)
             .with("ID", Object::Array(vec![PdfString::hex(id.to_vec()).into(), PdfString::hex(id.to_vec()).into()]));
         if let Some(info) = trailer.info {
             dict.set("Info", info);
         }
-        finish(&mut out, 0, &section, &dict)?;
+        if self.mode == XrefMode::Table {
+            let max = next_number - 1;
+            complete_free_list(&mut section, max);
+            dict.set("Size", i64::from(max) + 1);
+            finish(&mut out, 0, &section, &dict)?;
+        } else {
+            let xref_number = next_number;
+            complete_free_list(&mut section, xref_number);
+            finish_stream(&mut out, 0, &mut section, dict, ObjectId { number: xref_number, generation: 0 })?;
+        }
         Ok(out)
     }
+}
+
+/// Gives every number in 0..=max an entry; 0 heads an empty free list and
+/// unused numbers are free entries that can never be reused.
+fn complete_free_list(section: &mut XrefSection, max: u32) {
+    section.insert(0, XrefEntry::Free { next: 0, generation: MAX_GENERATION });
+    for n in 1..=max {
+        section.entry(n).or_insert(XrefEntry::Free { next: 0, generation: MAX_GENERATION });
+    }
+}
+
+/// Appends a cross-reference stream object `id` covering `section` plus its
+/// own entry, then `startxref` and `%%EOF` (7.5.8). `trailer` holds the
+/// Table 15 entries; `Size` is computed unless already present.
+fn finish_stream(
+    out: &mut Vec<u8>,
+    base: usize,
+    section: &mut XrefSection,
+    mut trailer: Dictionary,
+    id: ObjectId,
+) -> Result<()> {
+    let offset = out.len() - base;
+    section.insert(id.number, XrefEntry::InUse { offset: offset as u64, generation: id.generation });
+    let max = section.keys().next_back().copied().unwrap_or(0);
+    let size = match trailer.get_integer("Size") {
+        Some(s) => s.max(i64::from(max) + 1),
+        None => i64::from(max) + 1,
+    };
+    let (data, w, index) = write_xref_stream_data(section);
+    trailer.set("Type", Object::name("XRef"));
+    trailer.set("Size", size);
+    trailer.set("W", Object::Array(w.iter().map(|&x| Object::from(x)).collect()));
+    if !(index.len() == 1 && index[0].0 == 0 && i64::from(index[0].1) == size) {
+        trailer
+            .set("Index", Object::Array(index.iter().flat_map(|&(a, b)| [Object::from(a), Object::from(b)]).collect()));
+    }
+    // Stream entries come from the encoded stream itself.
+    let stream: Stream = flate_stream(trailer, &data);
+    write_indirect_object(out, &IndirectObject { id, body: stream.into() })?;
+    let _ = write!(out, "startxref\n{offset}\n%%EOF\n");
+    Ok(())
 }
 
 /// Appends `xref`, `trailer`, `startxref` and `%%EOF`. `base` is the header offset.
@@ -241,7 +350,11 @@ impl<'f, 'a> IncrementalUpdate<'f, 'a> {
     }
 
     fn is_in_use(&self, id: ObjectId) -> bool {
-        matches!(self.file.xref().get(&id.number), Some(XrefEntry::InUse { generation, .. }) if *generation == id.generation)
+        match self.file.xref().get(&id.number) {
+            Some(XrefEntry::InUse { generation, .. }) => *generation == id.generation,
+            Some(XrefEntry::Compressed { .. }) => id.generation == 0,
+            _ => false,
+        }
     }
 
     /// Returns the original file with the update appended.
@@ -317,7 +430,23 @@ impl<'f, 'a> IncrementalUpdate<'f, 'a> {
         let previous = self.file.trailer();
         let mut trailer = Dictionary::new();
         for (k, v) in previous.iter() {
-            if !matches!(k.as_bytes(), b"Prev" | b"XRefStm") {
+            // Keep the Table 15 entries; drop stream, cross-reference stream
+            // (Table 5, Table 17) and hybrid (Table 19) entries.
+            if !matches!(
+                k.as_bytes(),
+                b"Prev"
+                    | b"XRefStm"
+                    | b"Type"
+                    | b"W"
+                    | b"Index"
+                    | b"Length"
+                    | b"Filter"
+                    | b"DecodeParms"
+                    | b"F"
+                    | b"FFilter"
+                    | b"FDecodeParms"
+                    | b"DL"
+            ) {
                 trailer.insert(k.clone(), v.clone());
             }
         }
@@ -341,7 +470,16 @@ impl<'f, 'a> IncrementalUpdate<'f, 'a> {
             _ => changing.clone(),
         };
         trailer.set("ID", Object::Array(vec![permanent.into(), changing.into()]));
-        finish(&mut out, base, &section, &trailer)?;
+        match self.file.sections().first().map(|s| s.kind) {
+            Some(SectionKind::Stream(_)) => {
+                // A file that uses cross-reference streams is updated with
+                // another cross-reference stream (Table 17 Prev).
+                let number = u32::try_from(size).unwrap_or(u32::MAX);
+                trailer.set("Size", i64::from(number) + 1);
+                finish_stream(&mut out, base, &mut section, trailer, ObjectId { number, generation: 0 })?;
+            }
+            _ => finish(&mut out, base, &section, &trailer)?,
+        }
         Ok(out)
     }
 }

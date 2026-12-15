@@ -40,8 +40,10 @@ Independent verification: generated examples are opened with MuPDF
 | 7.5.4 | Cross-reference table, free list | Done | file (Examples 2, 3) | Strict 20-byte entries; gaps and free-list errors are diagnostics |
 | 7.5.5 | Trailer, Table 15, startxref, %%EOF | Done | file | `Encrypt` raises Unsupported (7.6) |
 | 7.5.6 | Incremental updates | Done | file (Annex H.7 stages 1–4) | See ADR 0003 for entry 0 |
-| 7.5.7 | Object streams | Unsupported | — | Planned for M5 |
-| 7.5.8 | Cross-reference streams, hybrid files | Unsupported | file | Detected and rejected with Unsupported; M5 |
+| 7.5.7 | Object streams (Table 16): reading, writing | Done | file `compressed_structure`, examples | Writer puts at most 200 objects in a stream, never streams or bare references; `Extends` is not written (readers locate objects through the xref) |
+| 7.5.8.1–7.5.8.3 | Cross-reference streams (Tables 17, 18): W, Index, types 0/1/2, unknown types as null | Done | file, examples | Field widths up to 8 bytes |
+| 7.5.8.4 | Hybrid-reference files (XRefStm, search order) | Partial | file | Read only; the writer produces pure table or pure stream files |
+| 7.5.6 | Incremental updates of stream-based files | Done | file, example `incremental-update.pdf` | The update uses the same kind of section as the latest one |
 | 7.6 | Encryption | Unsupported | file | M12 |
 | 7.7.2 | Catalog (Type, Version, Pages) | Partial | document | Other catalog entries are passed through, not validated |
 | 7.7.3.2 | Page tree nodes, Count, Parent | Done | document | Builder writes balanced trees (fan-out 32); reader detects cycles and shared nodes |
