@@ -189,7 +189,7 @@ independent validator was available.
 | 8.9.6.2–8.9.6.3 | Stencil masks (also in uncoloured patterns), explicit masks | Done | images, document `images`, `tools/verify_images.py` (MuPDF, Windows PDF engine) | Not written with `Interpolate` |
 | 11.6.5.2 | Soft-mask images (`SMask`, DeviceGray, 8/16 bit) | Done | document, pixel check | `Matte` is not written |
 | 7.4.8 | DCTDecode pass-through of baseline and progressive JPEG; Adobe APP14 CMYK inversion; `ColorTransform` for plain RGB | Done | images, document `images`, `tools/verify_images.py` (MuPDF, Windows PDF engine) | Extended, lossless, hierarchical and arithmetic-coded JPEGs raise Unsupported; JPEGs are not decoded |
-| PNG (ISO/IEC 15948) | Decoding: all colour types and depths, PLTE, tRNS, Adam7, CRC-32 | Done | images (17 fixtures cross-checked with Pillow) | Gamma, ICC and other ancillary chunks are ignored |
+| PNG (ISO/IEC 15948) | Decoding: all colour types and depths, PLTE, tRNS, Adam7, CRC-32 | Done | images (17 fixtures cross-checked with Pillow) | ICC profiles are used (M17); `gAMA`, `cHRM`, `sRGB`, `cICP` and other ancillary chunks are ignored |
 | 8.9.7 | Inline images: reading, writing, diagnostics for pages and form XObjects | Done | document `inline_image`, `images`, `tools/verify_images.py` (MuPDF, pdfminer, Windows PDF engine) | Not checked in patterns and Type 3 fonts; the limit of 4096 bytes is not reported when reading |
 | 14.11.2 | Page boundaries and their guidelines (`BoxColorInfo`); boxes are checked against MediaBox | Done | document `actions`, `tools/verify_presentation.py` (MuPDF, pypdf) | — |
 | 14.11.5 | Output intents of documents and pages (Table 401) | Done | document `output_intent`, veraPDF (PDF/A-4 rules) | `DestOutputProfileRef`, `MixingHints` and `SpectralData` are not written |
@@ -198,6 +198,11 @@ independent validator was available.
 | 8.10.4 | Reference XObjects | Planned | — | — |
 | 10.4–10.7 | Colour conversion for devices, transfer functions, halftones, scan conversion | Planned | — | Work of a renderer; the entries of graphics states that control it are not written |
 | 12.7.7 | Named pages | Planned | — | — |
+| 7.7.4 | Name dictionary | Partial | document | `Dests`, `EmbeddedFiles` and `JavaScript`; the other name trees are neither written nor checked |
+| 8.6.5.8, 8.6.5.9, 8.6.7 | Rendering intents, black point compensation, overprint control as entries of graphics states | Partial | document `graphics`, `color` | The effect was not checked by rendering; rendering intents and overprint are hardly tested |
+| 9.7.5.3 | Embedded CMap files | Planned | — | Only the predefined CMaps of 9.7.5.2 |
+| 14.9.6 | Pronunciation hints | Planned | — | — |
+| 14.11.7 | Open prepress interface (deprecated) | Not used | — | — |
 | 12.9 | Measurement properties: viewports, rectilinear measures, number formats, measures of annotations, images and forms; measuring and the algorithm of 12.9.2; reading, diagnostics | Done | document `measure` (example of the standard), `tools/verify_measure.py` (pypdf, MuPDF) | Not tested in a viewer with measuring tools. Viewports of existing pages cannot be changed |
 | 12.10 | Geospatial measures, coordinate systems (EPSG, WKT), point data; reading, diagnostics | Partial | document `measure`, `tools/verify_measure.py` (pypdf, MuPDF) | Coordinate systems are not interpreted or converted; positions come from an affine fit, `PCSM` is not applied (ADR 0017). The geospatial data of 3D annotations are not supported. Not tested in a viewer that knows maps |
 | 12.11 | Document requirements: writing, reading with penalties, versions and handlers, diagnostics | Partial | document `parts`, `tools/verify_parts.py` (pypdf) | Not written: `Encryption`, `DigSig` dictionaries, types and extensions of vendors (ADR 0015). Listed, not evaluated |
