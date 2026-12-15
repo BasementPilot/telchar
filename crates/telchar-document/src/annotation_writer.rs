@@ -251,6 +251,7 @@ impl DocumentBuilder {
         for (key, value) in entries.iter() {
             dict.insert(key.clone(), value.clone());
         }
+        a.measure_entries(self.version(), &mut dict)?;
         dict.set("Rect", rect.to_object());
         dict.set("F", bits);
         if let Some(form) = appearance {

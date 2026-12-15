@@ -71,7 +71,7 @@ independent validator was available.
 | ISO/TS 32004 | MAC tokens, standalone and attached to signatures | Done | pki `mac`, file `integrity`, example `signed-encrypted.pdf` | The attached token was checked with an independent implementation; no reader that supports this was available |
 | 7.7.2 | Catalog: Type, Version, Pages, page mode and layout, `OpenAction`, base URI and the entries in the rows below | Partial | document | Other entries are passed through, not validated |
 | 7.7.3.2 | Page tree nodes, Count, Parent | Done | document | Builder writes balanced trees (fan-out 32); reader detects cycles and shared nodes |
-| 7.7.3.3 | Page objects: boundaries, Rotate, Resources, Contents, `UserUnit`, `Dur`, `Trans`, `Thumb`, `B`, `AA`, `PresSteps` | Partial | document | Other page entries pass through via `set_entry`; `DPart` comes from the document parts; `PieceInfo`, `SeparationInfo` and `VP` are not supported |
+| 7.7.3.3 | Page objects: boundaries, Rotate, Resources, Contents, `UserUnit`, `Dur`, `Trans`, `Thumb`, `B`, `AA`, `PresSteps` | Partial | document | Other page entries pass through via `set_entry`; `DPart` comes from the document parts; `VP`: see 12.9; `PieceInfo` and `SeparationInfo` are not supported |
 | 7.7.3.4 | Inheritance of page attributes | Done | document | — |
 | 7.8.2 | Content streams, BX/EX, operand counts, inline images | Done | document | — |
 | 7.8.3 | Resource dictionaries | Done | document | — |
@@ -122,8 +122,8 @@ independent validator was available.
 | 12.5.6.4 | Text annotations with the seven standard icons | Done | document `annotations`, `tools/verify_annotations.py` (MuPDF, pypdf), Windows PDF engine | Other names for icons are read, not written |
 | 12.5.6.5 | Link annotations (Dest, A; Border [0 0 0]; P) | Done | document, MuPDF | Highlighting mode is not written; QuadPoints and Contents are optional |
 | 12.5.6.6 | Free text annotations with callouts and cloudy borders | Partial | document `annotations`, `tools/verify_annotations.py` (MuPDF, pypdf), Windows PDF engine | `RC` and `DS` are not written |
-| 12.5.6.7 | Line annotations: all line endings, leader lines, captions | Partial | document `annotations`, `tools/verify_annotations.py` (MuPDF, pypdf), Windows PDF engine | `Measure` is not written |
-| 12.5.6.8, 12.5.6.9 | Square, circle, polygon and polyline annotations, also with cloudy borders | Partial | document `annotations`, `tools/verify_annotations.py` (MuPDF, pypdf), Windows PDF engine | `Path` is checked, not written; `Measure` is not written |
+| 12.5.6.7 | Line annotations: all line endings, leader lines, captions, measures | Done | document `annotations`, `measure`, `tools/verify_annotations.py`, `tools/verify_measure.py` (MuPDF, pypdf), Windows PDF engine | |
+| 12.5.6.8, 12.5.6.9 | Square, circle, polygon and polyline annotations, also with cloudy borders | Partial | document `annotations`, `tools/verify_annotations.py` (MuPDF, pypdf), Windows PDF engine | `Path` is checked, not written |
 | 12.5.6.10, 12.5.6.11 | Highlights, underlines, squiggly underlines, strikeouts; carets | Done | document `annotations`, `tools/verify_annotations.py` (MuPDF, pypdf), Windows PDF engine | — |
 | 12.5.6.12, 12.5.6.13 | Rubber stamps (14 standard names, own names, images, forms) and ink | Partial | document `annotations`, `tools/verify_annotations.py` (MuPDF, pypdf), Windows PDF engine | `Path` of ink annotations is not written |
 | 12.5.6.14 | Popup annotations | Done | document `annotations`, `tools/verify_annotations.py` (MuPDF, pypdf), Windows PDF engine | — |
@@ -198,7 +198,8 @@ independent validator was available.
 | 8.10.4 | Reference XObjects | Planned | — | — |
 | 10.4–10.7 | Colour conversion for devices, transfer functions, halftones, scan conversion | Planned | — | Work of a renderer; the entries of graphics states that control it are not written |
 | 12.7.7 | Named pages | Planned | — | — |
-| 12.9, 12.10 | Measurement properties and geospatial features | Planned | — | — |
+| 12.9 | Measurement properties: viewports, rectilinear measures, number formats, measures of annotations, images and forms; measuring and the algorithm of 12.9.2; reading, diagnostics | Done | document `measure` (example of the standard), `tools/verify_measure.py` (pypdf, MuPDF) | Not tested in a viewer with measuring tools. Viewports of existing pages cannot be changed |
+| 12.10 | Geospatial measures, coordinate systems (EPSG, WKT), point data; reading, diagnostics | Partial | document `measure`, `tools/verify_measure.py` (pypdf, MuPDF) | Coordinate systems are not interpreted or converted; positions come from an affine fit, `PCSM` is not applied (ADR 0017). The geospatial data of 3D annotations are not supported. Not tested in a viewer that knows maps |
 | 12.11 | Document requirements: writing, reading with penalties, versions and handlers, diagnostics | Partial | document `parts`, `tools/verify_parts.py` (pypdf) | Not written: `Encryption`, `DigSig` dictionaries, types and extensions of vendors (ADR 0015). Listed, not evaluated |
 | 13 | Multimedia, 3D artwork, rich media | Planned | — | Sound and movies are deprecated |
 | 14.2 | Procedure sets (deprecated) | Not used | — | — |

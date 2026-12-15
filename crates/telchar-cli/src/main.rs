@@ -16,6 +16,7 @@
 //! telchar parts <file>     the document parts with their metadata
 //! telchar requirements <file>
 //!                           what the file requires of programs
+//! telchar measures <file>  the scales of drawings and the positions of maps
 //! telchar annotations <file>
 //!                           the annotations of each page
 //! telchar actions <file>   what the file does when it is opened, printed,
@@ -40,7 +41,7 @@
 use telchar::document::{AllowedChanges, SignatureKind, SignatureReport, TimeSource, VerificationOptions};
 use telchar::document::{
     AnnotationInfo, ChoiceKind, CollectionFile, CollectionValue, Document, FieldInfo, FieldType, FieldValue, FileEntry,
-    Permissions, StructureKid, WtpdfLevel,
+    Measure, Permissions, StructureKid, WtpdfLevel,
 };
 use telchar::file::CryptMethod;
 use telchar::pki::{Certificate, chain::Store};
@@ -65,7 +66,7 @@ fn main() -> ExitCode {
     let password = password.or_else(|| std::env::var("TELCHAR_PASSWORD").ok()).unwrap_or_default();
     let (Some(command), Some(path)) = (args.first(), args.get(1)) else {
         eprintln!(
-            "usage: telchar <info|check|wtpdf|tags|pages|objects|files|collection|layers|parts|requirements|annotations|actions|fields|fill|signatures> <file.pdf> [<name>=<value>...] [--password <password>] [--trust <certificates.pem>] [--extract <folder>] [--output <file.pdf>] [--font <file>]"
+            "usage: telchar <info|check|wtpdf|tags|pages|objects|files|collection|layers|parts|requirements|measures|annotations|actions|fields|fill|signatures> <file.pdf> [<name>=<value>...] [--password <password>] [--trust <certificates.pem>] [--extract <folder>] [--output <file.pdf>] [--font <file>]"
         );
         return ExitCode::from(2);
     };
@@ -173,6 +174,22 @@ fn print_report(report: &SignatureReport, with_trust: bool) {
 /// Replaces control characters, which could confuse a terminal.
 fn printable(text: &str) -> String {
     text.chars().map(|c| if c.is_control() { '\u{FFFD}' } else { c }).collect()
+}
+
+fn describe_measure(measure: &Measure) -> String {
+    match measure {
+        Measure::Rectilinear(measure) => printable(&measure.ratio),
+        Measure::Geospatial(measure) => {
+            let system = match (measure.system.epsg, &measure.system.wkt) {
+                (Some(code), _) => format!("EPSG {code}"),
+                (None, wkt) => printable(wkt.as_deref().unwrap_or("unknown coordinate system")),
+            };
+            let positions: Vec<String> =
+                measure.points.iter().map(|p| format!("({}, {})", p.position.0, p.position.1)).collect();
+            format!("{system}, {}", positions.join(" "))
+        }
+        Measure::Other(subtype) => format!("type {}", printable(subtype)),
+    }
 }
 
 /// Prints an attached file.
@@ -569,6 +586,32 @@ fn run(
             }
             if requirements.is_empty() {
                 println!("no requirements");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        "measures" => {
+            let mut none = true;
+            for (index, page) in doc.pages()?.iter().enumerate() {
+                for viewport in doc.viewports(page)? {
+                    let r = viewport.rect();
+                    print!("page {}, viewport [{} {} {} {}]", index + 1, r.llx, r.lly, r.urx, r.ury);
+                    if let Some(name) = &viewport.name {
+                        print!(" {}", printable(name));
+                    }
+                    println!(": {}", viewport.measure.as_ref().map_or("no measure".into(), describe_measure));
+                    none = false;
+                }
+                for annotation in doc.annotations(page)? {
+                    if let Some(measure) = doc.measure_of(&annotation.dict)? {
+                        let contents = printable(annotation.contents.as_deref().unwrap_or_default());
+                        let subtype = printable(&annotation.subtype);
+                        println!("page {}, {subtype} {contents}: {}", index + 1, describe_measure(&measure));
+                        none = false;
+                    }
+                }
+            }
+            if none {
+                println!("no measures");
             }
             Ok(ExitCode::SUCCESS)
         }

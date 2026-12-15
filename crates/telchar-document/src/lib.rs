@@ -41,12 +41,15 @@ pub mod form_reader;
 mod form_writer;
 pub mod function;
 pub mod geometry;
+pub mod geospatial;
 pub mod graphics;
 pub mod icc;
 pub mod image;
 mod image_check;
 mod inline_image;
 pub mod marked;
+pub mod measure;
+pub mod measure_reader;
 pub mod metadata;
 mod modification;
 pub mod navigation;
@@ -109,11 +112,15 @@ pub use form::{
 pub use form_reader::{FieldInfo, FieldType, FieldValue, Form, FormFiller};
 pub use function::{Function, Sampled};
 pub use geometry::{Matrix, Rect, mm};
+pub use geospatial::{AngleUnit, AreaUnit, CoordinateSystem, GeoMeasure, GeoPoint, LengthUnit, PointData, PointValue};
 pub use graphics::{BlendMode, ExtGState, FormBuilder, RenderingIntent};
 pub use icc::{IccClass, IccColorSpace, IccProfile, ToneCurve};
 pub use image::ImageSource;
 pub use inline_image::InlineImage;
 pub use marked::{Artifact, ArtifactSubtype, ArtifactType, Edge, SpanProperties};
+pub use measure::{
+    FractionStyle, Measure, NumberFormat, RectilinearMeasure, Ruler, Viewport, format_measurement, viewport_at,
+};
 pub use metadata::Metadata;
 pub use navigation::{Destination, LabelStyle, Link, OutlineItem, PageLabel, Target, View};
 pub use optional::{

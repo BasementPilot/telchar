@@ -119,6 +119,7 @@ UTF-8 with `\n` line endings.
 - Actions, presentations, articles, viewer preferences, `crates/telchar-document/src/`: `action`, `action_reader` (listing, checks),
   `presentation`, `presentation_check` (ADR 0013); `python -I tools/verify_presentation.py`
 - Collections and wrapper documents, `crates/telchar-document/src/`: `collection` (types, writing), `collection_reader` (ADR 0016); `python -I tools/verify_collections.py`
+- Measures and maps, `crates/telchar-document/src/`: `measure` (types, measuring, writing), `geospatial`, `measure_reader` (ADR 0017); `python -I tools/verify_measure.py`
 - Document parts and requirements, `crates/telchar-document/src/`: `part`, `requirement` (ADR 0015); `python -I tools/verify_parts.py`
 - Annotations, `crates/telchar-document/src/`: `annotation` (types), `annotation_shapes`, `annotation_writer`, `annotation_reader`
   (reading, adding, removing), `annotation_check` (ADR 0010); `python -I tools/verify_annotations.py`

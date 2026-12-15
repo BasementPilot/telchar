@@ -5,6 +5,7 @@
 use crate::action::{Action, DocumentEvent, PageEvent, additional_actions, script_action};
 use crate::builder::{DocumentBuilder, PageBuilder};
 use crate::geometry::{Rect, number, numbers};
+use crate::measure::Viewport;
 use crate::navigation::{Target, Targets, uri_ascii};
 use crate::structure::err;
 use telchar_file::Version;
@@ -477,6 +478,7 @@ pub(crate) struct PageView {
     steps: Vec<PresentationStep>,
     /// Article and bead.
     beads: Vec<(usize, usize)>,
+    pub(crate) viewports: Vec<Viewport>,
 }
 
 /// The settings of a document that are written with its catalog.
@@ -707,7 +709,7 @@ impl DocumentBuilder {
             self.check_thumbnail(image)?;
             dict.set("Thumb", image);
         }
-        Ok(())
+        self.write_viewports(&view.viewports, dict)
     }
 
     pub(crate) fn check_thumbnail(&self, image: ObjectId) -> Result<()> {

@@ -37,6 +37,7 @@ use crate::appearance::DeviceColor;
 use crate::attachment::FileAttachment;
 use crate::form::TextStyle;
 use crate::geometry::{Matrix, Rect};
+use crate::measure::RectilinearMeasure;
 use crate::optional::OptionalContent;
 use crate::text::FontId;
 use telchar_syntax::{ObjectId, PdfDate};
@@ -589,6 +590,9 @@ pub struct Annotation {
     pub reply: Option<Reply>,
     /// `OC`: when it is visible (8.11.3.3).
     pub visibility: Option<OptionalContent>,
+    /// `Measure`: the scale of a line, polygon or polyline (12.9), see
+    /// [`Annotation::with_measure`].
+    pub measure: Option<RectilinearMeasure>,
 }
 
 const YELLOW: DeviceColor = DeviceColor::Rgb(1.0, 0.85, 0.2);
@@ -627,6 +631,7 @@ impl Annotation {
             popup: None,
             reply: None,
             visibility: None,
+            measure: None,
         }
     }
 

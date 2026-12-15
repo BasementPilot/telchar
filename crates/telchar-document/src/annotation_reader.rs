@@ -67,11 +67,11 @@ pub(crate) fn numbers_of(file: &PdfFile<'_>, object: Option<&Object>) -> Result<
     items.iter().map(|o| Ok(file.resolve(o)?.as_number())).collect()
 }
 
-fn points(values: &[f64]) -> Vec<Point> {
+pub(crate) fn points(values: &[f64]) -> Vec<Point> {
     values.as_chunks().0.iter().map(|&[x, y]| (x, y)).collect()
 }
 
-fn text(file: &PdfFile<'_>, dict: &Dictionary, key: &str) -> Result<Option<String>> {
+pub(crate) fn text(file: &PdfFile<'_>, dict: &Dictionary, key: &str) -> Result<Option<String>> {
     match dict.get(key).map(|o| file.resolve(o)).transpose()? {
         Some(Object::String(s)) => Ok(Some(decode_text_string(s.as_bytes())?.text)),
         _ => Ok(None),
