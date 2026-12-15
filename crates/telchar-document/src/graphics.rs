@@ -6,6 +6,7 @@ use crate::content::{ContentBuilder, LineCap, LineJoin};
 use crate::geometry::{Matrix, Rect, number, numbers};
 use crate::halftone::{CurrentHalftone, InkFunction, TransferFunctions};
 use crate::optional::OptionalContent;
+use crate::production::MarkDetails;
 use crate::reference::PageReference;
 use crate::transparency::{SoftMask, TransparencyGroup};
 use telchar_file::Version;
@@ -263,6 +264,7 @@ pub struct FormBuilder {
     matrix: Option<Matrix>,
     group: Option<TransparencyGroup>,
     reference: Option<PageReference>,
+    mark: Option<MarkDetails>,
     resources: Resources,
     content: ContentBuilder,
 }
@@ -276,6 +278,7 @@ impl FormBuilder {
             matrix: None,
             group: None,
             reference: None,
+            mark: None,
             resources: Resources::default(),
             content: ContentBuilder::new(),
         }
@@ -299,6 +302,13 @@ impl FormBuilder {
     /// in the same place (8.10.4). Most programs show the content.
     pub fn set_reference(&mut self, reference: PageReference) -> &mut Self {
         self.reference = Some(reference);
+        self
+    }
+
+    /// Describes the printer's mark that the form shows (Table 399); for
+    /// [`AnnotationKind::PrinterMark`](crate::AnnotationKind::PrinterMark).
+    pub fn set_mark_details(&mut self, details: MarkDetails) -> &mut Self {
+        self.mark = Some(details);
         self
     }
 
@@ -345,6 +355,9 @@ impl FormBuilder {
         }
         if let Some(reference) = &self.reference {
             d.set("Ref", reference.write(doc)?);
+        }
+        if let Some(mark) = &self.mark {
+            mark.write(doc, &mut d)?;
         }
         let data = self.content.finish()?;
         let id = doc.add_stream(d, &data);

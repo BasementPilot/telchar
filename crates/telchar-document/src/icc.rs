@@ -5,7 +5,8 @@
 //! The profile format is defined by ICC.1:2010 (ISO 15076-1), the version
 //! PDF 2.0 refers to (Table 66).
 
-use telchar_syntax::{Error, ErrorKind, Result};
+use crate::color::ColorSpace;
+use telchar_syntax::{Error, ErrorKind, Name, Result};
 use std::sync::Arc;
 
 fn bad(m: impl Into<String>) -> Error {
@@ -39,13 +40,15 @@ pub enum IccClass {
 }
 
 /// A validated ICC profile. Cloning is cheap.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct IccProfile {
     data: Arc<[u8]>,
     class: IccClass,
     color_space: IccColorSpace,
     version: (u8, u8),
     from_cie: bool,
+    alternate: Option<Arc<ColorSpace>>,
+    metadata: Option<Arc<str>>,
 }
 
 /// The transfer curve of a generated profile: device value to linear light.
@@ -142,7 +145,7 @@ impl IccProfile {
             return Err(bad("the ICC profile has no transformation to the CIE space (8.6.5.5)"));
         }
         let from_cie = model || has(&[b"B2A0"]);
-        Ok(Self { data: data.into(), class, color_space, version, from_cie })
+        Ok(Self { data: data.into(), class, color_space, version, from_cie, alternate: None, metadata: None })
     }
 
     /// The sRGB colour space (IEC 61966-2-1) as an ICC version 4 display
@@ -196,6 +199,44 @@ impl IccProfile {
         Self::parse(assemble(*b"GRAY", &tags))
     }
 
+    /// Sets the colour space for programs that cannot process the profile
+    /// (`Alternate`, Table 65). Without it they use the device space with
+    /// the same number of components. It shall have as many components as the
+    /// profile and shall not be a Pattern space; colour values are used in it
+    /// without conversion.
+    pub fn with_alternate(mut self, alternate: ColorSpace) -> Result<Self> {
+        if matches!(alternate, ColorSpace::Pattern(_)) || alternate.components() != self.components() {
+            return Err(bad(
+                "the alternate space shall have the components of the profile and not be Pattern (Table 65)",
+            ));
+        }
+        alternate.validate()?;
+        self.alternate = Some(Arc::new(alternate));
+        Ok(self)
+    }
+
+    /// Sets metadata about the colour space: an XMP packet (`Metadata`,
+    /// 14.3.2).
+    pub fn with_metadata(mut self, xmp: &str) -> Result<Self> {
+        if !xmp.contains("RDF") {
+            return Err(bad("metadata of a profile shall be an XMP packet (14.3.2)"));
+        }
+        self.metadata = Some(xmp.into());
+        Ok(self)
+    }
+
+    /// The colour space set by [`IccProfile::with_alternate`].
+    #[must_use]
+    pub fn alternate(&self) -> Option<&ColorSpace> {
+        self.alternate.as_deref()
+    }
+
+    /// The XMP packet about the colour space.
+    #[must_use]
+    pub fn metadata(&self) -> Option<&str> {
+        self.metadata.as_deref()
+    }
+
     /// The profile bytes.
     #[must_use]
     pub fn data(&self) -> &[u8] {
@@ -236,6 +277,63 @@ impl IccProfile {
     pub fn converts_from_cie(&self) -> bool {
         self.from_cie
     }
+}
+
+/// What an ICC profile of any class and number of colourants says about
+/// itself, for [`ProfileReference`](crate::ProfileReference).
+#[derive(Debug, Default)]
+pub(crate) struct ProfileFacts {
+    /// Bytes 8 to 11 of the header.
+    pub(crate) version: [u8; 4],
+    /// The signature of the colour space of the device side.
+    pub(crate) color_space: [u8; 4],
+    /// `profileDescriptionTag`
+    pub(crate) description: Option<String>,
+    /// The names in `colorantTableTag`.
+    pub(crate) colorants: Vec<Name>,
+}
+
+impl ProfileFacts {
+    pub(crate) fn read(data: &[u8]) -> Result<Self> {
+        let (Some(version), Some(color_space), Some(b"acsp")) = (field(data, 8), field(data, 16), data.get(36..40))
+        else {
+            return Err(bad("not an ICC profile"));
+        };
+        let tag = |wanted: &[u8; 4]| {
+            let table = data.get(132..)?.as_chunks::<12>().0;
+            let entry = table.iter().take(word(data, 128)?).find(|e| e.starts_with(wanted))?;
+            let at = word(entry, 4)?;
+            data.get(at..at.checked_add(word(entry, 8)?)?)
+        };
+        let mut colorants = Vec::new();
+        if let Some(table) = tag(b"clrt")
+            && table.starts_with(b"clrt")
+        {
+            // ICC.1:2010 10.5: a name of 32 bytes and three PCS values each.
+            let entries = table.get(12..).unwrap_or_default().as_chunks::<38>().0;
+            for entry in entries.iter().take(word(table, 8).unwrap_or(0)) {
+                colorants.push(Name::new(entry[..32].split(|&b| b == 0).next().unwrap_or_default())?);
+            }
+        }
+        Ok(Self { version, color_space, description: tag(b"desc").and_then(description), colorants })
+    }
+}
+
+/// The text of a description tag: `desc` in version 2, `mluc` in version 4.
+fn description(tag: &[u8]) -> Option<String> {
+    if tag.starts_with(b"desc") {
+        let text = tag.get(12..12usize.checked_add(word(tag, 8)?)?)?;
+        let text = text.split(|&b| b == 0).next()?;
+        return Some(text.iter().map(|&b| char::from(b)).collect());
+    }
+    if !tag.starts_with(b"mluc") || word(tag, 8)? == 0 {
+        return None;
+    }
+    // The first translation.
+    let (length, at) = (word(tag, 20)?, word(tag, 24)?);
+    let units = tag.get(at..at.checked_add(length)?)?.as_chunks::<2>().0;
+    let units: Vec<u16> = units.iter().map(|&b| u16::from_be_bytes(b)).collect();
+    Some(String::from_utf16_lossy(&units).trim_end_matches('\0').to_owned())
 }
 
 type Matrix3 = [[f64; 3]; 3];

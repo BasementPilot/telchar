@@ -31,6 +31,7 @@ pub mod calculator;
 pub mod collection;
 pub mod collection_reader;
 pub mod color;
+pub mod color_reader;
 pub mod content;
 pub mod decode;
 mod external;
@@ -67,6 +68,7 @@ pub mod part;
 pub mod pattern;
 pub mod presentation;
 pub mod presentation_check;
+pub mod production;
 pub mod reader;
 mod redact_content;
 mod redact_image;
@@ -90,6 +92,7 @@ pub mod type3;
 mod type3_check;
 pub mod verify;
 pub mod wtpdf;
+mod xml;
 
 pub use action::{
     Action, DocumentEvent, EmbeddedStep, FieldEvent, HideTarget, LayerChange, NamedAction, PageEvent, RemoteArticle,
@@ -149,7 +152,7 @@ pub use optional::{
     BaseState, Intent, Layer, LayerConfiguration, LayerContext, LayerEvent, LayerId, LayerInfo, LayerList, LayerUsage,
     Layers, OptionalContent, PageElement, UserKind, Visibility, VisibleContent,
 };
-pub use output_intent::{OutputIntent, OutputIntentSubtype};
+pub use output_intent::{OutputIntent, OutputIntentSubtype, ProfileReference, SpectralData};
 pub use part::{DocumentPart, PartId, PartInfo, PartTree, PartValue};
 pub use pattern::{TilingPattern, TilingType};
 pub use presentation::{
@@ -157,6 +160,7 @@ pub use presentation::{
     ReadingDirection, Transition, TransitionStyle, ViewerPreferences,
 };
 pub use presentation_check::ArticleInfo;
+pub use production::{MarkDetails, PrinterMark, Separation, Trapped};
 pub use reader::{Document, LinkEntry, OutlineEntry, PageInfo};
 pub use redaction::{Redacted, RedactedPage, RedactionOptions, RedactionReport, RedactionTrace};
 pub use reference::{ImportedPage, PageReference, PageReferenceInfo, TargetMatch};

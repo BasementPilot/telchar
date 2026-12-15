@@ -519,6 +519,10 @@ pub enum AnnotationKind {
         form: ObjectId,
         /// The type of the mark, such as `ColorBar`.
         name: Option<String>,
+        /// Other appearances of the mark, for example for other regions or
+        /// production facilities, with their names. `form` is shown, under
+        /// the name `Default`; production software can choose another one.
+        alternatives: Vec<(String, ObjectId)>,
     },
     /// Content that is to be removed (12.5.6.23). This only marks it;
     /// [`Document::apply_redactions`](crate::Document::apply_redactions)

@@ -161,8 +161,18 @@ fn brush(content: &mut ContentBuilder, color: Option<DeviceColor>) -> bool {
 }
 
 impl DocumentBuilder {
-    /// Checks an annotation and draws its appearance.
+    /// Checks an annotation and draws its appearance. If this fails, the
+    /// reserved `id` is an unused null object, and the document can still be
+    /// finished.
     pub(crate) fn build_annotation(&mut self, annotation: &Annotation, id: ObjectId) -> Result<Built> {
+        let built = self.try_build_annotation(annotation, id);
+        if built.is_err() {
+            self.set_object(id, Object::Null)?;
+        }
+        built
+    }
+
+    fn try_build_annotation(&mut self, annotation: &Annotation, id: ObjectId) -> Result<Built> {
         let a = annotation;
         let markup = a.is_markup();
         if !markup && (a.author.is_some() || a.subject.is_some() || a.created.is_some() || a.reply.is_some()) {
@@ -220,7 +230,7 @@ impl DocumentBuilder {
                 self.form_box(*form)?;
                 (*rect, entries, Some(*form))
             }
-            AnnotationKind::PrinterMark { rect, form, name } => {
+            AnnotationKind::PrinterMark { rect, form, name, alternatives } => {
                 if !a.print || a.hidden || a.locked {
                     return Err(err("printer's marks shall be printed and not hidden or locked (14.11.3)"));
                 }
@@ -228,6 +238,12 @@ impl DocumentBuilder {
                 let mut entries = Dictionary::new().with("Subtype", Object::name("PrinterMark"));
                 if let Some(name) = name {
                     entries.set("MN", Name::new(name.clone().into_bytes())?);
+                }
+                for (i, (state, other)) in alternatives.iter().enumerate() {
+                    if state.is_empty() || state == "Default" || alternatives[..i].iter().any(|(s, _)| s == state) {
+                        return Err(err("the appearances of a printer's mark need different names (14.11.3)"));
+                    }
+                    self.form_box(*other)?;
                 }
                 self.form_box(*form)?;
                 (*rect, entries, Some(*form))
@@ -261,7 +277,21 @@ impl DocumentBuilder {
                 AnnotationKind::Markup { markup: TextMarkup::Highlight, .. } => BlendMode::Multiply,
                 _ => BlendMode::Normal,
             };
-            dict.set("AP", Dictionary::new().with("N", self.composited(form, rect, a.opacity, blend)?));
+            let mut normal: Object = self.composited(form, rect, a.opacity, blend)?.into();
+            if let AnnotationKind::PrinterMark { alternatives, .. } = &a.kind {
+                if a.opacity < 1.0 {
+                    return Err(err("printer's marks are opaque: make a transparent form instead (14.11.3)"));
+                }
+                if !alternatives.is_empty() {
+                    let mut states = Dictionary::new().with("Default", normal);
+                    for (name, form) in alternatives {
+                        states.insert(Name::new(name.as_str())?, *form);
+                    }
+                    normal = states.into();
+                    dict.set("AS", Object::name("Default"));
+                }
+            }
+            dict.set("AP", Dictionary::new().with("N", normal));
         }
         self.common_entries(a, &mut dict)?;
 

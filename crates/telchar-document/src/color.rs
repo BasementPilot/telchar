@@ -113,11 +113,13 @@ pub struct DeviceNAttributes {
 /// Ink characteristics (Table 72).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MixingHints {
-    /// Solidity per colourant: 0.0 transparent to 1.0 opaque.
+    /// Solidity per colourant: 0.0 transparent to 1.0 opaque. The name
+    /// `Default` stands for all others; `printing_order` is needed as well.
     pub solidities: Vec<(Name, f64)>,
     /// The order in which the inks are laid down.
     pub printing_order: Vec<Name>,
-    /// Dot gain curves per colourant, mapping 0–1 to 0–1.
+    /// Dot gain curves per colourant, mapping 0–1 to 0–1. The name
+    /// `Default` stands for all others.
     pub dot_gain: Vec<(Name, Function)>,
 }
 
@@ -319,11 +321,11 @@ impl ColorSpace {
             Self::Lab { white_point, black_point, range } => {
                 array.push(points(white_point, black_point).with("Range", numbers(range.as_flattened())).into());
             }
-            Self::IccBased(profile) => array.push(doc.icc_stream(profile).into()),
+            Self::IccBased(profile) => array.push(doc.icc_stream(profile)?.into()),
             Self::Indexed { base, lookup } => {
                 array.push(doc.color_space_object(base)?);
                 array.push((lookup.len() / base.components() - 1).into());
-                array.push(PdfString::hex(lookup.clone()).into());
+                array.push(lookup_object(doc, lookup));
             }
             Self::Separation { name, alternate, tint } => {
                 array.push(name.clone().into());
@@ -335,6 +337,47 @@ impl ColorSpace {
         }
         Ok(array.into())
     }
+}
+
+/// Tables of at least this length are written as streams.
+const STREAM_LOOKUP: usize = 256;
+
+/// The table of an Indexed space: a string, or a stream if it is long
+/// (8.6.6.3), because only the latter is compressed by itself and does not
+/// need two digits per byte.
+pub(crate) fn lookup_object(doc: &mut DocumentBuilder, lookup: &[u8]) -> Object {
+    if doc.compress() && lookup.len() >= STREAM_LOOKUP {
+        return doc.add_stream(Dictionary::new(), lookup).into();
+    }
+    PdfString::hex(lookup).into()
+}
+
+/// The dictionary that describes colourants by their Separation spaces, of
+/// DeviceN attributes (Table 70) and printer's marks (Table 399).
+pub(crate) fn write_colorants(doc: &mut DocumentBuilder, colorants: &[ColorSpace]) -> Result<Dictionary> {
+    let mut entries = Dictionary::new();
+    for c in colorants {
+        if let ColorSpace::Separation { name, .. } = c {
+            entries.insert(name.clone(), doc.color_space_object(c)?);
+        }
+    }
+    Ok(entries)
+}
+
+/// Checks such a list, and returns the names.
+pub(crate) fn check_colorants(colorants: &[ColorSpace]) -> Result<Vec<&Name>> {
+    let mut described = Vec::new();
+    for c in colorants {
+        let ColorSpace::Separation { name, .. } = c else {
+            return Err(bad("Colorants shall be described by Separation spaces (Tables 70, 399)"));
+        };
+        if described.contains(&name) {
+            return Err(bad("a colourant is described twice in Colorants (Tables 70, 399)"));
+        }
+        c.validate()?;
+        described.push(name);
+    }
+    Ok(described)
 }
 
 fn points(white: &[f64; 3], black: &[f64; 3]) -> Dictionary {
@@ -402,17 +445,7 @@ fn names(v: &[Name]) -> Object {
 
 impl DeviceNAttributes {
     fn validate(&self, names: &[Name]) -> Result<()> {
-        let mut described = Vec::new();
-        for c in &self.colorants {
-            let ColorSpace::Separation { name, .. } = c else {
-                return Err(bad("Colorants shall be described by Separation spaces (Table 70)"));
-            };
-            if described.contains(&name) {
-                return Err(bad("a colourant is described twice in Colorants (Table 70)"));
-            }
-            c.validate()?;
-            described.push(name);
-        }
+        let described = check_colorants(&self.colorants)?;
         let mut process_names: &[Name] = &[];
         let mut cmyk = false;
         if let Some((space, components)) = &self.process {
@@ -457,13 +490,7 @@ impl DeviceNAttributes {
             d.set("Subtype", Object::name("NChannel"));
         }
         if !self.colorants.is_empty() {
-            let mut entries = Dictionary::new();
-            for c in &self.colorants {
-                if let ColorSpace::Separation { name, .. } = c {
-                    entries.insert(name.clone(), doc.color_space_object(c)?);
-                }
-            }
-            d.set("Colorants", entries);
+            d.set("Colorants", write_colorants(doc, &self.colorants)?);
         }
         if let Some((space, components)) = &self.process {
             d.set(
@@ -481,9 +508,12 @@ impl DeviceNAttributes {
 }
 
 impl MixingHints {
-    fn validate(&self, colorants: &[Name]) -> Result<()> {
+    pub(crate) fn validate(&self, colorants: &[Name]) -> Result<()> {
         if self.solidities.iter().any(|(_, s)| !(0.0..=1.0).contains(s)) {
             return Err(bad("solidities shall be 0.0 to 1.0 (Table 72)"));
+        }
+        if !self.solidities.is_empty() && self.printing_order.is_empty() {
+            return Err(bad("PrintingOrder shall be present with Solidities (Table 72)"));
         }
         if !(self.solidities.is_empty() && self.printing_order.is_empty())
             && !colorants.iter().all(|n| self.printing_order.contains(n))
@@ -499,7 +529,7 @@ impl MixingHints {
         Ok(())
     }
 
-    fn write(&self, doc: &mut DocumentBuilder) -> Result<Dictionary> {
+    pub(crate) fn write(&self, doc: &mut DocumentBuilder) -> Result<Dictionary> {
         let mut d = Dictionary::new();
         if !self.solidities.is_empty() {
             let mut s = Dictionary::new();

@@ -16,10 +16,9 @@
 
 use crate::metadata::xml_escape;
 use crate::structure::err;
-use telchar_syntax::{Error, ErrorKind, Result};
+use crate::xml::{Token, XmlReader};
+use telchar_syntax::Result;
 
-/// Upper bound on the nesting of elements.
-const MAX_DEPTH: usize = 64;
 /// Upper bound on the names in [`RichText::ignored`].
 const MAX_IGNORED: usize = 100;
 
@@ -373,8 +372,7 @@ impl RichText {
     /// Reads a rich text string.
     pub fn parse(xml: &str) -> Result<Self> {
         let mut reader = Reader::default();
-        let mut tokens =
-            XmlReader { rest: xml.trim_start_matches('\u{FEFF}'), open: Vec::new(), seen_root: false, is_empty: false };
+        let mut tokens = XmlReader::new(xml, "rich text", "12.7.4.3");
         while let Some(token) = tokens.next()? {
             match token {
                 Token::Start(name, attributes) => reader.start(&name, &attributes)?,
@@ -382,7 +380,7 @@ impl RichText {
                 Token::Text(text) => reader.text(&text),
             }
         }
-        if !tokens.seen_root {
+        if !tokens.seen_root() {
             return Err(err("a rich text string shall be an XML document (12.7.4.3)"));
         }
         reader.end_paragraph();
@@ -835,165 +833,5 @@ impl DefaultStyle {
         let mut css = self.text.to_css()?;
         css.extend(self.align.map(|align| format!("text-align:{}", align_name(align))));
         Ok(css.join(";"))
-    }
-}
-
-enum Token {
-    /// The local name, and the attributes with their local names.
-    Start(String, Vec<(String, String)>),
-    End,
-    Text(String),
-}
-
-/// As much of XML as rich text needs. Document type declarations are
-/// errors: entities could make a short text arbitrarily long.
-struct XmlReader<'x> {
-    rest: &'x str,
-    open: Vec<&'x str>,
-    seen_root: bool,
-    /// Whether the element that was opened last ended with its start tag.
-    is_empty: bool,
-}
-
-fn bad_xml(message: impl Into<String>) -> Error {
-    Error::new(ErrorKind::InvalidDocument, format!("invalid rich text: {} (12.7.4.3)", message.into()))
-}
-
-fn local(name: &str) -> &str {
-    name.rsplit_once(':').map_or(name, |(_, local)| local)
-}
-
-fn unescape(text: &str) -> Result<String> {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find('&') {
-        out.push_str(&rest[..at]);
-        let (entity, after) = rest[at + 1..].split_once(';').ok_or_else(|| bad_xml("& without ;"))?;
-        rest = after;
-        let number = entity.strip_prefix('#').map(|n| match n.strip_prefix('x') {
-            Some(hex) => u32::from_str_radix(hex, 16),
-            None => n.parse(),
-        });
-        out.push(match (entity, number) {
-            ("amp", _) => '&',
-            ("lt", _) => '<',
-            ("gt", _) => '>',
-            ("quot", _) => '"',
-            ("apos", _) => '\'',
-            // Only XHTML defines it, but it is common.
-            ("nbsp", _) => '\u{A0}',
-            (_, Some(Ok(code))) => char::from_u32(code)
-                .filter(|&c| !c.is_control() || matches!(c, '\t' | '\n' | '\r'))
-                .ok_or_else(|| bad_xml(format!("the character reference {entity}")))?,
-            _ => return Err(bad_xml(format!("the entity {entity}"))),
-        });
-    }
-    out.push_str(rest);
-    Ok(out)
-}
-
-impl<'x> XmlReader<'x> {
-    fn until(&mut self, end: &str) -> Result<&'x str> {
-        let (inside, rest) = self.rest.split_once(end).ok_or_else(|| bad_xml(format!("{end} is missing")))?;
-        self.rest = rest;
-        Ok(inside)
-    }
-
-    fn name(&mut self) -> Result<&'x str> {
-        let end = self.rest.find(|c: char| c.is_whitespace() || "/>=<\"'&".contains(c)).unwrap_or(self.rest.len());
-        let (name, rest) = self.rest.split_at(end);
-        if name.is_empty() {
-            return Err(bad_xml("a name is missing"));
-        }
-        self.rest = rest;
-        Ok(name)
-    }
-
-    fn next(&mut self) -> Result<Option<Token>> {
-        if std::mem::take(&mut self.is_empty) {
-            self.open.pop();
-            return Ok(Some(Token::End));
-        }
-        loop {
-            if self.rest.is_empty() {
-                return if self.open.is_empty() { Ok(None) } else { Err(bad_xml("an element is not closed")) };
-            }
-            let Some(rest) = self.rest.strip_prefix('<') else {
-                let end = self.rest.find('<').unwrap_or(self.rest.len());
-                let (text, rest) = self.rest.split_at(end);
-                self.rest = rest;
-                if self.open.is_empty() {
-                    if text.trim().is_empty() {
-                        continue;
-                    }
-                    return Err(bad_xml("text outside of the root element"));
-                }
-                return Ok(Some(Token::Text(unescape(text)?)));
-            };
-            if let Some(rest) = rest.strip_prefix('?') {
-                self.rest = rest;
-                self.until("?>")?;
-            } else if let Some(rest) = rest.strip_prefix("!--") {
-                self.rest = rest;
-                self.until("-->")?;
-            } else if let Some(rest) = rest.strip_prefix("![CDATA[")
-                && !self.open.is_empty()
-            {
-                self.rest = rest;
-                return Ok(Some(Token::Text(self.until("]]>")?.to_owned())));
-            } else if rest.starts_with('!') {
-                return Err(bad_xml("a declaration that is not allowed"));
-            } else if let Some(rest) = rest.strip_prefix('/') {
-                self.rest = rest;
-                let name = self.name()?;
-                if self.open.pop() != Some(name) || !self.until(">")?.trim().is_empty() {
-                    return Err(bad_xml(format!("the end tag {name}")));
-                }
-                return Ok(Some(Token::End));
-            } else {
-                self.rest = rest;
-                return self.start_tag().map(Some);
-            }
-        }
-    }
-
-    fn start_tag(&mut self) -> Result<Token> {
-        if self.open.is_empty() && std::mem::replace(&mut self.seen_root, true) {
-            return Err(bad_xml("more than one root element"));
-        }
-        if self.open.len() >= MAX_DEPTH {
-            return Err(Error::new(
-                ErrorKind::LimitExceeded,
-                "the elements of a rich text string are nested too deeply",
-            ));
-        }
-        let name = self.name()?;
-        let mut attributes: Vec<(String, String)> = Vec::new();
-        loop {
-            self.rest = self.rest.trim_start();
-            if let Some(rest) = self.rest.strip_prefix('>') {
-                self.rest = rest;
-                self.open.push(name);
-                break;
-            }
-            if let Some(rest) = self.rest.strip_prefix("/>") {
-                self.rest = rest;
-                self.open.push(name);
-                self.is_empty = true;
-                break;
-            }
-            let key = self.name()?;
-            let value = self.rest.trim_start().strip_prefix('=').map(str::trim_start);
-            let value = value.ok_or_else(|| bad_xml(format!("the attribute {key} has no value")))?;
-            let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''));
-            let quote = quote.ok_or_else(|| bad_xml(format!("the value of {key} has no quotation marks")))?;
-            self.rest = &value[1..];
-            let value = self.until(if quote == '"' { "\"" } else { "'" })?;
-            if value.contains('<') {
-                return Err(bad_xml(format!("the value of {key} contains <")));
-            }
-            attributes.push((local(key).to_owned(), unescape(value)?));
-        }
-        Ok(Token::Start(local(name).to_owned(), attributes))
     }
 }

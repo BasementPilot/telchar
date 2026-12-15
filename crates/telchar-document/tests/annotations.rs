@@ -395,7 +395,12 @@ fn watermarks_printer_marks_files_and_redactions() {
 
     let mark = |doc: &mut DocumentBuilder| {
         let form = form(doc);
-        Annotation::new(AnnotationKind::PrinterMark { rect: rect(), form, name: Some("ColorBar".into()) })
+        Annotation::new(AnnotationKind::PrinterMark {
+            rect: rect(),
+            form,
+            name: Some("ColorBar".into()),
+            alternatives: Vec::new(),
+        })
     };
     let (_, info) = written(mark);
     // 14.11.3: Print and ReadOnly.
@@ -455,7 +460,8 @@ fn tagged_annotations() {
     page.add_tagged_annotation(&mut doc, annot, ink).unwrap();
     assert!(page.add_tagged_annotation(&mut doc, root, Annotation::caret(rect())).is_err());
     let form = doc.add_form(FormBuilder::new(Rect::from_size(10.0, 10.0))).unwrap();
-    let mark = Annotation::new(AnnotationKind::PrinterMark { rect: rect(), form, name: None });
+    let mark =
+        Annotation::new(AnnotationKind::PrinterMark { rect: rect(), form, name: None, alternatives: Vec::new() });
     assert!(page.add_tagged_annotation(&mut doc, annot, mark).is_err());
     doc.add_page(page).unwrap();
     let bytes = doc.finish().unwrap();

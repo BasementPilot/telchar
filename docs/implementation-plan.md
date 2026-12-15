@@ -38,16 +38,16 @@ below close them.
 ## (done) M27 images (ADR 0021). Follow-ups: printing of alternate images in a viewer (M39)
 ## (done) M28 image filters (ADR 0022). Follow-ups: JPEG 2000 samples with 32 to 38 bits, and the colour spaces of ITU-T T.801 (not in `spec/`)
 ## (done) M29 content and graphics (ADR 0023). Follow-up: halftones in a program that applies them (Ghostscript)
+## (done) M30 colour and print production (ADR 0024). Follow-up: spectral data with ISO 17972-4 and real CxF/X-4 files
 
 ## Next: closing the gaps in PDF 2.0
 
 Every limitation in CONFORMANCE.md belongs to a milestone here or to "Left out on purpose"
 below. A milestone that closes a gap removes it from the matrix; one that finds a new gap adds it to both.
-M30 to M39 come in this order, unless something else is needed first. A milestone can be split into several commits.
+M31 to M39 come in this order, unless something else is needed first. A milestone can be split into several commits.
 
 | # | Milestone | Clauses | What is missing | Checked with, besides MuPDF and pypdf |
 |---|---|---|---|---|
-| M30 | Colour and print production | 8.6.5.5, 8.6.6.3–8.6.6.5, 14.11.3, 14.11.4–14.11.6, 12.5.6.20 | `Alternate` and `Metadata` of ICC profiles; Indexed tables as streams; `DestOutputProfileRef`, `MixingHints`, `SpectralData`; separation dictionaries; `Trapped`; colorants and `MarkStyle` of printer's marks; NChannel checked by rendering | Ghostscript, veraPDF |
 | M31 | Metadata and document data | 14.3.2, 14.3.4, 14.5, 7.12, 7.7.2, 7.7.3.3, 7.7.4, 7.11, 14.9.2, 7.9.6, 7.9.7, 12.7.7 | Metadata of any object, XMP as data when reading and not only as text; page-piece dictionaries; extensions of other developers; validation of the other catalog and page entries; all name trees of the name dictionary; named pages and templates; `RF`, `ID` and `V` of file specifications; BCP 47; `Limits` of intermediate nodes | qpdf |
 | M32 | Structure | 14.7.2, 14.7.5, 14.7.6, 14.8.5, 14.9.6, 14.6, 14.13, 12.5 | `ClassMap`, revision numbers, all Layout attributes, attribute values when reading; content items in form XObjects; pronunciation; property lists as resources; associated files of graphics objects; tagging annotations in existing files; more rules of WTPDF | veraPDF |
 | M33 | Annotations | 12.5.4–12.5.6, 12.6.3, 8.11.4 | Border styles and `Border` for all types; `Path` of polygons, polylines and ink; down and rollover appearances; own icons; `BM`, highlighting modes; additional actions; `ListMode`, states by zoom and language checked with a viewer; projection annotations | Acrobat Reader, PDFium |

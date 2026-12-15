@@ -601,6 +601,7 @@ pub struct DocumentBuilder {
     profiles: Vec<(IccProfile, ObjectId)>,
     /// Global segments of JBIG2 data.
     jbig2_globals: Vec<(Vec<u8>, ObjectId)>,
+    pub(crate) separations: Vec<Vec<crate::production::PendingSeparation>>,
     output_intents: Vec<ObjectId>,
     /// Transparency groups among the form XObjects, for soft masks.
     pub(crate) form_groups: std::collections::BTreeMap<ObjectId, TransparencyGroup>,
@@ -650,6 +651,7 @@ impl DocumentBuilder {
             color_spaces: Vec::new(),
             profiles: Vec::new(),
             jbig2_globals: Vec::new(),
+            separations: Vec::new(),
             output_intents: Vec::new(),
             form_groups: std::collections::BTreeMap::new(),
             form: FormState::default(),
@@ -1051,17 +1053,24 @@ impl DocumentBuilder {
     }
 
     /// The profile stream (Table 65); equal profiles are written once.
-    pub(crate) fn icc_stream(&mut self, profile: &IccProfile) -> ObjectId {
+    pub(crate) fn icc_stream(&mut self, profile: &IccProfile) -> Result<ObjectId> {
         if let Some((_, id)) = self.profiles.iter().find(|(p, _)| p == profile) {
-            return *id;
+            return Ok(*id);
         }
         let mut dict = Dictionary::new().with("N", profile.components());
         if profile.color_space() == IccColorSpace::Lab {
             dict.set("Range", Object::Array([0, 100, -128, 127, -128, 127].map(Object::Integer).to_vec()));
         }
+        if let Some(alternate) = profile.alternate() {
+            dict.set("Alternate", self.color_space_object(alternate)?);
+        }
+        if let Some(xmp) = profile.metadata() {
+            let entries = Dictionary::new().with("Type", Object::name("Metadata")).with("Subtype", Object::name("XML"));
+            dict.set("Metadata", self.writer.add(Stream::new(entries, xmp.into())));
+        }
         let id = self.add_stream(dict, profile.data());
         self.profiles.push((profile.clone(), id));
-        id
+        Ok(id)
     }
 
     /// Writes a function object (7.10), for example for a transfer function.
@@ -1199,7 +1208,8 @@ impl DocumentBuilder {
 
     /// Sets the document metadata: an XMP metadata stream referenced from the
     /// catalog (14.3.2), the catalog `Lang` entry, and an information
-    /// dictionary holding only CreationDate and ModDate (14.3.3).
+    /// dictionary holding only CreationDate and ModDate (14.3.3), and before
+    /// PDF 2.0 `Trapped`.
     pub fn set_metadata(&mut self, metadata: &crate::metadata::Metadata) -> Result<()> {
         // The metadata stream stays unfiltered so that tools that do not
         // understand PDF can still find the XMP packet.
@@ -1212,7 +1222,13 @@ impl DocumentBuilder {
         if let Some(lang) = metadata.lang() {
             self.catalog.set("Lang", lang);
         }
-        if let Some(info) = metadata.info_dictionary() {
+        let mut info = metadata.info_dictionary();
+        if let Some(trapped) = metadata.trapped
+            && self.version() < Version::PDF_2_0
+        {
+            info.get_or_insert_default().set("Trapped", Object::name(trapped.name()));
+        }
+        if let Some(info) = info {
             self.set_info(info);
         }
         Ok(())
@@ -1304,6 +1320,13 @@ impl DocumentBuilder {
                 return Err(err("the page entry DPart is set twice"));
             }
             dict.set("DPart", part);
+        }
+        for (page, dictionary) in self.separation_dictionaries(&page_ids) {
+            let dict = &mut self.pages[page].dict;
+            if dict.contains_key("SeparationInfo") {
+                return Err(err("the page entry SeparationInfo is set twice"));
+            }
+            dict.set("SeparationInfo", dictionary);
         }
         self.write_requirements(&mut catalog)?;
         self.write_collection(&mut catalog)?;

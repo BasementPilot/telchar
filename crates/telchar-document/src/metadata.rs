@@ -2,6 +2,7 @@
 //! ISO 16684-1) written natively, plus the document information dictionary
 //! entries PDF 2.0 still allows (CreationDate, ModDate; 14.3.3).
 
+use crate::production::Trapped;
 use telchar_syntax::{Dictionary, Object, PdfDate, encode_text_string};
 use std::fmt::Write as _;
 
@@ -30,6 +31,9 @@ pub struct Metadata {
     /// [`WTPDF_ACCESSIBILITY`]. A declaration is the author's statement;
     /// Telchar does not verify it.
     pub declarations: Vec<String>,
+    /// `pdf:Trapped`: whether the document includes traps (14.11.6). Files
+    /// before PDF 2.0 also have it in the information dictionary.
+    pub trapped: Option<Trapped>,
 }
 
 /// Declaration of the Well-Tagged PDF 1.0 conformance level for reuse (6.1.2,
@@ -102,6 +106,9 @@ impl Metadata {
         }
         let _ =
             writeln!(x, "<pdf:Producer>{}</pdf:Producer>", xml_escape(self.producer.as_deref().unwrap_or(PRODUCER)));
+        if let Some(trapped) = self.trapped {
+            let _ = writeln!(x, "<pdf:Trapped>{}</pdf:Trapped>", trapped.name());
+        }
         if let Some(c) = &self.creator_tool {
             let _ = writeln!(x, "<xmp:CreatorTool>{}</xmp:CreatorTool>", xml_escape(c));
         }

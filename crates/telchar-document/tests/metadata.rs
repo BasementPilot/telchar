@@ -18,6 +18,7 @@ fn metadata_round_trip() {
         modified: Some(PdfDate::utc(2026, 12, 15, 10, 0, 0).unwrap()),
         language: Some("de-DE".into()),
         declarations: vec![telchar_document::metadata::WTPDF_REUSE.into()],
+        trapped: None,
     };
     let mut doc = DocumentBuilder::new();
     doc.set_metadata(&meta).unwrap();

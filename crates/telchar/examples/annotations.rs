@@ -240,8 +240,12 @@ fn second_page(sheet: &mut Sheet, style: TextStyle) -> telchar::Result<()> {
         bar.content().fill_gray(gray).rect(12.0 * i as f64, 0.0, 12.0, 12.0).fill(FillRule::NonZero);
     }
     let form = sheet.doc.add_form(bar)?;
-    let mark =
-        AnnotationKind::PrinterMark { rect: Rect::new(500.0, 8.0, 560.0, 20.0), form, name: Some("ColorBar".into()) };
+    let mark = AnnotationKind::PrinterMark {
+        rect: Rect::new(500.0, 8.0, 560.0, 20.0),
+        form,
+        name: Some("ColorBar".into()),
+        alternatives: Vec::new(),
+    };
     sheet.page.add_annotation(&mut sheet.doc, Annotation::new(mark))?;
     Ok(())
 }

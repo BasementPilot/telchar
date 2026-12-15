@@ -425,6 +425,9 @@ impl<'a> Document<'a> {
         self.check_images(&mut push);
         self.check_functions(&mut push);
         self.check_graphics(&mut push);
+        self.check_color_spaces(&mut push);
+        self.check_output_intents(&mut push);
+        self.check_production(&mut push);
         self.check_page_references(&mut push);
         self.check_type3_fonts(&mut push);
         if let Err(e) = self.outline() {
@@ -498,6 +501,10 @@ impl<'a> Document<'a> {
         let info = self.file.trailer().get("Info").and_then(|i| self.file.resolve(i).ok());
         if let Some(Object::Dictionary(d)) = info {
             for (k, v) in d.iter() {
+                // The only entry that is a name; it is checked elsewhere.
+                if *k == "Trapped" {
+                    continue;
+                }
                 let Ok(Object::String(s)) = self.file.resolve(v) else {
                     push("14.3.3", format!("Info entry {k:?} shall be a text string"));
                     continue;
