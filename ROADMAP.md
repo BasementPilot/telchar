@@ -13,7 +13,7 @@ clause-level status.
 | M4 | Filters: ASCIIHex, ASCII85, RunLength, LZW, Flate (inflate + deflate), predictors; filtered stream writing | 7.4 | Done |
 | M5 | Compressed file structure: object streams, cross-reference streams, hybrid files | 7.5.7, 7.5.8 | Done |
 | M6 | Native fonts and text (`telchar-fonts`): TrueType/OpenType parsing, metrics, cmap, kerning, subsetting, embedding, CIDFontType2, Type 0, ToUnicode, text operators, measurement | 9.2–9.10 | Done |
-| M6b | OpenType fonts with CFF outlines (FontFile3 /OpenType, CIDFontType0) | 9.7.4.2, 9.9 | Done (name-keyed CFF, embedded whole; CFF subsetting and CID-keyed CFF planned) |
+| M6b | OpenType fonts with CFF outlines (CIDFontType0) | 9.7.4.2, 9.9 | Done; see M18 |
 | M7 | Images (`telchar-images`): image XObjects, SMask, colour keys, Indexed, PNG decoding, JPEG pass-through (DCTDecode) | 8.9, 11.6.5 | Done |
 | M8 | Text strings, dates, metadata (XMP written natively), document information | 7.9.2–7.9.4, 14.3 | Done |
 | M9 | Navigation and interactivity: name/number trees, destinations, outlines, link annotations, page labels | 7.9.6, 7.9.7, 12.3, 12.4, 12.5 | Done |
@@ -26,3 +26,4 @@ clause-level status.
 | M15 | Interactive forms: text, choice and button fields, appearances, filling in, checks, tagged forms | 12.5.6.19, 12.7.3–12.7.6, 14.8.5.6 | Done (limitations in CONFORMANCE.md) |
 | M16 | Annotations: notes, text boxes, lines, shapes, text markup, stamps, ink, watermarks, printer's marks, redaction marks; replies and states; adding to and removing from existing files | 12.5.2–12.5.6, 14.11.3 | Done (limitations in CONFORMANCE.md) |
 | M17 | Images: stencil and explicit masks, progressive JPEG, embedded ICC profiles, inline images, checks of image dictionaries | 7.4.8, 8.9.5–8.9.7 | Done (limitations in CONFORMANCE.md) |
+| M18 | Fonts: subsets of CFF fonts, CID-keyed CFF, vertical writing | 9.2.4, 9.7.4, 9.9 | Done (limitations in CONFORMANCE.md) |

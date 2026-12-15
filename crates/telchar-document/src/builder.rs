@@ -248,6 +248,27 @@ impl PageBuilder {
         Ok(shaped.width(size))
     }
 
+    /// Draws `text` from top to bottom in a self-contained text object and
+    /// returns its height (9.7.4.3). The top of the first character, in the
+    /// middle of the column, is at (x, y).
+    ///
+    /// Characters get their vertical forms from the font and stand upright,
+    /// also those of scripts that are usually rotated.
+    pub fn draw_vertical_text(
+        &mut self,
+        doc: &mut DocumentBuilder,
+        font: FontId,
+        size: f64,
+        x: f64,
+        y: f64,
+        text: &str,
+    ) -> Result<f64> {
+        let shaped = doc.shape_vertical(font, text)?;
+        let name = self.add_font(doc.vertical_font_object(font)?);
+        self.content.begin_text().font(&name, size).move_text(x, y).show(&shaped).end_text();
+        Ok(shaped.width(size))
+    }
+
     /// Paints image XObject `image` into the rectangle (x, y, width, height)
     /// (8.9.4: the image is mapped to the unit square).
     pub fn draw_image(&mut self, image: ObjectId, x: f64, y: f64, width: f64, height: f64) -> &mut Self {
@@ -657,7 +678,8 @@ impl DocumentBuilder {
         self.writer.add(stream)
     }
 
-    /// Registers a TrueType font program for embedding (9.6.3, 9.7, 9.9).
+    /// Registers a TrueType or OpenType font program for embedding (9.6.3,
+    /// 9.7, 9.9).
     /// Only the glyphs used through [`DocumentBuilder::shape`] are embedded.
     pub fn add_font(&mut self, program: impl Into<Vec<u8>>) -> Result<FontId> {
         self.add_parsed_font(Font::parse(program)?)
@@ -684,6 +706,14 @@ impl DocumentBuilder {
         self.fonts.get(font.0).map(|f| f.id).ok_or_else(|| unknown_font(font))
     }
 
+    /// The Type 0 font dictionary of the same font for vertical writing. It
+    /// uses the same font program.
+    pub fn vertical_font_object(&mut self, font: FontId) -> Result<ObjectId> {
+        let writer = &mut self.writer;
+        let entry = self.fonts.get_mut(font.0).ok_or_else(|| unknown_font(font))?;
+        Ok(entry.vertical_id(|| writer.reserve()))
+    }
+
     /// Whether shaping applies the font's pair kerning (default: true).
     pub fn set_kerning(&mut self, kerning: bool) {
         self.kerning = kerning;
@@ -695,6 +725,20 @@ impl DocumentBuilder {
     pub fn shape(&mut self, font: FontId, text: &str) -> Result<ShapedText> {
         let kern = self.kerning;
         self.fonts.get_mut(font.0).ok_or_else(|| unknown_font(font))?.shape(text, kern)
+    }
+
+    /// Maps `text` to glyphs for vertical writing: with the vertical forms of
+    /// punctuation and others, if the font has them, and with vertical
+    /// metrics. Show it with [`DocumentBuilder::vertical_font_object`].
+    pub fn shape_vertical(&mut self, font: FontId, text: &str) -> Result<ShapedText> {
+        self.fonts.get_mut(font.0).ok_or_else(|| unknown_font(font))?.shape_vertical(text)
+    }
+
+    /// Height of vertical `text` at `size` in text space units, without
+    /// marking glyphs.
+    pub fn measure_vertical(&self, font: FontId, text: &str, size: f64) -> Result<f64> {
+        let f = self.fonts.get(font.0).ok_or_else(|| unknown_font(font))?;
+        Ok(f.measure_vertical(text)? * size / 1000.0)
     }
 
     /// Width of `text` at `size` in text space units, without marking glyphs.
@@ -1322,8 +1366,9 @@ impl DocumentBuilder {
             }
             tags.push(tag.clone());
             let writer = &mut self.writer;
-            let dict = f.finish(&tag, self.compress, |body| writer.add(body))?;
-            self.writer.set(f.id, dict)?;
+            for (id, dict) in f.finish(&tag, self.compress, |body| writer.add(body))? {
+                self.writer.set(id, dict)?;
+            }
         }
         let fonts = std::mem::take(&mut self.form.fonts);
         fonts.iter().try_for_each(|f| f.write(self, &mut tags))

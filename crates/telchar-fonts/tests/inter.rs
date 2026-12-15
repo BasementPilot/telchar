@@ -136,7 +136,7 @@ fn cff_font() -> Font {
 fn opentype_cff_fonts() {
     let f = cff_font();
     assert_eq!(f.outlines(), telchar_fonts::Outlines::Cff);
-    assert_eq!(f.num_glyphs(), 6);
+    assert_eq!(f.num_glyphs(), 8);
     assert_eq!(f.metrics().units_per_em, 1000);
     assert_eq!(f.metrics().cap_height, 700);
     assert_eq!(f.metrics().x_height, 500);
@@ -144,9 +144,9 @@ fn opentype_cff_fonts() {
     let a = f.glyph_index('A').unwrap();
     assert_eq!(f.advance(a), 640);
     assert_eq!(f.text_advance("AB."), 640 + 600 + 260);
-    assert_eq!(f.glyph_bbox(a).unwrap(), None, "CFF outlines are not decoded");
+    assert_eq!(f.glyph_bbox(a).unwrap(), Some([20, 0, 620, 700]));
     assert!(f.glyph_data(a).is_err());
-    // Subsetting needs TrueType outlines.
+    // Subsets of CFF outlines: see tests/cff.rs.
     assert!(subset(&f, &BTreeSet::from([a])).is_err());
 }
 

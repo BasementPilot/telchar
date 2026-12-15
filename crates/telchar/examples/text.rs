@@ -13,7 +13,7 @@ fn main() -> telchar::Result<()> {
     let font_path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/fonts/Inter-Regular.ttf");
     let mut doc = DocumentBuilder::new();
     let inter = doc.add_font(std::fs::read(font_path)?)?;
-    // A generated OpenType font with CFF outlines, embedded whole as FontFile3 /OpenType.
+    // A generated OpenType font with CFF outlines, embedded as a CID-keyed subset.
     let cff_path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/fonts/TelcharTestCFF.otf");
     let cff = doc.add_font(std::fs::read(cff_path)?)?;
     let mut page = PageBuilder::new(Rect::a4());

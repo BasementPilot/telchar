@@ -3,7 +3,7 @@
 
 use telchar_document::{Document, DocumentBuilder, PageBuilder, Rect, parse_content};
 use telchar_filters::{DecodeLimits, decode_stream};
-use telchar_fonts::Font;
+use telchar_fonts::{Cff, Font};
 use telchar_syntax::{Dictionary, ErrorKind, IndirectBody, Object};
 
 fn inter_bytes() -> Vec<u8> {
@@ -197,10 +197,25 @@ fn embedding_permissions_are_honoured() {
     assert_eq!(embedded.glyph_data(last).unwrap().len(), original.glyph_data(last).unwrap().len().div_ceil(4) * 4);
 }
 
+fn fixture(name: &str) -> Vec<u8> {
+    std::fs::read(format!("{}/../../tests/fixtures/fonts/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+
+/// The Type 0 fonts of the first page, their descendants and descriptors.
+fn fonts_of(d: &Document<'_>) -> Vec<(Dictionary, Dictionary, Dictionary)> {
+    let fonts = d.pages().unwrap()[0].resources.get_dictionary("Font").unwrap().clone();
+    let read = |(_, font): (_, &Object)| {
+        let type0 = dict(d, font);
+        let cid = dict(d, &type0.get_array("DescendantFonts").unwrap()[0]);
+        let descriptor = dict(d, cid.get("FontDescriptor").unwrap());
+        (type0, cid, descriptor)
+    };
+    fonts.iter().map(read).collect()
+}
+
 #[test]
-fn opentype_cff_fonts_embed_as_cidfonttype0() {
-    let otf =
-        std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/fonts/TelcharTestCFF.otf")).unwrap();
+fn cff_fonts_embed_as_cidfonttype0() {
+    let otf = fixture("TelcharTestCFF.otf");
     let mut doc = DocumentBuilder::new();
     let f = doc.add_font(otf.clone()).unwrap();
     assert!((doc.measure(f, "AB", 10.0).unwrap() - 12.4).abs() < 1e-9);
@@ -210,19 +225,103 @@ fn opentype_cff_fonts_embed_as_cidfonttype0() {
     let bytes = doc.finish().unwrap();
     let d = Document::open(&bytes).unwrap();
     assert_eq!(d.check(), vec![]);
-    let fonts = d.pages().unwrap()[0].resources.get_dictionary("Font").unwrap().clone();
-    let (_, f1) = fonts.iter().next().unwrap();
-    let type0 = dict(&d, f1);
-    assert_eq!(type0.get_name("BaseFont").unwrap(), "TelcharTestCFF-Regular", "whole font: no subset tag");
-    let cid = dict(&d, &type0.get_array("DescendantFonts").unwrap()[0]);
+    let (type0, cid, fd) = fonts_of(&d).remove(0);
+    let base = cid.get_name("BaseFont").unwrap().as_str().unwrap().to_string();
+    assert!(base.ends_with("+TelcharTestCFF-Regular") && base.len() == 30, "{base}");
+    assert_eq!(type0.get_name("BaseFont").unwrap().as_str().unwrap(), format!("{base}-Identity-H"), "Table 119");
+    assert_eq!(type0.get_name("Encoding").unwrap(), "Identity-H");
     assert_eq!(cid.get_name("Subtype").unwrap(), "CIDFontType0");
-    assert!(!cid.contains_key("CIDToGIDMap"));
-    let fd = dict(&d, cid.get("FontDescriptor").unwrap());
+    assert!(!cid.contains_key("CIDToGIDMap") && !cid.contains_key("DW2"));
     assert!(!fd.contains_key("FontFile2"));
     let (file_dict, program) = stream_data(&d, fd.get("FontFile3").unwrap());
-    assert_eq!(file_dict.get_name("Subtype").unwrap(), "OpenType");
-    assert_eq!(program, otf);
+    assert_eq!(file_dict.get_name("Subtype").unwrap(), "CIDFontType0C");
+    let program = Cff::parse(&program).unwrap();
+    assert!(program.is_cid_keyed());
+    assert_eq!(program.num_glyphs(), 5, ".notdef and four characters");
     assert_eq!(fd.get_integer("Flags").unwrap() & 32, 32, "Nonsymbolic: only Standard Latin used");
+}
+
+#[test]
+fn cff_fonts_that_forbid_subsetting() {
+    let mut otf = fixture("TelcharTestCFF.otf");
+    let entry = otf.windows(4).position(|w| w == b"OS/2").unwrap() + 8;
+    let os2 = u32::from_be_bytes(otf[entry..entry + 4].try_into().unwrap()) as usize;
+    otf[os2 + 8..os2 + 10].copy_from_slice(&0x0100u16.to_be_bytes());
+    let mut doc = DocumentBuilder::new();
+    let f = doc.add_font(otf).unwrap();
+    let mut page = PageBuilder::new(Rect::from_size(200.0, 100.0));
+    page.draw_text(&mut doc, f, 20.0, 10.0, 40.0, "A\u{391}").unwrap();
+    doc.add_page(page).unwrap();
+    let bytes = doc.finish().unwrap();
+    let d = Document::open(&bytes).unwrap();
+    let (_, cid, fd) = fonts_of(&d).remove(0);
+    assert_eq!(cid.get_name("BaseFont").unwrap(), "TelcharTestCFF-Regular", "no subset tag");
+    let (_, program) = stream_data(&d, fd.get("FontFile3").unwrap());
+    assert_eq!(Cff::parse(&program).unwrap().num_glyphs(), 8 + 1, "all, and one for the second character");
+}
+
+/// 9.7.4.3: one font program for both writing modes.
+#[test]
+fn vertical_text() {
+    let mut doc = DocumentBuilder::new();
+    doc.set_compress(false);
+    let f = doc.add_font(fixture("TelcharTestCID.otf")).unwrap();
+    let text = "口I。〳";
+    let shaped = doc.shape_vertical(f, text).unwrap();
+    assert!(shaped.vertical && !shaped.is_kerned());
+    assert_eq!(shaped.advances, [1000.0, 1000.0, 1000.0, 2000.0]);
+    assert_eq!(shaped.width(10.0), 50.0);
+    assert_eq!(doc.measure_vertical(f, text, 10.0).unwrap(), 50.0);
+    let horizontal = doc.shape(f, "。").unwrap();
+    assert_ne!(horizontal.glyphs[0], shaped.glyphs[2], "another form");
+    assert!(doc.shape_vertical(f, "x").is_err() && doc.measure_vertical(f, "x", 1.0).is_err());
+    let mut page = PageBuilder::new(Rect::from_size(200.0, 100.0));
+    page.draw_text(&mut doc, f, 10.0, 10.0, 40.0, text).unwrap();
+    let height = page.draw_vertical_text(&mut doc, f, 10.0, 100.0, 90.0, text).unwrap();
+    assert_eq!(height, 50.0);
+    doc.add_page(page).unwrap();
+    let bytes = doc.finish().unwrap();
+    let d = Document::open(&bytes).unwrap();
+    assert_eq!(d.check(), vec![]);
+    let fonts = fonts_of(&d);
+    assert_eq!(fonts.len(), 2);
+    for ((type0, ..), cmap) in fonts.iter().zip(["Identity-H", "Identity-V"]) {
+        assert_eq!(type0.get_name("Encoding").unwrap(), cmap);
+        assert!(type0.get_name("BaseFont").unwrap().as_str().unwrap().ends_with(cmap));
+    }
+    assert_eq!(fonts[0].0.get("DescendantFonts"), fonts[1].0.get("DescendantFonts"));
+    let cid = &fonts[0].1;
+    let numbers = |o: &Object| o.as_array().unwrap().iter().map(|n| n.as_number().unwrap()).collect::<Vec<_>>();
+    assert_eq!(numbers(cid.get("DW2").unwrap()), [879.883, -1000.0]);
+    // Displacement and position vector of the narrow letter and of the
+    // iteration mark, which is two characters high.
+    let w2 = cid.get_array("W2").unwrap();
+    assert_eq!(w2.len(), 4);
+    assert_eq!(w2[0].as_integer(), Some(i64::from(shaped.codes[1])));
+    assert_eq!(numbers(&w2[1]), [-1000.0, 250.0, 879.883]);
+    assert_eq!(w2[2].as_integer(), Some(i64::from(shaped.codes[3])));
+    assert_eq!(numbers(&w2[3]), [-2000.0, 500.0, 1314.453]);
+    // Both forms of the full stop are the same character.
+    let source = String::from_utf8_lossy(&bytes).into_owned();
+    for code in [horizontal.codes[0], shaped.codes[2]] {
+        assert!(source.contains(&format!("<{code:04X}> <3002>")));
+    }
+}
+
+#[test]
+fn vertical_text_in_truetype_fonts() {
+    let mut doc = DocumentBuilder::new();
+    let f = doc.add_font(inter_bytes()).unwrap();
+    let mut page = PageBuilder::new(Rect::from_size(200.0, 100.0));
+    assert_eq!(page.draw_vertical_text(&mut doc, f, 10.0, 100.0, 90.0, "Ab").unwrap(), 20.0);
+    doc.add_page(page).unwrap();
+    let bytes = doc.finish().unwrap();
+    let d = Document::open(&bytes).unwrap();
+    assert_eq!(d.check(), vec![]);
+    let (type0, cid, _) = fonts_of(&d).remove(0);
+    assert_eq!(type0.get_name("Encoding").unwrap(), "Identity-V");
+    assert_eq!(type0.get_name("BaseFont"), cid.get_name("BaseFont"), "Table 119: the same for Type 2 CIDFonts");
+    assert!(cid.contains_key("DW2") && cid.contains_key("W2"));
 }
 
 /// 14.8.2.3, 14.8.2.6: characters that share a glyph keep distinct codes, so
@@ -262,28 +361,34 @@ fn characters_sharing_a_glyph_get_distinct_codes() {
     assert_eq!(map[at..], gid.to_be_bytes(), "the alias shows the same glyph");
 }
 
-/// CFF fonts have no CIDToGIDMap; an embedded CMap maps both codes to the CID.
+/// CFF fonts have no CIDToGIDMap: the program has the glyph twice.
 #[test]
-fn cff_characters_sharing_a_glyph_use_an_encoding_cmap() {
-    let otf =
-        std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/fonts/TelcharTestCFF.otf")).unwrap();
-    let mut doc = DocumentBuilder::new();
-    doc.set_compress(false);
-    let f = doc.add_font(otf).unwrap();
-    let shaped = doc.shape(f, "A\u{391}").unwrap();
-    let (gid, alias) = (shaped.codes[0], shaped.codes[1]);
-    assert_eq!(shaped.glyphs, vec![gid, gid]);
-    assert_ne!(gid, alias);
-    let mut page = PageBuilder::new(Rect::from_size(200.0, 100.0));
-    page.draw_text(&mut doc, f, 20.0, 10.0, 40.0, "A\u{391}").unwrap();
-    doc.add_page(page).unwrap();
-    let bytes = doc.finish().unwrap();
-    assert_eq!(Document::open(&bytes).unwrap().check(), vec![]);
-    let s = String::from_utf8_lossy(&bytes).into_owned();
-    assert!(
-        s.contains(&format!("2 begincidchar\n<{gid:04X}> {gid}\n<{alias:04X}> {gid}\nendcidchar")),
-        "encoding CMap"
-    );
-    assert!(s.contains(&format!("<{alias:04X}> <0391>")), "ToUnicode");
-    assert!(!s.contains("/Encoding /Identity-H"));
+fn cff_characters_sharing_a_glyph() {
+    for (name, text) in [("TelcharTestCFF.otf", "A\u{391}"), ("TelcharTestCID.otf", "一\u{2F00}")] {
+        let mut doc = DocumentBuilder::new();
+        doc.set_compress(false);
+        let f = doc.add_font(fixture(name)).unwrap();
+        let shaped = doc.shape(f, text).unwrap();
+        let (gid, alias) = (shaped.codes[0], shaped.codes[1]);
+        assert_eq!(shaped.glyphs, vec![gid, gid]);
+        assert_ne!(gid, alias);
+        let mut page = PageBuilder::new(Rect::from_size(200.0, 100.0));
+        page.draw_text(&mut doc, f, 20.0, 10.0, 40.0, text).unwrap();
+        doc.add_page(page).unwrap();
+        let bytes = doc.finish().unwrap();
+        let d = Document::open(&bytes).unwrap();
+        assert_eq!(d.check(), vec![]);
+        let (type0, cid, fd) = fonts_of(&d).remove(0);
+        assert_eq!(type0.get_name("Encoding").unwrap(), "Identity-H");
+        let w = cid.get_array("W").unwrap();
+        assert_eq!((w[0].as_integer(), w[2].as_integer()), (Some(i64::from(gid)), Some(i64::from(alias))));
+        assert_eq!(w[1], w[3], "the same width");
+        let (_, program) = stream_data(&d, fd.get("FontFile3").unwrap());
+        let program = Cff::parse(&program).unwrap();
+        assert_eq!(program.num_glyphs(), 3);
+        assert_eq!(program.glyph_bbox(1).unwrap(), program.glyph_bbox(2).unwrap());
+        let s = String::from_utf8_lossy(&bytes).into_owned();
+        let second = u32::from(text.chars().nth(1).unwrap());
+        assert!(s.contains(&format!("<{alias:04X}> <{second:04X}>")), "ToUnicode");
+    }
 }

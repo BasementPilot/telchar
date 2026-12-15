@@ -1,6 +1,7 @@
 //! Pair kerning from the OpenType GPOS table (lookup type 2, `kern` feature)
 //! and the legacy `kern` table (format 0), per ISO/IEC 14496-22.
 
+use crate::layout::{Coverage, feature_subtables};
 use crate::reader::{Reader, u16_at};
 use telchar_syntax::Result;
 use std::collections::BTreeMap;
@@ -23,50 +24,6 @@ struct ClassPairs {
     class2_count: u16,
     /// class1 * class2_count + class2 -> xAdvance of the first glyph.
     values: Vec<i16>,
-}
-
-#[derive(Debug, Clone)]
-enum Coverage {
-    Glyphs(Vec<u16>),
-    Ranges(Vec<(u16, u16, u16)>),
-}
-
-impl Coverage {
-    fn parse(data: &[u8], at: usize) -> Result<Self> {
-        let mut r = Reader::at(data, at);
-        match r.u16()? {
-            1 => {
-                let n = r.u16()?;
-                Ok(Self::Glyphs((0..n).map(|_| r.u16()).collect::<Result<_>>()?))
-            }
-            2 => {
-                let n = r.u16()?;
-                let ranges = (0..n).map(|_| Ok((r.u16()?, r.u16()?, r.u16()?))).collect::<Result<_>>()?;
-                Ok(Self::Ranges(ranges))
-            }
-            _ => Ok(Self::Glyphs(Vec::new())),
-        }
-    }
-
-    fn index(&self, glyph: u16) -> Option<usize> {
-        match self {
-            Self::Glyphs(g) => g.binary_search(&glyph).ok(),
-            Self::Ranges(r) => r
-                .iter()
-                .find(|(s, e, _)| (*s..=*e).contains(&glyph))
-                .map(|(s, _, start_index)| usize::from(*start_index) + usize::from(glyph - s)),
-        }
-    }
-
-    fn glyphs(&self) -> Vec<(u16, usize)> {
-        match self {
-            Self::Glyphs(g) => g.iter().enumerate().map(|(i, &g)| (g, i)).collect(),
-            Self::Ranges(r) => r
-                .iter()
-                .flat_map(|&(s, e, idx)| (s..=e).map(move |g| (g, usize::from(idx) + usize::from(g - s))))
-                .collect(),
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -164,41 +121,9 @@ impl Kerning {
     }
 
     fn load_gpos(&mut self, gpos: &[u8]) -> Result<()> {
-        let feature_list = usize::from(u16_at(gpos, 6)?);
-        let lookup_list = usize::from(u16_at(gpos, 8)?);
-        // Every lookup referenced by any 'kern' feature.
-        let mut lookups: Vec<u16> = Vec::new();
-        let count = u16_at(gpos, feature_list)?;
-        for i in 0..usize::from(count) {
-            let rec = feature_list + 2 + i * 6;
-            if gpos.get(rec..rec + 4) != Some(b"kern") {
-                continue;
-            }
-            let feature = feature_list + usize::from(u16_at(gpos, rec + 4)?);
-            let n = u16_at(gpos, feature + 2)?;
-            for j in 0..usize::from(n) {
-                let l = u16_at(gpos, feature + 4 + j * 2)?;
-                if !lookups.contains(&l) {
-                    lookups.push(l);
-                }
-            }
-        }
-        lookups.sort_unstable();
-        for l in lookups {
-            let lookup = lookup_list + usize::from(u16_at(gpos, lookup_list + 2 + usize::from(l) * 2)?);
-            let kind = u16_at(gpos, lookup)?;
-            let sub_count = u16_at(gpos, lookup + 4)?;
-            for s in 0..usize::from(sub_count) {
-                let mut sub = lookup + usize::from(u16_at(gpos, lookup + 6 + s * 2)?);
-                let mut sub_kind = kind;
-                if kind == 9 {
-                    // Extension positioning: the real subtable is elsewhere.
-                    sub_kind = u16_at(gpos, sub + 2)?;
-                    sub += Reader::at(gpos, sub + 4).u32()? as usize;
-                }
-                if sub_kind == 2 {
-                    self.load_pair_pos(gpos, sub)?;
-                }
+        for (kind, subtable) in feature_subtables(gpos, b"kern", 9)? {
+            if kind == 2 {
+                self.load_pair_pos(gpos, subtable)?;
             }
         }
         Ok(())

@@ -31,8 +31,8 @@ and `D`), so readers without support for 12.3.2.3 still navigate.
 
 **Characters sharing a glyph** get separate character codes, because each code
 needs its own Unicode value (14.8.2.6). TrueType fonts use a `CIDToGIDMap`
-stream with Identity-H, which all tested readers understand. CFF fonts have no
-such map and use an embedded encoding CMap.
+stream with Identity-H, which all tested readers understand. For CFF
+fonts see ADR 0012.
 
 **WTPDF checks are a subset.** `Document::check_wtpdf` covers rules a program
 can decide. An empty result is not a conformance claim, and Telchar never

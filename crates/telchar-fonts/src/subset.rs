@@ -85,7 +85,7 @@ fn cmap(map: &[(u16, u16)]) -> Result<Vec<u8>> {
 
 fn build(font: &Font, glyphs: &BTreeSet<u16>, cmap: Option<Vec<u8>>) -> Result<Vec<u8>> {
     if font.outlines() != crate::font::Outlines::TrueType {
-        return Err(Error::unsupported("9.9.2", "subsetting requires TrueType outlines; embed CFF fonts whole"));
+        return Err(Error::unsupported("9.9.2", "this subset requires TrueType outlines; see cff::Cff::subset"));
     }
     if !font.permissions().allows_embedding() {
         return Err(Error::new(

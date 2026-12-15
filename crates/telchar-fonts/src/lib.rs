@@ -1,4 +1,4 @@
-//! Telchar's native font engine: TrueType/OpenType (glyf) parsing, metrics,
+//! Telchar's native font engine: TrueType/OpenType (glyf and CFF) parsing, metrics,
 //! character-to-glyph mapping, embedding permissions and subsetting, with no
 //! external dependencies (ADR 0001).
 //!
@@ -13,11 +13,15 @@
 #![forbid(unsafe_code)]
 
 pub mod cff;
+mod charstring;
 pub mod font;
 pub mod kerning;
+mod layout;
 mod reader;
 pub mod subset;
+mod vertical;
 
+pub use cff::Cff;
 pub use font::{Font, FontMetrics, Outlines, Permissions, TableRecord};
 pub use kerning::Kerning;
 pub use subset::{checksum, glyph_closure, subset, subset_with_cmap};

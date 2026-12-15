@@ -1,8 +1,10 @@
 //! TrueType / OpenType (glyf) font parsing: table directory and the tables
 //! PDF embedding needs (ISO 32000-2 9.6.3, 9.8, 9.9; ISO/IEC 14496-22).
 
+use crate::cff::Cff;
 use crate::kerning::Kerning;
 use crate::reader::{Reader, font_error, u16_at};
+use crate::vertical::Vertical;
 use telchar_syntax::{Error, Result};
 use std::collections::BTreeMap;
 
@@ -64,7 +66,7 @@ pub enum Outlines {
     /// TrueType outlines (`glyf`/`loca`); embedded as FontFile2 (Table 124).
     TrueType,
     /// CFF outlines (`CFF ` table) in an OpenType wrapper; embedded as
-    /// FontFile3 /OpenType (Table 124). Only name-keyed CFF is supported.
+    /// FontFile3 (Table 124). The glyphs can have names or CIDs.
     Cff,
 }
 
@@ -97,7 +99,7 @@ pub struct FontMetrics {
     pub serif: Option<bool>,
 }
 
-/// A parsed TrueType font (OpenType with TrueType outlines).
+/// A parsed TrueType or OpenType font.
 #[derive(Debug, Clone)]
 pub struct Font {
     data: Vec<u8>,
@@ -112,13 +114,14 @@ pub struct Font {
     permissions: Permissions,
     kerning: Kerning,
     outlines: Outlines,
+    vertical: Vertical,
 }
 
 impl Font {
     /// Parses a TrueType or OpenType font program (sfnt version 0x00010000,
     /// 'true' or 'OTTO').
     ///
-    /// OpenType fonts with CID-keyed CFF or CFF2 outlines are unsupported.
+    /// OpenType fonts with CFF2 outlines are unsupported.
     /// Font collections ('ttcf') need an index via [`Font::from_collection`].
     pub fn parse(data: impl Into<Vec<u8>>) -> Result<Self> {
         let data = data.into();
@@ -174,10 +177,7 @@ impl Font {
         let outlines = if tables.contains_key(b"glyf") && tables.contains_key(b"loca") {
             Outlines::TrueType
         } else if let Some(t) = tables.get(b"CFF ") {
-            let info = crate::cff::inspect(&data[t.offset..t.offset + t.length])?;
-            if info.cid_keyed {
-                return Err(Error::unsupported("9.7.4.2", "CID-keyed CFF fonts (ROS) are not supported yet"));
-            }
+            crate::cff::inspect(&data[t.offset..t.offset + t.length])?;
             Outlines::Cff
         } else if tables.contains_key(b"CFF2") {
             return Err(Error::unsupported("9.9", "CFF2 outlines are not supported"));
@@ -210,6 +210,7 @@ impl Font {
             permissions: Permissions { fs_type: 0 },
             kerning: Kerning::default(),
             outlines,
+            vertical: Vertical::default(),
         };
         font.read_head_maxp_hhea()?;
         font.read_hmtx()?;
@@ -217,6 +218,7 @@ impl Font {
         font.read_os2_post()?;
         font.read_name()?;
         font.kerning = Kerning::load(font.table(b"GPOS"), font.table(b"kern"));
+        font.vertical = Vertical::load(|tag| font.table(tag), font.num_glyphs);
         Ok(font)
     }
 
@@ -521,8 +523,9 @@ impl Font {
 
     /// The glyph's bounding box (xMin, yMin, xMax, yMax), `None` if empty.
     pub fn glyph_bbox(&self, glyph: u16) -> Result<Option<[i16; 4]>> {
-        if self.outlines != Outlines::TrueType {
-            return Ok(None);
+        if self.outlines == Outlines::Cff {
+            let bbox = Cff::parse(self.required(b"CFF ")?)?.glyph_bbox(glyph)?;
+            return Ok(bbox.map(|[l, b, r, t]| [l.floor() as i16, b.floor() as i16, r.ceil() as i16, t.ceil() as i16]));
         }
         let data = self.glyph_data(glyph)?;
         if data.is_empty() {
@@ -588,6 +591,44 @@ impl Font {
     #[must_use]
     pub fn has_kerning(&self) -> bool {
         !self.kerning.is_empty()
+    }
+
+    /// Whether the font has metrics for vertical writing (`vmtx`).
+    #[must_use]
+    pub fn has_vertical_metrics(&self) -> bool {
+        self.vertical.has_metrics()
+    }
+
+    /// How far vertical text moves down after a glyph, in font units. One em
+    /// for fonts without vertical metrics.
+    #[must_use]
+    pub fn vertical_advance(&self, glyph: u16) -> u16 {
+        self.vertical.advance(glyph).unwrap_or(self.metrics.units_per_em)
+    }
+
+    /// The height of the origin for vertical writing above the baseline, in
+    /// font units: from `VORG`, or from the top side bearing. Fonts without
+    /// vertical metrics get the middle of ascender and descender in the
+    /// middle of the em.
+    pub fn vertical_origin(&self, glyph: u16) -> Result<i16> {
+        if let Some(origin) = self.vertical.origin(glyph) {
+            return Ok(origin);
+        }
+        if let Some(bearing) = self.vertical.bearing(glyph)
+            && let Some([.., top]) = self.glyph_bbox(glyph)?
+        {
+            return Ok(top.saturating_add(bearing));
+        }
+        let m = &self.metrics;
+        let origin = (i32::from(m.ascent) + i32::from(m.descent) + i32::from(m.units_per_em)) / 2;
+        Ok(origin.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16)
+    }
+
+    /// The form of a glyph for vertical writing (feature `vert` of GSUB), for
+    /// example of brackets; the same glyph if there is no other.
+    #[must_use]
+    pub fn vertical_form(&self, glyph: u16) -> u16 {
+        self.vertical.form(glyph)
     }
 
     /// The whole font file.

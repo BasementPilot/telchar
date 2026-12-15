@@ -1,6 +1,6 @@
 # Implementation plan
 
-Current state: M1–M17 done (see CONFORMANCE.md), so every milestone of ROADMAP.md is. What follows are
+Current state: M1–M18 done (see CONFORMANCE.md), so every milestone of ROADMAP.md is. What follows are
 follow-ups.
 
 ## (done) M4 Filters (7.4) — crate `telchar-filters`
@@ -13,7 +13,7 @@ follow-ups.
 
 ## (done) M5 Object and cross-reference streams (7.5.7, 7.5.8)
 ## (done) M6 Fonts and text (`telchar-fonts`, ADR 0001)
-## (done) M6b OpenType/CFF fonts embedded whole (FontFile3 /OpenType, CIDFontType0). Follow-ups: CFF subsetting, CID-keyed CFF (charset CID mapping), vertical writing
+## (done) M6b OpenType/CFF fonts (CIDFontType0), replaced by M18
 ## (done) M7 Images
 ## (done) M8 metadata and text strings
 ## (done) M9 navigation
@@ -26,7 +26,7 @@ follow-ups.
 ## (done) M15 interactive forms (ADR 0009). Follow-ups: FDF (12.7.8), import-data actions, button icons, rich text
 ## (done) M16 annotations (ADR 0010). Follow-ups: applying redactions, rich text, measurements, curved paths, screen, 3D and rich media annotations, tagging annotations in existing files
 ## (done) M17 image gaps (ADR 0011). Follow-ups: `Interpolate`, colour chunks of PNG without a profile
+## (done) M18 font gaps (ADR 0012). Follow-ups: CFF2, vertical kerning, CFF in simple fonts
 ## Next, in order:
-1. Font gaps: CFF subsetting, CID-keyed CFF, vertical writing.
-2. PDF/A-4 and PDF/UA-2 identification schemas, checked with veraPDF.
-3. Public-key security handlers (7.6.5), PKCS #12 keys.
+1. PDF/A-4 and PDF/UA-2 identification schemas, checked with veraPDF.
+2. Public-key security handlers (7.6.5), PKCS #12 keys.

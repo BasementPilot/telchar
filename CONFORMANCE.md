@@ -160,14 +160,15 @@ independent validator was available.
 | 9.3 | Text state operators Tc Tw Tz TL Tf Tr Ts | Done | document, example `text.pdf` | `Tw` has no effect on 2-byte codes (9.3.3); use `TJ` |
 | 9.4 | Text objects BT/ET, Td Tm T*, Tj TJ | Done | document, example | `TD`, `'` and `"` are parsed but not emitted by the builder |
 | 9.6.3 / ISO/IEC 14496-22 | TrueType parsing: head, hhea, maxp, hmtx, loca, glyf (incl. composites), cmap 0/4/6/12, name, OS/2, post; GPOS PairPos kerning (formats 1, 2, extension), legacy kern format 0 | Done | fonts (cross-checked with MuPDF and fontTools) | Variable fonts embed the default instance |
-| 9.7.4 | CIDFontType2, CIDSystemInfo, DW, W, CIDToGIDMap (Identity or stream) | Done | document `text` | Horizontal writing only (no DW2/W2, vertical CMaps) |
-| 9.7.4.2 / Table 124 | OpenType with name-keyed CFF outlines: CIDFontType0, FontFile3 /OpenType, CIDs = GIDs | Done | fonts, document, example (MuPDF render and extraction) | Embedded whole (no CFF subsetting); CID-keyed CFF (ROS) and CFF2 raise Unsupported |
-| 9.7.5.2 | Identity-H encoding | Done | document | Other predefined CMaps are not used |
+| 9.7.4 | CIDFontType2, CIDSystemInfo, DW, W, CIDToGIDMap (Identity or stream) | Done | document `text` | — |
+| 9.2.4, 9.7.4.3 | Vertical writing: DW2, W2, Identity-V; `vhea`/`vmtx`, `VORG` and the GSUB feature `vert` | Done | fonts, document `text`, `tools/verify_fonts.py` (MuPDF, Windows PDF engine) | Characters stand upright: rotating Latin text is up to the caller; no vertical kerning |
+| 9.7.4.2 / Table 124 | OpenType with CFF outlines, name-keyed or CID-keyed: CIDFontType0, FontFile3 /CIDFontType0C | Done | fonts `cff`, `charstring`, document, `tools/verify_fonts.py` (outlines compared with fontTools; MuPDF, pypdf, pdfminer, Windows PDF engine), font rules of veraPDF | CFF2 and Type 1 charstrings raise Unsupported; fonts for simple font dictionaries need TrueType outlines |
+| 9.7.5.2 | Identity-H and Identity-V encodings | Done | document | Other predefined CMaps are not used |
 | 9.7.6 | Type 0 fonts | Done | document | — |
 | 9.8 | Font descriptors (Table 120), flags (Table 121) | Done | document | StemV is 0 (unknown); Serif flag from PANOSE when available |
 | 9.9 | Embedded TrueType programs (FontFile2, Length1), fsType permissions | Done | fonts, document | Subsets keep glyph IDs; required tables plus cvt/fpgm/prep |
-| 9.9.2 | Font subsets, unique six-letter tags; no tag for fonts embedded whole | Done | document | — |
-| 9.10.3 | ToUnicode CMaps (bfchar, UTF-16BE) | Done | document, MuPDF text extraction | One character per code. CFF fonts whose characters share a glyph use an embedded encoding CMap: correct per 9.7.5.3, but pypdf and pdfminer.six cannot extract such text and MuPDF merges the characters |
+| 9.9.2 | Subsets of TrueType and CFF fonts, unique six-letter tags; no tag for fonts with all glyphs | Done | fonts, document | — |
+| 9.10.3 | ToUnicode CMaps (bfchar, UTF-16BE) | Done | document, text extraction with MuPDF, pypdf and pdfminer | One character per code |
 | 9.6.2.2 | Standard 14 fonts | Not used | — | PDF 2.0 requires widths and descriptors; Telchar embeds fonts instead (ADR 0001) |
 | 8.9.3–8.9.5 | Image XObjects (Table 87): device spaces, the ICC profile of the PNG or JPEG file, or any other space with matching components, 1–16 bit, Flate with PNG predictor; diagnostics for image dictionaries | Done | images, document `images`, pixel check `tools/verify_images.py` | `Decode` arrays other than the CMYK JPEG inversion, `Interpolate`, `Intent`, `Alternates` are not written; `gAMA`, `cHRM`, `sRGB` and `cICP` of PNG files are ignored (ADR 0011) |
 | 8.6.6.3 | Indexed colour spaces | Done | images, document `color`, pixel check `tools/verify_color.py` | The table is written as a string, not as a stream |
