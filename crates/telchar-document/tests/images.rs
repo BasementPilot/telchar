@@ -357,6 +357,7 @@ fn inline_images_round_trip() {
             ImageSource::Jpeg { data, .. } => assert_eq!(&image.data, data),
             ImageSource::Fax { data, .. } => assert_eq!(&image.data, data),
             ImageSource::Jbig2(jbig2) => assert_eq!(image.data, jbig2.data),
+            ImageSource::Jpeg2000 { .. } => panic!("no inline image"),
         }
     }
     assert!(found[8].dict.contains_key("DecodeParms") && found[8].data.len() < 200);
@@ -429,7 +430,7 @@ fn diagnostics_of_inline_images() {
         (b"BI /W 2 /H 1 /BPC 8 /CS /None /L 2 ID ab\nEI", &["8.9.7"]),
         (b"BI /W 2 /H 1 /BPC 8 /CS [/Indexed /Lab 1 <00>] /L 2 ID ab\nEI", &["8.9.7"]),
         (b"BI /W 2 /H 1 /BPC 8 /CS /G /F /JPX /L 2 ID ab\nEI", &["8.9.7"]),
-        (b"BI /W 2 /H 1 /BPC 8 /CS /G /F /JPXDecode /L 2 ID ab\nEI", &["8.9.7"]),
+        (b"BI /W 2 /H 1 /BPC 8 /CS /G /F /JPXDecode /L 2 ID ab\nEI", &["8.9.7", "7.4.9"]),
         (b"BI /H 1 /BPC 8 /CS /G /L 2 ID ab\nEI", &["8.9.5.1"]),
         (b"BI /W 2 /H 1 /IM true /D [2 0] /L 1 ID a\nEI", &["8.9.6.2"]),
         (b"BI /W 2 /H 1 /BPC 8 /CS /G /L 2 ID ab", &["7.8.2"]),

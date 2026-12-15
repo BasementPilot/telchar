@@ -21,6 +21,7 @@ pub mod chain;
 pub mod deflate;
 pub mod inflate;
 pub mod jbig2;
+pub mod jpx;
 pub mod lzw;
 mod mq;
 pub mod predictor;
@@ -32,6 +33,7 @@ pub use chain::{DecodeLimits, FilterSpec, decode_data, decode_stream, filter_pip
 pub use deflate::{Level, deflate, encode_zlib};
 pub use inflate::{adler32, decode_zlib, inflate};
 pub use jbig2::{Jbig2Image, decode_jbig2};
+pub use jpx::{JpxChannel, JpxChannelKind, JpxColorSpace, JpxImage, JpxSamples, decode_jpx, jp2_from_codestream};
 pub use lzw::{decode_lzw, encode_lzw};
 pub use predictor::{PredictorParams, decode_predictor, encode_png};
 pub use run_length::{decode_run_length, encode_run_length};

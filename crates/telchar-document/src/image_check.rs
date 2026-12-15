@@ -171,6 +171,25 @@ impl Document<'_> {
         Ok(())
     }
 
+    /// Checks JPEG 2000 data, if the image has them.
+    fn check_jpx(
+        &self,
+        stream: &Stream,
+        size: [Option<i64>; 2],
+        components: Option<usize>,
+        push: &mut Push<'_>,
+    ) -> Result<()> {
+        let Some(data) = crate::jpeg2000::jpx_data(self, stream)? else { return Ok(()) };
+        let mut dict = Dictionary::new();
+        for key in ["ImageMask", "ColorSpace", "SMask", "SMaskInData"] {
+            if let Some(value) = self.entry(&stream.dict, key)? {
+                dict.set(key, value);
+            }
+        }
+        crate::jpeg2000::check(&data, &dict, size, components, push);
+        Ok(())
+    }
+
     pub(crate) fn check_image(&self, stream: &Stream, push: &mut Push<'_>) -> Result<()> {
         let dict = &stream.dict;
         let integer = |key: &str| Ok::<_, telchar_syntax::Error>(self.entry(dict, key)?.and_then(|o| o.as_integer()));
@@ -220,6 +239,7 @@ impl Document<'_> {
                     self.check_bilevel(stream, clause, size, push)?;
                 }
             }
+            self.check_jpx(stream, size, None, push)?;
             return Ok(());
         }
 
@@ -298,6 +318,7 @@ impl Document<'_> {
                 self.check_bilevel(stream, clause, size, push)?;
             }
         }
+        self.check_jpx(stream, size, components, push)?;
         // The data of other filter chains would have to be decoded first.
         let only_filter = match dict.get("Filter") {
             Some(Object::Array(filters)) => filters.len() == 1,

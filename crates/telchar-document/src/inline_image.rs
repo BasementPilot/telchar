@@ -366,6 +366,9 @@ impl InlineImage {
         if matches!(image, ImageSource::Jbig2(_)) {
             return Err(Error::new(ErrorKind::InvalidContent, "JBIG2 data shall not be inline images (7.4.7)"));
         }
+        if matches!(image, ImageSource::Jpeg2000 { .. }) {
+            return Err(Error::new(ErrorKind::InvalidContent, "JPEG 2000 data shall not be inline images (7.4.9)"));
+        }
         // Without alpha there is no soft mask to be added.
         let none = telchar_syntax::ObjectId { number: 0, generation: 0 };
         let components = image.sample_components();

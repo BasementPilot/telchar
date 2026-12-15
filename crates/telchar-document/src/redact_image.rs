@@ -3,6 +3,7 @@
 //! gone from the file.
 
 use crate::geometry::Matrix;
+use crate::jpeg2000::plain_image;
 use crate::redact_path::{Region, cells};
 use crate::rewrite::Rewrite;
 use crate::structure::err;
@@ -198,6 +199,7 @@ fn clean_samples(
     to_unit: &Matrix,
     regions: &[Region],
 ) -> Result<Stream> {
+    let image = &plain_image(objects, image)?;
     let mut dict = image.dict.clone();
     let reversed = is_reversed(objects, &dict)?;
     if objects.entry(&dict, "ImageMask")? == Object::Boolean(true) {
@@ -205,10 +207,6 @@ fn clean_samples(
         // 0 paints, unless Decode is reversed (8.9.6.2).
         samples.fill(regions, to_unit, &[u16::from(!reversed)]);
         return Ok(samples.stream(dict));
-    }
-    if !dict.contains_key("ColorSpace") {
-        // Only JPXDecode permits that. It is an error for other filters.
-        objects.decode(image)?;
     }
     let (components, white) = color_space(objects, dict.get("ColorSpace").unwrap_or(&Object::Null))?;
     let mut samples = Samples::read(objects, image, components, None)?;
@@ -218,6 +216,7 @@ fn clean_samples(
     let soft = dict.get("SMask").map(|o| objects.stream(o)).transpose()?.flatten();
     let mask = objects.entry(&dict, "Mask")?;
     if let Some((_, soft)) = &soft {
+        let soft = &plain_image(objects, soft)?;
         let reversed = is_reversed(objects, &soft.dict)?;
         let mut alpha = Samples::read(objects, soft, 1, None)?;
         let transparent = if reversed { greatest(alpha.bits) } else { 0 };
@@ -225,6 +224,7 @@ fn clean_samples(
         dict.set("SMask", objects.add(alpha.stream(soft.dict.clone())));
     }
     if let Some((_, hard)) = objects.stream(&mask)? {
+        let hard = plain_image(objects, &hard)?;
         let reversed = is_reversed(objects, &hard.dict)?;
         let mut stencil = Samples::read(objects, &hard, 1, Some(1))?;
         stencil.fill(regions, to_unit, &[u16::from(!reversed)]);

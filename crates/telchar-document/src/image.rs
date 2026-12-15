@@ -1,7 +1,7 @@
 //! Image XObjects (ISO 32000-2 8.9.5), soft masks (11.6.5.2), colour key
 //! masks (8.9.6.4), Indexed colour spaces (8.6.6.3), stencil and explicit
 //! masks (8.9.6.2, 8.9.6.3), and data that are embedded as they are: JPEG
-//! (7.4.8), facsimile (7.4.6) and JBIG2 (7.4.7).
+//! (7.4.8), facsimile (7.4.6), JBIG2 (7.4.7) and JPEG 2000 (7.4.9).
 
 use crate::geometry::numbers;
 use crate::graphics::RenderingIntent;
@@ -9,8 +9,8 @@ use crate::icc::{IccColorSpace, IccProfile};
 use crate::image_color::{code_point_profile, stated_intent, stated_profile};
 use crate::optional::OptionalContent;
 use telchar_filters::{
-    CcittParams, DecodeLimits, Jbig2Image, PredictorParams, decode_ccitt, decode_jbig2, encode_ccitt, encode_png,
-    encode_zlib,
+    CcittParams, DecodeLimits, Jbig2Image, JpxColorSpace, JpxImage, PredictorParams, decode_ccitt, decode_jbig2,
+    encode_ccitt, encode_png, encode_zlib, jp2_from_codestream,
 };
 use telchar_images::{ColorChunks, ColorSpace, Image, JpegInfo, StencilMask, inspect_jpeg};
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Object, ObjectId, PdfString, Result, Stream};
@@ -36,6 +36,13 @@ pub enum ImageSource {
     },
     /// A black-and-white image as JBIG2 data, see [`ImageSource::jbig2`].
     Jbig2(Jbig2Image),
+    /// A JPEG 2000 file, see [`ImageSource::jpeg2000`].
+    Jpeg2000 {
+        /// What the file says about the image.
+        info: JpxImage,
+        /// The file.
+        data: Vec<u8>,
+    },
 }
 
 /// How an image is painted, apart from its samples (Table 87), for
@@ -94,7 +101,7 @@ impl AlternateImage {
 }
 
 impl ImageSource {
-    /// Detects PNG, JPEG or JBIG2 data and prepares it for embedding. Of
+    /// Detects PNG, JPEG, JPEG 2000 or JBIG2 data and prepares it for embedding. Of
     /// JBIG2 files it takes the first page; [`Jbig2Image::from_file`] is for
     /// others.
     pub fn from_bytes(data: &[u8]) -> Result<Self> {
@@ -104,8 +111,10 @@ impl ImageSource {
             Ok(Self::Jpeg { info: inspect_jpeg(data)?, data: data.to_vec() })
         } else if Jbig2Image::is_file(data) {
             Self::jbig2(Jbig2Image::from_file(data, 1)?)
+        } else if JpxImage::is_jpx(data) {
+            Self::jpeg2000(data.to_vec())
         } else {
-            Err(Error::new(ErrorKind::InvalidContent, "image data is neither PNG nor JPEG nor JBIG2"))
+            Err(Error::new(ErrorKind::InvalidContent, "image data is neither PNG nor JPEG nor JPEG 2000 nor JBIG2"))
         }
     }
 
@@ -158,6 +167,26 @@ impl ImageSource {
         Ok(Self::Jbig2(image))
     }
 
+    /// A JPEG 2000 file (JP2, or JPX with the features that PDF permits) to be
+    /// embedded as it is. A codestream alone becomes a file if it has one
+    /// component (gray) or three (sRGB). The headers and the division
+    /// into tiles are checked, the samples are not decoded.
+    ///
+    /// The colour space is the one in the file, unless the document states
+    /// another; opacity in the file takes effect.
+    pub fn jpeg2000(mut data: Vec<u8>) -> Result<Self> {
+        let mut info = JpxImage::read(&data)?;
+        if !info.is_file {
+            data = jp2_from_codestream(&data)?;
+            info = JpxImage::read(&data)?;
+        }
+        if info.colors().is_empty() {
+            return Err(bad("the JPEG 2000 file has no colour channels (7.4.9)"));
+        }
+        crate::jpeg2000::mask_in_data(&info)?;
+        Ok(Self::Jpeg2000 { info, data })
+    }
+
     /// Width and height in samples.
     #[must_use]
     pub fn size(&self) -> (u32, u32) {
@@ -166,6 +195,7 @@ impl ImageSource {
             Self::Jpeg { info, .. } => (u32::from(info.width), u32::from(info.height)),
             Self::Fax { params, .. } => (params.columns, params.rows),
             Self::Jbig2(image) => (image.width, image.height),
+            Self::Jpeg2000 { info, .. } => (info.width, info.height),
         }
     }
 
@@ -175,6 +205,7 @@ impl ImageSource {
             Self::Raw(image) => image.color.components(),
             Self::Jpeg { info, .. } => usize::from(info.components),
             Self::Fax { .. } | Self::Jbig2(_) => 1,
+            Self::Jpeg2000 { info, .. } => info.colors().len(),
         }
     }
 
@@ -188,7 +219,11 @@ impl ImageSource {
 
     /// Whether the image itself has an opacity or a colour key.
     pub(crate) fn is_transparent(&self) -> bool {
-        matches!(self, Self::Raw(i) if i.alpha.is_some() || i.color_key.is_some())
+        match self {
+            Self::Raw(image) => image.alpha.is_some() || image.color_key.is_some(),
+            Self::Jpeg2000 { info, .. } => !info.opacities().is_empty(),
+            _ => false,
+        }
     }
 
     /// The ICC profile in the file, which is not checked yet.
@@ -198,11 +233,16 @@ impl ImageSource {
             Self::Raw(image) => image.icc_profile.as_deref(),
             Self::Jpeg { info, .. } => info.icc_profile.as_deref(),
             Self::Fax { .. } | Self::Jbig2(_) => None,
+            Self::Jpeg2000 { info, .. } => match info.color_spaces.first() {
+                Some(JpxColorSpace::Icc(profile)) => Some(profile),
+                _ => None,
+            },
         }
     }
 
     /// The image without its ICC profile and other statements about its
-    /// colours, so that they are those of the device.
+    /// colours, so that they are those of the device. Only the colour space sYCC
+    /// of JPEG 2000 files stays, as no other space has such samples.
     #[must_use]
     pub fn without_icc_profile(mut self) -> Self {
         match &mut self {
@@ -212,6 +252,11 @@ impl ImageSource {
             }
             Self::Jpeg { info, .. } => info.icc_profile = None,
             Self::Fax { .. } | Self::Jbig2(_) => {}
+            Self::Jpeg2000 { info, .. } => {
+                if !crate::jpeg2000::is_ycc(info) {
+                    info.color_spaces.clear();
+                }
+            }
         }
         self
     }
@@ -235,6 +280,15 @@ impl ImageSource {
     /// The colour space of the embedded profile, or of other statements in
     /// the file.
     pub(crate) fn embedded_space(&self) -> Result<Option<crate::color::ColorSpace>> {
+        if let Self::Jpeg2000 { info, .. } = self {
+            // The file itself says it.
+            return if info.color_spaces.is_empty() || crate::jpeg2000::stated_space(info).is_some() {
+                Ok(None)
+            } else {
+                Err(bad("PDF does not permit the colour space of the JPEG 2000 file, or it is not known (7.4.9); \
+                     state one, or without_icc_profile ignores it"))
+            };
+        }
         if let Self::Raw(image) = self {
             let gray = image.color == ColorSpace::Gray;
             let stated = match (code_point_profile(&image.color_chunks, gray), &image.icc_profile) {
@@ -295,6 +349,9 @@ pub(crate) fn sample_space(source: &ImageSource, space: &crate::color::ColorSpac
         }
         other => (other.sample_components(), space.clone()),
     };
+    if matches!(source, ImageSource::Jpeg2000 { info, .. } if crate::jpeg2000::is_ycc(info)) {
+        return Err(bad("the samples of the JPEG 2000 file are sYCC, not colours of another space (7.4.9)"));
+    }
     if matches!(space, Space::Pattern(_)) || space.components() != components {
         return Err(Error::new(
             ErrorKind::InvalidContent,
@@ -396,6 +453,31 @@ pub(crate) fn image_streams(
             let space = space.unwrap_or_else(|| Object::name("DeviceGray"));
             Ok(Stream::new(dict.with("ColorSpace", space), data))
         }
+        ImageSource::Jpeg2000 { info, data } => {
+            let mut dict = base_dict(info.width, info.height).with("Filter", Object::name("JPXDecode"));
+            let space = match space {
+                None if info.color_spaces.is_empty() => {
+                    let name = crate::jpeg2000::device_space(info.colors().len());
+                    Some(Object::name(name.ok_or_else(|| bad("no device colour space fits the JPEG 2000 file"))?))
+                }
+                space => space,
+            };
+            if let Some(space) = space {
+                dict.set("ColorSpace", space);
+            }
+            // It has no effect (Table 87), but some readers need it for palettes.
+            let mut bits = info.colors().into_iter().map(|c| info.channels[c].bits);
+            if let Some(first @ (1 | 2 | 4 | 8 | 16)) = bits.next()
+                && bits.all(|b| b == first)
+            {
+                dict.set("BitsPerComponent", i64::from(first));
+            }
+            let mask = crate::jpeg2000::mask_in_data(info)?;
+            if mask != 0 {
+                dict.set("SMaskInData", mask);
+            }
+            Ok(Stream::new(dict, data.clone()))
+        }
         ImageSource::Raw(img) => {
             img.validate()?;
             let mut dict = base_dict(img.width, img.height)
@@ -431,7 +513,13 @@ fn bilevel_stream(source: &ImageSource) -> Result<(Dictionary, Vec<u8>)> {
             (if params.is_empty() { dict } else { dict.with("DecodeParms", params) }, data.clone())
         }
         ImageSource::Jbig2(image) => (dict.with("Filter", Object::name("JBIG2Decode")), image.data.clone()),
-        _ => return Err(bad("only facsimile and JBIG2 data can be a stencil mask as they are (8.9.6.2)")),
+        ImageSource::Jpeg2000 { info, data } => {
+            if info.channels.len() != 1 || info.channels[0].bits != 1 || info.channels[0].signed {
+                return Err(bad("JPEG 2000 data of a stencil mask shall have one channel with 1 bit (7.4.9)"));
+            }
+            (dict.with("Filter", Object::name("JPXDecode")), data.clone())
+        }
+        _ => return Err(bad("only facsimile, JBIG2 and JPEG 2000 data can be a stencil mask as they are (8.9.6.2)")),
     })
 }
 

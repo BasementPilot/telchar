@@ -875,6 +875,14 @@ impl DocumentBuilder {
             None => vec![[0.0, 1.0]; image.color_components()],
         };
         let samples = space.map(|space| crate::image::sample_space(image, space)).transpose()?;
+        if matches!(image, ImageSource::Jpeg2000 { info, .. } if !info.color_spaces.is_empty())
+            && space.is_none()
+            && options.decode.is_some()
+        {
+            return Err(bad(
+                "Decode has no effect on JPEG 2000 data without a colour space of the document (Table 87)",
+            ));
+        }
         let matte = options.matte(image, &ranges)?;
         let decode = options.decode.as_ref();
         let decode = decode.map(|d| crate::image::decode_array(d, image.sample_components())).transpose()?;
@@ -985,9 +993,10 @@ impl DocumentBuilder {
         Ok(self.writer.add(stream))
     }
 
-    /// Embeds facsimile or JBIG2 data as a stencil mask (8.9.6.2), which
+    /// Embeds facsimile, JBIG2 or JPEG 2000 data as a stencil mask (8.9.6.2), which
     /// paints the black pixels in the current colour and leaves the others
-    /// transparent: for scanned text, also over a photograph.
+    /// transparent: for scanned text, also over a photograph. Few readers can
+    /// do that with JPEG 2000 data.
     pub fn add_stencil_image(&mut self, image: &ImageSource, interpolate: bool) -> Result<ObjectId> {
         let mut stream = crate::image::stencil_image_stream(image)?;
         self.set_jbig2_globals(image, &mut stream.dict);

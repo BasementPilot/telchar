@@ -66,7 +66,7 @@ impl RedactionOptions {
     }
 
     /// Removes images as a whole if an area covers a part of them and
-    /// Telchar cannot decode them (JPEG and JPEG 2000).
+    /// Telchar cannot decode them (JPEG).
     #[must_use]
     pub fn remove_undecodable_images(mut self) -> Self {
         self.remove_undecodable_images = true;

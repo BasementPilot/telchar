@@ -27,3 +27,24 @@ fit this repository, so that the test is ignored unless they are in `spec/`.
 
 **Uncompressed mode of facsimile coding** is an extension of T.4 and T.6 that hardly any program writes. It raises
 `Unsupported`.
+
+**JPEG 2000 files are read, not decoded, when they are embedded.** Decoding takes seconds for large photographs. The headers
+and the lengths of the tile-parts are checked instead. A codestream alone becomes a file, as 7.4.9 asks for a file.
+
+**The colour space stays in the file.** `ColorSpace` is only written if the caller states one or calls
+`without_icc_profile`, and then the one in the file has no effect. A file with a colour space that is neither sRGB, gray, sYCC, CMYK nor a
+profile that PDF permits is an error until the caller states one. One opacity channel for all colours becomes `SMaskInData`; other
+opacity is an error, because it would be lost.
+
+**The filter returns only the colours.** What `JPXDecode` delivers is not defined by PDF beyond that. Telchar gives packed
+samples of 1, 2, 4, 8 or 16 bits, scaled to their whole range, with sYCC converted to sRGB. `JpxImage` gives everything else: unscaled samples, the opacity, the
+indices of a palette. Redaction uses that to make an equivalent image with plain samples, a soft mask and `Matte`.
+
+**JPEG 2000 is tested with our own encoder as well.** `tools/make_jpx_fixtures.py` covers what OpenJPEG does not write: all styles of code-blocks,
+regions of interest, changes of the progression order, packed packet headers, tile-parts in any order, different components,
+palettes. OpenJPEG decodes these files to the same samples, with two exceptions that the tool explains. Files of one pixel that OpenJPEG writes with more coding passes than
+the standard permits are rejected; OpenJPEG reads other values from them than it was given.
+
+**Readers differ.** PDFium and the engine of Windows ignore premultiplied opacity in the file, and MuPDF multiplies it
+twice; PDFium does that with other opacity, which Windows ignores. PDFium stops with an error at stencil masks with JPEG 2000 data. Where this matters, a soft mask (`ImageOptions::soft_mask`) and another
+filter are safer. PDFium needs `BitsPerComponent` for Indexed spaces, so it is written although it has no effect.

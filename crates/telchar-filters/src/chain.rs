@@ -5,6 +5,7 @@ use crate::ccitt::{CcittParams, decode_ccitt};
 use crate::deflate::{Level, encode_zlib};
 use crate::inflate::decode_zlib;
 use crate::jbig2::decode_jbig2;
+use crate::jpx::decode_jpx;
 use crate::lzw::decode_lzw;
 use crate::predictor::{PredictorParams, decode_predictor};
 use crate::run_length::decode_run_length;
@@ -73,7 +74,7 @@ fn bad(message: &str) -> Error {
 
 /// Decodes a stream's data through its whole filter pipeline.
 ///
-/// DCTDecode and JPXDecode raise `Unsupported`; callers that only pass image
+/// DCTDecode raises `Unsupported`; callers that only pass image
 /// data through should check [`is_image_filter`] first. JBIG2 data with global
 /// segments need [`decode_data`], which can be given these. External streams
 /// (`F`) are not supported.
@@ -120,7 +121,7 @@ fn decode_one(data: &[u8], spec: &FilterSpec, limits: &DecodeLimits) -> Result<V
             decode_predictor(&decode_lzw(data, early, limits.max_output)?, &p)
         }
         b"DCTDecode" => Err(Error::unsupported("7.4.8", "DCTDecode (JPEG) decoding is not implemented")),
-        b"JPXDecode" => Err(Error::unsupported("7.4.9", "JPXDecode (JPEG 2000) decoding is not implemented")),
+        b"JPXDecode" => decode_jpx(data, limits.max_output),
         b"JBIG2Decode" => {
             let refers = params.and_then(|d| d.get("JBIG2Globals")).is_some_and(|o| *o != Object::Null);
             if refers && spec.globals.is_none() {

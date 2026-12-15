@@ -131,6 +131,7 @@ UTF-8 with `\n` line endings.
   `redact_image`, `glyph_font` (where glyphs are), `rewrite` (copy of the objects) (ADR 0020); `cargo build -p telchar-cli`, then `python -I tools/verify_redaction.py [<seed> [<file.pdf>...]]`
 - Filters (Flate, LZW, ASCII85, predictors): `crates/telchar-filters/src/`
 - Scans: `ccitt`, `jbig2/`, `mq` (arithmetic decoder) in `crates/telchar-filters/src/` (ADR 0022); `python -I tools/verify_scans.py`;
+  JPEG 2000: `jpx/`, `crates/telchar-document/src/jpeg2000.rs`, `python -I tools/verify_jpeg2000.py`, fixtures from `tools/make_jpx_fixtures.py` (an encoder);
   fixtures from `tools/make_fax_fixtures.py`, `tools/make_jbig2_fixtures.py` (a JBIG2 encoder), tables from `tools/make_fax_tables.py`;
   with `spec/`: `cargo test -p telchar-filters --test jbig2 -- --ignored`
 - Font engine (TrueType, cmap, kerning, subsetting; `cff`, `charstring`, `vertical`: ADR 0012): `crates/telchar-fonts/src/`;

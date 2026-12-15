@@ -52,6 +52,7 @@ pub mod image;
 mod image_check;
 mod image_color;
 mod inline_image;
+mod jpeg2000;
 pub mod marked;
 pub mod measure;
 pub mod measure_reader;
@@ -114,7 +115,7 @@ pub use color::{
 };
 pub use content::{ContentBuilder, FillRule, LineCap, LineJoin, Operation, check_nesting, parse_content};
 pub use telchar_file::{Access, Encryption, EncryptionAlgorithm, EncryptionInfo, Permissions, XrefMode};
-pub use telchar_filters::{CcittParams, Jbig2Image};
+pub use telchar_filters::{CcittParams, Jbig2Image, JpxChannel, JpxChannelKind, JpxColorSpace, JpxImage};
 pub use telchar_images::StencilMask;
 pub use fdf::{Fdf, FdfAnnotation, FdfField, FdfValue, FlagChange};
 pub use fdf_exchange::{FdfReport, ImportedAnnotations};

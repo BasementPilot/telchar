@@ -34,7 +34,7 @@ below close them.
 ## (done) M23 measures and maps (ADR 0017). Follow-ups: changing the viewports of existing files
 ## (done) M24 forms data format (ADR 0018). Follow-ups: pages from templates, icons, East Asian encodings
 ## (done) M25 rich text (ADR 0019). Follow-ups: tab stops at given positions
-## (done) M26 applying redactions (ADR 0020). Follow-ups: parts of images with DCT and JPX data (M28); text with other CMaps (M37)
+## (done) M26 applying redactions (ADR 0020). Follow-ups: parts of images with DCT data (M28); text with other CMaps (M37)
 ## (done) M27 images (ADR 0021). Follow-ups: printing of alternate images in a viewer (M39)
 
 ## Next: closing the gaps in PDF 2.0
@@ -45,7 +45,7 @@ M28 to M39 come in this order, unless something else is needed first. A mileston
 
 | # | Milestone | Clauses | What is missing | Checked with, besides MuPDF and pypdf |
 |---|---|---|---|---|
-| M28 | Image filters (CCITTFax and JBIG2 are done, ADR 0022) | 7.4.8–7.4.9 | Decoding DCT and JPX, also to redact parts of such images; embedding JPX data as images; the remaining JPEG processes (these and decoding DCT need ITU-T T.81, which is not in `spec/`) | Pillow, PDFium |
+| M28 | Image filters (CCITTFax, JBIG2 and JPX are done, ADR 0022) | 7.4.8 | Decoding DCT, also to redact parts of such images; the remaining JPEG processes (both need ITU-T T.81, which is not in `spec/`). Of JPX: samples with 32 to 38 bits, the colour spaces of ITU-T T.801 (not in `spec/` either) | Pillow, PDFium |
 | M29 | Content and graphics | 8.4.5, 8.5.2, 8.6.5.8, 8.6.5.9, 8.6.7, 8.6.8, 8.7.3, 8.7.4, 8.10.4, 8.11.3, 10.4–10.7, 7.10, 9.3, 9.4 | `Font`, `BG`, `UCR`, `TR`, `HT` and `HTO` as data (not applied); `v`, `y`, `SC`, `sc`, `TD`, `'` and `"` in the builder; `ExtGState` of shading patterns; reference XObjects; `Range` and `Order 3` of functions, reading functions; diagnostics of uncoloured cells; visibility by layers across nested forms; tests of rendering intents and overprint | Ghostscript (separations, halftones) |
 | M30 | Colour and print production | 8.6.5.5, 8.6.6.3–8.6.6.5, 14.11.3, 14.11.4–14.11.6, 12.5.6.20 | `Alternate` and `Metadata` of ICC profiles; Indexed tables as streams; `DestOutputProfileRef`, `MixingHints`, `SpectralData`; separation dictionaries; `Trapped`; colorants and `MarkStyle` of printer's marks; NChannel checked by rendering | Ghostscript, veraPDF |
 | M31 | Metadata and document data | 14.3.2, 14.3.4, 14.5, 7.12, 7.7.2, 7.7.3.3, 7.7.4, 7.11, 14.9.2, 7.9.6, 7.9.7, 12.7.7 | Metadata of any object, XMP as data when reading and not only as text; page-piece dictionaries; extensions of other developers; validation of the other catalog and page entries; all name trees of the name dictionary; named pages and templates; `RF`, `ID` and `V` of file specifications; BCP 47; `Limits` of intermediate nodes | qpdf |
