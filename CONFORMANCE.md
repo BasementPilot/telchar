@@ -61,6 +61,11 @@ Independent verification: generated examples are opened with MuPDF
 | 8.6.8 | Device colour operators (G g RG rg K k) | Done | document, example | Range 0–1 enforced |
 | Annex A | Operator table (73 operators, arity) | Done | document | — |
 | 14.4 | File identifiers (MD5, RFC 1321) | Done | file | Content hash plus optional caller entropy |
+| 7.9.2 | Text strings: PDFDocEncoding (Table D.3), UTF-16BE and UTF-8 with BOM, language escapes | Done | syntax `text`, document | Writer uses PDFDocEncoding or UTF-16BE |
+| 7.9.4 | Dates (parse, format, validation, legacy apostrophe) | Done | syntax `date` | — |
+| 14.3.2 | Metadata streams (XMP, ISO 16684-1) written natively | Done | document, pypdf XMP parser, MuPDF | dc:title/creator/description/language, pdf:Keywords/Producer, xmp:CreatorTool/CreateDate/ModifyDate/MetadataDate; reading returns the XML text only |
+| 14.3.3 | Document information dictionary | Done | document | Builder writes only CreationDate and ModDate (others deprecated in 2.0); reader decodes all entries and diagnoses invalid ones |
+| 14.9.2 | Catalog `Lang` | Partial | document | Set from metadata language; not validated against BCP 47 |
 | 9.2.4 | Glyph metrics, text measurement (`measure`, `ShapedText::width`) | Done | fonts, document `text` | Widths from `hmtx` plus pair kerning; no complex shaping (GSUB ligatures, contextual forms, bidi) |
 | 9.3 | Text state operators Tc Tw Tz TL Tf Tr Ts | Done | document, example `text.pdf` | `Tw` has no effect on 2-byte codes (9.3.3); use `TJ` |
 | 9.4 | Text objects BT/ET, Td Tm T*, Tj TJ | Done | document, example | `TD`, `'` and `"` are parsed but not emitted by the builder |

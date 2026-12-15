@@ -228,11 +228,41 @@ impl<'a> Document<'a> {
         Ok(data)
     }
 
+    /// The document-level XMP metadata (catalog `Metadata`, 14.3.2), if any.
+    pub fn metadata_xml(&self) -> Result<Option<String>> {
+        let Some(id) = self.catalog.get_reference("Metadata") else { return Ok(None) };
+        let Some(IndirectBody::Stream(s)) = self.file.get(id)? else {
+            return Err(Error::new(ErrorKind::InvalidDocument, "catalog Metadata shall be a stream"));
+        };
+        let data = crate::decode::decode_stream(&s)?;
+        String::from_utf8(data)
+            .map(Some)
+            .map_err(|_| Error::new(ErrorKind::InvalidDocument, "metadata stream is not valid UTF-8"))
+    }
+
+    /// The document information dictionary (14.3.3) with text strings decoded.
+    /// Values that are not valid text strings are reported as errors.
+    pub fn info(&self) -> Result<Vec<(String, String)>> {
+        let Some(info) = self.file.trailer().get("Info") else { return Ok(Vec::new()) };
+        let Object::Dictionary(d) = self.file.resolve(info)? else {
+            return Err(Error::new(ErrorKind::InvalidDocument, "Info shall be a dictionary"));
+        };
+        let mut out = Vec::new();
+        for (k, v) in d.iter() {
+            let key = String::from_utf8_lossy(k.as_bytes()).into_owned();
+            if let Object::String(s) = self.file.resolve(v)? {
+                out.push((key, telchar_syntax::decode_text_string(s.as_bytes())?.text));
+            }
+        }
+        Ok(out)
+    }
+
     /// File-structure and document-structure diagnostics.
     #[must_use]
     pub fn check(&self) -> Vec<Diagnostic> {
         let mut out = check_file(&self.file);
         let mut push = |clause: &'static str, message: String| out.push(Diagnostic { clause, message });
+        self.check_metadata(&mut push);
         if !self.catalog.has_type("Catalog") {
             push("7.7.2", "catalog Type shall be Catalog".into());
         }
@@ -266,6 +296,37 @@ impl<'a> Document<'a> {
             }
         }
         out
+    }
+
+    fn check_metadata(&self, push: &mut impl FnMut(&'static str, String)) {
+        if let Some(id) = self.catalog.get_reference("Metadata") {
+            match self.file.get(id) {
+                Ok(Some(IndirectBody::Stream(s))) => {
+                    if !s.dict.has_type("Metadata") || s.dict.get_name("Subtype").is_none_or(|n| *n != "XML") {
+                        push("14.3.2", "a metadata stream shall have Type Metadata and Subtype XML".into());
+                    }
+                }
+                _ => push("14.3.2", "catalog Metadata shall be a stream".into()),
+            }
+        }
+        let info = self.file.trailer().get("Info").and_then(|i| self.file.resolve(i).ok());
+        if let Some(Object::Dictionary(d)) = info {
+            for (k, v) in d.iter() {
+                let Ok(Object::String(s)) = self.file.resolve(v) else {
+                    push("14.3.3", format!("Info entry {k:?} shall be a text string"));
+                    continue;
+                };
+                match telchar_syntax::decode_text_string(s.as_bytes()) {
+                    Ok(t) if matches!(k.as_bytes(), b"CreationDate" | b"ModDate") => {
+                        if let Err(e) = telchar_syntax::PdfDate::parse(&t.text) {
+                            push("7.9.4", format!("Info {k:?}: {e}"));
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => push("7.9.2", format!("Info {k:?}: {e}")),
+                }
+            }
+        }
     }
 
     /// Verifies every page tree node's `Count` against its descendants (Table 30).

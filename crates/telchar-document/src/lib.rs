@@ -21,6 +21,7 @@ pub mod content;
 pub mod decode;
 pub mod geometry;
 pub mod image;
+pub mod metadata;
 pub mod reader;
 pub mod text;
 
@@ -29,5 +30,6 @@ pub use content::{ContentBuilder, FillRule, LineCap, LineJoin, Operation, check_
 pub use telchar_file::XrefMode;
 pub use geometry::{Matrix, Rect, mm};
 pub use image::ImageSource;
+pub use metadata::Metadata;
 pub use reader::{Document, PageInfo};
 pub use text::{FontId, ShapedText, TextRenderingMode};

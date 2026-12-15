@@ -12,12 +12,15 @@
 #![forbid(unsafe_code)]
 
 pub mod chars;
+pub mod date;
 pub mod error;
 pub mod lexer;
 pub mod object;
 pub mod parser;
 pub mod serialize;
+pub mod text;
 
+pub use date::{PdfDate, UtOffset};
 pub use error::{Error, ErrorKind, Result};
 pub use lexer::{Lexer, Token, TokenKind};
 pub use object::{
@@ -25,3 +28,4 @@ pub use object::{
 };
 pub use parser::{Item, Parser, ParserOptions, parse_indirect_object, parse_object};
 pub use serialize::{to_vec, write_indirect_object, write_object};
+pub use text::{TextString, decode_text_string, encode_text_string};

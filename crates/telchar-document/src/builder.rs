@@ -385,6 +385,27 @@ impl DocumentBuilder {
         Ok(())
     }
 
+    /// Sets the document metadata: an XMP metadata stream referenced from the
+    /// catalog (14.3.2), the catalog `Lang` entry, and an information
+    /// dictionary holding only CreationDate and ModDate (14.3.3).
+    pub fn set_metadata(&mut self, metadata: &crate::metadata::Metadata) -> Result<()> {
+        // The metadata stream stays unfiltered so that tools that do not
+        // understand PDF can still find the XMP packet.
+        let stream = Stream::new(
+            Dictionary::new().with("Type", Object::name("Metadata")).with("Subtype", Object::name("XML")),
+            metadata.to_xmp().into_bytes(),
+        );
+        let id = self.writer.add(stream);
+        self.catalog.set("Metadata", id);
+        if let Some(lang) = metadata.lang() {
+            self.catalog.set("Lang", lang);
+        }
+        if let Some(info) = metadata.info_dictionary() {
+            self.set_info(info);
+        }
+        Ok(())
+    }
+
     /// Sets the (deprecated in PDF 2.0, 14.3.3) document information dictionary.
     pub fn set_info(&mut self, info: Dictionary) {
         self.info = Some(self.writer.add(info));

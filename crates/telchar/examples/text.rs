@@ -101,6 +101,16 @@ fn main() -> telchar::Result<()> {
     page.draw_text(&mut doc, cff, 18.0, left + w, 116.0, "ABBA BOO.")?;
 
     doc.add_page(page)?;
+    doc.set_metadata(&telchar::document::Metadata {
+        title: Some("Telchar — Text in PDF 2.0".into()),
+        authors: vec!["Telchar examples".into()],
+        subject: Some("Embedded TrueType and OpenType/CFF fonts with ToUnicode".into()),
+        keywords: Some("PDF 2.0, fonts, Unicode".into()),
+        language: Some("en".into()),
+        created: Some(telchar::syntax::PdfDate::utc(2026, 12, 15, 12, 0, 0)?),
+        modified: Some(telchar::syntax::PdfDate::utc(2026, 12, 15, 12, 0, 0)?),
+        ..Default::default()
+    })?;
     let bytes = doc.finish()?;
     let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/output/text.pdf");
     std::fs::write(&out, &bytes)?;

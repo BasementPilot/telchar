@@ -43,6 +43,10 @@ fn run(command: &str, bytes: &[u8]) -> telchar::Result<ExitCode> {
             println!("sections:  {}", doc.file().sections().len());
             println!("objects:   {}", doc.file().object_ids().count());
             println!("pages:     {}", doc.pages()?.len());
+            for (key, value) in doc.info()? {
+                println!("{:<10} {value}", format!("{key}:"));
+            }
+            println!("metadata:  {}", if doc.metadata_xml()?.is_some() { "XMP stream" } else { "none" });
             Ok(ExitCode::SUCCESS)
         }
         "check" => {
