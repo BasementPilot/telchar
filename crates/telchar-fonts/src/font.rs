@@ -48,6 +48,14 @@ impl Permissions {
     pub fn allows_embedding(&self) -> bool {
         !self.restricted() && !self.bitmap_only()
     }
+
+    /// Whether the font may be embedded in documents that are edited, for
+    /// example in forms that are filled in: not if it is only licensed for
+    /// previewing and printing.
+    #[must_use]
+    pub fn allows_editing(&self) -> bool {
+        self.allows_embedding() && self.fs_type & 0x000F != 0x0004
+    }
 }
 
 /// The outline technology of a font program.

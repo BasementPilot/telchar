@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 //! Tests against Inter Regular (SIL OFL 1.1, tests/fixtures/fonts).
 
-use telchar_fonts::{Font, checksum, subset};
+use telchar_fonts::{Font, checksum, subset, subset_with_cmap};
 use std::collections::BTreeSet;
 
 fn inter() -> Font {
@@ -148,4 +148,43 @@ fn opentype_cff_fonts() {
     assert!(f.glyph_data(a).is_err());
     // Subsetting needs TrueType outlines.
     assert!(subset(&f, &BTreeSet::from([a])).is_err());
+}
+
+#[test]
+fn subsets_with_a_cmap() {
+    let font = inter();
+    let characters: BTreeSet<char> = "AÄBCxz€ß".chars().collect();
+    let program = subset_with_cmap(&font, &characters).unwrap();
+    let small = Font::parse(program.clone()).unwrap();
+    for &c in &characters {
+        assert!(small.glyph_index(c).is_some());
+        assert_eq!(small.glyph_index(c), font.glyph_index(c), "{c}");
+    }
+    for other in ['D', 'y', '\u{FFFF}'] {
+        assert_eq!(small.glyph_index(other), None, "{other}");
+    }
+    assert_eq!(subset_with_cmap(&font, &characters).unwrap(), program, "reproducible");
+    // Only characters of the font and of the basic multilingual plane.
+    assert!(subset_with_cmap(&font, &BTreeSet::from(['漢'])).is_err());
+    assert!(subset_with_cmap(&font, &BTreeSet::from(['😀'])).is_err());
+    assert!(subset_with_cmap(&cff_font(), &BTreeSet::from(['A'])).is_err());
+}
+
+#[test]
+fn licences_for_editing() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/fonts/Inter-Regular.ttf");
+    let data = std::fs::read(path).unwrap();
+    // The entry of OS/2 in the table directory, then fsType at offset 8.
+    let entry = data.windows(4).position(|w| w == b"OS/2").unwrap() + 8;
+    let table = u32::from_be_bytes(data[entry..entry + 4].try_into().unwrap()) as usize;
+    let permissions = |fs_type: u16| {
+        let mut data = data.clone();
+        data[table + 8..table + 10].copy_from_slice(&fs_type.to_be_bytes());
+        let permissions = Font::parse(data).unwrap().permissions();
+        (permissions.allows_embedding(), permissions.allows_editing())
+    };
+    assert_eq!(permissions(0), (true, true), "installable");
+    assert_eq!(permissions(2), (false, false), "restricted");
+    assert_eq!(permissions(4), (true, false), "preview and print");
+    assert_eq!(permissions(8), (true, true), "editable");
 }

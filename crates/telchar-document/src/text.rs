@@ -147,30 +147,13 @@ impl EmbeddedFont {
     }
 
     pub(crate) fn base_name(&self) -> String {
-        let ps = self.font.postscript_name().unwrap_or("Font");
-        // PostScript names are printable ASCII without delimiters or spaces.
-        ps.chars().filter(|c| c.is_ascii_graphic() && !"[](){}<>/%".contains(*c)).collect()
+        base_font_name(&self.font)
     }
 
     /// Six uppercase letters derived from the font name, the glyph set and
     /// `salt` (9.9.2). The builder varies `salt` until tags are unique.
     pub(crate) fn subset_tag(&self, salt: u64) -> String {
-        let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ salt.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        let mut feed = |b: u8| {
-            h ^= u64::from(b);
-            h = h.wrapping_mul(0x0100_0000_01b3);
-        };
-        self.base_name().bytes().for_each(&mut feed);
-        for g in self.glyphs() {
-            g.to_be_bytes().into_iter().for_each(&mut feed);
-        }
-        (0..6)
-            .map(|_| {
-                let letter = char::from(b'A' + (h % 26) as u8);
-                h /= 26;
-                letter
-            })
-            .collect()
+        subset_tag(&self.font, &self.glyphs(), salt)
     }
 
     /// Writes the font program, descriptor, CIDFont, ToUnicode CMap and Type 0
@@ -192,10 +175,6 @@ impl EmbeddedFont {
         let program = if cff { self.font.data().to_vec() } else { subset(&self.font, &used)? };
         let base = if whole { self.base_name() } else { format!("{tag}+{}", self.base_name()) };
         let base_name = Name::new(base.into_bytes())?;
-        let scale = self.scale();
-        let m = *self.font.metrics();
-        let s = |v: i16| crate::geometry::number(round3(f64::from(v) * scale));
-
         // Table 124 / 125: FontFile2 (with Length1) for TrueType outlines,
         // FontFile3 /OpenType (PDF 1.6) for CFF outlines.
         let (file_key, file_dict) = if cff {
@@ -204,38 +183,8 @@ impl EmbeddedFont {
             ("FontFile2", Dictionary::new().with("Length1", program.len()))
         };
         let font_file = add(stream(file_dict, &program));
-
-        let mut flags = 0i64;
-        if m.fixed_pitch {
-            flags |= 1;
-        }
-        if m.serif == Some(true) {
-            flags |= 2;
-        }
-        // Symbolic and Nonsymbolic are mutually exclusive (Table 121).
-        if self.used.values().all(|&(_, c)| is_standard_latin(c)) {
-            flags |= 32;
-        } else {
-            flags |= 4;
-        }
-        if m.italic || m.italic_angle != 0.0 {
-            flags |= 64;
-        }
-        let descriptor = Dictionary::new()
-            .with("Type", Object::name("FontDescriptor"))
-            .with("FontName", base_name.clone())
-            .with("Flags", flags)
-            .with("FontBBox", Object::Array(m.bbox.iter().map(|&v| s(v)).collect()))
-            .with("ItalicAngle", crate::geometry::number(m.italic_angle))
-            .with("Ascent", s(m.ascent))
-            .with("Descent", s(m.descent.min(0)))
-            .with("CapHeight", s(m.cap_height))
-            .with("XHeight", s(m.x_height))
-            // 0 = unknown stem thickness (Table 120); TrueType has no StemV.
-            .with("StemV", 0)
-            .with("FontWeight", i64::from(nearest_weight(m.weight)))
-            .with(file_key, font_file);
-        let descriptor_id = add(descriptor.into());
+        let latin = self.used.values().all(|&(_, c)| is_standard_latin(c));
+        let descriptor_id = add(descriptor(&self.font, &base_name, latin).with(file_key, font_file).into());
 
         // 9.7.4.2: for name-keyed CFF the CIDs are used directly as GIDs;
         // TrueType needs CIDToGIDMap: the identity, or a stream if several
@@ -373,7 +322,68 @@ impl EmbeddedFont {
 /// Name of the embedded encoding CMap.
 const ENCODING_CMAP: &str = "Telchar-Identity-Alias-H";
 
-fn round3(v: f64) -> f64 {
+/// The font descriptor (Table 120) without the font program. `latin` says
+/// whether all characters belong to the standard Latin character set.
+pub(crate) fn descriptor(font: &Font, name: &Name, latin: bool) -> Dictionary {
+    let m = font.metrics();
+    let scale = 1000.0 / f64::from(m.units_per_em);
+    let s = |v: i16| crate::geometry::number(round3(f64::from(v) * scale));
+    let mut flags = 0i64;
+    if m.fixed_pitch {
+        flags |= 1;
+    }
+    if m.serif == Some(true) {
+        flags |= 2;
+    }
+    // Symbolic and Nonsymbolic are mutually exclusive (Table 121).
+    flags |= if latin { 32 } else { 4 };
+    if m.italic || m.italic_angle != 0.0 {
+        flags |= 64;
+    }
+    Dictionary::new()
+        .with("Type", Object::name("FontDescriptor"))
+        .with("FontName", name.clone())
+        .with("Flags", flags)
+        .with("FontBBox", Object::Array(m.bbox.iter().map(|&v| s(v)).collect()))
+        .with("ItalicAngle", crate::geometry::number(m.italic_angle))
+        .with("Ascent", s(m.ascent))
+        .with("Descent", s(m.descent.min(0)))
+        .with("CapHeight", s(m.cap_height))
+        .with("XHeight", s(m.x_height))
+        // 0 = unknown stem thickness (Table 120); TrueType has no StemV.
+        .with("StemV", 0)
+        .with("FontWeight", i64::from(nearest_weight(m.weight)))
+}
+
+/// A font name for `BaseFont` without characters that need escapes.
+pub(crate) fn base_font_name(font: &Font) -> String {
+    let ps = font.postscript_name().unwrap_or("Font");
+    // PostScript names are printable ASCII without delimiters or spaces.
+    ps.chars().filter(|c| c.is_ascii_graphic() && !"[](){}<>/%".contains(*c)).collect()
+}
+
+/// Six uppercase letters derived from the font name, the glyphs and `salt`
+/// (9.9.2). The builder varies `salt` until tags are unique.
+pub(crate) fn subset_tag(font: &Font, glyphs: &std::collections::BTreeSet<u16>, salt: u64) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ salt.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let mut feed = |b: u8| {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    };
+    base_font_name(font).bytes().for_each(&mut feed);
+    for g in glyphs {
+        g.to_be_bytes().into_iter().for_each(&mut feed);
+    }
+    (0..6)
+        .map(|_| {
+            let letter = char::from(b'A' + (h % 26) as u8);
+            h /= 26;
+            letter
+        })
+        .collect()
+}
+
+pub(crate) fn round3(v: f64) -> f64 {
     (v * 1000.0).round() / 1000.0
 }
 

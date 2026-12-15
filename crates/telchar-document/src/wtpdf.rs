@@ -6,11 +6,12 @@
 //! therefore never proves conformance; it only means that none of the rules
 //! checked here is violated.
 
+use crate::geometry::Rect;
 use crate::reader::{Document, PageInfo};
 use crate::standard::{NAMESPACE_PDF_2_0, StandardType as T};
 use crate::tags::{Push, StructureKid, StructureTree, describe};
 use telchar_file::Diagnostic;
-use telchar_syntax::{Object, ObjectId, Result};
+use telchar_syntax::{Dictionary, Object, ObjectId, Result};
 
 /// The conformance levels of WTPDF 1.0 (6.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +113,7 @@ impl Document<'_> {
         }
 
         self.wtpdf_annotations(tree, pages, push)?;
+        self.wtpdf_form(push)?;
 
         // 8.14.1: attachments have descriptions.
         for (name, file) in self.attachments()? {
@@ -159,10 +161,10 @@ impl Document<'_> {
     fn wtpdf_annotations(&self, tree: &StructureTree, pages: &[PageInfo], push: &mut Push<'_>) -> Result<()> {
         // Annotation -> enclosing element.
         let mut owners = std::collections::BTreeMap::new();
-        for e in &tree.elements {
+        for (i, e) in tree.elements.iter().enumerate() {
             for k in &e.kids {
                 if let StructureKid::Object { object, .. } = k {
-                    owners.insert(*object, e);
+                    owners.insert(*object, i);
                 }
             }
         }
@@ -174,7 +176,8 @@ impl Document<'_> {
             }
             for a in annots {
                 let Object::Dictionary(d) = self.file().resolve(a)? else { continue };
-                let owner = a.as_reference().and_then(|r| owners.get(&r));
+                let owner_index = a.as_reference().and_then(|r| owners.get(&r)).copied();
+                let owner = owner_index.map(|i| &tree.elements[i]);
                 let Some(subtype) = d.get_name("Subtype") else { continue };
                 if MARKUP.iter().any(|m| *subtype == *m) {
                     let name =
@@ -189,6 +192,11 @@ impl Document<'_> {
                     {
                         push("WTPDF 8.9.2.4.10", format!("the file specification of {name} shall have AFRelationship"));
                     }
+                }
+                if *subtype == "Widget"
+                    && let Some(index) = owner_index
+                {
+                    self.wtpdf_widget(tree, index, &d, push)?;
                 }
                 if *subtype != "Link" {
                     continue;
@@ -206,6 +214,57 @@ impl Document<'_> {
                 {
                     push("WTPDF 8.9.4.2", format!("Contents of {name} and Alt of its element shall be identical"));
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// A widget annotation that belongs to a structure element (8.10).
+    fn wtpdf_widget(&self, tree: &StructureTree, owner: usize, widget: &Dictionary, push: &mut Push<'_>) -> Result<()> {
+        let element = &tree.elements[owner];
+        if element.standard == Some(T::Artifact) {
+            return Ok(());
+        }
+        let label = describe(element);
+        if element.standard != Some(T::Form) {
+            push("WTPDF 8.10.1", format!("the widget annotation in {label} shall be enclosed in a Form element"));
+            return Ok(());
+        }
+        let rect = Rect::from_object(&self.file().resolve(widget.get("Rect").unwrap_or(&Object::Null))?)?;
+        if rect.width() == 0.0 && rect.height() == 0.0 {
+            push("WTPDF 8.9.2.4.13", format!("the invisible widget annotation in {label} shall be an artifact"));
+        }
+        let mut widgets = 0;
+        for kid in &element.kids {
+            if let StructureKid::Object { object, .. } = kid {
+                let is_widget =
+                    self.file().get_dictionary(*object)?.get_name("Subtype").is_some_and(|s| *s == "Widget");
+                widgets += usize::from(is_widget);
+            }
+        }
+        if widgets > 1 {
+            push("WTPDF 8.10.1", format!("{label} shall enclose at most one widget annotation"));
+        }
+        let described = match widget.get("Contents").map(|o| self.file().resolve(o)).transpose()? {
+            Some(Object::String(text)) => !telchar_syntax::decode_text_string(text.as_bytes())?.text.trim().is_empty(),
+            _ => false,
+        };
+        let labelled = tree.child_elements(owner).any(|i| tree.elements[i].standard == Some(T::Lbl));
+        if !described && (!labelled || widget.contains_key("AA")) {
+            let reason = if labelled { "has additional actions" } else { "has no Lbl element" };
+            push("WTPDF 8.10.2.3", format!("the widget annotation in {label} {reason}, so it shall have Contents"));
+        }
+        Ok(())
+    }
+
+    fn wtpdf_form(&self, push: &mut Push<'_>) -> Result<()> {
+        let Some(form) = crate::fields::form(self.file(), self.catalog())? else { return Ok(()) };
+        if form.contains_key("XFA") {
+            push("WTPDF 8.10.1", "XFA forms shall not be present".into());
+        }
+        for field in self.form_fields()? {
+            if field.dict.contains_key("RV") && field.value.is_none() {
+                push("WTPDF 8.10.3.3", format!("the field {:?} has RV, so it shall have V", field.name));
             }
         }
         Ok(())

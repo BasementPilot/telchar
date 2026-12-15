@@ -16,6 +16,7 @@
 //! ```
 #![forbid(unsafe_code)]
 
+mod appearance;
 pub mod attachment;
 pub mod attributes;
 pub mod builder;
@@ -23,7 +24,12 @@ pub mod calculator;
 pub mod color;
 pub mod content;
 pub mod decode;
+mod field_font;
 pub mod fields;
+pub mod form;
+mod form_check;
+pub mod form_reader;
+mod form_writer;
 pub mod function;
 pub mod geometry;
 pub mod graphics;
@@ -40,6 +46,7 @@ pub mod reader;
 pub mod shading;
 pub mod signature;
 pub mod standard;
+mod standard_fonts;
 pub mod structure;
 mod structure_rules;
 pub mod tags;
@@ -48,8 +55,11 @@ pub mod transparency;
 pub mod verify;
 pub mod wtpdf;
 
+pub use appearance::{BorderStyle, DeviceColor, Mark};
 pub use attachment::{AttachedFile, AttachmentIcon, FileAttachment, FileEntry, FileId, Relationship};
-pub use attributes::{Attributes, Layout, ListNumbering, NoteType, Placement, Scope, TableAttributes, TextAlign};
+pub use attributes::{
+    Attributes, Layout, ListNumbering, NoteType, Placement, PrintRole, PrintState, Scope, TableAttributes, TextAlign,
+};
 pub use builder::{DocumentBuilder, PAGE_TREE_FANOUT, PageBuilder, ResourceKind, Resources};
 pub use calculator::Calculator;
 pub use color::{
@@ -57,7 +67,13 @@ pub use color::{
 };
 pub use content::{ContentBuilder, FillRule, LineCap, LineJoin, Operation, check_nesting, parse_content};
 pub use telchar_file::{Access, Encryption, EncryptionAlgorithm, EncryptionInfo, Permissions, XrefMode};
+pub use field_font::FieldFont;
 pub use fields::{FormField, LockedFields};
+pub use form::{
+    Alignment, ButtonAction, CheckBox, ChoiceField, ChoiceKind, ChoiceOption, Field, FieldId, FieldKind,
+    FieldSelection, Highlight, PushButton, RadioButtons, SubmitFormat, TextField, TextStyle, Widget,
+};
+pub use form_reader::{FieldInfo, FieldType, FieldValue, Form, FormFiller};
 pub use function::{Function, Sampled};
 pub use geometry::{Matrix, Rect, mm};
 pub use graphics::{BlendMode, ExtGState, FormBuilder, RenderingIntent};

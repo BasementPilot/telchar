@@ -9,6 +9,8 @@ use crate::attachment::{FileAttachment, FileId, Files};
 use crate::color::{ColorSpace, EmbeddedColorSpace};
 use crate::content::ContentBuilder;
 use crate::content::MarkKind;
+use crate::form::{FieldId, Widget};
+use crate::form_writer::{FormState, PlacedId};
 use crate::function::Function;
 use crate::geometry::{Matrix, Rect, numbers};
 use crate::icc::{IccColorSpace, IccProfile};
@@ -139,8 +141,6 @@ pub struct PageBuilder {
     extra: Dictionary,
     /// Annotations, and whether they belong to a structure element.
     links: Vec<(PageAnnotation, bool)>,
-    /// Signature fields merged with their widget annotations.
-    widgets: Vec<Dictionary>,
     tags: PageTags,
     group: Option<TransparencyGroup>,
     output_intents: Vec<ObjectId>,
@@ -152,6 +152,7 @@ pub struct PageBuilder {
 enum PageAnnotation {
     Link(Link),
     File(FileAttachment),
+    Widget(PlacedId),
 }
 
 impl PageBuilder {
@@ -166,7 +167,6 @@ impl PageBuilder {
             content: ContentBuilder::new(),
             extra: Dictionary::new(),
             links: Vec::new(),
-            widgets: Vec::new(),
             tags: PageTags::default(),
             group: None,
             output_intents: Vec::new(),
@@ -331,9 +331,9 @@ impl PageBuilder {
     /// Adds an empty signature field (12.7.5.5) with this name, to be signed
     /// later with [`Document::sign`]. `lock` says what signing it locks.
     ///
-    /// The name shall be unique in the document and not contain periods.
-    /// Tagged documents cannot have such fields yet, because they would be
-    /// missing from the structure tree.
+    /// The name shall be unique in the document. In tagged documents use
+    /// [`PageBuilder::add_tagged_signature_field`], unless the field is
+    /// invisible.
     ///
     /// [`Document::sign`]: crate::Document::sign
     pub fn add_signature_field(
@@ -343,11 +343,59 @@ impl PageBuilder {
         rect: Rect,
         lock: Option<&FieldLock>,
     ) -> Result<&mut Self> {
-        if !rect.is_finite() {
-            return Err(err("the rectangle of a signature field shall be finite"));
+        let widget = doc.place_signature(name, rect, None, lock)?;
+        self.links.push((PageAnnotation::Widget(widget), false));
+        Ok(self)
+    }
+
+    /// Adds an empty signature field that belongs to `element`, a `Form`
+    /// structure element (14.8.4.7.2). `contents` describes it for assistive
+    /// technology, unless an `Lbl` element does.
+    pub fn add_tagged_signature_field(
+        &mut self,
+        doc: &mut DocumentBuilder,
+        element: ElementId,
+        name: &str,
+        rect: Rect,
+        contents: Option<&str>,
+        lock: Option<&FieldLock>,
+    ) -> Result<&mut Self> {
+        doc.structure.check_widget(element)?;
+        let widget = doc.place_signature(name, rect, contents, lock)?;
+        self.links.push((PageAnnotation::Widget(widget), false));
+        self.mark_tagged(doc, element)
+    }
+
+    /// Shows a form field, created with [`DocumentBuilder::add_field`], on
+    /// this page. A field can have several widgets. In tagged documents use
+    /// [`PageBuilder::add_tagged_widget`] instead.
+    pub fn add_widget(&mut self, doc: &mut DocumentBuilder, field: FieldId, widget: Widget) -> Result<&mut Self> {
+        let widget = doc.place_widget(field, widget)?;
+        self.links.push((PageAnnotation::Widget(widget), false));
+        Ok(self)
+    }
+
+    /// Shows a form field and makes the widget the content of `element`, a
+    /// `Form` structure element (14.8.4.7.2). Each widget needs an element of
+    /// its own; its label is an `Lbl` element inside of it.
+    pub fn add_tagged_widget(
+        &mut self,
+        doc: &mut DocumentBuilder,
+        element: ElementId,
+        field: FieldId,
+        widget: Widget,
+    ) -> Result<&mut Self> {
+        doc.structure.check_widget(element)?;
+        self.add_widget(doc, field, widget)?;
+        self.mark_tagged(doc, element)
+    }
+
+    /// Makes the last annotation, a widget, the content of `element`.
+    fn mark_tagged(&mut self, doc: &mut DocumentBuilder, element: ElementId) -> Result<&mut Self> {
+        doc.structure.attach_widget(element, &mut self.tags, self.links.len().saturating_sub(1))?;
+        if let Some((_, tagged)) = self.links.last_mut() {
+            *tagged = true;
         }
-        let field = doc.signature_field(name, lock)?;
-        self.widgets.push(field.with("Rect", rect.to_object()));
         Ok(self)
     }
 
@@ -438,7 +486,6 @@ fn renumber(object: &mut Object, numbers: &std::collections::BTreeMap<ObjectId, 
 struct FinishedPage {
     dict: Dictionary,
     links: Vec<(PageAnnotation, bool)>,
-    widgets: Vec<Dictionary>,
     tags: PageTags,
 }
 
@@ -466,9 +513,7 @@ pub struct DocumentBuilder {
     output_intents: Vec<ObjectId>,
     /// Transparency groups among the form XObjects, for soft masks.
     pub(crate) form_groups: std::collections::BTreeMap<ObjectId, TransparencyGroup>,
-    /// Signature fields that were written, and the names of all.
-    form_fields: Vec<Object>,
-    pub(crate) field_names: Vec<String>,
+    pub(crate) form: FormState,
     pub(crate) files: Files,
     pub(crate) layers: LayerSet,
 }
@@ -511,8 +556,7 @@ impl DocumentBuilder {
             profiles: Vec::new(),
             output_intents: Vec::new(),
             form_groups: std::collections::BTreeMap::new(),
-            form_fields: Vec::new(),
-            field_names: Vec::new(),
+            form: FormState::default(),
             files: Files::default(),
             layers: LayerSet::default(),
         }
@@ -572,8 +616,12 @@ impl DocumentBuilder {
     /// Registers an already parsed font.
     pub fn add_parsed_font(&mut self, font: Font) -> Result<FontId> {
         let id = self.writer.reserve();
-        self.fonts.push(EmbeddedFont::new(font, id)?);
-        Ok(FontId(self.fonts.len() - 1))
+        Ok(self.embed_font(EmbeddedFont::new(font, id)?))
+    }
+
+    pub(crate) fn embed_font(&mut self, font: EmbeddedFont) -> FontId {
+        self.fonts.push(font);
+        FontId(self.fonts.len() - 1)
     }
 
     /// The parsed font, for metrics and measurement.
@@ -847,7 +895,7 @@ impl DocumentBuilder {
         for (k, v) in page.extra.iter() {
             dict.insert(k.clone(), v.clone());
         }
-        self.pages.push(FinishedPage { dict, links: page.links, widgets: page.widgets, tags: page.tags });
+        self.pages.push(FinishedPage { dict, links: page.links, tags: page.tags });
         Ok(self.pages.len() - 1)
     }
 
@@ -856,6 +904,7 @@ impl DocumentBuilder {
         let page_ids: Vec<ObjectId> = (0..self.pages.len()).map(|_| self.writer.reserve()).collect();
         let resolved = self.resolve_structure()?;
         let targets = Targets { pages: &page_ids, structure: &resolved };
+        self.number_fields();
         let structure_root = self.write_links(targets)?;
         let root_node = self.build_page_tree(&page_ids)?;
         let mut catalog = Dictionary::new().with("Type", Object::name("Catalog")).with("Pages", root_node);
@@ -877,13 +926,11 @@ impl DocumentBuilder {
             }
             catalog.set("AF", self.associations(&self.files.document)?);
         }
-        if !self.form_fields.is_empty() {
+        if let Some(form) = self.write_form()? {
             if self.catalog.contains_key("AcroForm") {
                 return Err(err("AcroForm is managed by the builder"));
             }
-            // SignaturesExist: there are signature fields (Table 225).
-            let fields = Object::Array(std::mem::take(&mut self.form_fields));
-            catalog.set("AcroForm", Dictionary::new().with("Fields", fields).with("SigFlags", 1));
+            catalog.set("AcroForm", self.writer.add(form));
         }
         if !self.output_intents.is_empty() {
             if self.catalog.contains_key("OutputIntents") {
@@ -971,25 +1018,21 @@ impl DocumentBuilder {
             }
             let mut links = Vec::with_capacity(page.links.len());
             for (link, in_structure) in &page.links {
+                let link_key = in_structure.then(&mut key);
                 let mut d = match link {
                     PageAnnotation::Link(link) => crate::navigation::link_annotation(link, id, targets)?,
                     PageAnnotation::File(file) => self.file_annotation(file)?.with("P", id),
+                    PageAnnotation::Widget(widget) => {
+                        links.push((self.write_widget(*widget, id, link_key, targets)?, link_key));
+                        continue;
+                    }
                 };
-                let link_key = in_structure.then(&mut key);
                 if let Some(k) = link_key {
                     d.set("StructParent", k);
                 }
                 links.push((self.writer.add(d), link_key));
             }
-            let mut annotations: Vec<Object> = links.iter().map(|(a, _)| (*a).into()).collect();
-            for widget in page.widgets.drain(..) {
-                if tagged {
-                    return Err(Error::unsupported("14.8.4.8.2", "signature fields in tagged documents"));
-                }
-                let widget = self.writer.add(widget.with("P", id));
-                annotations.push(widget.into());
-                self.form_fields.push(widget.into());
-            }
+            let annotations: Vec<Object> = links.iter().map(|(a, _)| (*a).into()).collect();
             if !annotations.is_empty() {
                 page.dict.set("Annots", Object::Array(annotations));
                 // Structure order for keyboard navigation (Table 31).
@@ -1160,7 +1203,8 @@ impl DocumentBuilder {
             let dict = f.finish(&tag, self.compress, |body| writer.add(body))?;
             self.writer.set(f.id, dict)?;
         }
-        Ok(())
+        let fonts = std::mem::take(&mut self.form.fonts);
+        fonts.iter().try_for_each(|f| f.write(self, &mut tags))
     }
 
     /// Builds a balanced page tree bottom-up and returns the root node.

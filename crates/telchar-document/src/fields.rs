@@ -1,5 +1,5 @@
-//! Reading the field tree of interactive forms (ISO 32000-2 12.7.4), as far
-//! as signatures need it.
+//! Reading the field tree of interactive forms (ISO 32000-2 12.7.4).
+//! [`crate::form_reader`] interprets the types and values.
 
 use telchar_file::PdfFile;
 use telchar_syntax::{Dictionary, Error, ErrorKind, Name, Object, ObjectId, Result, decode_text_string};

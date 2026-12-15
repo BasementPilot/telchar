@@ -3,9 +3,9 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use telchar_document::{
-    AllowedChanges, Document, DocumentBuilder, Encryption, FieldLock, FillRule, FormBuilder, LockedFields, PageBuilder,
-    Rect, SignatureFormat, SignatureKind, SignatureOptions, SignatureProblem, SignatureReport, TimeSource,
-    VerificationOptions, XrefMode,
+    AllowedChanges, Document, DocumentBuilder, Encryption, Field, FieldLock, FillRule, FormBuilder, LockedFields,
+    PageBuilder, Rect, SignatureFormat, SignatureKind, SignatureOptions, SignatureProblem, SignatureReport, TextField,
+    TextStyle, TimeSource, VerificationOptions, Widget, XrefMode,
 };
 use telchar_file::pki::chain::Store;
 use telchar_file::pki::cms::{Invalid, KeySigner};
@@ -14,6 +14,8 @@ use telchar_file::pki::tsp::LocalAuthority;
 use telchar_file::pki::{Certificate, Time};
 use telchar_file::{IncrementalUpdate, Random};
 use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, PdfString, Stream};
+
+const INTER: &[u8] = include_bytes!("../../../tests/fixtures/fonts/Inter-Regular.ttf");
 
 fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(format!("{}/../../tests/fixtures/pki/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
@@ -72,24 +74,17 @@ fn with_form(lock: Option<&FieldLock>) -> Vec<u8> {
     let mut first = page();
     first.add_signature_field(&mut doc, "author", Rect::new(10.0, 100.0, 100.0, 140.0), lock).unwrap();
     first.add_signature_field(&mut doc, "reader", Rect::new(110.0, 100.0, 200.0, 140.0), None).unwrap();
+    let font = doc.add_font(INTER).unwrap();
+    let font = doc.add_field_font(font).unwrap();
+    for name in ["a", "b"] {
+        let field = doc.add_field(Field::text(name, TextField::new(TextStyle::new(font, 10.0)))).unwrap();
+        first.add_widget(&mut doc, field, Widget::new(Rect::new(10.0, 150.0, 100.0, 170.0))).unwrap();
+    }
     doc.add_page(first).unwrap();
     let bytes = doc.finish().unwrap();
     update(&bytes, |document, update| {
         let page = &document.pages().unwrap()[0];
         let mut annotations = page.dict.get_array("Annots").unwrap().to_vec();
-        let mut form = document.catalog().get_dictionary("AcroForm").unwrap().clone();
-        let mut fields = form.get_array("Fields").unwrap().to_vec();
-        for name in ["a", "b"] {
-            let field = Dictionary::new()
-                .with("Type", Object::name("Annot"))
-                .with("Subtype", Object::name("Widget"))
-                .with("Rect", Rect::new(10.0, 150.0, 100.0, 170.0).to_object())
-                .with("FT", Object::name("Tx"))
-                .with("T", PdfString::literal(name));
-            let id = update.add(field);
-            fields.push(id.into());
-            annotations.push(id.into());
-        }
         let note = Dictionary::new()
             .with("Type", Object::name("Annot"))
             .with("Subtype", Object::name("Text"))
@@ -99,10 +94,6 @@ fn with_form(lock: Option<&FieldLock>) -> Vec<u8> {
         let mut dict = page.dict.clone();
         dict.set("Annots", Object::Array(annotations));
         update.set(page.id, dict).unwrap();
-        form.set("Fields", Object::Array(fields));
-        let mut catalog = document.catalog().clone();
-        catalog.set("AcroForm", form);
-        update.set(document.catalog_id(), catalog).unwrap();
     })
 }
 
@@ -297,8 +288,7 @@ fn untrusted_signers() {
 fn prepared_fields_and_appearance() {
     let bytes = with_form(None);
     let mut content = DocumentBuilder::new();
-    let font = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/fonts/Inter-Regular.ttf"));
-    let font = content.add_font(font.unwrap()).unwrap();
+    let font = content.add_font(INTER).unwrap();
     let shaped = content.shape(font, "Unterschrift").unwrap();
     let mut form = FormBuilder::new(Rect::from_size(90.0, 40.0));
     let name = form.resources().add(telchar_document::ResourceKind::Font, content.font_object(font).unwrap());
@@ -338,7 +328,8 @@ fn builder_rejects_unusable_fields() {
     p.add_signature_field(&mut doc, "one", rect, None).unwrap();
     assert!(p.add_signature_field(&mut doc, "one", rect, None).is_err());
     assert!(p.add_signature_field(&mut doc, "", rect, None).is_err());
-    assert!(p.add_signature_field(&mut doc, "a.b", rect, None).is_err());
+    assert!(p.add_signature_field(&mut doc, "one.b", rect, None).is_err(), "below a terminal field");
+    p.add_signature_field(&mut doc, "a.b", rect, None).unwrap();
     assert!(p.add_signature_field(&mut doc, "nan", Rect::new(f64::INFINITY, 0.0, 1.0, 1.0), None).is_err());
 }
 
@@ -389,12 +380,11 @@ fn changes_after_an_approval_signature() {
     let unsigned_field = update(&signed, |document, update| {
         let field = Dictionary::new().with("FT", Object::name("Tx")).with("T", PdfString::literal("new"));
         let id = update.add(field);
-        let mut catalog = document.catalog().clone();
-        let mut form = catalog.get_dictionary("AcroForm").unwrap().clone();
+        let form_id = document.catalog().get_reference("AcroForm").unwrap();
+        let mut form = document.file().get_dictionary(form_id).unwrap();
         let fields = [form.get_array("Fields").unwrap(), &[id.into()]].concat();
         form.set("Fields", Object::Array(fields));
-        catalog.set("AcroForm", form);
-        update.set(document.catalog_id(), catalog).unwrap();
+        update.set(form_id, form).unwrap();
     });
     assert!(forbidden(&unsigned_field).contains(&"the form field new was added".to_owned()));
 }
@@ -519,6 +509,31 @@ fn certification() {
     let certified = sign(&stamped, "p256", options().certify(AllowedChanges::FillForms));
     let reports = verify(&certified);
     assert!(reports.iter().all(SignatureReport::is_trusted), "{reports:?}");
+}
+
+#[test]
+fn filling_in_signed_forms() {
+    // Filling in keeps signatures valid, also with another font.
+    let signed = sign(&with_form(None), "p256", options().field("author").certify(AllowedChanges::FillForms));
+    let document = Document::open(&signed).unwrap();
+    let mut form = document.fill_form().unwrap();
+    form.set_fallback_font(INTER).unwrap().set_text("a", "Text").unwrap().set_text("b", "Жук").unwrap();
+    let filled = form.finish().unwrap();
+    assert_eq!(forbidden(&filled), [] as [String; 0]);
+    assert!(verify(&filled)[0].is_trusted());
+    assert_eq!(Document::open(&filled).unwrap().check(), []);
+    let mut form = document.fill_form().unwrap();
+    assert!(form.set_text("author", "x").is_err(), "a signature field");
+    // Unless the signature forbids it.
+    let signed = sign(&with_form(None), "p256", options().certify(AllowedChanges::None));
+    assert!(Document::open(&signed).unwrap().fill_form().is_err());
+    let lock = FieldLock { fields: LockedFields::Only(vec!["a".into()]), allowed: None };
+    let signed = sign(&with_form(Some(&lock)), "p256", options().field("author"));
+    let document = Document::open(&signed).unwrap();
+    let mut form = document.fill_form().unwrap();
+    assert!(form.set_text("a", "x").unwrap_err().to_string().contains("locks"));
+    form.set_text("b", "x").unwrap();
+    assert_eq!(forbidden(&form.finish().unwrap()), [] as [String; 0]);
 }
 
 #[test]

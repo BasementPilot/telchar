@@ -88,6 +88,32 @@ pub struct TableAttributes {
     pub short: Option<String>,
 }
 
+/// The type of a printed form field (Table 383).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrintRole {
+    /// `rb`: a radio button.
+    RadioButton,
+    /// `cb`: a check box.
+    CheckBox,
+    /// `pb`: a push-button.
+    PushButton,
+    /// `tv`: a field with text.
+    Text,
+    /// `lb`: a list box.
+    ListBox,
+}
+
+/// The state of a printed radio button or check box (Table 383).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrintState {
+    /// On.
+    On,
+    /// Off.
+    Off,
+    /// Neither on nor off.
+    Neutral,
+}
+
 /// An attribute object (14.7.6, 14.8.5).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Attributes {
@@ -113,6 +139,16 @@ pub enum Attributes {
     },
     /// Owner `FENote`, for `FENote` elements.
     Note(NoteType),
+    /// Owner `PrintField` (Table 383), for `Form` elements that show a field
+    /// of a form that is not interactive (12.7.9).
+    PrintField {
+        /// `Role`.
+        role: PrintRole,
+        /// `Checked`: the state of a radio button or check box.
+        checked: Option<PrintState>,
+        /// `Desc`: the name of the field.
+        description: Option<String>,
+    },
     /// Any other owner, for example `ARIA-1.1` (Table 376).
     Custom {
         /// The owner name.
@@ -212,6 +248,14 @@ impl Attributes {
                 require(*kind != Some(ArtifactType::Background), "the artifact type Background")
             }
             Self::Note(_) => require(t == Some(T::FENote), "NoteType"),
+            Self::PrintField { role, checked, .. } => {
+                require(t == Some(T::Form), "a PrintField attribute")?;
+                let button = matches!(role, PrintRole::RadioButton | PrintRole::CheckBox);
+                if checked.is_some() && !button {
+                    return Err(err("Checked describes radio buttons and check boxes only (Table 383)"));
+                }
+                Ok(())
+            }
             Self::Custom { entries, .. } => {
                 require(!entries.contains_key("O") && !entries.contains_key("NS"), "a reserved entry (O or NS)")
             }
@@ -290,6 +334,32 @@ impl Attributes {
             Self::Note(n) => {
                 d.set("O", Object::name("FENote"));
                 d.set("NoteType", n.object());
+            }
+            Self::PrintField { role, checked, description } => {
+                d.set("O", Object::name("PrintField"));
+                d.set(
+                    "Role",
+                    Object::name(match role {
+                        PrintRole::RadioButton => "rb",
+                        PrintRole::CheckBox => "cb",
+                        PrintRole::PushButton => "pb",
+                        PrintRole::Text => "tv",
+                        PrintRole::ListBox => "lb",
+                    }),
+                );
+                if let Some(state) = checked {
+                    d.set(
+                        "Checked",
+                        Object::name(match state {
+                            PrintState::On => "on",
+                            PrintState::Off => "off",
+                            PrintState::Neutral => "neutral",
+                        }),
+                    );
+                }
+                if let Some(text) = description {
+                    d.set("Desc", encode_text_string(text));
+                }
             }
             Self::Custom { owner, entries } => {
                 d.set("O", Name::new(owner.clone().into_bytes())?);

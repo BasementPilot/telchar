@@ -327,6 +327,25 @@ impl Structure {
         Ok(())
     }
 
+    /// Fails if no widget annotation can be attached to `id`.
+    pub(crate) fn check_widget(&self, id: ElementId) -> Result<()> {
+        if self.standard(id)? != Some(StandardType::Form) {
+            return Err(err("widget annotations belong in Form elements (14.8.4.7.2)"));
+        }
+        if self.nodes[id.0].kids.iter().any(|k| matches!(k, Kid::Link { .. })) {
+            return Err(err("a Form element shall enclose at most one widget annotation (WTPDF 8.10.1)"));
+        }
+        Ok(())
+    }
+
+    /// Attaches a widget annotation, number `index` of a page, to `id`.
+    pub(crate) fn attach_widget(&mut self, id: ElementId, tags: &mut PageTags, index: usize) -> Result<()> {
+        self.check_widget(id)?;
+        let page = self.token(tags);
+        self.nodes[id.0].kids.push(Kid::Link { page, index });
+        Ok(())
+    }
+
     /// All files associated with elements.
     pub(crate) fn files(&self) -> impl Iterator<Item = FileId> + '_ {
         self.nodes.iter().flat_map(|n| n.element.files.iter().copied())

@@ -419,6 +419,7 @@ impl<'a> Document<'a> {
         let mut push = |clause: &'static str, message: String| out.push(Diagnostic { clause, message });
         self.check_metadata(&mut push);
         self.check_signatures(&mut push);
+        self.check_form(&mut push);
         self.check_layers(&mut push);
         if let Err(e) = self.outline() {
             push("12.3.3", e.to_string());

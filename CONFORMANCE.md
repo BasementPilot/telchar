@@ -113,8 +113,13 @@ independent validator was available.
 | 12.4.2 | Page labels (all styles, prefix, St) | Done | document, MuPDF, pypdf | — |
 | 12.5.6.5 | Link annotations (Dest, A; Border [0 0 0]; P) | Done | document, MuPDF | Highlighting mode is not written; QuadPoints and Contents are optional |
 | 12.5.6.15 | File attachment annotations with appearances for the four standard icons | Done | document `attachments`, MuPDF, Windows | Other names for icons need a custom appearance, which is not available |
-| 12.7.4 | Field tree: names, inheritance of `FT`, `V`, `Ff` | Partial | document `fields` | Reading only; forms other than signature fields cannot be created yet |
-| 12.7.5.5 | Signature fields: prepared or created when signing, visible or invisible, `Lock` | Partial | document `signature`, MuPDF, pypdf | Binding seed values (`SV`) raise Unsupported; not available in documents that the builder tags |
+| 12.5.6.19 | Widget annotations: appearance characteristics (`MK`: `R`, `BC`, `BG`, `CA`), border styles, highlighting, visibility | Partial | document `forms`, MuPDF, Windows PDF engine | Rollover and alternate captions, icons (`RC`, `AC`, `I`, `RI`, `IX`, `IF`) and additional actions are not written |
+| 12.7.3 | Interactive form dictionary (`Fields`, `DR`, `DA`, `SigFlags`) | Done | document `forms` | `NeedAppearances` and `XFA` (deprecated) are not written; calculation order (`CO`) is kept, not created |
+| 12.7.4 | Field dictionaries: names, hierarchy, inheritance, flags; variable text with `DA`, `Q`, automatic font size | Done | document `forms`, pypdf, MuPDF | Rich text (`DS`, `RV`) raises Unsupported |
+| 12.7.5.2–12.7.5.4 | Push-buttons, check boxes, radio buttons, text fields, choice fields: creating, reading, filling in, checking | Done | document `forms`, `tools/verify_forms.py` (pypdf, MuPDF in both directions) | Scripts are not run, only reported |
+| 12.7.6.2, 12.7.6.3 | Submit-form and reset-form actions of push-buttons | Partial | document `forms` | Written only; flags for coordinates, FDF annotations and canonical dates are not offered; import-data is missing |
+| 12.7.8 | Forms data format (FDF) | Not started | — | — |
+| 12.7.5.5 | Signature fields: prepared or created when signing, visible or invisible, `Lock` | Partial | document `signature`, MuPDF, pypdf | Binding seed values (`SV`) raise Unsupported |
 | 12.8.1 | Signature dictionaries, `ByteRange` | Done | document `signatures`, OpenSSL | `Changes`, `Prop_Build` and `Prop_AuthTime` are not written |
 | 12.8.2.2, 12.8.2.4 | DocMDP and FieldMDP: writing, analysis of later changes | Done | document `modification` | Page templates and additions to the structure tree count as forbidden changes (ADR 0007) |
 | 12.8.2.3 | Usage rights signatures (deprecated) | Not used | — | Ignored when reading |
@@ -124,13 +129,13 @@ independent validator was available.
 | 12.8.5 | Document time-stamps | Done | document, OpenSSL in both directions | — |
 | 12.8.6 | Permissions dictionary: `DocMDP` | Done | document | — |
 | 12.8.7 | Legal attestation dictionary | Planned | — | — |
-| 12.6.4.2 / 12.6.4.8 | GoTo (via Dest) and URI actions (ASCII, percent-encoded UTF-8) | Done | document, MuPDF | Other action types not implemented |
+| 12.6.4.2 / 12.6.4.8 | GoTo (via Dest) and URI actions (ASCII, percent-encoded UTF-8) | Done | document, MuPDF | Submit-form and reset-form: see 12.7.6; other action types not implemented |
 | 14.6 | Marked content: BMC BDC EMC MP DP, nesting with text objects; artifacts (Table 363); `Span` properties; property lists in resources | Done | document `marked`, `structure`, `optional` | Property lists are written inline, except for layers and associated files |
 | 14.7.2, 14.7.5 | Structure tree: elements (Table 355), MCR, OBJR, parent tree, ID tree; reading and diagnostics | Done | document `structure`, `tools/verify_tags.py` | Content items inside form XObjects (`Stm`) are read but not written: a form is tagged as a whole. Revision numbers, pronunciation entries are not written |
 | 14.7.4, 14.8.6 | Structure namespaces and role maps (`RoleMapNS`); `RoleMap` when reading | Done | document `structure` | — |
 | 14.7.6 | Attribute objects; class map when reading | Partial | document `structure` | `ClassMap` is not written; attribute values are not checked when reading |
 | 14.8.4, Annex L, ISO/TS 32005 | Standard structure types and nesting rules, enforced when writing, diagnosed when reading | Done | document `standard`, `structure` | See ADR 0004 for two contradictions in the standards |
-| 14.8.5 | Standard attributes: List, Table, Artifact, FENote, common Layout attributes | Partial | document `structure` | Other Layout attributes only through `Attributes::Custom`; PrintField is missing with form fields (12.7) |
+| 14.8.5 | Standard attributes: List, Table, PrintField, Artifact, FENote, common Layout attributes | Partial | document `structure` | Other Layout attributes only through `Attributes::Custom` |
 | 14.9.3–14.9.5 | Alt, ActualText, E | Done | document `structure`, `marked` | — |
 | WTPDF 1.0 | Machine-checkable subset for both conformance levels | Partial | document `structure`, example `tagged.pdf`, cross-checked with veraPDF on valid and faulty files | Not a conformance check: no judgement of reading order or descriptions; header association, contrast, form fields, and annotations other than links and markup annotations are not covered |
 | 14.13 | Associated files of the document, pages, structure elements, XObjects, annotations and marked content | Done | document `attachments`, pypdf | Requires PDF 2.0. Associations of graphics objects and document parts are read (`associated_files`), not written |

@@ -20,4 +20,4 @@ pub mod subset;
 
 pub use font::{Font, FontMetrics, Outlines, Permissions, TableRecord};
 pub use kerning::Kerning;
-pub use subset::{checksum, glyph_closure, subset};
+pub use subset::{checksum, glyph_closure, subset, subset_with_cmap};

@@ -3,13 +3,15 @@
 //! the WTPDF checks.
 
 use telchar_document::{
-    Artifact, AttachedFile, Attributes, Document, DocumentBuilder, Element, ElementId, FileAttachment, FillRule,
-    Layout, Link, ListNumbering, Metadata, NoteType, OutlineItem, PageBuilder, Placement, Rect, Scope,
-    StandardType as T, StructureKid, StructureTree, TableAttributes, Target, View, WtpdfLevel, XrefMode,
-    standard::NAMESPACE_MATHML, standard::NAMESPACE_PDF_2_0,
+    Artifact, AttachedFile, Attributes, Document, DocumentBuilder, Element, ElementId, Field, FileAttachment, FillRule,
+    Layout, Link, ListNumbering, Metadata, NoteType, OutlineItem, PageBuilder, Placement, PrintRole, PrintState, Rect,
+    Scope, StandardType as T, StructureKid, StructureTree, TableAttributes, Target, TextField, TextStyle, View, Widget,
+    WtpdfLevel, XrefMode, standard::NAMESPACE_MATHML, standard::NAMESPACE_PDF_2_0,
 };
 use telchar_file::Version;
 use telchar_syntax::{Dictionary, Object};
+
+const INTER: &[u8] = include_bytes!("../../../tests/fixtures/fonts/Inter-Regular.ttf");
 
 fn builder() -> DocumentBuilder {
     let mut doc = DocumentBuilder::new();
@@ -384,6 +386,85 @@ fn wtpdf_file_annotations() {
         let found = wtpdf(&changed, WtpdfLevel::Accessibility);
         assert!(found.iter().any(|m| m.contains(&format!("WTPDF {clause}:"))), "{found:?}");
     }
+}
+
+/// A tagged form with a labelled and an otherwise described widget, a
+/// signature field, and a form field that is only printed.
+#[test]
+fn tagged_forms() {
+    let mut doc = builder();
+    metadata(&mut doc);
+    let font = doc.add_font(INTER).unwrap();
+    let field_font = doc.add_field_font(font).unwrap();
+    let root = doc.add_element(None, T::Document).unwrap();
+    let mut p = page();
+    let name = Field::text("name", TextField::new(TextStyle::new(field_font, 10.0))).with_description("Your name");
+    let name = doc.add_field(name).unwrap();
+    let news = doc.add_field(Field::check_box("news", false)).unwrap();
+    let form = doc.add_element(Some(root), T::Form).unwrap();
+    let label = doc.add_element(Some(form), T::Lbl).unwrap();
+    p.begin_tag(&mut doc, label).unwrap();
+    p.draw_text(&mut doc, font, 10.0, 10.0, 40.0, "Name").unwrap();
+    p.end_tag();
+    let rect = Rect::new(50.0, 35.0, 90.0, 50.0);
+    p.add_tagged_widget(&mut doc, form, name, Widget::new(rect)).unwrap();
+    let second = doc.add_element(Some(root), T::Form).unwrap();
+    let described = Widget::new(Rect::new(10.0, 10.0, 20.0, 20.0)).with_contents("Send me news");
+    p.add_tagged_widget(&mut doc, second, news, described.clone()).unwrap();
+    let signature = doc.add_element(Some(root), T::Form).unwrap();
+    p.add_tagged_signature_field(
+        &mut doc,
+        signature,
+        "sign",
+        Rect::new(50.0, 10.0, 90.0, 30.0),
+        Some("Signature"),
+        None,
+    )
+    .unwrap();
+    // Invisible widgets are artifacts.
+    p.add_signature_field(&mut doc, "later", Rect::new(0.0, 0.0, 0.0, 0.0), None).unwrap();
+    let printed = Attributes::PrintField {
+        role: PrintRole::CheckBox,
+        checked: Some(PrintState::Neutral),
+        description: Some("Paper only".into()),
+    };
+    let printed = doc.add_element(Some(root), Element::new(T::Form).with_attributes(printed)).unwrap();
+    mark(&mut doc, &mut p, printed);
+
+    // Failed calls have no effect.
+    assert!(p.add_tagged_widget(&mut doc, second, name, described.clone()).is_err(), "two widgets in a Form");
+    assert!(p.add_tagged_widget(&mut doc, label, name, described).is_err(), "not a Form");
+    assert!(p.add_tagged_widget(&mut doc, printed, name, Widget::new(Rect::from_size(0.0, 0.0))).is_err());
+    doc.add_page(p).unwrap();
+    let bytes = doc.finish().unwrap();
+    assert_eq!(check(&bytes), Vec::<String>::new());
+    assert_eq!(wtpdf(&bytes, WtpdfLevel::Accessibility), Vec::<String>::new());
+    let t = tree(&bytes);
+    let forms: Vec<_> = t.elements.iter().filter(|e| e.name == "Form").collect();
+    assert_eq!(forms.len(), 4);
+    assert_eq!(forms[3].attribute("PrintField", "Role"), Some(&Object::name("cb")));
+    assert_eq!(forms[3].attribute("PrintField", "Checked"), Some(&Object::name("neutral")));
+
+    for (from, to, clause) in [
+        ("/Contents (Send", "/Kontents (Send", "8.10.2.3"),
+        ("/S /Form", "/S /Part", "8.10.1"),
+        ("/SigFlags 1", "/XFA (abcd)", "8.10.1"),
+        ("/TU (Your name)", "/RV (Your name)", "8.10.3.3"),
+        ("/Rect [10 10 20 20]", "/Rect [10 10 10 10]", "8.9.2.4.13"),
+    ] {
+        let at = bytes.windows(from.len()).position(|w| w == from.as_bytes()).expect(from);
+        let mut changed = bytes.clone();
+        changed[at..at + from.len()].copy_from_slice(to.as_bytes());
+        let found = wtpdf(&changed, WtpdfLevel::Accessibility);
+        assert!(found.iter().any(|m| m.contains(&format!("WTPDF {clause}:"))), "{from}: {found:?}");
+    }
+
+    let mut doc = builder();
+    let root = doc.add_element(None, T::Document).unwrap();
+    let wrong = Attributes::PrintField { role: PrintRole::Text, checked: Some(PrintState::On), description: None };
+    doc.add_element(Some(root), Element::new(T::Form).with_attributes(wrong)).unwrap();
+    doc.add_page(page()).unwrap();
+    assert!(doc.finish().is_err(), "Checked is for buttons");
 }
 
 #[test]

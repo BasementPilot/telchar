@@ -38,6 +38,52 @@ pub fn glyph_closure(font: &Font, glyphs: &BTreeSet<u16>) -> Result<BTreeSet<u16
 /// indices are unchanged. When the font forbids subsetting (`fsType` bit 8)
 /// all glyphs are kept.
 pub fn subset(font: &Font, glyphs: &BTreeSet<u16>) -> Result<Vec<u8>> {
+    build(font, glyphs, None)
+}
+
+/// Like [`subset`], for a simple TrueType font: the subset contains the
+/// glyphs of `characters` and a `cmap` table with a (3, 1) subtable for
+/// them, which such fonts need (9.6.5.4). Characters outside of the basic
+/// multilingual plane and those without a glyph are errors.
+pub fn subset_with_cmap(font: &Font, characters: &BTreeSet<char>) -> Result<Vec<u8>> {
+    let mut map = Vec::with_capacity(characters.len());
+    for &c in characters {
+        let code = u16::try_from(u32::from(c)).ok().filter(|&c| c != 0xFFFF);
+        let (Some(code), Some(glyph)) = (code, font.glyph_index(c)) else {
+            return Err(font_error(format!("character U+{:04X} cannot be used in a simple font", u32::from(c))));
+        };
+        map.push((code, glyph));
+    }
+    build(font, &map.iter().map(|&(_, g)| g).collect(), Some(cmap(&map)?))
+}
+
+/// A `cmap` table with one subtable of format 4 for ascending codes.
+fn cmap(map: &[(u16, u16)]) -> Result<Vec<u8>> {
+    // Runs of codes with the same distance to their glyphs.
+    let mut segments: Vec<(u16, u16, u16)> = Vec::new();
+    for &(code, glyph) in map {
+        let delta = glyph.wrapping_sub(code);
+        match segments.last_mut() {
+            Some((_, end, d)) if *end + 1 == code && *d == delta => *end = code,
+            _ => segments.push((code, code, delta)),
+        }
+    }
+    segments.push((0xFFFF, 0xFFFF, 1));
+    let count = u16::try_from(segments.len()).ok().filter(|&n| n < 0x1000);
+    let count = count.ok_or_else(|| font_error("too many characters for a simple font"))?;
+    let entry_selector = 15 - count.leading_zeros() as u16;
+    let search_range = 2u16 << entry_selector;
+    let mut words = vec![0, 1, 3, 1, 0, 12, 4, 16 + 8 * count, 0, count * 2];
+    words.extend([search_range, entry_selector, count * 2 - search_range]);
+    words.extend(segments.iter().map(|s| s.1));
+    words.push(0);
+    words.extend(segments.iter().map(|s| s.0));
+    words.extend(segments.iter().map(|s| s.2));
+    words.extend(segments.iter().map(|_| 0));
+    Ok(words.iter().flat_map(|w| w.to_be_bytes()).collect())
+}
+
+fn build(font: &Font, glyphs: &BTreeSet<u16>, cmap: Option<Vec<u8>>) -> Result<Vec<u8>> {
     if font.outlines() != crate::font::Outlines::TrueType {
         return Err(Error::unsupported("9.9.2", "subsetting requires TrueType outlines; embed CFF fonts whole"));
     }
@@ -92,7 +138,7 @@ pub fn subset(font: &Font, glyphs: &BTreeSet<u16>) -> Result<Vec<u8>> {
     let mut maxp = font.table(b"maxp").ok_or_else(|| font_error("maxp"))?.to_vec();
     maxp[4..6].copy_from_slice(&num_glyphs.to_be_bytes());
 
-    let mut tables: Vec<([u8; 4], Vec<u8>)> = Vec::new();
+    let mut tables: Vec<([u8; 4], Vec<u8>)> = cmap.map(|data| (*b"cmap", data)).into_iter().collect();
     for tag in KEPT_TABLES {
         let data = match tag {
             b"glyf" => glyf.clone(),

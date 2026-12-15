@@ -63,7 +63,7 @@ pub struct FieldLock {
 }
 
 impl FieldLock {
-    fn to_dictionary(&self) -> Dictionary {
+    pub(crate) fn to_dictionary(&self) -> Dictionary {
         let mut dict = Dictionary::new().with("Type", Object::name("SigFieldLock"));
         self.fields.write(&mut dict);
         if let Some(allowed) = self.allowed {
@@ -722,28 +722,5 @@ impl Pool {
             selected.push(reference);
         }
         Ok(())
-    }
-}
-
-impl DocumentBuilder {
-    /// An unsigned signature field merged with a widget annotation, without
-    /// its position.
-    pub(crate) fn signature_field(&mut self, name: &str, lock: Option<&FieldLock>) -> Result<Dictionary> {
-        if name.is_empty() || name.contains('.') || self.field_names.iter().any(|n| n == name) {
-            let message = format!("the signature field name {name:?} is empty, contains a period or is used already");
-            return Err(invalid(message));
-        }
-        self.field_names.push(name.to_owned());
-        let mut field = Dictionary::new()
-            .with("Type", Object::name("Annot"))
-            .with("Subtype", Object::name("Widget"))
-            // Print (Table 167).
-            .with("F", 4)
-            .with("FT", Object::name("Sig"))
-            .with("T", encode_text_string(name));
-        if let Some(lock) = lock {
-            field.set("Lock", self.add_object(lock.to_dictionary()));
-        }
-        Ok(field)
     }
 }

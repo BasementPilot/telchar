@@ -11,6 +11,12 @@
 //! telchar files <file> [--extract <folder>]
 //!                           attached files; writes them to the folder
 //! telchar layers <file>    the layers (optional content) and their states
+//! telchar fields <file>    the form fields with their values
+//! telchar fill <file> <name>=<value>... --output <new file> [--font <file>]
+//!                           fills in the form. Check boxes are "on" or
+//!                           "off"; repeat a name to select several options;
+//!                           an empty value clears a field. The font is for
+//!                           characters that the form's fonts do not have
 //! telchar signatures <file> [--trust <certificates.pem>]
 //!                           checks the signatures (exit code 1 unless all
 //!                           are valid and, with --trust, trusted)
@@ -22,7 +28,9 @@
 #![forbid(unsafe_code)]
 
 use telchar::document::{AllowedChanges, SignatureKind, SignatureReport, TimeSource, VerificationOptions};
-use telchar::document::{Document, FileEntry, Permissions, StructureKid, WtpdfLevel};
+use telchar::document::{
+    ChoiceKind, Document, FieldInfo, FieldType, FieldValue, FileEntry, Permissions, StructureKid, WtpdfLevel,
+};
 use telchar::file::CryptMethod;
 use telchar::pki::{Certificate, chain::Store};
 use telchar::syntax::{IndirectBody, to_vec};
@@ -31,8 +39,8 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let mut options = [None, None, None];
-    for (name, value) in ["--password", "--trust", "--extract"].into_iter().zip(&mut options) {
+    let mut options = [None, None, None, None, None];
+    for (name, value) in ["--password", "--trust", "--extract", "--output", "--font"].into_iter().zip(&mut options) {
         if let Some(at) = args.iter().position(|a| a == name) {
             if at + 1 >= args.len() {
                 eprintln!("error: {name} needs a value");
@@ -42,11 +50,11 @@ fn main() -> ExitCode {
             args.remove(at);
         }
     }
-    let [password, trust, folder] = options;
+    let [password, trust, folder, output, font] = options;
     let password = password.or_else(|| std::env::var("TELCHAR_PASSWORD").ok()).unwrap_or_default();
     let (Some(command), Some(path)) = (args.first(), args.get(1)) else {
         eprintln!(
-            "usage: telchar <info|check|wtpdf|tags|pages|objects|files|layers|signatures> <file.pdf> [--password <password>] [--trust <certificates.pem>] [--extract <folder>]"
+            "usage: telchar <info|check|wtpdf|tags|pages|objects|files|layers|fields|fill|signatures> <file.pdf> [<name>=<value>...] [--password <password>] [--trust <certificates.pem>] [--extract <folder>] [--output <file.pdf>] [--font <file>]"
         );
         return ExitCode::from(2);
     };
@@ -68,7 +76,12 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match run(command, &bytes, &password, trusted, folder.as_deref()) {
+    let result = if command == "fill" {
+        fill(&bytes, &password, &args[2..], output.as_deref(), font.as_deref())
+    } else {
+        run(command, &bytes, &password, trusted, folder.as_deref())
+    };
+    match result {
         Ok(code) => code,
         Err(e) => {
             eprintln!("error: {e}");
@@ -179,6 +192,119 @@ fn safe_name(name: &str, index: usize) -> String {
     let device = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str())
         || ["COM", "LPT"].iter().any(|p| stem.strip_prefix(p).is_some_and(|n| n.chars().count() == 1));
     if clean.is_empty() || device { format!("attachment-{}", index + 1) } else { clean.to_owned() }
+}
+
+/// Prints a form field.
+fn print_field(field: &FieldInfo) {
+    let kind = match &field.field_type {
+        FieldType::Text { multiline: true, .. } => "text, several lines",
+        FieldType::Text { password: true, .. } => "password",
+        FieldType::Text { .. } => "text",
+        FieldType::CheckBox { .. } => "check box",
+        FieldType::Radio { .. } => "radio buttons",
+        FieldType::Choice { kind: ChoiceKind::ListBox { .. }, .. } => "list box",
+        FieldType::Choice { .. } => "combo box",
+        FieldType::Button => "push-button",
+        FieldType::Signature => "signature",
+    };
+    print!("{} ({kind}", printable(&field.name));
+    for (set, text) in [
+        (field.read_only, "read-only"),
+        (field.required, "required"),
+        (field.no_export, "not submitted"),
+        (field.has_scripts, "has scripts"),
+    ] {
+        if set {
+            print!(", {text}");
+        }
+    }
+    print!(")");
+    match (&field.value, &field.field_type) {
+        (FieldValue::None, _) => {}
+        (FieldValue::Text(text), _) => print!(": {}", printable(text)),
+        (FieldValue::Selected(_), FieldType::CheckBox { .. }) => print!(": on"),
+        (FieldValue::Selected(options), _) => print!(": {}", printable(&options.join(" | "))),
+    }
+    println!();
+    if let Some(description) = &field.description {
+        println!("  {}", printable(description));
+    }
+    let options: Vec<&str> = match &field.field_type {
+        FieldType::Radio { options, .. } => options.iter().map(String::as_str).collect(),
+        FieldType::Choice { options, .. } => options.iter().map(|o| o.text.as_str()).collect(),
+        _ => Vec::new(),
+    };
+    if !options.is_empty() {
+        println!("  options: {}", printable(&options.join(" | ")));
+    }
+}
+
+/// The values of `name=value` arguments, in the order of the names.
+fn parse_values(arguments: &[String]) -> Result<Vec<(&str, Vec<&str>)>, String> {
+    let mut values: Vec<(&str, Vec<&str>)> = Vec::new();
+    for argument in arguments {
+        let (name, value) = argument.split_once('=').ok_or_else(|| format!("{argument} is not <name>=<value>"))?;
+        match values.iter_mut().find(|(other, _)| *other == name) {
+            Some((_, list)) => list.push(value),
+            None => values.push((name, vec![value])),
+        }
+    }
+    Ok(values)
+}
+
+/// Fills in a form and writes the result to a new file.
+fn fill(
+    bytes: &[u8],
+    password: &str,
+    arguments: &[String],
+    output: Option<&str>,
+    font: Option<&str>,
+) -> telchar::Result<ExitCode> {
+    let usage = |message: &str| {
+        eprintln!("error: {message}");
+        Ok(ExitCode::from(2))
+    };
+    let Some(output) = output else { return usage("name the new file with --output") };
+    let values = match parse_values(arguments) {
+        Ok(values) => values,
+        Err(message) => return usage(&message),
+    };
+    let doc = Document::open_with_password(bytes, password)?;
+    let fields = doc.form()?.map(|form| form.fields).unwrap_or_default();
+    let mut form = doc.fill_form()?;
+    if let Some(font) = font {
+        form.set_fallback_font(std::fs::read(font)?)?;
+    }
+    for (name, values) in values {
+        let field = fields.iter().find(|f| f.name == name);
+        let check_box = field.is_some_and(|f| matches!(f.field_type, FieldType::CheckBox { .. }));
+        match values.as_slice() {
+            [state] if check_box => {
+                if !["on", "off"].contains(state) {
+                    return usage(&format!("the check box {name} can be on or off"));
+                }
+                form.set_checked(name, *state == "on")?;
+            }
+            [""] => {
+                form.set(name, &FieldValue::None)?;
+            }
+            [text] if field.is_none_or(|f| matches!(f.field_type, FieldType::Text { .. })) => {
+                form.set_text(name, text)?;
+            }
+            options => {
+                form.select(name, options)?;
+            }
+        }
+        if field.is_some_and(|f| f.has_scripts) {
+            eprintln!("note: {name} has scripts, which were not run");
+        }
+    }
+    let filled = form.finish()?;
+    // Never overwrites a file.
+    let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(output)?;
+    out.write_all(&filled)?;
+    println!("wrote {output}");
+    Ok(ExitCode::SUCCESS)
 }
 
 fn run(
@@ -330,6 +456,17 @@ fn run(
             }
             Ok(ExitCode::SUCCESS)
         }
+        "fields" => {
+            let Some(form) = doc.form()? else {
+                println!("no form");
+                return Ok(ExitCode::SUCCESS);
+            };
+            form.fields.iter().for_each(print_field);
+            if form.has_xfa {
+                println!("note: the form is also defined with XFA, which is not read");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         "signatures" => {
             let with_trust = trusted.is_some();
             let store = Store { trusted: trusted.unwrap_or_default(), ..Store::default() };
@@ -355,6 +492,14 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn values_of_fields() {
+        let arguments = ["a=1=2", "b=x", "c=", "b=y"].map(String::from);
+        let values = parse_values(&arguments).unwrap();
+        assert_eq!(values, [("a", vec!["1=2"]), ("b", vec!["x", "y"]), ("c", vec![""])]);
+        assert!(parse_values(&["a".to_owned()]).is_err());
+    }
 
     #[test]
     fn names_from_documents_are_safe() {
