@@ -7,8 +7,10 @@
 
 use crate::content::ContentBuilder;
 use crate::geometry::Rect;
+use crate::text::{EmbeddedFont, FontId, ShapedText};
 use telchar_file::{FileWriter, TrailerInfo, Version, XrefMode};
 use telchar_filters::flate_stream;
+use telchar_fonts::Font;
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result, Stream};
 
 /// Maximum number of kids per page tree node; larger documents get a
@@ -177,6 +179,24 @@ impl PageBuilder {
         self.resources.add(ResourceKind::Font, id)
     }
 
+    /// Draws `text` with its baseline starting at (x, y) in a self-contained
+    /// text object and returns the advance width (9.4). Glyphs are recorded
+    /// for embedding.
+    pub fn draw_text(
+        &mut self,
+        doc: &mut DocumentBuilder,
+        font: FontId,
+        size: f64,
+        x: f64,
+        y: f64,
+        text: &str,
+    ) -> Result<f64> {
+        let shaped = doc.shape(font, text)?;
+        let name = self.add_font(doc.font_object(font)?);
+        self.content.begin_text().font(&name, size).move_text(x, y).show(&shaped).end_text();
+        Ok(shaped.width(size))
+    }
+
     /// Sets an additional page dictionary entry (for example `Annots`).
     /// Structural entries are managed by the builder and rejected.
     pub fn set_entry(&mut self, key: &'static str, value: impl Into<Object>) -> Result<()> {
@@ -186,6 +206,10 @@ impl PageBuilder {
         self.extra.set(key, value);
         Ok(())
     }
+}
+
+fn unknown_font(font: FontId) -> Error {
+    Error::new(ErrorKind::InvalidDocument, format!("font {font:?} was not added to this document"))
 }
 
 struct FinishedPage {
@@ -199,6 +223,8 @@ pub struct DocumentBuilder {
     catalog: Dictionary,
     info: Option<ObjectId>,
     compress: bool,
+    kerning: bool,
+    fonts: Vec<EmbeddedFont>,
 }
 
 impl std::fmt::Debug for DocumentBuilder {
@@ -229,6 +255,8 @@ impl DocumentBuilder {
             catalog: Dictionary::new(),
             info: None,
             compress: true,
+            kerning: true,
+            fonts: Vec::new(),
         }
     }
 
@@ -259,6 +287,57 @@ impl DocumentBuilder {
     pub fn add_stream(&mut self, dict: Dictionary, data: &[u8]) -> ObjectId {
         let stream = if self.compress { flate_stream(dict, data) } else { Stream::new(dict, data.to_vec()) };
         self.writer.add(stream)
+    }
+
+    /// Registers a TrueType font program for embedding (9.6.3, 9.7, 9.9).
+    /// Only the glyphs used through [`DocumentBuilder::shape`] are embedded.
+    pub fn add_font(&mut self, program: impl Into<Vec<u8>>) -> Result<FontId> {
+        self.add_parsed_font(Font::parse(program)?)
+    }
+
+    /// Registers an already parsed font.
+    pub fn add_parsed_font(&mut self, font: Font) -> Result<FontId> {
+        let id = self.writer.reserve();
+        self.fonts.push(EmbeddedFont::new(font, id)?);
+        Ok(FontId(self.fonts.len() - 1))
+    }
+
+    /// The parsed font, for metrics and measurement.
+    pub fn font(&self, font: FontId) -> Result<&Font> {
+        self.fonts.get(font.0).map(|f| &f.font).ok_or_else(|| unknown_font(font))
+    }
+
+    /// The Type 0 font dictionary to register in a page's resources.
+    pub fn font_object(&self, font: FontId) -> Result<ObjectId> {
+        self.fonts.get(font.0).map(|f| f.id).ok_or_else(|| unknown_font(font))
+    }
+
+    /// Whether shaping applies the font's pair kerning (default: true).
+    pub fn set_kerning(&mut self, kerning: bool) {
+        self.kerning = kerning;
+    }
+
+    /// Maps `text` to glyphs of `font` and marks them for embedding.
+    /// Characters the font does not cover are an error. Pair kerning is
+    /// applied unless disabled with [`DocumentBuilder::set_kerning`].
+    pub fn shape(&mut self, font: FontId, text: &str) -> Result<ShapedText> {
+        let kern = self.kerning;
+        self.fonts.get_mut(font.0).ok_or_else(|| unknown_font(font))?.shape(text, kern)
+    }
+
+    /// Width of `text` at `size` in text space units, without marking glyphs.
+    /// Returns an error for characters the font does not cover.
+    pub fn measure(&self, font: FontId, text: &str, size: f64) -> Result<f64> {
+        let f = self.fonts.get(font.0).ok_or_else(|| unknown_font(font))?;
+        let mut glyphs = Vec::with_capacity(text.len());
+        for c in text.chars() {
+            glyphs.push(f.font.glyph_index(c).ok_or_else(|| {
+                Error::new(ErrorKind::InvalidContent, format!("character U+{:04X} is not in the font", u32::from(c)))
+            })?);
+        }
+        let advances: f64 = glyphs.iter().map(|&g| f.glyph_width(g)).sum();
+        let kerning: f64 = f.kerning_for(&glyphs, self.kerning).iter().sum();
+        Ok((advances + kerning) * size / 1000.0)
     }
 
     /// Adds an arbitrary indirect object (image, font, annotation, ...).
@@ -338,7 +417,28 @@ impl DocumentBuilder {
             catalog.insert(k.clone(), v.clone());
         }
         let root = self.writer.add(catalog);
+        self.write_fonts()?;
         self.writer.write(&TrailerInfo { root, info: self.info })
+    }
+
+    /// Writes every registered font (9.7.6, 9.8, 9.9, 9.10.3).
+    fn write_fonts(&mut self) -> Result<()> {
+        let fonts = std::mem::take(&mut self.fonts);
+        let mut tags: Vec<String> = Vec::new();
+        for f in &fonts {
+            let mut salt = 0u64;
+            let mut tag = f.subset_tag(salt);
+            // Different subsets in one file need different tags (9.9.2).
+            while tags.contains(&tag) {
+                salt += 1;
+                tag = f.subset_tag(salt);
+            }
+            tags.push(tag.clone());
+            let writer = &mut self.writer;
+            let dict = f.finish(&tag, self.compress, |body| writer.add(body))?;
+            self.writer.set(f.id, dict)?;
+        }
+        Ok(())
     }
 
     /// Builds a balanced page tree bottom-up and returns the root node.

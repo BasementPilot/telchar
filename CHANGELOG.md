@@ -7,3 +7,4 @@
 - M3: Catalog, balanced page tree, inherited page attributes, resources, content stream builder and parser (Annex A operator table), document diagnostics, CLI, vector graphics example.
 - M4: `telchar-filters`: ASCIIHex, ASCII85, LZW, Flate (native inflate and deflate with package-merge Huffman codes), RunLength, TIFF and PNG predictors, filter pipelines with limits; content streams are Flate-compressed by default.
 - M5: Object streams and cross-reference streams (read and write), hybrid-reference files (read), stream-based incremental updates, `XrefMode` for `FileWriter` and `DocumentBuilder`.
+- M6: `telchar-fonts`: native TrueType parsing, cmap, metrics, GPOS/kern pair kerning, embedding permissions, subsetting; Type 0 / CIDFontType2 text with font descriptors, subset tags and ToUnicode CMaps; text operators, shaping and measurement APIs; Inter (OFL) fixture and text example.

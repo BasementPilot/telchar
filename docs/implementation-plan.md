@@ -1,6 +1,6 @@
 # Implementation plan
 
-Current state: M1–M5 done (see CONFORMANCE.md). Next, in order:
+Current state: M1–M6 done (see CONFORMANCE.md). Next, in order:
 
 ## (done) M4 Filters (7.4) — crate `telchar-filters`
 - ASCIIHexDecode, ASCII85Decode (encode + decode), RunLengthDecode, LZWDecode
@@ -11,5 +11,6 @@ Current state: M1–M5 done (see CONFORMANCE.md). Next, in order:
 - Writer: Flate-compress content streams by default.
 
 ## (done) M5 Object and cross-reference streams (7.5.7, 7.5.8)
-## M6 Fonts and text (`telchar-fonts`, ADR 0001)
+## (done) M6 Fonts and text (`telchar-fonts`, ADR 0001)
+## M6b OpenType/CFF fonts: embed whole fonts as FontFile3 /OpenType with CIDFontType0; CFF subsetting later
 ## M7 Images

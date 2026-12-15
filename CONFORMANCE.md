@@ -61,5 +61,16 @@ Independent verification: generated examples are opened with MuPDF
 | 8.6.8 | Device colour operators (G g RG rg K k) | Done | document, example | Range 0–1 enforced |
 | Annex A | Operator table (73 operators, arity) | Done | document | — |
 | 14.4 | File identifiers (MD5, RFC 1321) | Done | file | Content hash plus optional caller entropy |
-| 9 | Text and fonts | Planned | — | M6 (`telchar-fonts`, ADR 0001) |
+| 9.2.4 | Glyph metrics, text measurement (`measure`, `ShapedText::width`) | Done | fonts, document `text` | Widths from `hmtx` plus pair kerning; no complex shaping (GSUB ligatures, contextual forms, bidi) |
+| 9.3 | Text state operators Tc Tw Tz TL Tf Tr Ts | Done | document, example `text.pdf` | `Tw` has no effect on 2-byte codes (9.3.3); use `TJ` |
+| 9.4 | Text objects BT/ET, Td Tm T*, Tj TJ | Done | document, example | `TD`, `'` and `"` are parsed but not emitted by the builder |
+| 9.6.3 / ISO/IEC 14496-22 | TrueType parsing: head, hhea, maxp, hmtx, loca, glyf (incl. composites), cmap 0/4/6/12, name, OS/2, post; GPOS PairPos kerning (formats 1, 2, extension), legacy kern format 0 | Done | fonts (cross-checked with MuPDF and fontTools) | CFF outlines (OTTO) raise Unsupported; variable fonts embed the default instance |
+| 9.7.4 | CIDFontType2, CIDSystemInfo, DW, W, CIDToGIDMap Identity | Done | document `text` | Horizontal writing only (no DW2/W2, vertical CMaps) |
+| 9.7.5.2 | Identity-H encoding | Done | document | Other predefined CMaps are not used |
+| 9.7.6 | Type 0 fonts | Done | document | — |
+| 9.8 | Font descriptors (Table 120), flags (Table 121) | Done | document | StemV is 0 (unknown); Serif flag from PANOSE when available |
+| 9.9 | Embedded TrueType programs (FontFile2, Length1), fsType permissions | Done | fonts, document | Subsets keep glyph IDs; required tables plus cvt/fpgm/prep |
+| 9.9.2 | Font subsets, unique six-letter tags | Done | document | — |
+| 9.10.3 | ToUnicode CMaps (bfchar, UTF-16BE) | Done | document, MuPDF text extraction | One Unicode string per glyph (first use) |
+| 9.6.2.2 | Standard 14 fonts | Not used | — | PDF 2.0 requires widths and descriptors; Telchar embeds fonts instead (ADR 0001) |
 | 8.9 | Images | Planned | — | M7 |

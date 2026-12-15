@@ -277,7 +277,6 @@ impl ContentBuilder {
         self.buf.extend_from_slice(bytes);
     }
 
-    #[allow(dead_code)] // used by the text operators of the font milestone
     pub(crate) fn object(&mut self, o: &Object) {
         if let Err(e) = write_object(&mut self.buf, o) {
             self.error.get_or_insert(e);

@@ -11,6 +11,7 @@ publish.workspace = true
 telchar-syntax.workspace = true
 telchar-file.workspace = true
 telchar-filters.workspace = true
+telchar-fonts.workspace = true
 
 [lints]
 workspace = true

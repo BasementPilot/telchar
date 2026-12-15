@@ -26,6 +26,8 @@ telchar-file        7.5, 14.4  header, xref table, trailer, PdfFile reader,
       ^                         FileWriter, IncrementalUpdate, MD5, check_file
 telchar-filters     7.4        ASCIIHex, ASCII85, LZW, Flate, RunLength,
       ^                         predictors, pipelines, DecodeLimits
+telchar-fonts       9          TrueType parsing, cmap, metrics, kerning,
+      ^                         permissions, subsetting
 telchar-document    7.7, 7.8,  catalog, page tree (balanced), inheritance,
       ^              8          resources, ContentBuilder, content parser
 telchar             facade     re-exports
@@ -33,7 +35,9 @@ telchar             facade     re-exports
 telchar-cli         binary     info / check / pages / objects
 ```
 
-Planned crate: `telchar-fonts` (clause 9). Images
+`telchar-fonts` (clause 9) depends only on `telchar-syntax` for errors and
+is usable on its own; `telchar-document` turns its subsets into Type 0 /
+CIDFontType2 fonts. Images
 live in the document layer once filters exist.
 
 ## Design principles
@@ -58,8 +62,8 @@ live in the document layer once filters exist.
 
 `PdfFile::parse`: locate `%PDF-` (offsets are relative to it), read
 `startxref`, follow `Prev` through every section (cycle-checked), merge
-entries newest-first, reject unsupported features (encryption,
-cross-reference streams and hybrid `XRefStm` sections are decoded with the
+entries newest-first and reject encryption (unsupported). Cross-reference
+streams and hybrid `XRefStm` sections are decoded with the
 filters crate. Objects are parsed lazily by `get`, with indirect stream
 lengths resolved through the cross-reference table; compressed objects are
 read from cached, decoded object streams.

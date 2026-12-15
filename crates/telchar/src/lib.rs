@@ -6,6 +6,7 @@
 //! - [`syntax`](mod@syntax): objects, lexer, parser, serializer (7.2, 7.3)
 //! - [`file`](mod@file): header, cross-reference table, trailer, incremental updates (7.5)
 //! - [`filters`]: stream filters, Flate compression (7.4)
+//! - [`fonts`]: native TrueType font engine: parsing, metrics, subsetting (9)
 //! - [`document`](mod@document): catalog, page tree, content streams, graphics (7.7, 7.8, 8)
 //!
 //! ```
@@ -24,6 +25,7 @@
 pub use telchar_document as document;
 pub use telchar_file as file;
 pub use telchar_filters as filters;
+pub use telchar_fonts as fonts;
 pub use telchar_syntax as syntax;
 
 pub use telchar_syntax::{Error, ErrorKind, Result};

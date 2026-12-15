@@ -1,0 +1,501 @@
+//! Text: embedded TrueType fonts as Type 0 / CIDFontType2 fonts (ISO 32000-2
+//! 9.7), font descriptors (9.8), embedded subsets (9.9), ToUnicode CMaps
+//! (9.10.3) and the text operators (9.3, 9.4).
+
+use crate::content::ContentBuilder;
+use telchar_filters::flate_stream;
+use telchar_fonts::{Font, subset};
+use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, PdfString, Result, Stream};
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+/// A font registered with a [`crate::DocumentBuilder`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FontId(pub(crate) usize);
+
+/// Text mapped to glyphs, ready for the text-showing operators.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShapedText {
+    /// Glyph indices, which are also the CIDs (Identity-H, CIDToGIDMap Identity).
+    pub glyphs: Vec<u16>,
+    /// Advance of each glyph in glyph space (1/1000 text space units, 9.2.4).
+    pub advances: Vec<f64>,
+    /// Kerning after each glyph in glyph space units (negative tightens);
+    /// shown as `TJ` adjustments.
+    pub kerning: Vec<f64>,
+}
+
+impl ShapedText {
+    /// Total advance in glyph space units (1/1000 em).
+    #[must_use]
+    pub fn width_units(&self) -> f64 {
+        self.advances.iter().sum::<f64>() + self.kerning.iter().sum::<f64>()
+    }
+
+    /// Whether any kerning adjustment is non-zero.
+    #[must_use]
+    pub fn is_kerned(&self) -> bool {
+        self.kerning.iter().any(|&k| k != 0.0)
+    }
+
+    /// Width in text space units for font size `size`, ignoring character
+    /// spacing, word spacing and horizontal scaling (9.4.4).
+    #[must_use]
+    pub fn width(&self, size: f64) -> f64 {
+        self.width_units() * size / 1000.0
+    }
+
+    /// The string operand: 2-byte big-endian codes (Identity-H, 9.7.5.2).
+    #[must_use]
+    pub fn encoded(&self) -> PdfString {
+        PdfString::hex(self.glyphs.iter().flat_map(|g| g.to_be_bytes()).collect::<Vec<u8>>())
+    }
+}
+
+/// A font embedded in the document being built.
+#[derive(Debug, Clone)]
+pub(crate) struct EmbeddedFont {
+    pub(crate) font: Font,
+    /// The Type 0 font dictionary (reserved when the font is added).
+    pub(crate) id: ObjectId,
+    /// Used glyphs and the text they represent (for ToUnicode).
+    pub(crate) used: BTreeMap<u16, String>,
+}
+
+impl EmbeddedFont {
+    pub(crate) fn new(font: Font, id: ObjectId) -> Result<Self> {
+        if !font.permissions().allows_embedding() {
+            return Err(Error::new(
+                ErrorKind::InvalidDocument,
+                "the font's licence (OS/2 fsType) does not permit embedding (9.9)",
+            ));
+        }
+        Ok(Self { font, id, used: BTreeMap::new() })
+    }
+
+    fn scale(&self) -> f64 {
+        1000.0 / f64::from(self.font.metrics().units_per_em)
+    }
+
+    pub(crate) fn glyph_width(&self, glyph: u16) -> f64 {
+        round3(f64::from(self.font.advance(glyph)) * self.scale())
+    }
+
+    /// Maps `text` to glyphs and records them. Characters the font does not
+    /// cover are an error rather than a silent `.notdef`.
+    pub(crate) fn shape(&mut self, text: &str, kern: bool) -> Result<ShapedText> {
+        let mut glyphs = Vec::with_capacity(text.len());
+        let mut advances = Vec::with_capacity(text.len());
+        for c in text.chars() {
+            let g = self.font.glyph_index(c).ok_or_else(|| {
+                Error::new(
+                    ErrorKind::InvalidContent,
+                    format!("character U+{:04X} is not in font {}", u32::from(c), self.base_name()),
+                )
+            })?;
+            self.used.entry(g).or_insert_with(|| c.to_string());
+            glyphs.push(g);
+            advances.push(self.glyph_width(g));
+        }
+        let kerning = self.kerning_for(&glyphs, kern);
+        Ok(ShapedText { glyphs, advances, kerning })
+    }
+
+    pub(crate) fn kerning_for(&self, glyphs: &[u16], kern: bool) -> Vec<f64> {
+        let scale = self.scale();
+        (0..glyphs.len())
+            .map(|i| match glyphs.get(i + 1) {
+                Some(&next) if kern => round3(f64::from(self.font.kerning(glyphs[i], next)) * scale),
+                _ => 0.0,
+            })
+            .collect()
+    }
+
+    pub(crate) fn base_name(&self) -> String {
+        let ps = self.font.postscript_name().unwrap_or("Font");
+        // PostScript names are printable ASCII without delimiters or spaces.
+        ps.chars().filter(|c| c.is_ascii_graphic() && !"[](){}<>/%".contains(*c)).collect()
+    }
+
+    /// Six uppercase letters derived from the font name, the glyph set and
+    /// `salt` (9.9.2). The builder varies `salt` until tags are unique.
+    pub(crate) fn subset_tag(&self, salt: u64) -> String {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ salt.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut feed = |b: u8| {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        };
+        self.base_name().bytes().for_each(&mut feed);
+        for g in self.used.keys() {
+            g.to_be_bytes().into_iter().for_each(&mut feed);
+        }
+        (0..6)
+            .map(|_| {
+                let letter = char::from(b'A' + (h % 26) as u8);
+                h /= 26;
+                letter
+            })
+            .collect()
+    }
+
+    /// Writes the font program, descriptor, CIDFont, ToUnicode CMap and Type 0
+    /// font through `add` and returns the Type 0 font dictionary.
+    pub(crate) fn finish(
+        &self,
+        tag: &str,
+        compress: bool,
+        mut add: impl FnMut(IndirectBody) -> ObjectId,
+    ) -> Result<Dictionary> {
+        let stream = |dict: Dictionary, data: &[u8]| -> IndirectBody {
+            if compress { flate_stream(dict, data).into() } else { Stream::new(dict, data.to_vec()).into() }
+        };
+        let used: std::collections::BTreeSet<u16> = self.used.keys().copied().collect();
+        let program = subset(&self.font, &used)?;
+        let base = format!("{tag}+{}", self.base_name());
+        let base_name = Name::new(base.into_bytes())?;
+        let scale = self.scale();
+        let m = *self.font.metrics();
+        let s = |v: i16| crate::geometry::number(round3(f64::from(v) * scale));
+
+        let mut file_dict = Dictionary::new();
+        file_dict.set("Length1", program.len());
+        let font_file = add(stream(file_dict, &program));
+
+        let mut flags = 0i64;
+        if m.fixed_pitch {
+            flags |= 1;
+        }
+        if m.serif == Some(true) {
+            flags |= 2;
+        }
+        // Symbolic and Nonsymbolic are mutually exclusive (Table 121).
+        if self.used.values().flat_map(|s| s.chars()).all(is_standard_latin) {
+            flags |= 32;
+        } else {
+            flags |= 4;
+        }
+        if m.italic || m.italic_angle != 0.0 {
+            flags |= 64;
+        }
+        let descriptor = Dictionary::new()
+            .with("Type", Object::name("FontDescriptor"))
+            .with("FontName", base_name.clone())
+            .with("Flags", flags)
+            .with("FontBBox", Object::Array(m.bbox.iter().map(|&v| s(v)).collect()))
+            .with("ItalicAngle", crate::geometry::number(m.italic_angle))
+            .with("Ascent", s(m.ascent))
+            .with("Descent", s(m.descent.min(0)))
+            .with("CapHeight", s(m.cap_height))
+            .with("XHeight", s(m.x_height))
+            // 0 = unknown stem thickness (Table 120); TrueType has no StemV.
+            .with("StemV", 0)
+            .with("FontWeight", i64::from(nearest_weight(m.weight)))
+            .with("FontFile2", font_file);
+        let descriptor_id = add(descriptor.into());
+
+        let cid_font = Dictionary::new()
+            .with("Type", Object::name("Font"))
+            .with("Subtype", Object::name("CIDFontType2"))
+            .with("BaseFont", base_name.clone())
+            .with(
+                "CIDSystemInfo",
+                Dictionary::new()
+                    .with("Registry", PdfString::literal(b"Adobe".to_vec()))
+                    .with("Ordering", PdfString::literal(b"Identity".to_vec()))
+                    .with("Supplement", 0),
+            )
+            .with("FontDescriptor", descriptor_id)
+            .with("DW", crate::geometry::number(self.glyph_width(0)))
+            .with("W", self.widths_array())
+            .with("CIDToGIDMap", Object::name("Identity"));
+        let cid_font_id = add(cid_font.into());
+
+        let to_unicode = add(stream(Dictionary::new(), self.to_unicode_cmap().as_bytes()));
+
+        Ok(Dictionary::new()
+            .with("Type", Object::name("Font"))
+            .with("Subtype", Object::name("Type0"))
+            .with("BaseFont", base_name)
+            .with("Encoding", Object::name("Identity-H"))
+            .with("DescendantFonts", Object::Array(vec![cid_font_id.into()]))
+            .with("ToUnicode", to_unicode))
+    }
+
+    /// The `W` array (9.7.4.3): runs of consecutive CIDs as `c [w1 ... wn]`.
+    fn widths_array(&self) -> Object {
+        let mut out = Vec::new();
+        let mut run: Vec<Object> = Vec::new();
+        let mut start: Option<u16> = None;
+        let mut prev: Option<u16> = None;
+        for &g in self.used.keys() {
+            if prev.is_some_and(|p| p + 1 != g) {
+                if let Some(s) = start {
+                    out.push(Object::from(u32::from(s)));
+                    out.push(Object::Array(std::mem::take(&mut run)));
+                }
+                start = None;
+            }
+            if start.is_none() {
+                start = Some(g);
+            }
+            run.push(crate::geometry::number(self.glyph_width(g)));
+            prev = Some(g);
+        }
+        if let Some(s) = start {
+            out.push(Object::from(u32::from(s)));
+            out.push(Object::Array(run));
+        }
+        Object::Array(out)
+    }
+
+    /// The ToUnicode CMap (9.10.3): 2-byte codes, UTF-16BE values, at most
+    /// 100 mappings per `beginbfchar` block (Adobe TN #5014).
+    fn to_unicode_cmap(&self) -> String {
+        let mut s = String::from(
+            "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
+             /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n\
+             /CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n\
+             1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n",
+        );
+        let entries: Vec<(&u16, &String)> = self.used.iter().collect();
+        for chunk in entries.chunks(100) {
+            let _ = writeln!(s, "{} beginbfchar", chunk.len());
+            for (g, text) in chunk {
+                let utf16: String = text.encode_utf16().map(|u| format!("{u:04X}")).collect();
+                let _ = writeln!(s, "<{g:04X}> <{utf16}>");
+            }
+            s.push_str("endbfchar\n");
+        }
+        s.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
+        s
+    }
+}
+
+fn round3(v: f64) -> f64 {
+    (v * 1000.0).round() / 1000.0
+}
+
+/// FontWeight shall be one of 100, 200, ..., 900 (Table 120).
+fn nearest_weight(w: u16) -> u16 {
+    (w.clamp(100, 900).saturating_add(50) / 100 * 100).clamp(100, 900)
+}
+
+/// Whether `c` belongs to the Standard Latin character set (Annex D.2):
+/// printable ASCII, the Latin-1 supplement and the additional characters of
+/// the standard, Mac Roman and WinAnsi encodings.
+fn is_standard_latin(c: char) -> bool {
+    matches!(c,
+        ' '..='~' | '\u{A0}'..='\u{FF}' | '\u{131}' | '\u{141}' | '\u{142}' | '\u{152}' | '\u{153}' | '\u{160}'
+        | '\u{161}' | '\u{178}' | '\u{17D}' | '\u{17E}' | '\u{192}' | '\u{2C6}' | '\u{2C7}' | '\u{2D8}'..='\u{2DD}'
+        | '\u{2013}' | '\u{2014}' | '\u{2018}'..='\u{201A}' | '\u{201C}'..='\u{201E}' | '\u{2020}'..='\u{2022}'
+        | '\u{2026}' | '\u{2030}' | '\u{2039}' | '\u{203A}' | '\u{2044}' | '\u{20AC}' | '\u{2122}' | '\u{2212}'
+        | '\u{FB01}' | '\u{FB02}')
+}
+
+/// Text rendering modes (9.3.6, Table 104).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextRenderingMode {
+    /// 0: fill.
+    Fill = 0,
+    /// 1: stroke.
+    Stroke = 1,
+    /// 2: fill, then stroke.
+    FillStroke = 2,
+    /// 3: neither (invisible).
+    Invisible = 3,
+    /// 4: fill and add to clipping path.
+    FillClip = 4,
+    /// 5: stroke and add to clipping path.
+    StrokeClip = 5,
+    /// 6: fill, stroke and add to clipping path.
+    FillStrokeClip = 6,
+    /// 7: add to clipping path.
+    Clip = 7,
+}
+
+impl ContentBuilder {
+    fn require_text(&mut self, op: &str) {
+        if !self.in_text {
+            self.fail(format!("'{op}' is only allowed inside a text object (9.4.1)"));
+        }
+    }
+
+    /// `BT`: begins a text object (9.4.1). Text objects shall not nest.
+    pub fn begin_text(&mut self) -> &mut Self {
+        if self.in_text {
+            self.fail("BT inside a text object (9.4.1)");
+        } else if self.in_path() {
+            self.fail("BT inside a path object (8.2)");
+        } else {
+            self.in_text = true;
+            self.op(&[], "BT");
+        }
+        self
+    }
+
+    /// `ET`: ends the text object.
+    pub fn end_text(&mut self) -> &mut Self {
+        if self.in_text {
+            self.in_text = false;
+            self.op(&[], "ET");
+        } else {
+            self.fail("ET without BT (9.4.1)");
+        }
+        self
+    }
+
+    /// `Tf`: selects a font resource and size (9.3.1).
+    pub fn font(&mut self, font: &Name, size: f64) -> &mut Self {
+        self.name(font);
+        self.raw(b" ");
+        self.op(&[size], "Tf");
+        self
+    }
+
+    /// `Tc`: character spacing (9.3.2).
+    pub fn character_spacing(&mut self, spacing: f64) -> &mut Self {
+        self.op(&[spacing], "Tc");
+        self
+    }
+
+    /// `Tw`: word spacing (9.3.3). It applies only to the single-byte code
+    /// 32, so it has no effect with the 2-byte Identity-H encoding used for
+    /// embedded fonts; use [`ContentBuilder::show_adjusted`] instead.
+    pub fn word_spacing(&mut self, spacing: f64) -> &mut Self {
+        self.op(&[spacing], "Tw");
+        self
+    }
+
+    /// `Tz`: horizontal scaling in percent (9.3.4).
+    pub fn horizontal_scaling(&mut self, percent: f64) -> &mut Self {
+        self.op(&[percent], "Tz");
+        self
+    }
+
+    /// `TL`: leading (9.3.5).
+    pub fn leading(&mut self, leading: f64) -> &mut Self {
+        self.op(&[leading], "TL");
+        self
+    }
+
+    /// `Tr`: text rendering mode (9.3.6).
+    pub fn rendering_mode(&mut self, mode: TextRenderingMode) -> &mut Self {
+        self.op(&[f64::from(mode as u8)], "Tr");
+        self
+    }
+
+    /// `Ts`: text rise (9.3.7).
+    pub fn text_rise(&mut self, rise: f64) -> &mut Self {
+        self.op(&[rise], "Ts");
+        self
+    }
+
+    /// `Td`: moves to the start of the next line, offset by (tx, ty) (9.4.2).
+    pub fn move_text(&mut self, tx: f64, ty: f64) -> &mut Self {
+        self.require_text("Td");
+        self.op(&[tx, ty], "Td");
+        self
+    }
+
+    /// `Tm`: sets the text matrix and text line matrix (9.4.2).
+    pub fn text_matrix(&mut self, m: crate::geometry::Matrix) -> &mut Self {
+        self.require_text("Tm");
+        self.op(&m.to_array(), "Tm");
+        self
+    }
+
+    /// `T*`: moves to the start of the next line using the leading (9.4.2).
+    pub fn next_line(&mut self) -> &mut Self {
+        self.require_text("T*");
+        self.op(&[], "T*");
+        self
+    }
+
+    /// Shows shaped text (9.4.3): `Tj`, or `TJ` when the text is kerned
+    /// (a kerning value k becomes the TJ number -k).
+    pub fn show(&mut self, text: &ShapedText) -> &mut Self {
+        if text.is_kerned() {
+            let adjust: Vec<f64> = text.kerning.iter().map(|k| -k).collect();
+            return self.show_adjusted(text, &adjust);
+        }
+        self.require_text("Tj");
+        self.object(&Object::String(text.encoded()));
+        self.raw(b" Tj\n");
+        self
+    }
+
+    /// `TJ`: shows glyphs with individual position adjustments. `adjust[i]`
+    /// (in thousandths of a text space unit, subtracted from the position,
+    /// 9.4.3) is applied after glyph `i`.
+    pub fn show_adjusted(&mut self, text: &ShapedText, adjust: &[f64]) -> &mut Self {
+        self.require_text("TJ");
+        let mut items = Vec::new();
+        let mut run: Vec<u8> = Vec::new();
+        for (i, g) in text.glyphs.iter().enumerate() {
+            run.extend_from_slice(&g.to_be_bytes());
+            let a = adjust.get(i).copied().unwrap_or(0.0);
+            if a != 0.0 {
+                items.push(Object::String(PdfString::hex(std::mem::take(&mut run))));
+                items.push(crate::geometry::number(round3(a)));
+            }
+        }
+        if !run.is_empty() {
+            items.push(Object::String(PdfString::hex(run)));
+        }
+        self.object(&Object::Array(items));
+        self.raw(b" TJ\n");
+        self
+    }
+
+    /// Whether a text object is open.
+    #[must_use]
+    pub fn in_text(&self) -> bool {
+        self.in_text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn weights_are_rounded_to_hundreds() {
+        assert_eq!(nearest_weight(400), 400);
+        assert_eq!(nearest_weight(449), 400);
+        assert_eq!(nearest_weight(450), 500);
+        assert_eq!(nearest_weight(1), 100);
+        assert_eq!(nearest_weight(1000), 900);
+    }
+
+    #[test]
+    fn standard_latin() {
+        assert!("Hello, Wörld! ß € – “quotes”".chars().all(is_standard_latin));
+        assert!(!is_standard_latin('Ω'));
+        assert!(!is_standard_latin('Ж'));
+    }
+
+    #[test]
+    fn text_operators_need_text_object() {
+        let mut c = ContentBuilder::new();
+        c.move_text(1.0, 1.0);
+        assert!(c.finish().is_err());
+        let mut c = ContentBuilder::new();
+        c.begin_text().begin_text();
+        assert!(c.finish().is_err());
+        let mut c = ContentBuilder::new();
+        c.begin_text();
+        assert!(c.finish().is_err(), "unclosed text object");
+        let mut c = ContentBuilder::new();
+        c.end_text();
+        assert!(c.finish().is_err());
+    }
+
+    #[test]
+    fn show_adjusted_groups_runs() {
+        let t = ShapedText { glyphs: vec![1, 2, 3], advances: vec![500.0; 3], kerning: vec![0.0; 3] };
+        let mut c = ContentBuilder::new();
+        c.begin_text().show_adjusted(&t, &[0.0, -120.0]).end_text();
+        let bytes = c.finish().unwrap();
+        assert_eq!(String::from_utf8(bytes).unwrap(), "BT\n[<00010002> -120 <0003>] TJ\nET\n");
+    }
+}
