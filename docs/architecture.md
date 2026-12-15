@@ -31,10 +31,12 @@ telchar-fonts       9          TrueType parsing, cmap, metrics, kerning,
 telchar-images      8.9        PNG decoding, JPEG inspection, image samples
       ^
 telchar-document    7.7, 7.8,  catalog, page tree (balanced), inheritance,
-      ^              8          resources, ContentBuilder, content parser
+      ^              8, 12.3,   resources, ContentBuilder, content parser,
+                     14.6-14.9  navigation, structure tree, WTPDF checks
 telchar             facade     re-exports
       ^
-telchar-cli         binary     info / check / pages / objects
+telchar-cli         binary     info / check / wtpdf / tags / pages /
+                                objects
 ```
 
 `telchar-fonts` (clause 9) depends only on `telchar-syntax` for errors and

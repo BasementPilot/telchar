@@ -1,0 +1,116 @@
+"""Independent verification of tagged PDF output (development tool only).
+
+Walks the structure tree with pypdf, independently of Telchar, and checks
+with the text extracted by pdfminer.six which marked content belongs to which
+element, that every content item is used exactly once and that the parent
+tree leads back to its element.
+
+usage: python -I tools/verify_tags.py <file.pdf>...
+"""
+import sys
+
+
+def content_by_mcid(path):
+    """(page number, mcid) -> text, read by pdfminer.six."""
+    from pdfminer.converter import PDFLayoutAnalyzer
+    from pdfminer.pdfinterp import PDFPageInterpreter, PDFResourceManager
+    from pdfminer.pdfpage import PDFPage
+
+    found = {}
+
+    class Device(PDFLayoutAnalyzer):
+        page = 0
+        stack = []
+
+        def begin_tag(self, tag, props=None):
+            mcid = props.get("MCID") if isinstance(props, dict) else None
+            self.stack.append(mcid)
+            if mcid is not None:
+                key = (self.page, mcid)
+                assert key not in found, f"MCID used twice: {key}"
+                found[key] = ""
+
+        def end_tag(self):
+            self.stack.pop()
+
+        def render_char(self, matrix, font, fontsize, scaling, rise, cid, ncs, graphicstate):
+            items = [m for m in self.stack if m is not None]
+            if items:
+                found[(self.page, items[-1])] += font.to_unichr(cid)
+            return font.char_width(cid) * fontsize * scaling
+
+    manager = PDFResourceManager()
+    device = Device(manager)
+    interpreter = PDFPageInterpreter(manager, device)
+    with open(path, "rb") as f:
+        for i, page in enumerate(PDFPage.get_pages(f)):
+            device.page, device.stack = i, []
+            interpreter.process_page(page)
+            assert not device.stack, "unbalanced marked content"
+    return found
+
+
+def flatten(node):
+    node = node.get_object()
+    if "/Nums" in node:
+        nums = node["/Nums"]
+        return {int(nums[i]): nums[i + 1] for i in range(0, len(nums), 2)}
+    out = {}
+    for kid in node["/Kids"]:
+        out.update(flatten(kid))
+    return out
+
+
+def verify(path):
+    from pypdf import PdfReader
+
+    reader = PdfReader(path, strict=True)
+    catalog = reader.trailer["/Root"]
+    assert catalog["/MarkInfo"]["/Marked"], "Marked is not true"
+    root = catalog["/StructTreeRoot"]
+    pages = {p.indirect_reference.idnum: i for i, p in enumerate(reader.pages)}
+    parents = flatten(root.raw_get("/ParentTree"))
+    texts = content_by_mcid(path)
+    used, links = set(), set()
+
+    def walk(ref, parent, depth):
+        e = ref.get_object()
+        assert e.raw_get("/P").idnum == parent, f"wrong P in {ref}"
+        kids = e.get("/K", [])
+        kids = kids if isinstance(kids, list) else [e.raw_get("/K")]
+        notes = [f"{k[1:]}={e[k]!r}" for k in ("/Alt", "/Lang", "/ActualText", "/T") if k in e]
+        print("  " * depth + e["/S"][1:], *notes)
+        for kid in kids:
+            value = kid.get_object()
+            if isinstance(value, int) or value.get("/Type") == "/MCR":
+                mcid = value if isinstance(value, int) else value["/MCID"]
+                holder = e if isinstance(value, int) or "/Pg" not in value else value
+                page = pages[holder.raw_get("/Pg").idnum]
+                key = (page, int(mcid))
+                assert key in texts, f"no marked content {key}"
+                assert key not in used, f"content item used twice: {key}"
+                used.add(key)
+                back = parents[reader.pages[page]["/StructParents"]].get_object()[mcid]
+                assert back.idnum == ref.idnum, f"parent tree is wrong for {key}"
+                print("  " * (depth + 1) + f"[page {page + 1}] {texts[key]!r}")
+            elif value.get("/Type") == "/OBJR":
+                annotation = value["/Obj"]
+                assert parents[annotation["/StructParent"]].idnum == ref.idnum, "parent tree is wrong for a link"
+                links.add(value.raw_get("/Obj").idnum)
+                print("  " * (depth + 1) + f"[link] {annotation.get('/Contents')!r}")
+            else:
+                walk(kid, ref.idnum, depth + 1)
+
+    top = root.raw_get("/K")
+    for kid in top if isinstance(top, list) else [top]:
+        walk(kid, catalog.raw_get("/StructTreeRoot").idnum, 0)
+    assert used == set(texts), f"content items missing from the structure: {set(texts) - used}"
+    annotations = {a.idnum for p in reader.pages for a in p.get("/Annots", [])}
+    assert annotations == links, "links missing from the structure"
+    print(f"ok   {path}: {len(used)} content items, {len(links)} links")
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    for p in sys.argv[1:]:
+        verify(p)

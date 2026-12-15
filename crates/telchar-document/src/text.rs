@@ -16,8 +16,12 @@ pub struct FontId(pub(crate) usize);
 /// Text mapped to glyphs, ready for the text-showing operators.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShapedText {
-    /// Glyph indices, which are also the CIDs (Identity-H, CIDToGIDMap Identity).
+    /// Glyph indices.
     pub glyphs: Vec<u16>,
+    /// The 2-byte character codes shown for each glyph. Normally equal to the
+    /// glyph index; different when one glyph stands for several characters,
+    /// so that every code maps to exactly one Unicode value (14.8.2.6).
+    pub codes: Vec<u16>,
     /// Advance of each glyph in glyph space (1/1000 text space units, 9.2.4).
     pub advances: Vec<f64>,
     /// Kerning after each glyph in glyph space units (negative tightens);
@@ -45,10 +49,10 @@ impl ShapedText {
         self.width_units() * size / 1000.0
     }
 
-    /// The string operand: 2-byte big-endian codes (Identity-H, 9.7.5.2).
+    /// The string operand: 2-byte big-endian character codes (9.7.5).
     #[must_use]
     pub fn encoded(&self) -> PdfString {
-        PdfString::hex(self.glyphs.iter().flat_map(|g| g.to_be_bytes()).collect::<Vec<u8>>())
+        PdfString::hex(self.codes.iter().flat_map(|g| g.to_be_bytes()).collect::<Vec<u8>>())
     }
 }
 
@@ -58,8 +62,10 @@ pub(crate) struct EmbeddedFont {
     pub(crate) font: Font,
     /// The Type 0 font dictionary (reserved when the font is added).
     pub(crate) id: ObjectId,
-    /// Used glyphs and the text they represent (for ToUnicode).
-    pub(crate) used: BTreeMap<u16, String>,
+    /// Used character codes: glyph and the character it represents.
+    used: BTreeMap<u16, (u16, char)>,
+    /// Codes assigned to further characters of an already used glyph.
+    aliases: BTreeMap<(u16, char), u16>,
 }
 
 impl EmbeddedFont {
@@ -70,7 +76,7 @@ impl EmbeddedFont {
                 "the font's licence (OS/2 fsType) does not permit embedding (9.9)",
             ));
         }
-        Ok(Self { font, id, used: BTreeMap::new() })
+        Ok(Self { font, id, used: BTreeMap::new(), aliases: BTreeMap::new() })
     }
 
     fn scale(&self) -> f64 {
@@ -81,10 +87,39 @@ impl EmbeddedFont {
         round3(f64::from(self.font.advance(glyph)) * self.scale())
     }
 
+    /// The character code for glyph `g` standing for `c`. The glyph index is
+    /// used unless it already represents another character (for example
+    /// HYPHEN-MINUS and SOFT HYPHEN sharing a glyph, 14.8.2.3); then a code
+    /// after the last glyph index is assigned.
+    fn code_for(&mut self, g: u16, c: char) -> Result<u16> {
+        match self.used.get(&g) {
+            Some(&(_, existing)) if existing != c => {}
+            _ => {
+                self.used.insert(g, (g, c));
+                return Ok(g);
+            }
+        }
+        if let Some(&code) = self.aliases.get(&(g, c)) {
+            return Ok(code);
+        }
+        let code = u16::try_from(usize::from(self.font.num_glyphs()) + self.aliases.len())
+            .ok()
+            .ok_or_else(|| Error::new(ErrorKind::LimitExceeded, "no free character codes left in the font"))?;
+        self.aliases.insert((g, c), code);
+        self.used.insert(code, (g, c));
+        Ok(code)
+    }
+
+    /// The used glyphs, without duplicates.
+    fn glyphs(&self) -> std::collections::BTreeSet<u16> {
+        self.used.values().map(|&(g, _)| g).collect()
+    }
+
     /// Maps `text` to glyphs and records them. Characters the font does not
     /// cover are an error rather than a silent `.notdef`.
     pub(crate) fn shape(&mut self, text: &str, kern: bool) -> Result<ShapedText> {
         let mut glyphs = Vec::with_capacity(text.len());
+        let mut codes = Vec::with_capacity(text.len());
         let mut advances = Vec::with_capacity(text.len());
         for c in text.chars() {
             let g = self.font.glyph_index(c).ok_or_else(|| {
@@ -93,12 +128,12 @@ impl EmbeddedFont {
                     format!("character U+{:04X} is not in font {}", u32::from(c), self.base_name()),
                 )
             })?;
-            self.used.entry(g).or_insert_with(|| c.to_string());
+            codes.push(self.code_for(g, c)?);
             glyphs.push(g);
             advances.push(self.glyph_width(g));
         }
         let kerning = self.kerning_for(&glyphs, kern);
-        Ok(ShapedText { glyphs, advances, kerning })
+        Ok(ShapedText { glyphs, codes, advances, kerning })
     }
 
     pub(crate) fn kerning_for(&self, glyphs: &[u16], kern: bool) -> Vec<f64> {
@@ -126,7 +161,7 @@ impl EmbeddedFont {
             h = h.wrapping_mul(0x0100_0000_01b3);
         };
         self.base_name().bytes().for_each(&mut feed);
-        for g in self.used.keys() {
+        for g in self.glyphs() {
             g.to_be_bytes().into_iter().for_each(&mut feed);
         }
         (0..6)
@@ -149,7 +184,7 @@ impl EmbeddedFont {
         let stream = |dict: Dictionary, data: &[u8]| -> IndirectBody {
             if compress { flate_stream(dict, data).into() } else { Stream::new(dict, data.to_vec()).into() }
         };
-        let used: std::collections::BTreeSet<u16> = self.used.keys().copied().collect();
+        let used = self.glyphs();
         let cff = self.font.outlines() == Outlines::Cff;
         // CFF programs and fonts that forbid subsetting are embedded whole
         // and therefore carry no subset tag (9.9.2).
@@ -178,7 +213,7 @@ impl EmbeddedFont {
             flags |= 2;
         }
         // Symbolic and Nonsymbolic are mutually exclusive (Table 121).
-        if self.used.values().flat_map(|s| s.chars()).all(is_standard_latin) {
+        if self.used.values().all(|&(_, c)| is_standard_latin(c)) {
             flags |= 32;
         } else {
             flags |= 4;
@@ -203,7 +238,8 @@ impl EmbeddedFont {
         let descriptor_id = add(descriptor.into());
 
         // 9.7.4.2: for name-keyed CFF the CIDs are used directly as GIDs;
-        // TrueType needs CIDToGIDMap, here the identity.
+        // TrueType needs CIDToGIDMap: the identity, or a stream if several
+        // CIDs share a glyph.
         let mut cid_font = Dictionary::new()
             .with("Type", Object::name("Font"))
             .with("Subtype", Object::name(if cff { "CIDFontType0" } else { "CIDFontType2" }))
@@ -217,31 +253,61 @@ impl EmbeddedFont {
             )
             .with("FontDescriptor", descriptor_id)
             .with("DW", crate::geometry::number(self.glyph_width(0)))
-            .with("W", self.widths_array());
-        if !cff {
+            .with("W", self.widths_array(cff));
+        if !cff && self.aliases.is_empty() {
             cid_font.set("CIDToGIDMap", Object::name("Identity"));
+        } else if !cff {
+            let last = self.used.keys().next_back().copied().unwrap_or(0);
+            let mut map = vec![0; (usize::from(last) + 1) * 2];
+            for (&code, &(g, _)) in &self.used {
+                let at = usize::from(code) * 2;
+                map[at..at + 2].copy_from_slice(&g.to_be_bytes());
+            }
+            cid_font.set("CIDToGIDMap", add(stream(Dictionary::new(), &map)));
         }
         let cid_font_id = add(cid_font.into());
 
         let to_unicode = add(stream(Dictionary::new(), self.to_unicode_cmap().as_bytes()));
 
+        // Identity-H, so that codes are CIDs. CFF has no CIDToGIDMap: there an
+        // embedded CMap (9.7.5.3) maps several codes to one CID.
+        let encoding = if self.aliases.is_empty() || !cff {
+            Object::name("Identity-H")
+        } else {
+            let dict = Dictionary::new()
+                .with("Type", Object::name("CMap"))
+                .with("CMapName", Object::name(ENCODING_CMAP))
+                .with(
+                    "CIDSystemInfo",
+                    Dictionary::new()
+                        .with("Registry", PdfString::literal(b"Adobe".to_vec()))
+                        .with("Ordering", PdfString::literal(b"Identity".to_vec()))
+                        .with("Supplement", 0),
+                )
+                .with("WMode", 0);
+            add(stream(dict, self.encoding_cmap().as_bytes())).into()
+        };
+
         Ok(Dictionary::new()
             .with("Type", Object::name("Font"))
             .with("Subtype", Object::name("Type0"))
             .with("BaseFont", base_name)
-            .with("Encoding", Object::name("Identity-H"))
+            .with("Encoding", encoding)
             .with("DescendantFonts", Object::Array(vec![cid_font_id.into()]))
             .with("ToUnicode", to_unicode))
     }
 
     /// The `W` array (9.7.4.3): runs of consecutive CIDs as `c [w1 ... wn]`.
-    fn widths_array(&self) -> Object {
+    /// CIDs are glyph indices for CFF and character codes otherwise.
+    fn widths_array(&self, cff: bool) -> Object {
+        let cids: BTreeMap<u16, u16> =
+            self.used.iter().map(|(&code, &(g, _))| (if cff { g } else { code }, g)).collect();
         let mut out = Vec::new();
         let mut run: Vec<Object> = Vec::new();
         let mut start: Option<u16> = None;
         let mut prev: Option<u16> = None;
-        for &g in self.used.keys() {
-            if prev.is_some_and(|p| p + 1 != g) {
+        for (cid, g) in cids {
+            if prev.is_some_and(|p| p + 1 != cid) {
                 if let Some(s) = start {
                     out.push(Object::from(u32::from(s)));
                     out.push(Object::Array(std::mem::take(&mut run)));
@@ -249,10 +315,10 @@ impl EmbeddedFont {
                 start = None;
             }
             if start.is_none() {
-                start = Some(g);
+                start = Some(cid);
             }
             run.push(crate::geometry::number(self.glyph_width(g)));
-            prev = Some(g);
+            prev = Some(cid);
         }
         if let Some(s) = start {
             out.push(Object::from(u32::from(s)));
@@ -270,19 +336,42 @@ impl EmbeddedFont {
              /CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n\
              1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n",
         );
-        let entries: Vec<(&u16, &String)> = self.used.iter().collect();
+        let entries: Vec<(&u16, &(u16, char))> = self.used.iter().collect();
         for chunk in entries.chunks(100) {
             let _ = writeln!(s, "{} beginbfchar", chunk.len());
-            for (g, text) in chunk {
-                let utf16: String = text.encode_utf16().map(|u| format!("{u:04X}")).collect();
-                let _ = writeln!(s, "<{g:04X}> <{utf16}>");
+            for (code, (_, c)) in chunk {
+                let utf16: String = c.encode_utf16(&mut [0; 2]).iter().map(|u| format!("{u:04X}")).collect();
+                let _ = writeln!(s, "<{code:04X}> <{utf16}>");
             }
             s.push_str("endbfchar\n");
         }
         s.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
         s
     }
+
+    /// The encoding CMap (9.7.5.3, 9.7.5.4) mapping every used code to its CID.
+    fn encoding_cmap(&self) -> String {
+        let mut s = format!(
+            "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
+             /CIDSystemInfo 3 dict dup begin\n/Registry (Adobe) def\n/Ordering (Identity) def\n\
+             /Supplement 0 def\nend def\n/CMapName /{ENCODING_CMAP} def\n/CMapType 1 def\n/WMode 0 def\n\
+             1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n",
+        );
+        let entries: Vec<(&u16, &(u16, char))> = self.used.iter().collect();
+        for chunk in entries.chunks(100) {
+            let _ = writeln!(s, "{} begincidchar", chunk.len());
+            for (code, (cid, _)) in chunk {
+                let _ = writeln!(s, "<{code:04X}> {cid}");
+            }
+            s.push_str("endcidchar\n");
+        }
+        s.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
+        s
+    }
 }
+
+/// Name of the embedded encoding CMap.
+const ENCODING_CMAP: &str = "Telchar-Identity-Alias-H";
 
 fn round3(v: f64) -> f64 {
     (v * 1000.0).round() / 1000.0
@@ -348,7 +437,9 @@ impl ContentBuilder {
 
     /// `ET`: ends the text object.
     pub fn end_text(&mut self) -> &mut Self {
-        if self.in_text {
+        if self.in_text && self.marks.last().is_some_and(|m| m.in_text) {
+            self.fail("ET inside a marked-content sequence opened after BT (14.6.1)");
+        } else if self.in_text {
             self.in_text = false;
             self.op(&[], "ET");
         } else {
@@ -444,7 +535,7 @@ impl ContentBuilder {
         self.require_text("TJ");
         let mut items = Vec::new();
         let mut run: Vec<u8> = Vec::new();
-        for (i, g) in text.glyphs.iter().enumerate() {
+        for (i, g) in text.codes.iter().enumerate() {
             run.extend_from_slice(&g.to_be_bytes());
             let a = adjust.get(i).copied().unwrap_or(0.0);
             if a != 0.0 {
@@ -505,7 +596,8 @@ mod tests {
 
     #[test]
     fn show_adjusted_groups_runs() {
-        let t = ShapedText { glyphs: vec![1, 2, 3], advances: vec![500.0; 3], kerning: vec![0.0; 3] };
+        let t =
+            ShapedText { glyphs: vec![1, 2, 3], codes: vec![1, 2, 3], advances: vec![500.0; 3], kerning: vec![0.0; 3] };
         let mut c = ContentBuilder::new();
         c.begin_text().show_adjusted(&t, &[0.0, -120.0]).end_text();
         let bytes = c.finish().unwrap();

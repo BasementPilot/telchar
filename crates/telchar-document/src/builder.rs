@@ -6,8 +6,11 @@
 //! takes care of the document structure.
 
 use crate::content::ContentBuilder;
+use crate::content::MarkKind;
 use crate::geometry::{Matrix, Rect};
-use crate::navigation::{Destination, Link, OutlineItem, PageLabel, Target};
+use crate::navigation::{Destination, Link, OutlineItem, PageLabel, Target, Targets, View};
+use crate::standard::StandardType;
+use crate::structure::{Element, ElementId, NamespaceId, PageRef, PageTags, Resolved, Structure, err};
 use crate::text::{EmbeddedFont, FontId, ShapedText};
 use telchar_file::{FileWriter, TrailerInfo, Version, XrefMode};
 use telchar_filters::flate_stream;
@@ -126,7 +129,8 @@ pub struct PageBuilder {
     resources: Resources,
     content: ContentBuilder,
     extra: Dictionary,
-    links: Vec<Link>,
+    links: Vec<(Link, bool)>,
+    tags: PageTags,
 }
 
 impl PageBuilder {
@@ -141,6 +145,7 @@ impl PageBuilder {
             content: ContentBuilder::new(),
             extra: Dictionary::new(),
             links: Vec::new(),
+            tags: PageTags::default(),
         }
     }
 
@@ -208,16 +213,72 @@ impl PageBuilder {
         self
     }
 
-    /// Adds a link annotation (12.5.6.5) covering `rect`.
+    /// Adds a link annotation (12.5.6.5) covering `rect`. In tagged
+    /// documents use [`PageBuilder::add_tagged_link`] instead.
     pub fn add_link(&mut self, rect: Rect, target: Target) -> &mut Self {
-        self.links.push(Link { rect, target });
+        self.links.push((Link::new(rect, target), false));
+        self
+    }
+
+    /// Adds a link annotation that belongs to `element`, a `Link` or
+    /// `Reference` structure element (14.7.5.3).
+    pub fn add_tagged_link(&mut self, doc: &mut DocumentBuilder, element: ElementId, link: Link) -> Result<&mut Self> {
+        doc.structure.attach_link(element, &mut self.tags, self.links.len())?;
+        self.links.push((link, true));
+        Ok(self)
+    }
+
+    /// Begins a marked-content sequence that is a content item of `element`
+    /// (14.7.5.2). Everything painted until [`PageBuilder::end_tag`] is real
+    /// content of that element; content items do not nest. An element may
+    /// receive any number of sequences, on one or several pages.
+    pub fn begin_tag(&mut self, doc: &mut DocumentBuilder, element: ElementId) -> Result<&mut Self> {
+        if self.content.inside(MarkKind::Structure) {
+            return Err(err("structure content items shall not be nested (14.7.5.1.1)"));
+        }
+        if self.content.inside(MarkKind::Artifact) {
+            return Err(err("real content shall not be part of an artifact (14.8.2.2)"));
+        }
+        if self.content.in_path() {
+            return Err(err("marked content is not allowed inside a path object (14.6.1)"));
+        }
+        if self.content.in_text()
+            && let Some(t @ (StandardType::Figure | StandardType::Formula)) = doc.structure.standard(element)?
+        {
+            return Err(err(format!("{} shall not appear between BT and ET (14.8.4.8)", t.name())));
+        }
+        // The tag should be the structure type (14.7.5.2).
+        let tag = doc.structure.type_name(element)?;
+        let mcid = doc.structure.attach_content(element, &mut self.tags)?;
+        self.content.open_mark(MarkKind::Structure, &tag, Some(&Dictionary::new().with("MCID", mcid)));
+        Ok(self)
+    }
+
+    /// Ends the content item begun by [`PageBuilder::begin_tag`].
+    pub fn end_tag(&mut self) -> &mut Self {
+        if self.content.marks.last().is_some_and(|m| m.kind == MarkKind::Structure) {
+            self.content.close_mark();
+        } else {
+            self.content.fail("end_tag without matching begin_tag (14.6.1)");
+        }
         self
     }
 
     /// Sets an additional page dictionary entry (for example `Annots`).
     /// Structural entries are managed by the builder and rejected.
     pub fn set_entry(&mut self, key: &'static str, value: impl Into<Object>) -> Result<()> {
-        if matches!(key, "Type" | "Parent" | "MediaBox" | "CropBox" | "Rotate" | "Resources" | "Contents" | "Annots") {
+        if matches!(
+            key,
+            "Type"
+                | "Parent"
+                | "MediaBox"
+                | "CropBox"
+                | "Rotate"
+                | "Resources"
+                | "Contents"
+                | "Annots"
+                | "StructParents"
+        ) {
             return Err(Error::new(ErrorKind::InvalidDocument, format!("page entry {key} is managed by the builder")));
         }
         self.extra.set(key, value);
@@ -231,7 +292,14 @@ fn unknown_font(font: FontId) -> Error {
 
 struct FinishedPage {
     dict: Dictionary,
-    links: Vec<Link>,
+    links: Vec<(Link, bool)>,
+    tags: PageTags,
+}
+
+/// What a name in the `Dests` name tree stands for.
+enum NamedDestination {
+    Page(Destination),
+    Element(ElementId, View),
 }
 
 /// Builds a complete PDF document.
@@ -241,11 +309,12 @@ pub struct DocumentBuilder {
     catalog: Dictionary,
     info: Option<ObjectId>,
     outline: Vec<OutlineItem>,
-    named_destinations: std::collections::BTreeMap<Vec<u8>, Destination>,
+    named_destinations: std::collections::BTreeMap<Vec<u8>, NamedDestination>,
     page_labels: Vec<(usize, PageLabel)>,
     compress: bool,
     kerning: bool,
     fonts: Vec<EmbeddedFont>,
+    structure: Structure,
 }
 
 impl std::fmt::Debug for DocumentBuilder {
@@ -278,6 +347,7 @@ impl DocumentBuilder {
             compress: true,
             kerning: true,
             fonts: Vec::new(),
+            structure: Structure::default(),
             outline: Vec::new(),
             named_destinations: std::collections::BTreeMap::new(),
             page_labels: Vec::new(),
@@ -485,17 +555,24 @@ impl DocumentBuilder {
         for (k, v) in page.extra.iter() {
             dict.insert(k.clone(), v.clone());
         }
-        self.pages.push(FinishedPage { dict, links: page.links });
+        self.pages.push(FinishedPage { dict, links: page.links, tags: page.tags });
         Ok(self.pages.len() - 1)
     }
 
     /// Writes the document.
     pub fn finish(mut self) -> Result<Vec<u8>> {
         let page_ids: Vec<ObjectId> = (0..self.pages.len()).map(|_| self.writer.reserve()).collect();
-        self.write_links(&page_ids)?;
+        let resolved = self.resolve_structure()?;
+        let targets = Targets { pages: &page_ids, structure: &resolved };
+        let structure_root = self.write_links(targets)?;
         let root_node = self.build_page_tree(&page_ids)?;
         let mut catalog = Dictionary::new().with("Type", Object::name("Catalog")).with("Pages", root_node);
-        self.write_navigation(&page_ids, &mut catalog)?;
+        if let Some(root) = structure_root {
+            // 14.8.1: tagged PDF requires Marked true.
+            catalog.set("MarkInfo", Dictionary::new().with("Marked", true));
+            catalog.set("StructTreeRoot", root);
+        }
+        self.write_navigation(targets, &mut catalog)?;
         for (k, v) in self.catalog.iter() {
             catalog.insert(k.clone(), v.clone());
         }
@@ -504,43 +581,123 @@ impl DocumentBuilder {
         self.writer.write(&TrailerInfo { root, info: self.info })
     }
 
-    /// Writes each page's link annotations and adds them to `Annots`.
-    fn write_links(&mut self, page_ids: &[ObjectId]) -> Result<()> {
-        for (i, page) in self.pages.iter_mut().enumerate() {
-            if page.links.is_empty() {
-                continue;
-            }
-            let mut annots = Vec::with_capacity(page.links.len());
-            for link in &page.links {
-                let d = crate::navigation::link_annotation(link, page_ids[i], page_ids)?;
-                annots.push(Object::Reference(self.writer.add(d)));
-            }
-            page.dict.set("Annots", Object::Array(annots));
+    /// Validates the logical structure and assigns its object numbers.
+    fn resolve_structure(&mut self) -> Result<Resolved> {
+        if self.structure.is_empty() {
+            return Ok(Resolved::default());
         }
-        Ok(())
+        if self.writer.version() < Version::PDF_2_0 {
+            return Err(err("structure namespaces require PDF 2.0 (14.7.4)"));
+        }
+        if self.catalog.contains_key("StructTreeRoot") || self.catalog.contains_key("MarkInfo") {
+            return Err(err("StructTreeRoot and MarkInfo are managed by the builder"));
+        }
+        let tags: Vec<&PageTags> = self.pages.iter().map(|p| &p.tags).collect();
+        self.structure.resolve(&mut self.writer, &tags)
+    }
+
+    /// Writes each page's link annotations, assigns the parent tree keys
+    /// (14.7.5.4) and writes the structure tree, if there is one.
+    fn write_links(&mut self, targets: Targets<'_>) -> Result<Option<ObjectId>> {
+        let tagged = !self.structure.is_empty();
+        let mut next_key = 0i64;
+        let mut key = || {
+            next_key += 1;
+            next_key - 1
+        };
+        let mut placed = Vec::with_capacity(self.pages.len());
+        for (page, &id) in self.pages.iter_mut().zip(targets.pages) {
+            let page_key = (!page.tags.mcids.is_empty()).then(&mut key);
+            if let Some(k) = page_key {
+                page.dict.set("StructParents", k);
+            }
+            let mut links = Vec::with_capacity(page.links.len());
+            for (link, in_structure) in &page.links {
+                let mut d = crate::navigation::link_annotation(link, id, targets)?;
+                let link_key = in_structure.then(&mut key);
+                if let Some(k) = link_key {
+                    d.set("StructParent", k);
+                }
+                links.push((self.writer.add(d), link_key));
+            }
+            if !links.is_empty() {
+                page.dict.set("Annots", Object::Array(links.iter().map(|(a, _)| (*a).into()).collect()));
+                // Structure order for keyboard navigation (Table 31).
+                if tagged && !page.dict.contains_key("Tabs") {
+                    page.dict.set("Tabs", Object::name("S"));
+                }
+            }
+            placed.push((page_key, links));
+        }
+        if !tagged {
+            return Ok(None);
+        }
+        let refs: Vec<PageRef<'_>> = placed
+            .into_iter()
+            .zip(&self.pages)
+            .zip(targets.pages)
+            .map(|(((key, links), page), &id)| PageRef { id, tags: &page.tags, links, key })
+            .collect();
+        self.structure.write(&mut self.writer, targets.structure, &refs).map(Some)
+    }
+
+    /// Adds a structure element (14.7.2) as the last child of `parent`, or
+    /// of the structure tree root. The document becomes a tagged PDF; the
+    /// only element without parent shall be a `Document` (Annex L).
+    ///
+    /// The whole structure is checked against the nesting rules of Annex L
+    /// and ISO/TS 32005 when the document is finished.
+    pub fn add_element(&mut self, parent: Option<ElementId>, element: impl Into<Element>) -> Result<ElementId> {
+        self.structure.add(parent, element.into())
+    }
+
+    /// Changes an element, for example to add references to later elements.
+    pub fn element_mut(&mut self, element: ElementId) -> Result<&mut Element> {
+        self.structure.element_mut(element)
+    }
+
+    /// Declares a custom structure namespace (14.7.4); its types need a role
+    /// mapping, except for MathML ([`crate::standard::NAMESPACE_MATHML`]).
+    pub fn add_namespace(&mut self, uri: &str) -> NamespaceId {
+        self.structure.add_namespace(uri)
+    }
+
+    /// Maps a custom structure type to a standard type (14.8.6.2).
+    pub fn map_role(&mut self, namespace: NamespaceId, name: &str, role: StandardType) -> Result<()> {
+        self.structure.map_role(namespace, name, role)
+    }
+
+    /// Shows the document title instead of the file name in the window title
+    /// (`DisplayDocTitle`, Table 147).
+    pub fn set_display_doc_title(&mut self) {
+        let mut preferences = self.catalog.get_dictionary("ViewerPreferences").cloned().unwrap_or_default();
+        preferences.set("DisplayDocTitle", true);
+        self.catalog.set("ViewerPreferences", preferences);
     }
 
     /// Writes the outline, the `Dests` name tree and `PageLabels`.
-    fn write_navigation(&mut self, page_ids: &[ObjectId], catalog: &mut Dictionary) -> Result<()> {
+    fn write_navigation(&mut self, targets: Targets<'_>, catalog: &mut Dictionary) -> Result<()> {
         if !self.outline.is_empty() {
             let items = std::mem::take(&mut self.outline);
             let writer = std::cell::RefCell::new(&mut self.writer);
             let mut reserve = || writer.borrow_mut().reserve();
             let mut set = |id: ObjectId, d: Dictionary| writer.borrow_mut().set(id, d);
-            let root = crate::navigation::write_outline(&items, page_ids, &mut reserve, &mut set)?;
+            let root = crate::navigation::write_outline(&items, targets, &mut reserve, &mut set)?;
             catalog.set("Outlines", root);
         }
         if !self.named_destinations.is_empty() {
             let mut entries = Vec::new();
             for (name, dest) in &self.named_destinations {
-                let page = *page_ids.get(dest.page).ok_or_else(|| {
-                    Error::new(
-                        ErrorKind::InvalidDocument,
-                        format!("named destination page {} does not exist", dest.page),
-                    )
-                })?;
-                // Values should be indirect (7.9.6); destination arrays are small, keep them direct.
-                entries.push((Object::String(telchar_syntax::PdfString::literal(name.clone())), dest.to_object(page)));
+                // Values should be indirect (7.9.6); destinations are small, keep them direct.
+                let value = match dest {
+                    NamedDestination::Page(d) => d.to_object(targets.page(d.page)?),
+                    NamedDestination::Element(element, view) => {
+                        let mut d = Dictionary::new();
+                        targets.structure_destination(&mut d, *element, *view)?;
+                        d.into()
+                    }
+                };
+                entries.push((Object::String(telchar_syntax::PdfString::literal(name.clone())), value));
             }
             let writer = &mut self.writer;
             let tree = crate::navigation::build_tree(entries, false, &mut |d| writer.add(d));
@@ -555,7 +712,9 @@ impl DocumentBuilder {
             if labels[0].0 != 0 {
                 return Err(Error::new(ErrorKind::InvalidDocument, "page labels shall start at page index 0 (12.4.2)"));
             }
-            if labels.windows(2).any(|w| w[0].0 == w[1].0) || labels.iter().any(|(i, _)| *i >= page_ids.len().max(1)) {
+            if labels.windows(2).any(|w| w[0].0 == w[1].0)
+                || labels.iter().any(|(i, _)| *i >= targets.pages.len().max(1))
+            {
                 return Err(Error::new(
                     ErrorKind::InvalidDocument,
                     "page label ranges shall be distinct existing pages",
@@ -579,7 +738,13 @@ impl DocumentBuilder {
 
     /// Defines a named destination (12.3.2.4) in the `Dests` name tree.
     pub fn add_named_destination(&mut self, name: &str, destination: Destination) {
-        self.named_destinations.insert(name.as_bytes().to_vec(), destination);
+        self.named_destinations.insert(name.as_bytes().to_vec(), NamedDestination::Page(destination));
+    }
+
+    /// Defines a named destination that leads to a structure element
+    /// (12.3.2.3, 12.3.2.4).
+    pub fn add_named_element(&mut self, name: &str, element: ElementId, view: View) {
+        self.named_destinations.insert(name.as_bytes().to_vec(), NamedDestination::Element(element, view));
     }
 
     /// Starts a page labelling range at page index `first_page` (12.4.2).

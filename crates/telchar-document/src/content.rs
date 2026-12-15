@@ -171,11 +171,14 @@ pub fn parse_content(data: &[u8]) -> Result<Vec<Operation>> {
     Ok(ops)
 }
 
-/// Checks that `q`/`Q` are balanced (8.4.2) and `BT`/`ET` are paired and not
-/// nested (9.4.1).
+/// Checks that `q`/`Q` are balanced (8.4.2), `BT`/`ET` are paired and not
+/// nested (9.4.1), and marked-content sequences are balanced and properly
+/// nested with text objects (14.6.1).
 pub fn check_nesting(ops: &[Operation]) -> Result<()> {
     let mut q = 0usize;
     let mut in_text = false;
+    // For each open marked-content sequence: was it opened inside a text object?
+    let mut marks: Vec<bool> = Vec::new();
     for op in ops {
         match op.operator.as_slice() {
             b"q" => q += 1,
@@ -187,7 +190,21 @@ pub fn check_nesting(ops: &[Operation]) -> Result<()> {
             b"BT" if in_text => return Err(Error::new(ErrorKind::InvalidContent, "BT inside a text object (9.4.1)")),
             b"BT" => in_text = true,
             b"ET" if !in_text => return Err(Error::new(ErrorKind::InvalidContent, "ET without BT (9.4.1)")),
+            b"ET" if marks.last() == Some(&true) => {
+                return Err(Error::new(ErrorKind::InvalidContent, "ET inside a marked-content sequence (14.6.1)"));
+            }
             b"ET" => in_text = false,
+            b"BMC" | b"BDC" => marks.push(in_text),
+            b"EMC" => match marks.pop() {
+                None => return Err(Error::new(ErrorKind::InvalidContent, "EMC without BMC or BDC (14.6.1)")),
+                Some(m) if m != in_text => {
+                    return Err(Error::new(
+                        ErrorKind::InvalidContent,
+                        "marked-content sequences and text objects shall be properly nested (14.6.1)",
+                    ));
+                }
+                Some(_) => {}
+            },
             _ => {}
         }
     }
@@ -196,6 +213,9 @@ pub fn check_nesting(ops: &[Operation]) -> Result<()> {
     }
     if in_text {
         return Err(Error::new(ErrorKind::InvalidContent, "text object not closed by ET (9.4.1)"));
+    }
+    if !marks.is_empty() {
+        return Err(Error::new(ErrorKind::InvalidContent, "marked content not closed by EMC (14.6.1)"));
     }
     Ok(())
 }
@@ -231,6 +251,25 @@ pub enum FillRule {
     EvenOdd,
 }
 
+/// What an open marked-content sequence stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MarkKind {
+    /// A structure content item (it has an MCID).
+    Structure,
+    /// An artifact.
+    Artifact,
+    /// Anything else.
+    Other,
+}
+
+/// An open marked-content sequence.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Mark {
+    pub(crate) kind: MarkKind,
+    /// Whether it was opened inside a text object.
+    pub(crate) in_text: bool,
+}
+
 /// Builds a content stream. Errors (invalid values, unbalanced `q`/`Q`,
 /// unpainted paths) are collected and reported by [`ContentBuilder::finish`].
 #[derive(Debug, Clone, Default)]
@@ -240,6 +279,7 @@ pub struct ContentBuilder {
     q_depth: usize,
     in_path: bool,
     pub(crate) in_text: bool,
+    pub(crate) marks: Vec<Mark>,
 }
 
 impl ContentBuilder {
@@ -570,6 +610,9 @@ impl ContentBuilder {
         }
         if self.in_text {
             return Err(Error::new(ErrorKind::InvalidContent, "text object not closed by ET (9.4.1)"));
+        }
+        if !self.marks.is_empty() {
+            return Err(Error::new(ErrorKind::InvalidContent, "marked content not closed by EMC (14.6.1)"));
         }
         if self.in_path {
             return Err(Error::new(ErrorKind::InvalidContent, "path constructed but never painted (8.5.3)"));

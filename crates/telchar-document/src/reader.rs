@@ -451,6 +451,7 @@ impl<'a> Document<'a> {
                         Err(e) => push("7.8.2", format!("page {}: {e}", page.id)),
                     }
                 }
+                self.check_structure(&pages, &mut push);
             }
         }
         out

@@ -58,6 +58,12 @@ impl FileWriter {
         Self { version, objects: BTreeMap::new(), next_number: 1, id_entropy: Vec::new(), mode: XrefMode::Table }
     }
 
+    /// The header version.
+    #[must_use]
+    pub fn version(&self) -> Version {
+        self.version
+    }
+
     /// Selects how cross-reference information is written. Stream modes
     /// require PDF 1.5 or later.
     pub fn set_xref_mode(&mut self, mode: XrefMode) -> Result<()> {

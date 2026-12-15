@@ -4,6 +4,7 @@
 //! 12.6.4.8).
 
 use crate::geometry::{Rect, number};
+use crate::structure::{ElementId, Resolved};
 use telchar_file::PdfFile;
 use telchar_syntax::{Dictionary, Error, ErrorKind, Object, ObjectId, PdfString, Result, encode_text_string};
 use std::collections::BTreeSet;
@@ -59,9 +60,17 @@ impl Destination {
     /// The destination array (Table 149) with the page resolved to `page_ref`.
     #[must_use]
     pub fn to_object(&self, page_ref: ObjectId) -> Object {
+        self.view.destination(page_ref)
+    }
+}
+
+impl View {
+    /// The destination array for a page or, in a structure destination, a
+    /// structure element (Table 149, 12.3.2.3).
+    fn destination(&self, first: ObjectId) -> Object {
         let opt = |v: Option<f64>| v.map_or(Object::Null, number);
-        let mut a = vec![Object::Reference(page_ref)];
-        match self.view {
+        let mut a = vec![Object::Reference(first)];
+        match *self {
             View::Xyz { left, top, zoom } => {
                 a.extend([Object::name("XYZ"), opt(left), opt(top), opt(zoom)]);
             }
@@ -88,6 +97,48 @@ pub enum Target {
     Named(String),
     /// A URI action (12.6.4.8).
     Uri(String),
+    /// A structure element (12.3.2.3), written as a go-to action with both a
+    /// page destination (`D`) and a structure destination (`SD`, Table 202).
+    Element {
+        /// The target element.
+        element: ElementId,
+        /// How its page is displayed.
+        view: View,
+    },
+}
+
+impl Target {
+    /// A structure destination showing the whole page of `element`.
+    #[must_use]
+    pub fn element(element: ElementId) -> Self {
+        Self::Element { element, view: View::Fit }
+    }
+}
+
+/// The objects that targets refer to.
+#[derive(Clone, Copy)]
+pub(crate) struct Targets<'t> {
+    pub(crate) pages: &'t [ObjectId],
+    pub(crate) structure: &'t Resolved,
+}
+
+impl Targets<'_> {
+    pub(crate) fn page(&self, index: usize) -> Result<ObjectId> {
+        self.pages
+            .get(index)
+            .copied()
+            .ok_or_else(|| Error::new(ErrorKind::InvalidDocument, format!("destination page {index} does not exist")))
+    }
+
+    /// Adds `D` and `SD` entries for a structure destination to `d`.
+    pub(crate) fn structure_destination(&self, d: &mut Dictionary, element: ElementId, view: View) -> Result<()> {
+        let (Some(&id), Some(&page)) = (self.structure.ids.get(element.0), self.structure.pages.get(element.0)) else {
+            return Err(Error::new(ErrorKind::InvalidDocument, "destination structure element does not exist"));
+        };
+        d.set("D", view.destination(self.page(page)?));
+        d.set("SD", view.destination(id));
+        Ok(())
+    }
 }
 
 /// Encodes a URI as the ASCII string Table 210 requires: UTF-8 bytes outside
@@ -107,13 +158,13 @@ pub fn uri_ascii(uri: &str) -> Vec<u8> {
 
 /// Resolves a target to `(key, value)` for an outline item or link
 /// annotation: `Dest` for destinations, `A` for actions.
-pub(crate) fn target_entry(target: &Target, pages: &[ObjectId]) -> Result<(&'static str, Object)> {
+pub(crate) fn target_entry(target: &Target, targets: Targets<'_>) -> Result<(&'static str, Object)> {
     match target {
-        Target::Destination(d) => {
-            let page = *pages.get(d.page).ok_or_else(|| {
-                Error::new(ErrorKind::InvalidDocument, format!("destination page {} does not exist", d.page))
-            })?;
-            Ok(("Dest", d.to_object(page)))
+        Target::Destination(d) => Ok(("Dest", d.to_object(targets.page(d.page)?))),
+        Target::Element { element, view } => {
+            let mut action = Dictionary::new().with("S", Object::name("GoTo"));
+            targets.structure_destination(&mut action, *element, *view)?;
+            Ok(("A", action.into()))
         }
         Target::Named(name) => Ok(("Dest", Object::String(encode_text_string(name)))),
         Target::Uri(uri) => Ok((
@@ -132,11 +183,31 @@ pub struct Link {
     pub rect: Rect,
     /// Where it leads.
     pub target: Target,
+    /// `Contents`: a description of the link for assistive technology (14.9.3).
+    pub contents: Option<String>,
+    /// `QuadPoints`: the active areas of a link that wraps over several
+    /// lines. They shall lie inside `rect` (Table 176).
+    pub areas: Vec<Rect>,
+}
+
+impl Link {
+    /// A link without description.
+    #[must_use]
+    pub fn new(rect: Rect, target: Target) -> Self {
+        Self { rect, target, contents: None, areas: Vec::new() }
+    }
+
+    /// Sets the description.
+    #[must_use]
+    pub fn with_contents(mut self, contents: impl Into<String>) -> Self {
+        self.contents = Some(contents.into());
+        self
+    }
 }
 
 /// Builds the link annotation dictionary (Table 166, Table 176).
-pub(crate) fn link_annotation(link: &Link, page: ObjectId, pages: &[ObjectId]) -> Result<Dictionary> {
-    let (key, value) = target_entry(&link.target, pages)?;
+pub(crate) fn link_annotation(link: &Link, page: ObjectId, targets: Targets<'_>) -> Result<Dictionary> {
+    let (key, value) = target_entry(&link.target, targets)?;
     let mut d = Dictionary::new()
         .with("Type", Object::name("Annot"))
         .with("Subtype", Object::name("Link"))
@@ -145,6 +216,24 @@ pub(crate) fn link_annotation(link: &Link, page: ObjectId, pages: &[ObjectId]) -
         // No visible border (the default is a 1 pt border).
         .with("Border", Object::Array(vec![0.into(), 0.into(), 0.into()]));
     d.set(key, value);
+    if let Some(c) = &link.contents {
+        d.set("Contents", encode_text_string(c));
+    }
+    let outer = link.rect;
+    let mut quads = Vec::with_capacity(link.areas.len() * 8);
+    for a in &link.areas {
+        if a.llx < outer.llx || a.lly < outer.lly || a.urx > outer.urx || a.ury > outer.ury {
+            return Err(Error::new(
+                ErrorKind::InvalidDocument,
+                "link areas shall lie inside its rectangle (Table 176)",
+            ));
+        }
+        // Counterclockwise, starting with the bottom edge.
+        quads.extend([a.llx, a.lly, a.urx, a.lly, a.urx, a.ury, a.llx, a.ury].map(number));
+    }
+    if !quads.is_empty() {
+        d.set("QuadPoints", Object::Array(quads));
+    }
     Ok(d)
 }
 
@@ -199,14 +288,14 @@ impl OutlineItem {
 /// outline dictionary's identifier.
 pub(crate) fn write_outline(
     items: &[OutlineItem],
-    pages: &[ObjectId],
+    targets: Targets<'_>,
     reserve: &mut dyn FnMut() -> ObjectId,
     set: &mut dyn FnMut(ObjectId, Dictionary) -> Result<()>,
 ) -> Result<ObjectId> {
     let root = reserve();
     let mut root_dict = Dictionary::new().with("Type", Object::name("Outlines"));
     if !items.is_empty() {
-        let ids = write_level(items, root, pages, reserve, set)?;
+        let ids = write_level(items, root, targets, reserve, set)?;
         root_dict.set("First", ids[0]);
         root_dict.set("Last", ids[ids.len() - 1]);
         // Top-level items are always visible; open items add their descendants.
@@ -220,7 +309,7 @@ pub(crate) fn write_outline(
 fn write_level(
     items: &[OutlineItem],
     parent: ObjectId,
-    pages: &[ObjectId],
+    targets: Targets<'_>,
     reserve: &mut dyn FnMut() -> ObjectId,
     set: &mut dyn FnMut(ObjectId, Dictionary) -> Result<()>,
 ) -> Result<Vec<ObjectId>> {
@@ -234,14 +323,14 @@ fn write_level(
             d.set("Next", ids[i + 1]);
         }
         if !item.children.is_empty() {
-            let kids = write_level(&item.children, ids[i], pages, reserve, set)?;
+            let kids = write_level(&item.children, ids[i], targets, reserve, set)?;
             d.set("First", kids[0]);
             d.set("Last", kids[kids.len() - 1]);
             let visible = item.visible_descendants();
             d.set("Count", if item.open { visible } else { -visible });
         }
         if let Some(t) = &item.target {
-            let (key, value) = target_entry(t, pages)?;
+            let (key, value) = target_entry(t, targets)?;
             d.set(key, value);
         }
         if let Some([r, g, b]) = item.color {

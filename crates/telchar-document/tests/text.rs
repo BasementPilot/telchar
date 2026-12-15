@@ -224,3 +224,66 @@ fn opentype_cff_fonts_embed_as_cidfonttype0() {
     assert_eq!(program, otf);
     assert_eq!(fd.get_integer("Flags").unwrap() & 32, 32, "Nonsymbolic: only Standard Latin used");
 }
+
+/// 14.8.2.3, 14.8.2.6: characters that share a glyph keep distinct codes, so
+/// that each one maps to its own Unicode value.
+#[test]
+fn characters_sharing_a_glyph_get_distinct_codes() {
+    let font = Font::parse(inter_bytes()).unwrap();
+    let shared = [(' ', '\u{A0}'), ('-', '\u{AD}'), ('\u{3A9}', '\u{2126}'), ('\u{B5}', '\u{3BC}')]
+        .into_iter()
+        .find(|&(a, b)| font.glyph_index(a).is_some() && font.glyph_index(a) == font.glyph_index(b));
+    let (a, b) = shared.expect("the fixture has characters that share a glyph");
+    let mut doc = DocumentBuilder::new();
+    let f = doc.add_font(inter_bytes()).unwrap();
+    let shaped = doc.shape(f, &format!("{a}{b}{a}{b}")).unwrap();
+    assert_eq!(shaped.glyphs[0], shaped.glyphs[1]);
+    assert_ne!(shaped.codes[0], shaped.codes[1]);
+    assert_eq!(shaped.codes[..2], shaped.codes[2..]);
+    let bytes = one_page(&format!("x{a}{b}"), false);
+    let d = Document::open(&bytes).unwrap();
+    assert_eq!(d.check(), vec![]);
+    let s = String::from_utf8_lossy(&bytes).into_owned();
+    let (gid, alias) = (shaped.codes[0], shaped.codes[1]);
+    assert!(s.contains(&format!("<{gid:04X}> <{:04X}>", u32::from(a))), "ToUnicode of the first character");
+    assert!(s.contains(&format!("<{alias:04X}> <{:04X}>", u32::from(b))), "ToUnicode of the second character");
+    assert!(s.contains("/Encoding /Identity-H"));
+    let font = dict(&d, &Object::Dictionary(d.pages().unwrap()[0].resources.clone()));
+    let fonts = dict(&d, font.get("Font").unwrap());
+    let type0 = dict(&d, fonts.iter().next().unwrap().1);
+    let descendants = match d.file().resolve(type0.get("DescendantFonts").unwrap()).unwrap() {
+        Object::Array(a) => a,
+        other => panic!("{other:?}"),
+    };
+    let cid_font = dict(&d, &descendants[0]);
+    let (_, map) = stream_data(&d, cid_font.get("CIDToGIDMap").unwrap());
+    let at = usize::from(alias) * 2;
+    assert_eq!(map.len(), at + 2);
+    assert_eq!(map[at..], gid.to_be_bytes(), "the alias shows the same glyph");
+}
+
+/// CFF fonts have no CIDToGIDMap; an embedded CMap maps both codes to the CID.
+#[test]
+fn cff_characters_sharing_a_glyph_use_an_encoding_cmap() {
+    let otf =
+        std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/fonts/TelcharTestCFF.otf")).unwrap();
+    let mut doc = DocumentBuilder::new();
+    doc.set_compress(false);
+    let f = doc.add_font(otf).unwrap();
+    let shaped = doc.shape(f, "A\u{391}").unwrap();
+    let (gid, alias) = (shaped.codes[0], shaped.codes[1]);
+    assert_eq!(shaped.glyphs, vec![gid, gid]);
+    assert_ne!(gid, alias);
+    let mut page = PageBuilder::new(Rect::from_size(200.0, 100.0));
+    page.draw_text(&mut doc, f, 20.0, 10.0, 40.0, "A\u{391}").unwrap();
+    doc.add_page(page).unwrap();
+    let bytes = doc.finish().unwrap();
+    assert_eq!(Document::open(&bytes).unwrap().check(), vec![]);
+    let s = String::from_utf8_lossy(&bytes).into_owned();
+    assert!(
+        s.contains(&format!("2 begincidchar\n<{gid:04X}> {gid}\n<{alias:04X}> {gid}\nendcidchar")),
+        "encoding CMap"
+    );
+    assert!(s.contains(&format!("<{alias:04X}> <0391>")), "ToUnicode");
+    assert!(!s.contains("/Encoding /Identity-H"));
+}

@@ -17,6 +17,7 @@ fn metadata_round_trip() {
         created: Some(PdfDate::utc(2026, 12, 15, 9, 30, 0).unwrap()),
         modified: Some(PdfDate::utc(2026, 12, 15, 10, 0, 0).unwrap()),
         language: Some("de-DE".into()),
+        declarations: vec![telchar_document::metadata::WTPDF_REUSE.into()],
     };
     let mut doc = DocumentBuilder::new();
     doc.set_metadata(&meta).unwrap();
@@ -27,6 +28,7 @@ fn metadata_round_trip() {
     let xmp = d.metadata_xml().unwrap().unwrap();
     assert!(xmp.contains("Prüfbericht — Ω"));
     assert!(xmp.contains("<rdf:li>Ada</rdf:li><rdf:li>Grace</rdf:li>"));
+    assert!(xmp.contains("<pdfd:conformsTo>http://pdfa.org/declarations/wtpdf/#reuse1.0</pdfd:conformsTo>"));
     // 14.3.3: only the two non-deprecated Info entries are written.
     let info = d.info().unwrap();
     assert_eq!(

@@ -26,7 +26,16 @@ pub struct Metadata {
     pub modified: Option<PdfDate>,
     /// `dc:language` and the catalog `Lang` entry (a BCP 47 tag, 14.9.2).
     pub language: Option<String>,
+    /// PDF Declarations (`pdfd:conformsTo` URIs), for example
+    /// [`WTPDF_ACCESSIBILITY`]. A declaration is the author's statement;
+    /// Telchar does not verify it.
+    pub declarations: Vec<String>,
 }
+
+/// Declaration of the Well-Tagged PDF 1.0 conformance level for reuse.
+pub const WTPDF_REUSE: &str = "http://pdfa.org/declarations/wtpdf/#reuse1.0";
+/// Declaration of the Well-Tagged PDF 1.0 conformance level for accessibility.
+pub const WTPDF_ACCESSIBILITY: &str = "http://pdfa.org/declarations/wtpdf/#accessibility1.0";
 
 /// The producer name written when none is given.
 pub const PRODUCER: &str = concat!("Telchar ", env!("CARGO_PKG_VERSION"));
@@ -100,6 +109,17 @@ impl Metadata {
         if let Some(d) = &self.modified {
             let _ = writeln!(x, "<xmp:ModifyDate>{}</xmp:ModifyDate>", d.to_iso8601());
             let _ = writeln!(x, "<xmp:MetadataDate>{}</xmp:MetadataDate>", d.to_iso8601());
+        }
+        if !self.declarations.is_empty() {
+            x.push_str("<pdfd:declarations xmlns:pdfd=\"http://pdfa.org/declarations/\"><rdf:Bag>\n");
+            for d in &self.declarations {
+                let _ = writeln!(
+                    x,
+                    "<rdf:li rdf:parseType=\"Resource\"><pdfd:conformsTo>{}</pdfd:conformsTo></rdf:li>",
+                    xml_escape(d)
+                );
+            }
+            x.push_str("</rdf:Bag></pdfd:declarations>\n");
         }
         x.push_str("</rdf:Description>\n</rdf:RDF>\n</x:xmpmeta>\n");
         // Padding lets tools update the packet in place.

@@ -1,6 +1,6 @@
 # Implementation plan
 
-Current state: M1–M10 done (see CONFORMANCE.md). Next, in order:
+Current state: M1–M11 done (see CONFORMANCE.md). Next, in order:
 
 ## (done) M4 Filters (7.4) — crate `telchar-filters`
 - ASCIIHexDecode, ASCII85Decode (encode + decode), RunLengthDecode, LZWDecode
@@ -17,9 +17,9 @@ Current state: M1–M10 done (see CONFORMANCE.md). Next, in order:
 ## (done) M8 metadata and text strings
 ## (done) M9 navigation
 ## (done) M10 ExtGState, functions, shadings, patterns, form XObjects
+## (done) M11 tagged PDF (ADR 0004). Follow-ups: veraPDF run, content items inside form XObjects, ClassMap, remaining Layout attributes
 ## Next, in order:
-1. M11 Tagged PDF: structure tree (14.7), marked content (14.6), role maps, ParentTree number tree (reuses M9 trees), alt text, WTPDF 1.0 checks.
-2. M10b ICCBased colour with an embedded sRGB profile and OutputIntents (14.11.5), needed for PDF/A-style output.
-3. M12 AES-256 encryption (7.6.4, 7.6.5): SHA-256/384/512 and AES in pure Rust.
-4. M13 signatures (12.8, ISO/TS 32001/32002).
-5. M14 linearization, associated/embedded files, optional content.
+1. M10b ICCBased colour with an embedded sRGB profile and OutputIntents (14.11.5), needed for PDF/A-style output.
+2. M12 AES-256 encryption (7.6.4, 7.6.5): SHA-256/384/512 and AES in pure Rust.
+3. M13 signatures (12.8, ISO/TS 32001/32002).
+4. M14 linearization, associated/embedded files, optional content.

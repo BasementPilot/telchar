@@ -19,7 +19,7 @@ clause-level status.
 | M9 | Navigation and interactivity: name/number trees, destinations, outlines, link annotations, page labels | 7.9.6, 7.9.7, 12.3, 12.4, 12.5 | Done |
 | M10 | Form XObjects, ExtGState, blend modes, axial/radial shadings and shading patterns, Type 2/3 functions | 8.4.5, 8.7.4, 8.10, 7.10, 11.3 | Done |
 | M10b | ICC/calibrated colour spaces, tiling patterns, mesh shadings, Type 0/4 functions, transparency groups and soft-mask dictionaries | 8.6.5, 8.7.3, 8.7.4.5, 7.10, 11.6 | Planned |
-| M11 | Tagged PDF and accessibility (structure tree, marked content, WTPDF) | 14.6–14.9 | Planned |
+| M11 | Tagged PDF and accessibility: marked content, artifacts, structure tree, namespaces, attributes, nesting rules, structure destinations, WTPDF checks (subset) | 14.6–14.9, 12.3.2.3, Annex L, ISO/TS 32005 | Done (limitations in CONFORMANCE.md; not yet run through veraPDF) |
 | M12 | Encryption: AES-256 security handler (SHA-2, AES in pure Rust) | 7.6, ISO/TS 32003 | Planned |
 | M13 | Digital signatures and integrity | 12.8, ISO/TS 32001, 32002, 32004 | Planned |
 | M14 | Linearization, embedded/associated files, optional content | Annex F, 7.11, 14.13, 8.11 | Planned |

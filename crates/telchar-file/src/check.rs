@@ -20,7 +20,10 @@ pub struct Diagnostic {
 
 impl std::fmt::Display for Diagnostic {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "ISO 32000-2 {}: {}", self.clause, self.message)
+        // Clauses of other documents name the document themselves.
+        let document =
+            if self.clause.contains("ISO/TS") || self.clause.starts_with("WTPDF") { "" } else { "ISO 32000-2 " };
+        write!(f, "{document}{}: {}", self.clause, self.message)
     }
 }
 

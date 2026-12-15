@@ -16,24 +16,37 @@
 //! ```
 #![forbid(unsafe_code)]
 
+pub mod attributes;
 pub mod builder;
 pub mod content;
 pub mod decode;
 pub mod geometry;
 pub mod graphics;
 pub mod image;
+pub mod marked;
 pub mod metadata;
 pub mod navigation;
 pub mod reader;
+pub mod standard;
+pub mod structure;
+mod structure_rules;
+pub mod tags;
 pub mod text;
+pub mod wtpdf;
 
+pub use attributes::{Attributes, Layout, ListNumbering, NoteType, Placement, Scope, TableAttributes, TextAlign};
 pub use builder::{DocumentBuilder, PAGE_TREE_FANOUT, PageBuilder, ResourceKind, Resources};
 pub use content::{ContentBuilder, FillRule, LineCap, LineJoin, Operation, check_nesting, parse_content};
 pub use telchar_file::XrefMode;
 pub use geometry::{Matrix, Rect, mm};
 pub use graphics::{BlendMode, DeviceColorSpace, ExtGState, FormBuilder, Function, RenderingIntent, Shading};
 pub use image::ImageSource;
+pub use marked::{Artifact, ArtifactSubtype, ArtifactType, Edge, SpanProperties};
 pub use metadata::Metadata;
-pub use navigation::{Destination, LabelStyle, OutlineItem, PageLabel, Target, View};
+pub use navigation::{Destination, LabelStyle, Link, OutlineItem, PageLabel, Target, View};
 pub use reader::{Document, LinkEntry, OutlineEntry, PageInfo};
+pub use standard::StandardType;
+pub use structure::{Element, ElementId, ElementType, NamespaceId};
+pub use tags::{StructureElement, StructureKid, StructureTree};
 pub use text::{FontId, ShapedText, TextRenderingMode};
+pub use wtpdf::WtpdfLevel;

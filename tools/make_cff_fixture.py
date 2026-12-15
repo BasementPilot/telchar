@@ -27,7 +27,8 @@ glyphs = {
 order = list(glyphs)
 fb = FontBuilder(1000, isTTF=False)
 fb.setupGlyphOrder(order)
-fb.setupCharacterMap({0x20: "space", 0x41: "A", 0x42: "B", 0x4F: "O", 0x2E: "period"})
+# GREEK CAPITAL ALPHA shares the glyph of A.
+fb.setupCharacterMap({0x20: "space", 0x41: "A", 0x391: "A", 0x42: "B", 0x4F: "O", 0x2E: "period"})
 fb.setupCFF("TelcharTestCFF-Regular", {"FullName": "Telchar Test CFF"},
             {g: charstring(*glyphs[g]) for g in order}, {})
 fb.setupHorizontalMetrics({g: (glyphs[g][0], 0) for g in order})

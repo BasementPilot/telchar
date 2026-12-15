@@ -3,19 +3,22 @@
 //! ```text
 //! telchar info <file>      version, objects, pages
 //! telchar check <file>     conformance diagnostics (exit code 1 if any)
+//! telchar wtpdf <file>     check, plus the machine-checkable rules of
+//!                           Well-Tagged PDF 1.0 for accessibility
+//! telchar tags <file>      the structure tree (tagged PDF)
 //! telchar pages <file>     page boxes and rotation
 //! telchar objects <file>   every indirect object
 //! ```
 #![forbid(unsafe_code)]
 
-use telchar::document::Document;
+use telchar::document::{Document, StructureKid, WtpdfLevel};
 use telchar::syntax::{IndirectBody, to_vec};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (Some(command), Some(path)) = (args.first(), args.get(1)) else {
-        eprintln!("usage: telchar <info|check|pages|objects> <file.pdf>");
+        eprintln!("usage: telchar <info|check|wtpdf|tags|pages|objects> <file.pdf>");
         return ExitCode::from(2);
     };
     let bytes = match std::fs::read(path) {
@@ -46,20 +49,56 @@ fn run(command: &str, bytes: &[u8]) -> telchar::Result<ExitCode> {
             for (key, value) in doc.info()? {
                 println!("{:<10} {value}", format!("{key}:"));
             }
+            println!("tagged:    {}", if doc.is_tagged()? { "yes" } else { "no" });
             println!("metadata:  {}", if doc.metadata_xml()?.is_some() { "XMP stream" } else { "none" });
             Ok(ExitCode::SUCCESS)
         }
-        "check" => {
-            let diags = doc.check();
+        "check" | "wtpdf" => {
+            let diags = if command == "wtpdf" { doc.check_wtpdf(WtpdfLevel::Accessibility) } else { doc.check() };
             for d in &diags {
                 println!("{d}");
             }
             if diags.is_empty() {
                 println!("no problems found");
+                if command == "wtpdf" {
+                    println!("note: many WTPDF requirements need human judgement and are not checked");
+                }
                 Ok(ExitCode::SUCCESS)
             } else {
                 Ok(ExitCode::from(1))
             }
+        }
+        "tags" => {
+            let Some(tree) = doc.structure()? else {
+                println!("no structure tree");
+                return Ok(ExitCode::SUCCESS);
+            };
+            let pages = doc.pages()?;
+            for (i, e) in tree.elements.iter().enumerate() {
+                print!("{}{}", "  ".repeat(tree.depth(i)), e.name);
+                if let Some(t) = e.standard.map(|t| t.name()).filter(|t| *t != e.name) {
+                    print!(" ({t})");
+                }
+                for (key, value) in
+                    [("T", &e.title), ("Lang", &e.language), ("Alt", &e.alt), ("ActualText", &e.actual_text)]
+                {
+                    if let Some(v) = value {
+                        print!(" {key}={v:?}");
+                    }
+                }
+                for k in &e.kids {
+                    match k {
+                        StructureKid::Element(_) => {}
+                        StructureKid::Content { page, mcid, .. } => {
+                            let number = pages.iter().position(|p| p.id == *page).map_or(0, |n| n + 1);
+                            print!(" [page {number} MCID {mcid}]");
+                        }
+                        StructureKid::Object { object, .. } => print!(" [object {object}]"),
+                    }
+                }
+                println!();
+            }
+            Ok(ExitCode::SUCCESS)
         }
         "pages" => {
             for (i, p) in doc.pages()?.iter().enumerate() {
