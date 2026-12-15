@@ -13,6 +13,9 @@ fn main() -> telchar::Result<()> {
     let font_path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/fonts/Inter-Regular.ttf");
     let mut doc = DocumentBuilder::new();
     let inter = doc.add_font(std::fs::read(font_path)?)?;
+    // A generated OpenType font with CFF outlines, embedded whole as FontFile3 /OpenType.
+    let cff_path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/fonts/TelcharTestCFF.otf");
+    let cff = doc.add_font(std::fs::read(cff_path)?)?;
     let mut page = PageBuilder::new(Rect::a4());
     let (left, right) = (72.0, Rect::a4().width() - 72.0);
 
@@ -94,6 +97,8 @@ fn main() -> telchar::Result<()> {
         72.0,
         "Set in Inter (SIL Open Font License 1.1), embedded as a subset.",
     )?;
+    let w = page.draw_text(&mut doc, inter, 9.0, left, 120.0, "OpenType/CFF test font: ")?;
+    page.draw_text(&mut doc, cff, 18.0, left + w, 116.0, "ABBA BOO.")?;
 
     doc.add_page(page)?;
     let bytes = doc.finish()?;

@@ -50,6 +50,16 @@ impl Permissions {
     }
 }
 
+/// The outline technology of a font program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outlines {
+    /// TrueType outlines (`glyf`/`loca`); embedded as FontFile2 (Table 124).
+    TrueType,
+    /// CFF outlines (`CFF ` table) in an OpenType wrapper; embedded as
+    /// FontFile3 /OpenType (Table 124). Only name-keyed CFF is supported.
+    Cff,
+}
+
 /// Font-wide metrics in font units.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FontMetrics {
@@ -93,22 +103,21 @@ pub struct Font {
     family_name: Option<String>,
     permissions: Permissions,
     kerning: Kerning,
+    outlines: Outlines,
 }
 
 impl Font {
-    /// Parses a TrueType font program (sfnt version 0x00010000 or 'true').
+    /// Parses a TrueType or OpenType font program (sfnt version 0x00010000,
+    /// 'true' or 'OTTO').
     ///
-    /// Fonts with CFF outlines ('OTTO') are reported as unsupported; font
-    /// collections ('ttcf') need an explicit index via [`Font::from_collection`].
+    /// OpenType fonts with CID-keyed CFF or CFF2 outlines are unsupported.
+    /// Font collections ('ttcf') need an index via [`Font::from_collection`].
     pub fn parse(data: impl Into<Vec<u8>>) -> Result<Self> {
         let data = data.into();
         let mut r = Reader::new(&data);
         let version = r.u32()?;
         match version {
-            0x0001_0000 | 0x7472_7565 => {}
-            0x4F54_544F => {
-                return Err(Error::unsupported("9.9", "OpenType fonts with CFF outlines are not supported yet"));
-            }
+            0x0001_0000 | 0x7472_7565 | 0x4F54_544F => {}
             0x7474_6366 => return Err(font_error("font collection: use Font::from_collection")),
             _ => return Err(font_error("not a TrueType font")),
         }
@@ -154,9 +163,19 @@ impl Font {
                 return Err(font_error(format!("required table '{}' is missing", String::from_utf8_lossy(required))));
             }
         }
-        if !tables.contains_key(b"glyf") || !tables.contains_key(b"loca") {
-            return Err(Error::unsupported("9.9", "only fonts with TrueType outlines (glyf/loca) are supported"));
-        }
+        let outlines = if tables.contains_key(b"glyf") && tables.contains_key(b"loca") {
+            Outlines::TrueType
+        } else if let Some(t) = tables.get(b"CFF ") {
+            let info = crate::cff::inspect(&data[t.offset..t.offset + t.length])?;
+            if info.cid_keyed {
+                return Err(Error::unsupported("9.7.4.2", "CID-keyed CFF fonts (ROS) are not supported yet"));
+            }
+            Outlines::Cff
+        } else if tables.contains_key(b"CFF2") {
+            return Err(Error::unsupported("9.9", "CFF2 outlines are not supported"));
+        } else {
+            return Err(font_error("font has neither glyf/loca nor CFF outlines"));
+        };
         let mut font = Self {
             data,
             tables,
@@ -182,6 +201,7 @@ impl Font {
             family_name: None,
             permissions: Permissions { fs_type: 0 },
             kerning: Kerning::default(),
+            outlines,
         };
         font.read_head_maxp_hhea()?;
         font.read_hmtx()?;
@@ -458,8 +478,17 @@ impl Font {
         self.advances.get(usize::from(glyph)).copied().unwrap_or(0)
     }
 
+    /// The outline technology.
+    #[must_use]
+    pub fn outlines(&self) -> Outlines {
+        self.outlines
+    }
+
     /// Glyph data range in the `glyf` table.
     pub fn glyph_range(&self, glyph: u16) -> Result<std::ops::Range<usize>> {
+        if self.outlines != Outlines::TrueType {
+            return Err(Error::unsupported("9.9", "glyph data access requires TrueType outlines"));
+        }
         let loca = self.required(b"loca")?;
         let g = usize::from(glyph);
         let (start, end) = if self.long_loca {
@@ -484,6 +513,9 @@ impl Font {
 
     /// The glyph's bounding box (xMin, yMin, xMax, yMax), `None` if empty.
     pub fn glyph_bbox(&self, glyph: u16) -> Result<Option<[i16; 4]>> {
+        if self.outlines != Outlines::TrueType {
+            return Ok(None);
+        }
         let data = self.glyph_data(glyph)?;
         if data.is_empty() {
             return Ok(None);
@@ -495,6 +527,9 @@ impl Font {
 
     /// Components referenced by a composite glyph (empty for simple glyphs).
     pub fn glyph_components(&self, glyph: u16) -> Result<Vec<u16>> {
+        if self.outlines != Outlines::TrueType {
+            return Ok(Vec::new());
+        }
         let data = self.glyph_data(glyph)?;
         if data.len() < 10 || i16::from_be_bytes([data[0], data[1]]) >= 0 {
             return Ok(Vec::new());

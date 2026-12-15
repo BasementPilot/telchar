@@ -38,6 +38,9 @@ pub fn glyph_closure(font: &Font, glyphs: &BTreeSet<u16>) -> Result<BTreeSet<u16
 /// indices are unchanged. When the font forbids subsetting (`fsType` bit 8)
 /// all glyphs are kept.
 pub fn subset(font: &Font, glyphs: &BTreeSet<u16>) -> Result<Vec<u8>> {
+    if font.outlines() != crate::font::Outlines::TrueType {
+        return Err(Error::unsupported("9.9.2", "subsetting requires TrueType outlines; embed CFF fonts whole"));
+    }
     if !font.permissions().allows_embedding() {
         return Err(Error::new(
             telchar_syntax::ErrorKind::InvalidDocument,

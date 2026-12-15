@@ -196,3 +196,31 @@ fn embedding_permissions_are_honoured() {
     let last = original.num_glyphs() - 1;
     assert_eq!(embedded.glyph_data(last).unwrap().len(), original.glyph_data(last).unwrap().len().div_ceil(4) * 4);
 }
+
+#[test]
+fn opentype_cff_fonts_embed_as_cidfonttype0() {
+    let otf =
+        std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/fonts/TelcharTestCFF.otf")).unwrap();
+    let mut doc = DocumentBuilder::new();
+    let f = doc.add_font(otf.clone()).unwrap();
+    assert!((doc.measure(f, "AB", 10.0).unwrap() - 12.4).abs() < 1e-9);
+    let mut page = PageBuilder::new(Rect::from_size(200.0, 100.0));
+    page.draw_text(&mut doc, f, 20.0, 10.0, 40.0, "BOA.").unwrap();
+    doc.add_page(page).unwrap();
+    let bytes = doc.finish().unwrap();
+    let d = Document::open(&bytes).unwrap();
+    assert_eq!(d.check(), vec![]);
+    let fonts = d.pages().unwrap()[0].resources.get_dictionary("Font").unwrap().clone();
+    let (_, f1) = fonts.iter().next().unwrap();
+    let type0 = dict(&d, f1);
+    assert_eq!(type0.get_name("BaseFont").unwrap(), "TelcharTestCFF-Regular", "whole font: no subset tag");
+    let cid = dict(&d, &type0.get_array("DescendantFonts").unwrap()[0]);
+    assert_eq!(cid.get_name("Subtype").unwrap(), "CIDFontType0");
+    assert!(!cid.contains_key("CIDToGIDMap"));
+    let fd = dict(&d, cid.get("FontDescriptor").unwrap());
+    assert!(!fd.contains_key("FontFile2"));
+    let (file_dict, program) = stream_data(&d, fd.get("FontFile3").unwrap());
+    assert_eq!(file_dict.get_name("Subtype").unwrap(), "OpenType");
+    assert_eq!(program, otf);
+    assert_eq!(fd.get_integer("Flags").unwrap() & 32, 32, "Nonsymbolic: only Standard Latin used");
+}

@@ -108,9 +108,10 @@ fn subset_glyph(font: &[u8], g: u16) -> Vec<u8> {
 fn rejects_non_fonts() {
     assert!(Font::parse(b"not a font".to_vec()).is_err());
     assert!(Font::parse(vec![0, 1, 0, 0, 0, 0]).is_err());
+    // An OTTO header with no tables lacks the required tables.
     let mut otto = b"OTTO".to_vec();
     otto.extend_from_slice(&[0; 8]);
-    assert_eq!(Font::parse(otto).unwrap_err().kind, telchar_syntax::ErrorKind::Unsupported("9.9"));
+    assert!(Font::parse(otto).is_err());
 }
 
 #[test]
@@ -124,4 +125,27 @@ fn gpos_pair_kerning() {
     }
     // Pairs without kerning return 0.
     assert_eq!(f.kerning(g('H'), g('H')), 0);
+}
+
+fn cff_font() -> Font {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/fonts/TelcharTestCFF.otf");
+    Font::parse(std::fs::read(path).unwrap()).unwrap()
+}
+
+#[test]
+fn opentype_cff_fonts() {
+    let f = cff_font();
+    assert_eq!(f.outlines(), telchar_fonts::Outlines::Cff);
+    assert_eq!(f.num_glyphs(), 6);
+    assert_eq!(f.metrics().units_per_em, 1000);
+    assert_eq!(f.metrics().cap_height, 700);
+    assert_eq!(f.metrics().x_height, 500);
+    assert_eq!(f.postscript_name(), Some("TelcharTestCFF-Regular"));
+    let a = f.glyph_index('A').unwrap();
+    assert_eq!(f.advance(a), 640);
+    assert_eq!(f.text_advance("AB."), 640 + 600 + 260);
+    assert_eq!(f.glyph_bbox(a).unwrap(), None, "CFF outlines are not decoded");
+    assert!(f.glyph_data(a).is_err());
+    // Subsetting needs TrueType outlines.
+    assert!(subset(&f, &BTreeSet::from([a])).is_err());
 }

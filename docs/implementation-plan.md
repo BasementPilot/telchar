@@ -12,5 +12,5 @@ Current state: M1–M6 done (see CONFORMANCE.md). Next, in order:
 
 ## (done) M5 Object and cross-reference streams (7.5.7, 7.5.8)
 ## (done) M6 Fonts and text (`telchar-fonts`, ADR 0001)
-## M6b OpenType/CFF fonts: embed whole fonts as FontFile3 /OpenType with CIDFontType0; CFF subsetting later
+## (done) M6b OpenType/CFF fonts embedded whole (FontFile3 /OpenType, CIDFontType0). Follow-ups: CFF subsetting, CID-keyed CFF (charset CID mapping), vertical writing
 ## M7 Images

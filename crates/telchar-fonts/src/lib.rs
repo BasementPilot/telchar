@@ -12,11 +12,12 @@
 //! ```
 #![forbid(unsafe_code)]
 
+pub mod cff;
 pub mod font;
 pub mod kerning;
 mod reader;
 pub mod subset;
 
-pub use font::{Font, FontMetrics, Permissions, TableRecord};
+pub use font::{Font, FontMetrics, Outlines, Permissions, TableRecord};
 pub use kerning::Kerning;
 pub use subset::{checksum, glyph_closure, subset};

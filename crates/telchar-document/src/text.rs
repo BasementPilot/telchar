@@ -4,7 +4,7 @@
 
 use crate::content::ContentBuilder;
 use telchar_filters::flate_stream;
-use telchar_fonts::{Font, subset};
+use telchar_fonts::{Font, Outlines, subset};
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, PdfString, Result, Stream};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -150,15 +150,24 @@ impl EmbeddedFont {
             if compress { flate_stream(dict, data).into() } else { Stream::new(dict, data.to_vec()).into() }
         };
         let used: std::collections::BTreeSet<u16> = self.used.keys().copied().collect();
-        let program = subset(&self.font, &used)?;
-        let base = format!("{tag}+{}", self.base_name());
+        let cff = self.font.outlines() == Outlines::Cff;
+        // CFF programs and fonts that forbid subsetting are embedded whole
+        // and therefore carry no subset tag (9.9.2).
+        let whole = cff || self.font.permissions().no_subsetting();
+        let program = if cff { self.font.data().to_vec() } else { subset(&self.font, &used)? };
+        let base = if whole { self.base_name() } else { format!("{tag}+{}", self.base_name()) };
         let base_name = Name::new(base.into_bytes())?;
         let scale = self.scale();
         let m = *self.font.metrics();
         let s = |v: i16| crate::geometry::number(round3(f64::from(v) * scale));
 
-        let mut file_dict = Dictionary::new();
-        file_dict.set("Length1", program.len());
+        // Table 124 / 125: FontFile2 (with Length1) for TrueType outlines,
+        // FontFile3 /OpenType (PDF 1.6) for CFF outlines.
+        let (file_key, file_dict) = if cff {
+            ("FontFile3", Dictionary::new().with("Subtype", Object::name("OpenType")))
+        } else {
+            ("FontFile2", Dictionary::new().with("Length1", program.len()))
+        };
         let font_file = add(stream(file_dict, &program));
 
         let mut flags = 0i64;
@@ -190,12 +199,14 @@ impl EmbeddedFont {
             // 0 = unknown stem thickness (Table 120); TrueType has no StemV.
             .with("StemV", 0)
             .with("FontWeight", i64::from(nearest_weight(m.weight)))
-            .with("FontFile2", font_file);
+            .with(file_key, font_file);
         let descriptor_id = add(descriptor.into());
 
-        let cid_font = Dictionary::new()
+        // 9.7.4.2: for name-keyed CFF the CIDs are used directly as GIDs;
+        // TrueType needs CIDToGIDMap, here the identity.
+        let mut cid_font = Dictionary::new()
             .with("Type", Object::name("Font"))
-            .with("Subtype", Object::name("CIDFontType2"))
+            .with("Subtype", Object::name(if cff { "CIDFontType0" } else { "CIDFontType2" }))
             .with("BaseFont", base_name.clone())
             .with(
                 "CIDSystemInfo",
@@ -206,8 +217,10 @@ impl EmbeddedFont {
             )
             .with("FontDescriptor", descriptor_id)
             .with("DW", crate::geometry::number(self.glyph_width(0)))
-            .with("W", self.widths_array())
-            .with("CIDToGIDMap", Object::name("Identity"));
+            .with("W", self.widths_array());
+        if !cff {
+            cid_font.set("CIDToGIDMap", Object::name("Identity"));
+        }
         let cid_font_id = add(cid_font.into());
 
         let to_unicode = add(stream(Dictionary::new(), self.to_unicode_cmap().as_bytes()));
