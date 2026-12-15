@@ -22,6 +22,7 @@ pub mod decode;
 pub mod geometry;
 pub mod image;
 pub mod metadata;
+pub mod navigation;
 pub mod reader;
 pub mod text;
 
@@ -31,5 +32,6 @@ pub use telchar_file::XrefMode;
 pub use geometry::{Matrix, Rect, mm};
 pub use image::ImageSource;
 pub use metadata::Metadata;
-pub use reader::{Document, PageInfo};
+pub use navigation::{Destination, LabelStyle, OutlineItem, PageLabel, Target, View};
+pub use reader::{Document, LinkEntry, OutlineEntry, PageInfo};
 pub use text::{FontId, ShapedText, TextRenderingMode};

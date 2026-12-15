@@ -16,7 +16,7 @@ clause-level status.
 | M6b | OpenType fonts with CFF outlines (FontFile3 /OpenType, CIDFontType0) | 9.7.4.2, 9.9 | Done (name-keyed CFF, embedded whole; CFF subsetting and CID-keyed CFF planned) |
 | M7 | Images (`telchar-images`): image XObjects, SMask, colour keys, Indexed, PNG decoding, JPEG pass-through (DCTDecode) | 8.9, 11.6.5 | Done |
 | M8 | Text strings, dates, metadata (XMP written natively), document information | 7.9.2–7.9.4, 14.3 | Done |
-| M9 | Navigation and interactivity: name/number trees, destinations, outlines, link annotations, page labels | 7.9.6, 7.9.7, 12.3, 12.4, 12.5 | Planned |
+| M9 | Navigation and interactivity: name/number trees, destinations, outlines, link annotations, page labels | 7.9.6, 7.9.7, 12.3, 12.4, 12.5 | Done |
 | M10 | Form XObjects, ExtGState, patterns, shadings, ICC/calibrated colour | 8.4.5, 8.6, 8.7, 8.10 | Planned |
 | M11 | Tagged PDF and accessibility (structure tree, marked content, WTPDF) | 14.6–14.9 | Planned |
 | M12 | Encryption: AES-256 security handler (SHA-2, AES in pure Rust) | 7.6, ISO/TS 32003 | Planned |

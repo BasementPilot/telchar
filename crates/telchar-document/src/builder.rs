@@ -7,6 +7,7 @@
 
 use crate::content::ContentBuilder;
 use crate::geometry::Rect;
+use crate::navigation::{Destination, Link, OutlineItem, PageLabel, Target};
 use crate::text::{EmbeddedFont, FontId, ShapedText};
 use telchar_file::{FileWriter, TrailerInfo, Version, XrefMode};
 use telchar_filters::flate_stream;
@@ -125,6 +126,7 @@ pub struct PageBuilder {
     resources: Resources,
     content: ContentBuilder,
     extra: Dictionary,
+    links: Vec<Link>,
 }
 
 impl PageBuilder {
@@ -138,6 +140,7 @@ impl PageBuilder {
             resources: Resources::default(),
             content: ContentBuilder::new(),
             extra: Dictionary::new(),
+            links: Vec::new(),
         }
     }
 
@@ -205,10 +208,16 @@ impl PageBuilder {
         self
     }
 
+    /// Adds a link annotation (12.5.6.5) covering `rect`.
+    pub fn add_link(&mut self, rect: Rect, target: Target) -> &mut Self {
+        self.links.push(Link { rect, target });
+        self
+    }
+
     /// Sets an additional page dictionary entry (for example `Annots`).
     /// Structural entries are managed by the builder and rejected.
     pub fn set_entry(&mut self, key: &'static str, value: impl Into<Object>) -> Result<()> {
-        if matches!(key, "Type" | "Parent" | "MediaBox" | "CropBox" | "Rotate" | "Resources" | "Contents") {
+        if matches!(key, "Type" | "Parent" | "MediaBox" | "CropBox" | "Rotate" | "Resources" | "Contents" | "Annots") {
             return Err(Error::new(ErrorKind::InvalidDocument, format!("page entry {key} is managed by the builder")));
         }
         self.extra.set(key, value);
@@ -222,6 +231,7 @@ fn unknown_font(font: FontId) -> Error {
 
 struct FinishedPage {
     dict: Dictionary,
+    links: Vec<Link>,
 }
 
 /// Builds a complete PDF document.
@@ -230,6 +240,9 @@ pub struct DocumentBuilder {
     pages: Vec<FinishedPage>,
     catalog: Dictionary,
     info: Option<ObjectId>,
+    outline: Vec<OutlineItem>,
+    named_destinations: std::collections::BTreeMap<Vec<u8>, Destination>,
+    page_labels: Vec<(usize, PageLabel)>,
     compress: bool,
     kerning: bool,
     fonts: Vec<EmbeddedFont>,
@@ -265,6 +278,9 @@ impl DocumentBuilder {
             compress: true,
             kerning: true,
             fonts: Vec::new(),
+            outline: Vec::new(),
+            named_destinations: std::collections::BTreeMap::new(),
+            page_labels: Vec::new(),
         }
     }
 
@@ -443,21 +459,106 @@ impl DocumentBuilder {
         for (k, v) in page.extra.iter() {
             dict.insert(k.clone(), v.clone());
         }
-        self.pages.push(FinishedPage { dict });
+        self.pages.push(FinishedPage { dict, links: page.links });
         Ok(self.pages.len() - 1)
     }
 
     /// Writes the document.
     pub fn finish(mut self) -> Result<Vec<u8>> {
         let page_ids: Vec<ObjectId> = (0..self.pages.len()).map(|_| self.writer.reserve()).collect();
+        self.write_links(&page_ids)?;
         let root_node = self.build_page_tree(&page_ids)?;
         let mut catalog = Dictionary::new().with("Type", Object::name("Catalog")).with("Pages", root_node);
+        self.write_navigation(&page_ids, &mut catalog)?;
         for (k, v) in self.catalog.iter() {
             catalog.insert(k.clone(), v.clone());
         }
         let root = self.writer.add(catalog);
         self.write_fonts()?;
         self.writer.write(&TrailerInfo { root, info: self.info })
+    }
+
+    /// Writes each page's link annotations and adds them to `Annots`.
+    fn write_links(&mut self, page_ids: &[ObjectId]) -> Result<()> {
+        for (i, page) in self.pages.iter_mut().enumerate() {
+            if page.links.is_empty() {
+                continue;
+            }
+            let mut annots = Vec::with_capacity(page.links.len());
+            for link in &page.links {
+                let d = crate::navigation::link_annotation(link, page_ids[i], page_ids)?;
+                annots.push(Object::Reference(self.writer.add(d)));
+            }
+            page.dict.set("Annots", Object::Array(annots));
+        }
+        Ok(())
+    }
+
+    /// Writes the outline, the `Dests` name tree and `PageLabels`.
+    fn write_navigation(&mut self, page_ids: &[ObjectId], catalog: &mut Dictionary) -> Result<()> {
+        if !self.outline.is_empty() {
+            let items = std::mem::take(&mut self.outline);
+            let writer = std::cell::RefCell::new(&mut self.writer);
+            let mut reserve = || writer.borrow_mut().reserve();
+            let mut set = |id: ObjectId, d: Dictionary| writer.borrow_mut().set(id, d);
+            let root = crate::navigation::write_outline(&items, page_ids, &mut reserve, &mut set)?;
+            catalog.set("Outlines", root);
+        }
+        if !self.named_destinations.is_empty() {
+            let mut entries = Vec::new();
+            for (name, dest) in &self.named_destinations {
+                let page = *page_ids.get(dest.page).ok_or_else(|| {
+                    Error::new(
+                        ErrorKind::InvalidDocument,
+                        format!("named destination page {} does not exist", dest.page),
+                    )
+                })?;
+                // Values should be indirect (7.9.6); destination arrays are small, keep them direct.
+                entries.push((Object::String(telchar_syntax::PdfString::literal(name.clone())), dest.to_object(page)));
+            }
+            let writer = &mut self.writer;
+            let tree = crate::navigation::build_tree(entries, false, &mut |d| writer.add(d));
+            let dests = self.writer.add(tree);
+            let mut names = catalog.get_dictionary("Names").cloned().unwrap_or_default();
+            names.set("Dests", dests);
+            catalog.set("Names", names);
+        }
+        if !self.page_labels.is_empty() {
+            let mut labels = std::mem::take(&mut self.page_labels);
+            labels.sort_by_key(|(i, _)| *i);
+            if labels[0].0 != 0 {
+                return Err(Error::new(ErrorKind::InvalidDocument, "page labels shall start at page index 0 (12.4.2)"));
+            }
+            if labels.windows(2).any(|w| w[0].0 == w[1].0) || labels.iter().any(|(i, _)| *i >= page_ids.len().max(1)) {
+                return Err(Error::new(
+                    ErrorKind::InvalidDocument,
+                    "page label ranges shall be distinct existing pages",
+                ));
+            }
+            let mut entries = Vec::new();
+            for (i, label) in &labels {
+                entries.push((Object::from(*i), Object::Dictionary(label.to_dictionary()?)));
+            }
+            let writer = &mut self.writer;
+            let tree = crate::navigation::build_tree(entries, true, &mut |d| writer.add(d));
+            catalog.set("PageLabels", self.writer.add(tree));
+        }
+        Ok(())
+    }
+
+    /// Sets the document outline (bookmarks, 12.3.3).
+    pub fn set_outline(&mut self, items: Vec<OutlineItem>) {
+        self.outline = items;
+    }
+
+    /// Defines a named destination (12.3.2.4) in the `Dests` name tree.
+    pub fn add_named_destination(&mut self, name: &str, destination: Destination) {
+        self.named_destinations.insert(name.as_bytes().to_vec(), destination);
+    }
+
+    /// Starts a page labelling range at page index `first_page` (12.4.2).
+    pub fn add_page_labels(&mut self, first_page: usize, label: PageLabel) {
+        self.page_labels.push((first_page, label));
     }
 
     /// Writes every registered font (9.7.6, 9.8, 9.9, 9.10.3).

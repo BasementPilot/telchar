@@ -65,6 +65,12 @@ Independent verification: generated examples are opened with MuPDF
 | 7.9.4 | Dates (parse, format, validation, legacy apostrophe) | Done | syntax `date` | — |
 | 14.3.2 | Metadata streams (XMP, ISO 16684-1) written natively | Done | document, pypdf XMP parser, MuPDF | dc:title/creator/description/language, pdf:Keywords/Producer, xmp:CreatorTool/CreateDate/ModifyDate/MetadataDate; reading returns the XML text only |
 | 14.3.3 | Document information dictionary | Done | document | Builder writes only CreationDate and ModDate (others deprecated in 2.0); reader decodes all entries and diagnoses invalid ones |
+| 7.9.6 / 7.9.7 | Name and number trees: balanced writing with Limits, reading with order and Limits checks | Done | document `navigation` | Intermediate-node Limits are written but only leaf Limits are verified when reading |
+| 12.3.2 | Explicit destinations (all Table 149 forms), named destinations (Dests name tree, catalog Dests) | Done | document, MuPDF, pypdf | Structure destinations (12.3.2.3) not implemented |
+| 12.3.3 | Document outline: linked lists, Count (open/closed), colour, flags; reader validates structure | Done | document, MuPDF, pypdf | — |
+| 12.4.2 | Page labels (all styles, prefix, St) | Done | document, MuPDF, pypdf | — |
+| 12.5.6.5 | Link annotations (Dest, A; Border [0 0 0]; P) | Done | document, MuPDF | QuadPoints and highlighting mode are not written |
+| 12.6.4.2 / 12.6.4.8 | GoTo (via Dest) and URI actions (ASCII, percent-encoded UTF-8) | Done | document, MuPDF | Other action types not implemented |
 | 14.9.2 | Catalog `Lang` | Partial | document | Set from metadata language; not validated against BCP 47 |
 | 9.2.4 | Glyph metrics, text measurement (`measure`, `ShapedText::width`) | Done | fonts, document `text` | Widths from `hmtx` plus pair kerning; no complex shaping (GSUB ligatures, contextual forms, bidi) |
 | 9.3 | Text state operators Tc Tw Tz TL Tf Tr Ts | Done | document, example `text.pdf` | `Tw` has no effect on 2-byte codes (9.3.3); use `TJ` |

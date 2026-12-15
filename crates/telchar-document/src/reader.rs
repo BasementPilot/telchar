@@ -27,6 +27,35 @@ pub struct PageInfo {
     pub resources: Dictionary,
 }
 
+/// An outline item as read from a file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutlineEntry {
+    /// The item's identifier.
+    pub id: ObjectId,
+    /// Decoded title.
+    pub title: String,
+    /// `Dest` or `A` value, if any.
+    pub target: Option<Object>,
+    /// The stored `Count`, if any.
+    pub count: Option<i64>,
+    /// Children in order.
+    pub children: Vec<OutlineEntry>,
+}
+
+/// A link annotation as read from a page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LinkEntry {
+    /// The annotation rectangle.
+    pub rect: Rect,
+    /// `Dest` or `A` value.
+    pub target: Option<Object>,
+}
+
+/// Upper bound on outline items, guarding against malicious files.
+const MAX_OUTLINE_ITEMS: usize = 1_000_000;
+/// Maximum outline nesting depth (the reader recurses per level).
+const MAX_OUTLINE_DEPTH: usize = 256;
+
 /// A PDF document opened for reading.
 #[derive(Debug, Clone)]
 pub struct Document<'a> {
@@ -257,12 +286,141 @@ impl<'a> Document<'a> {
         Ok(out)
     }
 
+    /// The document outline (12.3.3), checking the linked-list structure:
+    /// `Parent`, `Prev`/`Next`, `First`/`Last`, `Count` and cycles.
+    pub fn outline(&self) -> Result<Vec<OutlineEntry>> {
+        let Some(root) = self.catalog.get_reference("Outlines") else { return Ok(Vec::new()) };
+        let root_dict = self.file.get_dictionary(root)?;
+        let mut seen = BTreeSet::from([root]);
+        let items = self.outline_level(root, &root_dict, &mut seen, 0)?;
+        let visible: i64 = items.iter().map(|i| 1 + visible_count(i)).sum();
+        match root_dict.get_integer("Count") {
+            Some(c) if c != visible => {
+                return Err(outline_error(format!("outline Count is {c}, but {visible} items are visible")));
+            }
+            None if !items.is_empty() && items.iter().any(|i| i.count.is_some_and(|c| c > 0)) => {
+                return Err(outline_error("outline Count is missing although items are open".into()));
+            }
+            _ => {}
+        }
+        Ok(items)
+    }
+
+    fn outline_level(
+        &self,
+        parent: ObjectId,
+        parent_dict: &Dictionary,
+        seen: &mut BTreeSet<ObjectId>,
+        depth: usize,
+    ) -> Result<Vec<OutlineEntry>> {
+        if depth > MAX_OUTLINE_DEPTH {
+            return Err(outline_error("outline nesting is too deep".into()));
+        }
+        let mut items = Vec::new();
+        let Some(first) = parent_dict.get_reference("First") else {
+            if parent_dict.contains_key("Last") {
+                return Err(outline_error(format!("{parent} has Last without First")));
+            }
+            return Ok(items);
+        };
+        let mut current = Some(first);
+        let mut prev: Option<ObjectId> = None;
+        while let Some(id) = current {
+            if !seen.insert(id) || seen.len() > MAX_OUTLINE_ITEMS {
+                return Err(outline_error(format!("outline item {id} is visited twice (cycle)")));
+            }
+            let d = self.file.get_dictionary(id)?;
+            if d.get_reference("Parent") != Some(parent) {
+                return Err(outline_error(format!("Parent of outline item {id} is wrong")));
+            }
+            if d.get_reference("Prev") != prev {
+                return Err(outline_error(format!("Prev of outline item {id} is wrong")));
+            }
+            let title = match d.get("Title").map(|t| self.file.resolve(t)).transpose()? {
+                Some(Object::String(s)) => telchar_syntax::decode_text_string(s.as_bytes())?.text,
+                _ => return Err(outline_error(format!("outline item {id} has no text string Title"))),
+            };
+            if d.contains_key("Dest") && d.contains_key("A") {
+                return Err(outline_error(format!("outline item {id} has both Dest and A")));
+            }
+            let target = d.get("Dest").or_else(|| d.get("A")).cloned();
+            let children = self.outline_level(id, &d, seen, depth + 1)?;
+            let count = d.get_integer("Count");
+            if !children.is_empty() {
+                let visible: i64 = children.iter().map(|c| 1 + visible_count(c)).sum();
+                if count.map(i64::abs) != Some(visible) {
+                    return Err(outline_error(format!(
+                        "Count of outline item {id} should be ±{visible}, found {count:?}"
+                    )));
+                }
+            }
+            items.push(OutlineEntry { id, title, target, count, children });
+            prev = Some(id);
+            current = d.get_reference("Next");
+        }
+        if parent_dict.get_reference("Last") != prev {
+            return Err(outline_error(format!("Last of {parent} is not the final item")));
+        }
+        Ok(items)
+    }
+
+    /// Named destinations from the `Dests` name tree (12.3.2.4) and the
+    /// PDF 1.1 catalog `Dests` dictionary.
+    pub fn named_destinations(&self) -> Result<Vec<(Vec<u8>, Object)>> {
+        let mut out = Vec::new();
+        if let Some(names) = self.catalog.get("Names").map(|n| self.file.resolve(n)).transpose()?
+            && let Some(dests) = names.as_dictionary().and_then(|d| d.get("Dests"))
+        {
+            for (k, v) in crate::navigation::read_tree(&self.file, dests, false)? {
+                if let Object::String(s) = k {
+                    out.push((s.as_bytes().to_vec(), self.file.resolve(&v)?));
+                }
+            }
+        }
+        if let Some(Object::Dictionary(d)) = self.catalog.get("Dests").map(|d| self.file.resolve(d)).transpose()? {
+            for (k, v) in d.iter() {
+                out.push((k.as_bytes().to_vec(), self.file.resolve(v)?));
+            }
+        }
+        Ok(out)
+    }
+
+    /// The label of every page (12.4.2), or `None` without `PageLabels`.
+    pub fn page_labels(&self) -> Result<Option<Vec<String>>> {
+        let Some(tree) = self.catalog.get("PageLabels") else { return Ok(None) };
+        let count = self.pages()?.len();
+        crate::navigation::page_labels(&self.file, tree, count).map(Some)
+    }
+
+    /// The link annotations of a page (12.5.6.5).
+    pub fn links(&self, page: &PageInfo) -> Result<Vec<LinkEntry>> {
+        let mut out = Vec::new();
+        let Some(annots) = page.dict.get("Annots").map(|a| self.file.resolve(a)).transpose()? else { return Ok(out) };
+        for a in annots.as_array().unwrap_or_default() {
+            let Object::Dictionary(d) = self.file.resolve(a)? else { continue };
+            if d.get_name("Subtype").is_some_and(|s| *s == "Link") {
+                let rect = Rect::from_object(&self.file.resolve(d.get("Rect").unwrap_or(&Object::Null))?)?;
+                out.push(LinkEntry { rect, target: d.get("Dest").or_else(|| d.get("A")).cloned() });
+            }
+        }
+        Ok(out)
+    }
+
     /// File-structure and document-structure diagnostics.
     #[must_use]
     pub fn check(&self) -> Vec<Diagnostic> {
         let mut out = check_file(&self.file);
         let mut push = |clause: &'static str, message: String| out.push(Diagnostic { clause, message });
         self.check_metadata(&mut push);
+        if let Err(e) = self.outline() {
+            push("12.3.3", e.to_string());
+        }
+        if let Err(e) = self.named_destinations() {
+            push("7.9.6", e.to_string());
+        }
+        if let Err(e) = self.page_labels() {
+            push("12.4.2", e.to_string());
+        }
         if !self.catalog.has_type("Catalog") {
             push("7.7.2", "catalog Type shall be Catalog".into());
         }
@@ -358,6 +516,14 @@ impl<'a> Document<'a> {
             }
         }
     }
+}
+
+fn visible_count(item: &OutlineEntry) -> i64 {
+    if item.count.is_some_and(|c| c > 0) { item.children.iter().map(|c| 1 + visible_count(c)).sum() } else { 0 }
+}
+
+fn outline_error(m: String) -> Error {
+    Error::new(ErrorKind::InvalidDocument, m)
 }
 
 fn refs_of(items: &[Object]) -> Result<Vec<ObjectId>> {

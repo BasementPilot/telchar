@@ -11,3 +11,4 @@
 - M6b: OpenType fonts with name-keyed CFF outlines, embedded whole as CIDFontType0 with FontFile3 /OpenType; generated CFF test font; fonts embedded whole carry no subset tag.
 - M7: `telchar-images`: native PNG decoder (all colour types, depths, tRNS, Adam7, CRC-32) and baseline JPEG inspection; image XObjects with Flate/PNG prediction, soft masks, colour key masks, Indexed palettes and DCTDecode pass-through; images example with a pixel-level check.
 - M8: Text strings (PDFDocEncoding, UTF-16BE, UTF-8, language escapes), dates, native XMP metadata streams, Info dictionary with CreationDate/ModDate, catalog Lang, metadata diagnostics; CLI shows Info and metadata.
+- M9: Name and number trees, explicit and named destinations, document outline, page labels, link annotations with GoTo and URI actions; reader access and structural diagnostics; navigation example verified with MuPDF and pypdf.
