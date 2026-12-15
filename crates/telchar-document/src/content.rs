@@ -373,7 +373,7 @@ impl ContentBuilder {
     /// Whether a colour operator is allowed here; records an error if not.
     pub(crate) fn color_op(&mut self) -> bool {
         if self.uncolored {
-            self.fail("an uncoloured tiling pattern shall not specify colours (8.7.3.3)");
+            self.fail("an uncoloured tiling pattern or glyph shall not specify colours (8.6.8)");
             return false;
         }
         self.graphics_state_op("a colour operator")

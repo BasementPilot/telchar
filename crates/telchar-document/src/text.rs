@@ -1,6 +1,6 @@
 //! Text: embedded fonts as Type 0 fonts with a CIDFontType2 (TrueType
 //! outlines) or CIDFontType0 (CFF outlines) descendant (ISO 32000-2 9.7), for
-//! horizontal and vertical writing, font descriptors (9.8), embedded subsets (9.9), ToUnicode CMaps
+//! horizontal and vertical writing (see [`crate::type3`] for Type 3 fonts), font descriptors (9.8), embedded subsets (9.9), ToUnicode CMaps
 //! (9.10.3) and the text operators (9.3, 9.4).
 
 use crate::content::ContentBuilder;
@@ -19,7 +19,7 @@ pub struct FontId(pub(crate) usize);
 pub struct ShapedText {
     /// Glyph indices.
     pub glyphs: Vec<u16>,
-    /// The 2-byte character codes shown for each glyph. Normally equal to the
+    /// The character codes shown for each glyph. Normally equal to the
     /// glyph index; different when one glyph stands for several characters,
     /// so that every code maps to exactly one Unicode value (14.8.2.6).
     pub codes: Vec<u16>,
@@ -32,6 +32,8 @@ pub struct ShapedText {
     /// Whether this is for vertical writing. Such text needs the font
     /// resource from [`crate::DocumentBuilder::vertical_font_object`].
     pub vertical: bool,
+    /// Whether the codes have one byte instead of two, as in Type 3 fonts.
+    pub single_byte: bool,
 }
 
 impl ShapedText {
@@ -55,10 +57,18 @@ impl ShapedText {
         self.width_units() * size / 1000.0
     }
 
-    /// The string operand: 2-byte big-endian character codes (9.7.5).
+    /// The string operand: 2-byte big-endian character codes (9.7.5), or
+    /// single bytes.
     #[must_use]
     pub fn encoded(&self) -> PdfString {
-        PdfString::hex(self.codes.iter().flat_map(|g| g.to_be_bytes()).collect::<Vec<u8>>())
+        self.string(&self.codes)
+    }
+
+    fn string(&self, codes: &[u16]) -> PdfString {
+        if self.single_byte {
+            return PdfString::literal(codes.iter().map(|g| g.to_be_bytes()[1]).collect::<Vec<u8>>());
+        }
+        PdfString::hex(codes.iter().flat_map(|g| g.to_be_bytes()).collect::<Vec<u8>>())
     }
 }
 
@@ -159,7 +169,7 @@ impl EmbeddedFont {
             advances.push(self.glyph_width(g));
         }
         let kerning = self.kerning_for(&glyphs, kern);
-        Ok(ShapedText { glyphs, codes, advances, kerning, vertical: false })
+        Ok(ShapedText { glyphs, codes, advances, kerning, vertical: false, single_byte: false })
     }
 
     /// The same for vertical writing, with the vertical forms of glyphs.
@@ -174,7 +184,8 @@ impl EmbeddedFont {
             glyphs.push(g);
         }
         let advances = glyphs.iter().map(|&g| self.glyph_height(g)).collect();
-        Ok(ShapedText { kerning: vec![0.0; glyphs.len()], glyphs, codes, advances, vertical: true })
+        let kerning = vec![0.0; glyphs.len()];
+        Ok(ShapedText { glyphs, codes, advances, kerning, vertical: true, single_byte: false })
     }
 
     /// The glyph of a character, or an error if the font does not have it.
@@ -287,7 +298,8 @@ impl EmbeddedFont {
         }
         let cid_font_id = add(cid_font.into());
 
-        let to_unicode = add(stream(Dictionary::new(), self.to_unicode_cmap().as_bytes()));
+        let characters = self.used.iter().map(|(&code, &(_, c))| (code, c));
+        let to_unicode = add(stream(Dictionary::new(), unicode_cmap(characters, 2).as_bytes()));
 
         // The identity, so that codes are CIDs. For Type 0 CIDFonts, the
         // name of the CMap is a part of the name (Table 119).
@@ -346,28 +358,31 @@ impl EmbeddedFont {
         let widths = self.used.iter().map(|(&code, &(g, _))| (code, [crate::geometry::number(self.glyph_width(g))]));
         Object::Array(runs(widths))
     }
+}
 
-    /// The ToUnicode CMap (9.10.3): 2-byte codes, UTF-16BE values, at most
-    /// 100 mappings per `beginbfchar` block (Adobe TN #5014).
-    fn to_unicode_cmap(&self) -> String {
-        let mut s = String::from(
-            "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
-             /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n\
-             /CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n\
-             1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n",
-        );
-        let entries: Vec<(&u16, &(u16, char))> = self.used.iter().collect();
-        for chunk in entries.chunks(100) {
-            let _ = writeln!(s, "{} beginbfchar", chunk.len());
-            for (code, (_, c)) in chunk {
-                let utf16: String = c.encode_utf16(&mut [0; 2]).iter().map(|u| format!("{u:04X}")).collect();
-                let _ = writeln!(s, "<{code:04X}> <{utf16}>");
-            }
-            s.push_str("endbfchar\n");
+/// A ToUnicode CMap (9.10.3) for codes of `bytes` bytes: UTF-16BE values, at
+/// most 100 mappings per `beginbfchar` block (Adobe TN #5014).
+pub(crate) fn unicode_cmap(entries: impl Iterator<Item = (u16, char)>, bytes: usize) -> String {
+    let digits = bytes * 2;
+    let mut s = format!(
+        "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
+         /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n\
+         /CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n\
+         1 begincodespacerange\n<{:0digits$}> <{}>\nendcodespacerange\n",
+        0,
+        "F".repeat(digits)
+    );
+    let entries: Vec<(u16, char)> = entries.collect();
+    for chunk in entries.chunks(100) {
+        let _ = writeln!(s, "{} beginbfchar", chunk.len());
+        for (code, c) in chunk {
+            let utf16: String = c.encode_utf16(&mut [0; 2]).iter().map(|u| format!("{u:04X}")).collect();
+            let _ = writeln!(s, "<{code:0digits$X}> <{utf16}>");
         }
-        s.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
-        s
+        s.push_str("endbfchar\n");
     }
+    s.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
+    s
 }
 
 /// Metrics for ascending CIDs as runs `c [...]` of consecutive CIDs, the
@@ -459,7 +474,7 @@ fn nearest_weight(w: u16) -> u16 {
 /// Whether `c` belongs to the Standard Latin character set (Annex D.2):
 /// printable ASCII, the Latin-1 supplement and the additional characters of
 /// the standard, Mac Roman and WinAnsi encodings.
-fn is_standard_latin(c: char) -> bool {
+pub(crate) fn is_standard_latin(c: char) -> bool {
     matches!(c,
         ' '..='~' | '\u{A0}'..='\u{FF}' | '\u{131}' | '\u{141}' | '\u{142}' | '\u{152}' | '\u{153}' | '\u{160}'
         | '\u{161}' | '\u{178}' | '\u{17D}' | '\u{17E}' | '\u{192}' | '\u{2C6}' | '\u{2C7}' | '\u{2D8}'..='\u{2DD}'
@@ -537,8 +552,8 @@ impl ContentBuilder {
     }
 
     /// `Tw`: word spacing (9.3.3). It applies only to the single-byte code
-    /// 32, so it has no effect with the 2-byte Identity-H encoding used for
-    /// embedded fonts; use [`ContentBuilder::show_adjusted`] instead.
+    /// 32, so it has an effect with Type 3 fonts, but not with the 2-byte
+    /// encoding used for embedded fonts; there, use [`ContentBuilder::show_adjusted`] instead.
     pub fn word_spacing(&mut self, spacing: f64) -> &mut Self {
         self.op(&[spacing], "Tw");
         self
@@ -612,17 +627,17 @@ impl ContentBuilder {
     pub fn show_adjusted(&mut self, text: &ShapedText, adjust: &[f64]) -> &mut Self {
         self.require_text("TJ");
         let mut items = Vec::new();
-        let mut run: Vec<u8> = Vec::new();
+        let mut run: Vec<u16> = Vec::new();
         for (i, g) in text.codes.iter().enumerate() {
-            run.extend_from_slice(&g.to_be_bytes());
+            run.push(*g);
             let a = adjust.get(i).copied().unwrap_or(0.0);
             if a != 0.0 {
-                items.push(Object::String(PdfString::hex(std::mem::take(&mut run))));
+                items.push(Object::String(text.string(&std::mem::take(&mut run))));
                 items.push(crate::geometry::number(round3(a)));
             }
         }
         if !run.is_empty() {
-            items.push(Object::String(PdfString::hex(run)));
+            items.push(Object::String(text.string(&run)));
         }
         self.object(&Object::Array(items));
         self.raw(b" TJ\n");
@@ -680,6 +695,7 @@ mod tests {
             advances: vec![500.0; 3],
             kerning: vec![0.0; 3],
             vertical: false,
+            single_byte: false,
         };
         let mut c = ContentBuilder::new();
         c.begin_text().show_adjusted(&t, &[0.0, -120.0]).end_text();

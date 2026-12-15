@@ -104,17 +104,11 @@ impl TilingPattern {
             }
             d.set("Matrix", numbers(&m));
         }
-        if !self.colored {
-            let resources = self.resources.to_dictionary();
-            let xobjects = resources.get_dictionary("XObject");
-            for id in xobjects.iter().flat_map(|d| d.iter()).filter_map(|(_, o)| o.as_reference()) {
-                let object = doc.object(id);
-                if crate::image::is_image(object) && !crate::image::is_stencil(object) {
-                    return bad("an uncoloured pattern shall only paint images that are stencil masks (8.7.3.3)");
-                }
-            }
-        }
         let data = self.content.finish()?;
+        if !self.colored {
+            let operations = crate::content::parse_content(&data)?;
+            crate::type3::check_uncolored(doc, &operations, &self.resources.to_dictionary())?;
+        }
         Ok(doc.add_stream(d, &data))
     }
 }

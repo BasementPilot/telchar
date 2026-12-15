@@ -123,6 +123,7 @@ UTF-8 with `\n` line endings.
 - Filters (Flate, LZW, ASCII85, predictors): `crates/telchar-filters/src/`
 - Font engine (TrueType, cmap, kerning, subsetting; `cff`, `charstring`, `vertical`: ADR 0012): `crates/telchar-fonts/src/`;
   check with `python -I tools/verify_fonts.py`, also with other fonts (see its first lines)
+- Type 3 fonts, `crates/telchar-document/src/`: `type3`, `type3_check` (ADR 0014); `python -I tools/verify_type3.py [<page rendered by another engine>]`
 - Catalog, page tree, content, geometry, text: `crates/telchar-document/src/`
 - Tagged PDF, `crates/telchar-document/src/`: `marked` (content marks), `structure` and
   `attributes` (writing), `standard` (types, nesting rules), `tags` (reading, diagnostics),

@@ -25,6 +25,7 @@ use crate::standard::StandardType;
 use crate::structure::{Element, ElementId, NamespaceId, PageRef, PageTags, Resolved, Structure, err};
 use crate::text::{EmbeddedFont, FontId, ShapedText};
 use crate::transparency::TransparencyGroup;
+use crate::type3::Type3Entry;
 use telchar_file::{Encryption, FileWriter, IncrementalUpdate, TrailerInfo, Version, XrefMode};
 use telchar_filters::flate_stream;
 use telchar_fonts::Font;
@@ -532,6 +533,16 @@ impl PageBuilder {
     }
 }
 
+/// A font of the document being built.
+enum FontEntry {
+    Program(Box<EmbeddedFont>),
+    Type3(Type3Entry),
+}
+
+fn type3_has_no(what: &str) -> Error {
+    Error::new(ErrorKind::InvalidContent, format!("a Type 3 font has no {what} (9.6.4)"))
+}
+
 fn unknown_font(font: FontId) -> Error {
     Error::new(ErrorKind::InvalidDocument, format!("font {font:?} was not added to this document"))
 }
@@ -579,7 +590,7 @@ pub struct DocumentBuilder {
     page_labels: Vec<(usize, PageLabel)>,
     compress: bool,
     kerning: bool,
-    fonts: Vec<EmbeddedFont>,
+    fonts: Vec<FontEntry>,
     structure: Structure,
     color_spaces: Vec<(ColorSpace, ObjectId)>,
     profiles: Vec<(IccProfile, ObjectId)>,
@@ -696,26 +707,45 @@ impl DocumentBuilder {
     }
 
     pub(crate) fn embed_font(&mut self, font: EmbeddedFont) -> FontId {
-        self.fonts.push(font);
+        self.fonts.push(FontEntry::Program(Box::new(font)));
         FontId(self.fonts.len() - 1)
     }
 
-    /// The parsed font, for metrics and measurement.
-    pub fn font(&self, font: FontId) -> Result<&Font> {
-        self.fonts.get(font.0).map(|f| &f.font).ok_or_else(|| unknown_font(font))
+    pub(crate) fn add_type3_entry(&mut self, font: Type3Entry) -> FontId {
+        self.fonts.push(FontEntry::Type3(font));
+        FontId(self.fonts.len() - 1)
     }
 
-    /// The Type 0 font dictionary to register in a page's resources.
+    fn font_entry(&self, font: FontId) -> Result<&FontEntry> {
+        self.fonts.get(font.0).ok_or_else(|| unknown_font(font))
+    }
+
+    /// The parsed font, for metrics and measurement. Type 3 fonts have no
+    /// font program, which is an error.
+    pub fn font(&self, font: FontId) -> Result<&Font> {
+        match self.font_entry(font)? {
+            FontEntry::Program(entry) => Ok(&entry.font),
+            FontEntry::Type3(_) => Err(type3_has_no("font program")),
+        }
+    }
+
+    /// The font dictionary to register in a page's resources: a Type 0 font,
+    /// or a Type 3 font.
     pub fn font_object(&self, font: FontId) -> Result<ObjectId> {
-        self.fonts.get(font.0).map(|f| f.id).ok_or_else(|| unknown_font(font))
+        Ok(match self.font_entry(font)? {
+            FontEntry::Program(entry) => entry.id,
+            FontEntry::Type3(entry) => entry.id,
+        })
     }
 
     /// The Type 0 font dictionary of the same font for vertical writing. It
     /// uses the same font program.
     pub fn vertical_font_object(&mut self, font: FontId) -> Result<ObjectId> {
         let writer = &mut self.writer;
-        let entry = self.fonts.get_mut(font.0).ok_or_else(|| unknown_font(font))?;
-        Ok(entry.vertical_id(|| writer.reserve()))
+        match self.fonts.get_mut(font.0).ok_or_else(|| unknown_font(font))? {
+            FontEntry::Program(entry) => Ok(entry.vertical_id(|| writer.reserve())),
+            FontEntry::Type3(_) => Err(type3_has_no("vertical writing mode")),
+        }
     }
 
     /// Whether shaping applies the font's pair kerning (default: true).
@@ -728,27 +758,38 @@ impl DocumentBuilder {
     /// applied unless disabled with [`DocumentBuilder::set_kerning`].
     pub fn shape(&mut self, font: FontId, text: &str) -> Result<ShapedText> {
         let kern = self.kerning;
-        self.fonts.get_mut(font.0).ok_or_else(|| unknown_font(font))?.shape(text, kern)
+        match self.fonts.get_mut(font.0).ok_or_else(|| unknown_font(font))? {
+            FontEntry::Program(entry) => entry.shape(text, kern),
+            FontEntry::Type3(entry) => entry.shape(text),
+        }
     }
 
     /// Maps `text` to glyphs for vertical writing: with the vertical forms of
     /// punctuation and others, if the font has them, and with vertical
     /// metrics. Show it with [`DocumentBuilder::vertical_font_object`].
     pub fn shape_vertical(&mut self, font: FontId, text: &str) -> Result<ShapedText> {
-        self.fonts.get_mut(font.0).ok_or_else(|| unknown_font(font))?.shape_vertical(text)
+        match self.fonts.get_mut(font.0).ok_or_else(|| unknown_font(font))? {
+            FontEntry::Program(entry) => entry.shape_vertical(text),
+            FontEntry::Type3(_) => Err(type3_has_no("vertical writing mode")),
+        }
     }
 
     /// Height of vertical `text` at `size` in text space units, without
     /// marking glyphs.
     pub fn measure_vertical(&self, font: FontId, text: &str, size: f64) -> Result<f64> {
-        let f = self.fonts.get(font.0).ok_or_else(|| unknown_font(font))?;
-        Ok(f.measure_vertical(text)? * size / 1000.0)
+        match self.font_entry(font)? {
+            FontEntry::Program(entry) => Ok(entry.measure_vertical(text)? * size / 1000.0),
+            FontEntry::Type3(_) => Err(type3_has_no("vertical writing mode")),
+        }
     }
 
     /// Width of `text` at `size` in text space units, without marking glyphs.
     /// Returns an error for characters the font does not cover.
     pub fn measure(&self, font: FontId, text: &str, size: f64) -> Result<f64> {
-        let f = self.fonts.get(font.0).ok_or_else(|| unknown_font(font))?;
+        let f = match self.font_entry(font)? {
+            FontEntry::Program(entry) => entry,
+            FontEntry::Type3(entry) => return Ok(entry.shape(text)?.width(size)),
+        };
         let mut glyphs = Vec::with_capacity(text.len());
         for c in text.chars() {
             glyphs.push(f.font.glyph_index(c).ok_or_else(|| {
@@ -1388,7 +1429,14 @@ impl DocumentBuilder {
     fn write_fonts(&mut self) -> Result<()> {
         let fonts = std::mem::take(&mut self.fonts);
         let mut tags: Vec<String> = Vec::new();
-        for f in &fonts {
+        for entry in fonts {
+            let f = match entry {
+                FontEntry::Program(f) => f,
+                FontEntry::Type3(f) => {
+                    f.write(self)?;
+                    continue;
+                }
+            };
             let mut salt = 0u64;
             let mut tag = f.subset_tag(salt);
             // Different subsets in one file need different tags (9.9.2).

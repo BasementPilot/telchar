@@ -28,3 +28,4 @@ clause-level status.
 | M17 | Images: stencil and explicit masks, progressive JPEG, embedded ICC profiles, inline images, checks of image dictionaries | 7.4.8, 8.9.5–8.9.7 | Done (limitations in CONFORMANCE.md) |
 | M18 | Fonts: subsets of CFF fonts, CID-keyed CFF, vertical writing | 9.2.4, 9.7.4, 9.9 | Done (limitations in CONFORMANCE.md) |
 | M19 | Actions and presentations: all actions except multimedia, events, scripts, viewer preferences, page boundaries, transitions, presentation steps, articles, thumbnails | 12.2, 12.3.4, 12.4.3, 12.4.4, 12.6, 12.7.6.4, 14.11.2 | Done (limitations in CONFORMANCE.md) |
+| M20 | Type 3 fonts: bitmap fonts, pictograms, coloured glyphs | 9.6.4 | Done (limitations in CONFORMANCE.md) |

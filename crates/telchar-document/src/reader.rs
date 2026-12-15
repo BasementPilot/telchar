@@ -3,6 +3,7 @@
 
 use crate::content::{check_nesting, parse_content};
 use crate::geometry::Rect;
+use crate::type3_check::sets_glyph_metrics;
 use telchar_file::{Diagnostic, PdfFile, Version, check_file};
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result};
 use std::collections::BTreeSet;
@@ -422,6 +423,7 @@ impl<'a> Document<'a> {
         self.check_form(&mut push);
         self.check_layers(&mut push);
         self.check_images(&mut push);
+        self.check_type3_fonts(&mut push);
         if let Err(e) = self.outline() {
             push("12.3.3", e.to_string());
         }
@@ -454,11 +456,14 @@ impl<'a> Document<'a> {
                         push("7.7.3.3", format!("page {} has an empty Contents array", page.id));
                     }
                     match self.page_content(page) {
-                        Ok(data) => {
-                            if let Err(e) = parse_content(&data).and_then(|ops| check_nesting(&ops)) {
-                                push("7.8.2", format!("page {}: {e}", page.id));
+                        Ok(data) => match parse_content(&data).and_then(|ops| check_nesting(&ops).map(|()| ops)) {
+                            Ok(ops) if sets_glyph_metrics(&ops) => {
+                                let message = format!("page {}: d0 and d1 belong to glyph descriptions", page.id);
+                                push("9.6.4", message);
                             }
-                        }
+                            Ok(_) => {}
+                            Err(e) => push("7.8.2", format!("page {}: {e}", page.id)),
+                        },
                         Err(e) => push("7.8.2", format!("page {}: {e}", page.id)),
                     }
                 }

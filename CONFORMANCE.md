@@ -90,7 +90,7 @@ independent validator was available.
 | 8.11.2 | Optional content groups and membership dictionaries: policies, visibility expressions, intents | Done | document `optional` (truth tables) | — |
 | 8.11.3 | Optional content in content streams, XObjects and annotations | Done | document `optional`, `tools/verify_layers.py` (MuPDF) | Visibility of operations is evaluated for one content stream; forms are evaluated by their own |
 | 8.11.4 | Configurations, usage, automatic states, list of layers, alternatives, locked layers | Done | document `optional`, `tools/verify_layers.py` | `ListMode` is not written. Automatic states were only checked with the reader of Telchar: MuPDF does not apply zoom and language |
-| 8.7.3 | Tiling patterns, coloured and uncoloured; tiling types 1–3 | Done | document `pattern`, pixel check `tools/verify_color.py` | Colour operators in uncoloured cells are errors; images in them are not detected |
+| 8.7.3 | Tiling patterns, coloured and uncoloured; tiling types 1–3 | Done | document `pattern`, pixel check `tools/verify_color.py` | Colour operators and images in uncoloured cells, and in forms that they paint, are errors when writing, not reported when reading |
 | 8.10 | Form XObjects (BBox, Matrix, own Resources, Group) | Done | pixel check | Reference XObjects are not written |
 | 8.5.2 | Path construction (m l c h re) | Partial | document, example | `v`/`y` are parsed but the builder only emits `c` |
 | 8.5.3 | Path painting (S s f f* B B* b b* n) | Done | document, example | `F` (deprecated) is parsed only |
@@ -172,6 +172,7 @@ independent validator was available.
 | 9.3 | Text state operators Tc Tw Tz TL Tf Tr Ts | Done | document, example `text.pdf` | `Tw` has no effect on 2-byte codes (9.3.3); use `TJ` |
 | 9.4 | Text objects BT/ET, Td Tm T*, Tj TJ | Done | document, example | `TD`, `'` and `"` are parsed but not emitted by the builder |
 | 9.6.3 / ISO/IEC 14496-22 | TrueType parsing: head, hhea, maxp, hmtx, loca, glyf (incl. composites), cmap 0/4/6/12, name, OS/2, post; GPOS PairPos kerning (formats 1, 2, extension), legacy kern format 0 | Done | fonts (cross-checked with MuPDF and fontTools) | Variable fonts embed the default instance |
+| 9.6.4, 9.6.5.3 | Type 3 fonts: glyphs with and without colours, resources, encoding, `ToUnicode`, font descriptor; diagnostics | Done | document `type3`, `tools/verify_type3.py` (MuPDF, pypdf, pdfminer, Windows PDF engine), font rules of veraPDF | Bounding boxes of glyphs are not compared with their marks; fonts that are direct objects in resources are not checked; not for form fields (ADR 0014) |
 | 9.7.4 | CIDFontType2, CIDSystemInfo, DW, W, CIDToGIDMap (Identity or stream) | Done | document `text` | — |
 | 9.2.4, 9.7.4.3 | Vertical writing: DW2, W2, Identity-V; `vhea`/`vmtx`, `VORG` and the GSUB feature `vert` | Done | fonts, document `text`, `tools/verify_fonts.py` (MuPDF, Windows PDF engine) | Characters stand upright: rotating Latin text is up to the caller; no vertical kerning |
 | 9.7.4.2 / Table 124 | OpenType with CFF outlines, name-keyed or CID-keyed: CIDFontType0, FontFile3 /CIDFontType0C | Done | fonts `cff`, `charstring`, document, `tools/verify_fonts.py` (outlines compared with fontTools; MuPDF, pypdf, pdfminer, Windows PDF engine), font rules of veraPDF | CFF2 and Type 1 charstrings raise Unsupported; fonts for simple font dictionaries need TrueType outlines |
@@ -196,7 +197,6 @@ independent validator was available.
 | 7.11.6, 12.3.5 | Collections (portfolios) | Planned | — | — |
 | 8.9.5.4 | Alternate images | Planned | — | — |
 | 8.10.4 | Reference XObjects | Planned | — | — |
-| 9.6.4 | Type 3 fonts | Planned | — | Their operators `d0` and `d1` are parsed |
 | 10.4–10.7 | Colour conversion for devices, transfer functions, halftones, scan conversion | Planned | — | Work of a renderer; the entries of graphics states that control it are not written |
 | 12.7.7 | Named pages | Planned | — | — |
 | 12.9, 12.10 | Measurement properties and geospatial features | Planned | — | — |

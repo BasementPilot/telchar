@@ -1,6 +1,6 @@
 # Implementation plan
 
-Current state: M1–M19 done (see CONFORMANCE.md), so every milestone of ROADMAP.md is. What follows are
+Current state: M1–M20 done (see CONFORMANCE.md), so every milestone of ROADMAP.md is. What follows are
 follow-ups.
 
 ## (done) M4 Filters (7.4) — crate `telchar-filters`
@@ -28,12 +28,12 @@ follow-ups.
 ## (done) M17 image gaps (ADR 0011). Follow-ups: `Interpolate`, colour chunks of PNG without a profile
 ## (done) M18 font gaps (ADR 0012). Follow-ups: CFF2, vertical kerning, CFF in simple fonts
 ## (done) M19 actions and presentations (ADR 0013). Follow-ups: events of annotations other than widgets, scripts in streams
+## (done) M20 Type 3 fonts (ADR 0014)
 ## Next: the gaps in PDF 2.0 itself come first, in this order:
-1. Type 3 fonts (9.6.4).
-2. Document parts with go-to-document-part actions (14.12, 12.6.4.5), document requirements (12.11).
-3. Collections (7.11.6, 12.3.5) and unencrypted wrapper documents (7.6.7).
-4. Measurement and geospatial features (12.9, 12.10).
-5. FDF (12.7.8), rich text, applying redactions (12.5.6.23).
-6. Small gaps: `Interpolate`, alternate images, `Matte`, `ClassMap`, reference XObjects, metadata of other objects, page-piece dictionaries, halftones and transfer functions as data, hint tables for threads and thumbnails.
+1. Document parts with go-to-document-part actions (14.12, 12.6.4.5), document requirements (12.11).
+2. Collections (7.11.6, 12.3.5) and unencrypted wrapper documents (7.6.7).
+3. Measurement and geospatial features (12.9, 12.10).
+4. FDF (12.7.8), rich text, applying redactions (12.5.6.23).
+5. Small gaps: `Interpolate`, alternate images, `Matte`, `ClassMap`, reference XObjects, metadata of other objects, page-piece dictionaries, halftones and transfer functions as data, hint tables for threads and thumbnails.
 
 After that: PDF/A-4 and PDF/UA-2 identification schemas, checked with veraPDF; public-key security handlers (7.6.5), PKCS #12 keys.

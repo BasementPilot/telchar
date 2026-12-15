@@ -63,6 +63,8 @@ mod structure_rules;
 pub mod tags;
 pub mod text;
 pub mod transparency;
+pub mod type3;
+mod type3_check;
 pub mod verify;
 pub mod wtpdf;
 
@@ -124,5 +126,6 @@ pub use structure::{Element, ElementId, ElementType, NamespaceId};
 pub use tags::{StructureElement, StructureKid, StructureTree};
 pub use text::{FontId, ShapedText, TextRenderingMode};
 pub use transparency::{SoftMask, TransparencyGroup};
+pub use type3::{Type3Font, Type3Glyph};
 pub use verify::{SignatureInfo, SignatureKind, SignatureProblem, SignatureReport, TimeSource, VerificationOptions};
 pub use wtpdf::WtpdfLevel;
