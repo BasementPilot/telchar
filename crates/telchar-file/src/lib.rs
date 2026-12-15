@@ -20,6 +20,7 @@
 
 pub mod check;
 pub mod extension;
+pub mod fdf;
 pub mod header;
 mod hints;
 pub mod integrity;
@@ -35,6 +36,7 @@ pub use telchar_pki as pki;
 
 pub use check::{Diagnostic, check_file};
 pub use extension::IsoExtension;
+pub use fdf::FdfFile;
 pub use header::{Header, Version, parse_header};
 pub use integrity::{ByteRange, UnsignedFile};
 pub use linearized::Linearization;

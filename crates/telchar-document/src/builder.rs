@@ -551,7 +551,7 @@ fn unknown_font(font: FontId) -> Error {
 }
 
 /// Collects the references in `object`.
-fn references(object: &Object, out: &mut Vec<ObjectId>) {
+pub(crate) fn references(object: &Object, out: &mut Vec<ObjectId>) {
     match object {
         Object::Reference(id) => out.push(*id),
         Object::Array(items) => items.iter().for_each(|o| references(o, out)),
@@ -560,7 +560,7 @@ fn references(object: &Object, out: &mut Vec<ObjectId>) {
     }
 }
 
-fn renumber(object: &mut Object, numbers: &std::collections::BTreeMap<ObjectId, ObjectId>) {
+pub(crate) fn renumber(object: &mut Object, numbers: &std::collections::BTreeMap<ObjectId, ObjectId>) {
     match object {
         Object::Reference(id) => *id = numbers.get(id).copied().unwrap_or(*id),
         Object::Array(items) => items.iter_mut().for_each(|o| renumber(o, numbers)),

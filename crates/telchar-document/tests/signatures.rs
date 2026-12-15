@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use telchar_document::{
-    AllowedChanges, Annotation, Document, DocumentBuilder, Encryption, Field, FieldLock, FillRule, FormBuilder,
+    AllowedChanges, Annotation, Document, DocumentBuilder, Encryption, Fdf, Field, FieldLock, FillRule, FormBuilder,
     LockedFields, NoteIcon, PageBuilder, Rect, SignatureFormat, SignatureKind, SignatureOptions, SignatureProblem,
     SignatureReport, TextField, TextStyle, TimeSource, VerificationOptions, Widget, XrefMode,
 };
@@ -522,6 +522,15 @@ fn filling_in_signed_forms() {
     let mut form = document.fill_form().unwrap();
     assert!(form.set_text("a", "x").unwrap_err().to_string().contains("locks"));
     form.set_text("b", "x").unwrap();
+    assert_eq!(forbidden(&form.finish().unwrap()), [] as [String; 0]);
+
+    // Form data can have a locked field with the value that it has already.
+    let mut form = document.fill_form().unwrap();
+    assert!(form.import(&Fdf::new().with_field("a", "x").with_field("b", "x")).is_err());
+    form.import(&Fdf::new().with_field("a", "").with_field("b", "x")).unwrap();
+    let mut flags = Fdf::new().with_field("b", "y");
+    flags.fields[0].flags.set = 1;
+    assert!(form.import(&flags).unwrap_err().to_string().contains("signed"));
     assert_eq!(forbidden(&form.finish().unwrap()), [] as [String; 0]);
 }
 

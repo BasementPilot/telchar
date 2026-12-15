@@ -11,9 +11,7 @@ use crate::reader::{Document, PageInfo};
 use crate::signature::AllowedChanges;
 use crate::structure::err;
 use telchar_file::{Access, IncrementalUpdate, PdfFile, Random};
-use telchar_syntax::{
-    Dictionary, Error, ErrorKind, Name, Object, ObjectId, PdfDate, Result, decode_text_string, encode_text_string,
-};
+use telchar_syntax::{Dictionary, Error, ErrorKind, Name, Object, ObjectId, PdfDate, Result, decode_text_string};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// An annotation as read from a page.
@@ -140,7 +138,7 @@ impl Document<'_> {
         Ok(out)
     }
 
-    fn annotation_info(&self, id: Option<ObjectId>, dict: Dictionary) -> Result<AnnotationInfo> {
+    pub(crate) fn annotation_info(&self, id: Option<ObjectId>, dict: Dictionary) -> Result<AnnotationInfo> {
         let file = self.file();
         let existing = |object| AnnotationId { object, existing: true };
         let get = |key: &str| dict.get(key).map(|o| file.resolve(o)).transpose();
@@ -262,17 +260,17 @@ impl Document<'_> {
 /// that [`Annotator::builder`] returns. In tagged documents the new
 /// annotations are artifacts: they are not added to the structure.
 pub struct Annotator<'d, 'a> {
-    document: &'d Document<'a>,
+    pub(crate) document: &'d Document<'a>,
     pages: Vec<PageInfo>,
     /// Holds the new objects.
-    builder: DocumentBuilder,
+    pub(crate) builder: DocumentBuilder,
     /// Identifiers in the builder that stand for pages.
     page_ids: Vec<Option<ObjectId>>,
     /// Identifiers in the builder that stand for objects of the document.
     existing: BTreeMap<ObjectId, ObjectId>,
     /// New annotations with their page, and their popup windows.
-    added: Vec<(usize, ObjectId)>,
-    removed: BTreeSet<ObjectId>,
+    pub(crate) added: Vec<(usize, ObjectId)>,
+    pub(crate) removed: BTreeSet<ObjectId>,
     random: Option<Random>,
 }
 
@@ -300,7 +298,7 @@ impl Annotator<'_, '_> {
     }
 
     /// The identifier in the builder that stands for an object of the file.
-    fn placeholder(&mut self, object: ObjectId) -> ObjectId {
+    pub(crate) fn placeholder(&mut self, object: ObjectId) -> ObjectId {
         if let Some((&id, _)) = self.existing.iter().find(|(_, o)| **o == object) {
             return id;
         }
@@ -309,7 +307,15 @@ impl Annotator<'_, '_> {
         id
     }
 
-    fn page(&self, page: usize) -> Result<&PageInfo> {
+    /// The identifier in the builder that stands for a page.
+    pub(crate) fn page_placeholder(&mut self, page: usize) -> Result<ObjectId> {
+        let object = self.page(page)?.id;
+        let id = self.page_ids[page].unwrap_or_else(|| self.placeholder(object));
+        self.page_ids[page] = Some(id);
+        Ok(id)
+    }
+
+    pub(crate) fn page(&self, page: usize) -> Result<&PageInfo> {
         self.pages.get(page).ok_or_else(|| err(format!("the document has no page {page}")))
     }
 
@@ -317,35 +323,14 @@ impl Annotator<'_, '_> {
     pub fn add(&mut self, page: usize, mut annotation: Annotation) -> Result<AnnotationId> {
         let file = self.document.file();
         let info = self.page(page)?;
-        let page_object = info.id;
         let on_page = annotation_list(file, info)?;
         if annotation.visibility.is_some() {
             return Err(err("annotations that are added to a document cannot use layers (8.11.4.2)"));
         }
-        if let Some(name) = &annotation.name {
-            let mut names: Vec<Option<String>> = Vec::new();
-            for other in &on_page {
-                if let (Object::Dictionary(dict), false) =
-                    (file.resolve(other)?, other.as_reference().is_some_and(|id| self.removed.contains(&id)))
-                {
-                    names.push(text(file, &dict, "NM")?);
-                }
-            }
-            let new = Object::from(encode_text_string(name));
-            let taken = self.added.iter().any(|&(on, id)| {
-                on == page
-                    && self
-                        .builder
-                        .object(id)
-                        .and_then(|body| match body {
-                            telchar_syntax::IndirectBody::Object(Object::Dictionary(d)) => d.get("NM"),
-                            _ => None,
-                        })
-                        .is_some_and(|other| *other == new)
-            });
-            if taken || names.contains(&Some(name.clone())) {
-                return Err(err("the name NM of an annotation shall be unique on its page (Table 166)"));
-            }
+        if let Some(name) = &annotation.name
+            && self.names_on_page(page)?.iter().any(|(other, _)| other == name)
+        {
+            return Err(err("the name NM of an annotation shall be unique on its page (Table 166)"));
         }
         if let Some(mut reply) = annotation.reply {
             let target = if reply.to.existing {
@@ -362,8 +347,7 @@ impl Annotator<'_, '_> {
             annotation.reply = Some(reply);
             check_reply(&annotation, target.as_ref())?;
         }
-        let parent = self.page_ids[page].unwrap_or_else(|| self.placeholder(page_object));
-        self.page_ids[page] = Some(parent);
+        let parent = self.page_placeholder(page)?;
         let id = self.builder.reserve();
         let built = self.builder.build_annotation(&annotation, id)?;
         self.builder.set_object(id, built.dict.with("P", parent))?;

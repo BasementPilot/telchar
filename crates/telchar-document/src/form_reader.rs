@@ -147,7 +147,7 @@ pub(crate) fn inherited(file: &PdfFile<'_>, dict: &Dictionary, key: &str) -> Res
 }
 
 /// The text of a string or stream object.
-fn text_of(file: &PdfFile<'_>, object: &Object) -> Result<Option<String>> {
+pub(crate) fn text_of(file: &PdfFile<'_>, object: &Object) -> Result<Option<String>> {
     if let Object::Reference(id) = object
         && let Some(IndirectBody::Stream(stream)) = file.get(*id)?
     {
@@ -313,7 +313,7 @@ impl Document<'_> {
         })
     }
 
-    fn field_value(
+    pub(crate) fn field_value(
         &self,
         field: &FormField,
         field_type: &FieldType,
@@ -431,14 +431,14 @@ impl Document<'_> {
 /// does not matter, because it is about users, not programs (Table 227).
 /// Scripts of the form are not run; see [`FieldInfo::has_scripts`].
 pub struct FormFiller<'d, 'a> {
-    document: &'d Document<'a>,
+    pub(crate) document: &'d Document<'a>,
     form: Dictionary,
     /// The default resources (`DR`).
     defaults: Dictionary,
-    fields: Vec<FormField>,
+    pub(crate) fields: Vec<FormField>,
     /// Fields that signatures lock.
     locks: Vec<FieldSelection>,
-    changed: BTreeMap<ObjectId, Dictionary>,
+    pub(crate) changed: BTreeMap<ObjectId, Dictionary>,
     /// Fields that need new appearances, by index, with what they show.
     redraw: BTreeMap<usize, Shown>,
     fallback: Option<Font>,
@@ -563,7 +563,17 @@ impl<'d, 'a> FormFiller<'d, 'a> {
     /// Checks a value and returns the entries that change, and what the
     /// field shows if it contains text.
     fn prepare(&self, index: usize, value: &FieldValue, reset: bool) -> Result<Change> {
-        let field = &self.fields[index];
+        self.prepare_field(&self.fields[index], value, None, reset)
+    }
+
+    /// `state` tells which button is meant if several have the same option.
+    pub(crate) fn prepare_field(
+        &self,
+        field: &FormField,
+        value: &FieldValue,
+        state: Option<&Name>,
+        reset: bool,
+    ) -> Result<Change> {
         let name = &field.name;
         let file = self.document.file();
         if self.form.contains_key("XFA") && !self.remove_xfa {
@@ -610,7 +620,7 @@ impl<'d, 'a> FormFiller<'d, 'a> {
                     None => off.clone(),
                     Some(text) => button_options(file, field)?
                         .into_iter()
-                        .find(|(_, option)| option == text)
+                        .find(|(name, option)| option == text && state.is_none_or(|state| state == name))
                         .map(|(state, _)| state)
                         .ok_or_else(|| err(format!("the field {name} has no option {text:?}")))?,
                 };
@@ -650,7 +660,7 @@ impl<'d, 'a> FormFiller<'d, 'a> {
         Ok(change)
     }
 
-    fn apply(&mut self, index: usize, change: Change) {
+    pub(crate) fn apply(&mut self, index: usize, change: Change) {
         let (id, dict) = (self.fields[index].id, self.fields[index].dict.clone());
         let inherits = dict
             .get_reference("Parent")
@@ -682,8 +692,13 @@ impl<'d, 'a> FormFiller<'d, 'a> {
         }
     }
 
+    /// A dictionary with the changes so far.
+    pub(crate) fn current(&self, id: ObjectId) -> Result<Dictionary> {
+        self.changed.get(&id).map_or_else(|| self.document.file().get_dictionary(id), |dict| Ok(dict.clone()))
+    }
+
     /// An object that is changed.
-    fn object(&mut self, id: ObjectId) -> Result<&mut Dictionary> {
+    pub(crate) fn object(&mut self, id: ObjectId) -> Result<&mut Dictionary> {
         let dict = match self.changed.remove(&id) {
             Some(dict) => dict,
             None => self.document.file().get_dictionary(id)?,
@@ -933,7 +948,7 @@ impl<'d, 'a> FormFiller<'d, 'a> {
 }
 
 /// The entries of a field that change.
-struct Change {
+pub(crate) struct Change {
     value: Object,
     /// `I`, or nothing if the field has no options.
     indices: Option<Object>,

@@ -33,6 +33,8 @@ pub mod collection_reader;
 pub mod color;
 pub mod content;
 pub mod decode;
+pub mod fdf;
+pub mod fdf_exchange;
 mod field_font;
 pub mod fields;
 pub mod form;
@@ -103,6 +105,8 @@ pub use color::{
 pub use content::{ContentBuilder, FillRule, LineCap, LineJoin, Operation, check_nesting, parse_content};
 pub use telchar_file::{Access, Encryption, EncryptionAlgorithm, EncryptionInfo, Permissions, XrefMode};
 pub use telchar_images::StencilMask;
+pub use fdf::{Fdf, FdfAnnotation, FdfField, FdfValue, FlagChange};
+pub use fdf_exchange::{FdfReport, ImportedAnnotations};
 pub use field_font::FieldFont;
 pub use fields::{FormField, LockedFields};
 pub use form::{

@@ -32,3 +32,4 @@ clause-level status.
 | M21 | Document parts, actions that go to them, document requirements | 14.12, 12.6.4.5, 12.11 | Done (limitations in CONFORMANCE.md) |
 | M22 | Collections with folders and navigators, unencrypted wrapper documents | 12.3.5, 12.3.6, 7.11.6, 7.6.7 | Done (limitations in CONFORMANCE.md) |
 | M23 | Measures, viewports, dimension lines, maps | 12.9, 12.10 | Done (limitations in CONFORMANCE.md) |
+| M24 | Forms data format (FDF) | 12.7.8 | Done (limitations in CONFORMANCE.md) |

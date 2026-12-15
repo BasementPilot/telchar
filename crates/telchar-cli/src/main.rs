@@ -28,6 +28,10 @@
 //!                           "off"; repeat a name to select several options;
 //!                           an empty value clears a field. The font is for
 //!                           characters that the form's fonts do not have
+//! telchar export <file> --output <new file.fdf>
+//!                           writes form data and annotations as FDF file
+//! telchar import <file> <data.fdf> --output <new file> [--font <file>]
+//!                           takes over form data and annotations
 //! telchar signatures <file> [--trust <certificates.pem>]
 //!                           checks the signatures (exit code 1 unless all
 //!                           are valid and, with --trust, trusted)
@@ -40,8 +44,8 @@
 
 use telchar::document::{AllowedChanges, SignatureKind, SignatureReport, TimeSource, VerificationOptions};
 use telchar::document::{
-    AnnotationInfo, ChoiceKind, CollectionFile, CollectionValue, Document, FieldInfo, FieldType, FieldValue, FileEntry,
-    Measure, Permissions, StructureKid, WtpdfLevel,
+    AnnotationInfo, ChoiceKind, CollectionFile, CollectionValue, Document, Fdf, FieldInfo, FieldSelection, FieldType,
+    FieldValue, FileEntry, Measure, Permissions, StructureKid, WtpdfLevel,
 };
 use telchar::file::CryptMethod;
 use telchar::pki::{Certificate, chain::Store};
@@ -66,7 +70,7 @@ fn main() -> ExitCode {
     let password = password.or_else(|| std::env::var("TELCHAR_PASSWORD").ok()).unwrap_or_default();
     let (Some(command), Some(path)) = (args.first(), args.get(1)) else {
         eprintln!(
-            "usage: telchar <info|check|wtpdf|tags|pages|objects|files|collection|layers|parts|requirements|measures|annotations|actions|fields|fill|signatures> <file.pdf> [<name>=<value>...] [--password <password>] [--trust <certificates.pem>] [--extract <folder>] [--output <file.pdf>] [--font <file>]"
+            "usage: telchar <info|check|wtpdf|tags|pages|objects|files|collection|layers|parts|requirements|measures|annotations|actions|fields|fill|export|import|signatures> <file.pdf> [<name>=<value>...|<data.fdf>] [--password <password>] [--trust <certificates.pem>] [--extract <folder>] [--output <file.pdf>] [--font <file>]"
         );
         return ExitCode::from(2);
     };
@@ -90,6 +94,10 @@ fn main() -> ExitCode {
     };
     let result = if command == "fill" {
         fill(&bytes, &password, &args[2..], output.as_deref(), font.as_deref())
+    } else if command == "export" {
+        export(&bytes, &password, output.as_deref())
+    } else if command == "import" {
+        import(&bytes, &password, args.get(2).map(String::as_str), output.as_deref(), font.as_deref())
     } else {
         run(command, &bytes, &password, trusted, folder.as_deref())
     };
@@ -367,11 +375,74 @@ fn fill(
         }
     }
     let filled = form.finish()?;
-    // Never overwrites a file.
-    let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(output)?;
-    out.write_all(&filled)?;
-    println!("wrote {output}");
+    write_new(output, &filled)
+}
+
+/// Never overwrites a file.
+fn write_new(path: &str, bytes: &[u8]) -> telchar::Result<ExitCode> {
+    let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    out.write_all(bytes)?;
+    println!("wrote {path}");
     Ok(ExitCode::SUCCESS)
+}
+
+/// Writes the values of the form and the annotations as form data.
+fn export(bytes: &[u8], password: &str, output: Option<&str>) -> telchar::Result<ExitCode> {
+    let Some(output) = output else {
+        eprintln!("error: name the new file with --output");
+        return Ok(ExitCode::from(2));
+    };
+    let doc = Document::open_with_password(bytes, password)?;
+    let mut data = doc.export_fields(&FieldSelection::All)?;
+    doc.export_annotations(&mut data, |_, _| true)?;
+    write_new(output, &data.write()?)
+}
+
+/// Takes over form data, in up to two incremental updates.
+fn import(
+    bytes: &[u8],
+    password: &str,
+    data: Option<&str>,
+    output: Option<&str>,
+    font: Option<&str>,
+) -> telchar::Result<ExitCode> {
+    let (Some(data), Some(output)) = (data, output) else {
+        eprintln!("error: name the form data, and the new file with --output");
+        return Ok(ExitCode::from(2));
+    };
+    let data = Fdf::parse(&std::fs::read(data)?)?;
+    let mut bytes = bytes.to_vec();
+    let doc = Document::open_with_password(&bytes, password)?;
+    if data.is_from(&doc) == Some(false) {
+        eprintln!("note: the form data come from another document");
+    }
+    for key in &data.ignored {
+        eprintln!("note: {key} of the form data was ignored");
+    }
+    if !data.fields.is_empty() {
+        let mut form = doc.fill_form()?;
+        if let Some(font) = font {
+            form.set_fallback_font(std::fs::read(font)?)?;
+        }
+        let report = form.import(&data)?;
+        for name in report.unknown {
+            eprintln!("note: the form has no field {name}");
+        }
+        for (name, key) in report.ignored {
+            eprintln!("note: {key} of the field {name} was ignored");
+        }
+        bytes = form.finish()?;
+    }
+    if !data.annotations().is_empty() {
+        let doc = Document::open_with_password(&bytes, password)?;
+        let mut annotator = doc.annotate()?;
+        let report = annotator.import(&data)?;
+        for name in report.skipped {
+            eprintln!("note: the annotation {name} is there already");
+        }
+        bytes = annotator.finish()?;
+    }
+    write_new(output, &bytes)
 }
 
 fn run(
