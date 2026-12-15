@@ -384,7 +384,7 @@ impl ContentBuilder {
         if self.color_op() && self.unit(values, what) {
             self.op(values, operator);
             let ranges = Some(vec![[0.0, 1.0]; values.len()].into());
-            if stroke { self.spaces.stroke = ranges } else { self.spaces.fill = ranges }
+            self.spaces.set(stroke, ranges, true);
         }
         self
     }
@@ -452,6 +452,27 @@ impl ContentBuilder {
         self
     }
 
+    /// `ri`: rendering intent (8.6.5.8). Not for uncoloured content.
+    pub fn rendering_intent(&mut self, intent: crate::graphics::RenderingIntent) -> &mut Self {
+        if self.color_op() {
+            self.raw(b"/");
+            self.op(&[], &format!("{} ri", intent.name()));
+        }
+        self
+    }
+
+    /// `i`: flatness tolerance in device pixels, 0 to 100; 0 is the default
+    /// of the device (10.7.2).
+    pub fn flatness(&mut self, flatness: f64) -> &mut Self {
+        if !(0.0..=100.0).contains(&flatness) {
+            self.fail("flatness shall be 0 to 100 (10.7.2)");
+        }
+        if self.graphics_state_op("i") {
+            self.op(&[flatness], "i");
+        }
+        self
+    }
+
     /// `d`: dash pattern (8.4.3.6). An empty array means a solid line.
     pub fn dash(&mut self, array: &[f64], phase: f64) -> &mut Self {
         if array.iter().any(|&v| v < 0.0) || (!array.is_empty() && array.iter().all(|&v| v == 0.0)) {
@@ -493,6 +514,22 @@ impl ContentBuilder {
     pub fn curve_to(&mut self, x1: f64, y1: f64, x2: f64, y2: f64, x3: f64, y3: f64) -> &mut Self {
         self.require_path("c");
         self.op(&[x1, y1, x2, y2, x3, y3], "c");
+        self
+    }
+
+    /// `v`: cubic Bezier curve to (x3, y3), whose first control point is the
+    /// current point.
+    pub fn curve_from_current(&mut self, x2: f64, y2: f64, x3: f64, y3: f64) -> &mut Self {
+        self.require_path("v");
+        self.op(&[x2, y2, x3, y3], "v");
+        self
+    }
+
+    /// `y`: cubic Bezier curve to (x3, y3), which is also its second control
+    /// point.
+    pub fn curve_into_end(&mut self, x1: f64, y1: f64, x3: f64, y3: f64) -> &mut Self {
+        self.require_path("y");
+        self.op(&[x1, y1, x3, y3], "y");
         self
     }
 

@@ -603,7 +603,13 @@ mod tests {
         assert_eq!(d.get_array("Extend").unwrap()[0], Object::Boolean(false));
         assert!(d.contains_key("Background") && d.contains_key("BBox"));
         // One function per component, and a domain other than 0 to 1.
-        let each = |a: f64, b: f64| Function::Exponential { domain: [0.0, 2.0], c0: vec![a], c1: vec![b], n: 1.0 };
+        let each = |a: f64, b: f64| Function::Exponential {
+            domain: [0.0, 2.0],
+            c0: vec![a],
+            c1: vec![b],
+            n: 1.0,
+            range: None,
+        };
         let split = Shading::axial(
             ColorSpace::DeviceRgb,
             (0.0, 0.0),

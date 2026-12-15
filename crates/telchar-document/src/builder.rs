@@ -1107,10 +1107,34 @@ impl DocumentBuilder {
         shading: &crate::shading::Shading,
         matrix: Option<Matrix>,
     ) -> Result<ObjectId> {
+        self.add_shading_pattern_with_state(shading, matrix, &crate::graphics::ExtGState::default())
+    }
+
+    /// Adds a shading pattern that is painted with parameters of its own.
+    ///
+    /// Only those have an effect that apply to the operator `sh`, such as the
+    /// rendering intent, the smoothness, overprinting and black point
+    /// compensation. Blend mode, alpha and soft mask are those in effect
+    /// where the pattern is used (11.6.7); they are errors here.
+    pub fn add_shading_pattern_with_state(
+        &mut self,
+        shading: &crate::shading::Shading,
+        matrix: Option<Matrix>,
+        state: &crate::graphics::ExtGState,
+    ) -> Result<ObjectId> {
         let mut d = Dictionary::new()
             .with("Type", Object::name("Pattern"))
             .with("PatternType", 2)
             .with("Shading", shading.write(self)?);
+        if *state != crate::graphics::ExtGState::default() {
+            let state = state.write(self)?;
+            if let Some(key) = ["BM", "CA", "ca", "AIS", "SMask"].iter().find(|key| state.contains_key(key)) {
+                let message =
+                    format!("{key} has no effect in a shading pattern; set it where the pattern is used (11.6.7)");
+                return Err(Error::new(ErrorKind::InvalidContent, message));
+            }
+            d.set("ExtGState", state);
+        }
         if let Some(m) = matrix {
             d.set("Matrix", numbers(&m.to_array()));
         }

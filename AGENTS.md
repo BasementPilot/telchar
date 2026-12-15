@@ -146,6 +146,8 @@ UTF-8 with `\n` line endings.
   `inline_image` and `external` (stream data in other files) in `crates/telchar-document/src/` (ADR 0011, 0021); `python -I tools/verify_image_options.py`
 - Colour and painting, `crates/telchar-document/src/`: `color`, `icc`, `function`,
   `calculator` (Type 4 programs), `shading`, `pattern`, `transparency`, `output_intent` (ADR 0005)
+- Halftones, transfer functions, reference XObjects, checks of graphics states and patterns, `crates/telchar-document/src/`: `halftone`, `reference`, `graphics_check` (ADR 0023);
+  `python -I tools/verify_print_control.py [<CMYK profile> <file.pdf>]` (see its first lines)
 - Pixel check of the colour example: `python -I tools/verify_color.py` (MuPDF); second engine:
   `powershell -File tools/render_windows.ps1 examples/output/color.pdf <dir>`, then
   `python -I tools/verify_color.py <dir>`

@@ -3,8 +3,8 @@
 
 use telchar_document::{
     BaseState, Document, DocumentBuilder, FillRule, FormBuilder, Intent, Layer, LayerConfiguration, LayerContext,
-    LayerEvent, LayerId, LayerList, LayerUsage, Layers, Link, OptionalContent, PageBuilder, PageElement, Rect, Target,
-    UserKind, Visibility, parse_content,
+    LayerEvent, LayerId, LayerList, LayerUsage, Layers, Link, OptionalContent, PageBuilder, PageElement, Rect,
+    ResourceKind, Target, UserKind, Visibility, VisibleContent, parse_content,
 };
 use telchar_file::{IncrementalUpdate, PdfFile, Version};
 use telchar_syntax::{Dictionary, Object, ObjectId, PdfString};
@@ -374,4 +374,55 @@ fn diagnostics() {
         u.add(ocmd().with("OCGs", Object::Array(vec![Object::Null, deleted.into()])));
     });
     assert_eq!(found, Vec::<String>::new(), "references to deleted groups are ignored");
+}
+
+/// Forms inside of layers, with layers inside of forms and entries `OC`.
+#[test]
+fn visibility_across_nested_forms() {
+    let mut doc = DocumentBuilder::new();
+    let outer = doc.add_layer(Layer::new("Outer")).unwrap();
+    let inner = doc.add_layer(Layer::new("Inner")).unwrap();
+    let whole = doc.add_layer(Layer::new("Whole")).unwrap();
+    let area = Rect::from_size(9.0, 9.0);
+    let mut small = FormBuilder::new(area);
+    small.content().rect(3.0, 0.0, 1.0, 1.0).fill(FillRule::NonZero);
+    let small = doc.add_form(small).unwrap();
+    doc.set_visibility(small, whole).unwrap();
+    let mut large = FormBuilder::new(area);
+    large.begin_layer(inner).content().rect(2.0, 0.0, 1.0, 1.0).fill(FillRule::NonZero);
+    let name = large.end_layer().resources().add(ResourceKind::XObject, small);
+    large.content().draw_xobject(&name).rect(4.0, 0.0, 1.0, 1.0).fill(FillRule::NonZero);
+    let large = doc.add_form(large).unwrap();
+    let mut p = page();
+    let name = p.resources().add(ResourceKind::XObject, large);
+    p.content().rect(1.0, 0.0, 1.0, 1.0).fill(FillRule::NonZero);
+    p.begin_layer(outer).content().draw_xobject(&name);
+    p.end_layer();
+    doc.add_page(p).unwrap();
+    let bytes = finish(doc);
+    let doc = Document::open(&bytes).unwrap();
+    let page = &doc.pages().unwrap()[0];
+    let mut layers = doc.layers().unwrap().unwrap();
+
+    fn filled(content: &VisibleContent, out: &mut Vec<f64>) {
+        for (index, operation) in content.operations.iter().enumerate() {
+            if content.visible[index] && operation.operator == b"re" {
+                out.push(operation.operands[0].as_number().unwrap());
+            }
+            content.forms.iter().filter(|(at, _)| *at == index).for_each(|(_, form)| filled(form, out));
+        }
+    }
+    let mut check = |on: [&str; 3], expected: &[f64]| {
+        for name in ["Outer", "Inner", "Whole"] {
+            let layer = id(&layers, name);
+            layers.set(layer, on.contains(&name));
+        }
+        let mut found = Vec::new();
+        filled(&layers.visible_content(&doc, page).unwrap(), &mut found);
+        assert_eq!(found, expected, "{on:?}");
+    };
+    check(["Outer", "Inner", "Whole"], &[1.0, 2.0, 3.0, 4.0]);
+    check(["Outer", "", "Whole"], &[1.0, 3.0, 4.0]);
+    check(["Outer", "Inner", ""], &[1.0, 2.0, 4.0]);
+    check(["", "Inner", "Whole"], &[1.0]);
 }

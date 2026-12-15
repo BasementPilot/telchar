@@ -19,12 +19,13 @@
 //! ```
 
 use crate::builder::DocumentBuilder;
-use crate::content::Operation;
+use crate::content::{Operation, parse_content};
 use crate::reader::{Document, PageInfo};
 use crate::structure::err;
 use telchar_file::Version;
 use telchar_syntax::{
-    Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result, decode_text_string, encode_text_string,
+    Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result, Stream, decode_text_string,
+    encode_text_string,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -899,6 +900,9 @@ impl Layers {
     /// For every operation of a content stream, whether it is inside visible
     /// content (8.11.3.2). `resources` is the resource dictionary of the
     /// stream. Hidden operations still change the graphics state.
+    ///
+    /// `Do` is also hidden if the XObject has an `OC` entry that hides it
+    /// (8.11.3.3). [`Layers::visible_content`] also looks into forms.
     pub fn visible_operations(
         &self,
         doc: &Document<'_>,
@@ -922,12 +926,103 @@ impl Layers {
                 "EMC" => {
                     open.pop();
                 }
+                "Do" => {
+                    let own = match x_object(doc, resources, operation)?.as_ref().and_then(|x| x.stream.dict.get("OC"))
+                    {
+                        Some(content) => self.is_visible(doc, content)?,
+                        None => true,
+                    };
+                    out.push(visible && own);
+                    continue;
+                }
                 _ => {}
             }
             out.push(visible);
         }
         Ok(out)
     }
+
+    /// The operations of a page and of the form XObjects that it paints, at
+    /// any depth, with their visibility: what is in a hidden place is hidden,
+    /// wherever it is (8.11.3).
+    pub fn visible_content(&self, doc: &Document<'_>, page: &PageInfo) -> Result<VisibleContent> {
+        let mut left = MAX_OPERATIONS;
+        let operations = parse_content(&doc.page_content(page)?)?;
+        self.content(doc, &page.resources, operations, true, &mut Vec::new(), &mut left)
+    }
+
+    fn content(
+        &self,
+        doc: &Document<'_>,
+        resources: &Dictionary,
+        operations: Vec<Operation>,
+        is_visible: bool,
+        active: &mut Vec<ObjectId>,
+        left: &mut usize,
+    ) -> Result<VisibleContent> {
+        let limit = |message: &str| Error::new(ErrorKind::LimitExceeded, message);
+        *left = left.checked_sub(operations.len()).ok_or_else(|| limit("the page has too many operations"))?;
+        let mut visible = self.visible_operations(doc, resources, &operations)?;
+        visible.iter_mut().for_each(|v| *v &= is_visible);
+        let mut forms = Vec::new();
+        for (index, operation) in operations.iter().enumerate() {
+            let Some(form) = x_object(doc, resources, operation)? else { continue };
+            if form.stream.dict.get_name("Subtype").is_none_or(|n| *n != "Form") {
+                continue;
+            }
+            if active.contains(&form.id) {
+                return Err(err(format!("the form XObject {} contains itself (8.10.1)", form.id)));
+            }
+            active.push(form.id);
+            if active.len() > MAX_DEPTH {
+                return Err(limit("form XObjects are nested too deeply"));
+            }
+            // Old files let forms use the resources of the page.
+            let own = match form.stream.dict.get("Resources").map(|r| doc.file().resolve(r)).transpose()? {
+                Some(Object::Dictionary(own)) => own,
+                _ => resources.clone(),
+            };
+            let inner = parse_content(&doc.stream_data(&form.stream)?)?;
+            let shown = visible.get(index).copied().unwrap_or(true);
+            forms.push((index, self.content(doc, &own, inner, shown, active, left)?));
+            active.pop();
+        }
+        Ok(VisibleContent { operations, visible, forms })
+    }
+}
+
+/// How many operations [`Layers::visible_content`] returns at most.
+const MAX_OPERATIONS: usize = 5_000_000;
+
+/// The operations of a content stream, and which ones are visible.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VisibleContent {
+    /// All operations, also the hidden ones, as they can change the graphics
+    /// state.
+    pub operations: Vec<Operation>,
+    /// For each operation, whether it is visible.
+    pub visible: Vec<bool>,
+    /// The form XObjects, with the index of the operation `Do` that paints
+    /// each one.
+    pub forms: Vec<(usize, VisibleContent)>,
+}
+
+struct XObject {
+    id: ObjectId,
+    stream: Stream,
+}
+
+/// The XObject that an operation paints.
+fn x_object(doc: &Document<'_>, resources: &Dictionary, operation: &Operation) -> Result<Option<XObject>> {
+    let (b"Do", [Object::Name(name)]) = (operation.operator.as_slice(), operation.operands.as_slice()) else {
+        return Ok(None);
+    };
+    let Some(objects) = doc.resolved_dictionary(resources, "XObject")? else { return Ok(None) };
+    let Some(id) = objects.get_bytes(name.as_bytes()).and_then(Object::as_reference) else { return Ok(None) };
+    Ok(match doc.file().get(id)? {
+        Some(IndirectBody::Stream(stream)) => Some(XObject { id, stream }),
+        _ => None,
+    })
 }
 
 /// Resolves the arrays of a usage application dictionary.

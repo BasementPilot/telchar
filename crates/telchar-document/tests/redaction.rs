@@ -843,3 +843,43 @@ fn type_3_fonts() {
     source.object(5, "<</Type/Annot/Subtype/Redact/Rect[50 108.5 80 112]>>");
     assert!(page_text(&source.apply()).is_empty());
 }
+
+/// By an erratum to 9.4.1, `q` and `Q` can be in text objects and also save
+/// the text matrices. Programs differ there.
+#[test]
+fn graphics_states_inside_of_text_objects() {
+    let same = "BT /F 20 Tf 1 0 0 1 10 100 Tm q 0.5 g (SECRET) Tj Q 1 0 0 1 10 50 Tm (kept) Tj ET";
+    let error = Source::new(same, "", "0 90 200 130").apply_with(&RedactionOptions::new()).unwrap_err();
+    assert!(matches!(error.kind, ErrorKind::Unsupported("9.4.1")), "{error}");
+    let same = "BT /F 20 Tf 10 100 Td (SECRET) Tj 1 0 0 1 10 50 Tm q 0.5 g Q (kept) Tj ET";
+    let result = Source::new(same, "", "0 90 200 130").apply();
+    assert_eq!(page_text(&result), ["SECRET"]);
+    assert!(content_of(&result).contains("(kept)"), "{}", content_of(&result));
+}
+
+/// A font can also come from a graphics state parameter dictionary.
+#[test]
+fn fonts_from_graphics_states() {
+    let content = "BT /G gs 10 100 Td (SECRET) Tj 0 -50 Td (kept) Tj ET";
+    let result = Source::new(content, "/ExtGState<</G<</Font[6 0 R 20]>>>>", "0 90 200 130").apply();
+    assert_eq!(page_text(&result), ["SECRET"]);
+    assert!(content_of(&result).contains("(kept)"));
+}
+
+/// A program could show the page of the other file under the mark, even if
+/// the proxy has nothing there.
+#[test]
+fn proxies_of_other_pages() {
+    let content = "q /X Do Q q 1 0 0 1 200 0 cm /X Do Q 0 0 5 5 re f";
+    let form = "<</Type/XObject/Subtype/Form/BBox[0 0 100 100]/Resources<<>>/Ref<</F(a.pdf)/Page 0>>>>";
+    let apply = |area: &str| {
+        let mut source = Source::new(content, "/XObject<</X 7 0 R>>", area);
+        source.stream(7, form, b"0 0 9 9 re f");
+        all_streams(&source.apply().pdf)
+    };
+    assert_eq!(apply("50 50 60 60").matches("/Ref ").count(), 1, "only the second use keeps the reference");
+    assert_eq!(apply("150 50 160 60").matches("/Ref ").count(), 1, "the form is elsewhere");
+    let twice = apply("50 50 260 60");
+    assert_eq!(twice.matches("/Ref ").count(), 0);
+    assert_eq!(twice.matches("0 0 9 9 re").count(), 2, "the content stays, once for each use");
+}

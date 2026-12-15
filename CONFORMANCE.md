@@ -82,23 +82,23 @@ independent validator was available.
 | 8.3.3–8.3.4 | Transformation matrices | Done | document | — |
 | 8.4.2 | Graphics state stack, q/Q balance | Done | document | — |
 | 8.4.3–8.4.4 | Line width, cap, join, miter, dash; `cm`, `gs` | Done | document, example | — |
-| 8.4.5 | Graphics state parameter dictionaries (Table 57): LW LC LJ ML D RI OP op OPM FL SM SA BM SMask CA ca AIS TK UseBlackPtComp | Done | document `graphics`, pixel checks `tools/verify_graphics.py`, `tools/verify_color.py` | Font, BG/BG2, UCR/UCR2, TR/TR2, HT, HTO are not written |
+| 8.4.5 | Graphics state parameter dictionaries (Table 57): LW LC LJ ML D RI OP op OPM FL SM SA BM SMask CA ca AIS TK UseBlackPtComp, Font, BG/BG2, UCR/UCR2, TR/TR2, HT, HTO; diagnostics for these dictionaries in all resources and shading patterns | Done | document `graphics`, `halftone`, `graphics_check`, pixel checks `tools/verify_graphics.py`, `tools/verify_color.py`, `tools/verify_print_control.py` | The Windows PDF engine ignores `Font`; PDFium shows wrong characters with it, unless `Tf` follows |
 | 11.3.5 | Blend modes (all 16 non-deprecated names) | Done | document, pixel check (Multiply) | — |
 | 11.3.7 / 11.6.4 | Constant alpha (CA, ca) | Done | pixel check | — |
 | 11.4, 11.6.6 | Transparency group XObjects and page groups: isolated, knockout, blending colour spaces (11.3.4) | Done | document `transparency`, pixel check `tools/verify_color.py` | Groups are written, not composited (no renderer) |
 | 11.5, 11.6.5.1 | Soft-mask dictionaries: Alpha, Luminosity, backdrop, transfer function, None | Done | document `transparency`, pixel check `tools/verify_color.py` | — |
-| 7.10 | Functions of types 0 (sampled), 2 (exponential), 3 (stitching) and 4 (PostScript calculator, Annex B), written and evaluated | Done | document `function`, `calculator`, pixel check `tools/verify_color.py` | `Range` of types 2 and 3 and `Order 3` (cubic interpolation) are not written; functions are not read from files |
+| 7.10 | Functions of types 0 (sampled), 2 (exponential), 3 (stitching) and 4 (PostScript calculator, Annex B), written, read (`Document::function`) and evaluated; diagnostics | Done | document `function`, `calculator`, pixel checks `tools/verify_color.py`, `tools/verify_print_control.py` | The standard does not say which cubic splines `Order 3` means; the choice made here is in ADR 0023. Functions that are direct objects are only checked where they are read (halftones, transfer functions) |
 | 8.7.4.5 | Shadings of all types: 1 function-based, 2 axial, 3 radial, 4 and 5 triangle meshes, 6 Coons, 7 tensor-product; Background, BBox, AntiAlias (`sh`) | Done | document `shading`, pixel check `tools/verify_color.py` | Mesh data uses whole bytes (ADR 0005). Background with meshes is unverified by rendering: MuPDF and Windows do not paint it |
-| 8.7.4 | Shading patterns (PatternType 2), `/Pattern cs ... scn` | Done | pixel check | `ExtGState` entry not written |
+| 8.7.4 | Shading patterns (PatternType 2), `/Pattern cs ... scn`; `ExtGState` for parameters that apply to the painting | Done | pixel check, `tools/verify_print_control.py` | — |
 | 8.11.2 | Optional content groups and membership dictionaries: policies, visibility expressions, intents | Done | document `optional` (truth tables) | — |
-| 8.11.3 | Optional content in content streams, XObjects and annotations | Done | document `optional`, `tools/verify_layers.py` (MuPDF) | Visibility of operations is evaluated for one content stream; forms are evaluated by their own |
+| 8.11.3 | Optional content in content streams, XObjects and annotations | Done | document `optional`, `tools/verify_layers.py` (MuPDF) | `Layers::visible_content` follows nested forms, not tiling patterns and Type 3 glyphs |
 | 8.11.4 | Configurations, usage, automatic states, list of layers, alternatives, locked layers | Done | document `optional`, `tools/verify_layers.py` | `ListMode` is not written. Automatic states were only checked with the reader of Telchar: MuPDF does not apply zoom and language |
-| 8.7.3 | Tiling patterns, coloured and uncoloured; tiling types 1–3 | Done | document `pattern`, pixel check `tools/verify_color.py` | Colour operators and images in uncoloured cells, and in forms that they paint, are errors when writing, not reported when reading |
-| 8.10 | Form XObjects (BBox, Matrix, own Resources, Group) | Done | pixel check | Reference XObjects are not written |
-| 8.5.2 | Path construction (m l c h re) | Partial | document, example | `v`/`y` are parsed but the builder only emits `c` |
+| 8.7.3 | Tiling patterns, coloured and uncoloured; tiling types 1–3 | Done | document `pattern`, pixel check `tools/verify_color.py` | Colours, images and colour-related parameters of `gs` in uncoloured cells, and in forms that they paint, are errors when writing, and reported when reading |
+| 8.10 | Form XObjects (BBox, Matrix, own Resources, Group) | Done | pixel check | — |
+| 8.5.2 | Path construction (m l c v y h re) | Done | document, pixel check `tools/verify_print_control.py` | — |
 | 8.5.3 | Path painting (S s f f* B B* b b* n) | Done | document, example | `F` (deprecated) is parsed only |
 | 8.5.4 | Clipping (W W*) | Done | example | — |
-| 8.6.8 | Colour operators (G g RG rg K k CS cs SCN scn) | Done | document, pixel check `tools/verify_color.py` | Component count and range enforced; `SC`/`sc` are parsed only |
+| 8.6.8 | Colour operators (G g RG rg K k CS cs SC sc SCN scn) | Done | document, pixel checks `tools/verify_color.py`, `tools/verify_print_control.py` | Component count and range enforced |
 | 8.6.5.2–8.6.5.4 | CalGray, CalRGB, Lab | Done | document `color`, pixel check `tools/verify_color.py` | — |
 | 8.6.5.5 | ICCBased: profiles of ICC versions 2–4 (Table 67), generated sRGB, RGB and gray profiles | Done | document `icc`, pixel check `tools/verify_color.py`, LittleCMS | Profiles are checked, not evaluated; `Alternate` and `Metadata` are not written |
 | 8.6.5.6 | Default colour spaces (DefaultGray, DefaultRGB, DefaultCMYK) | Done | pixel check `tools/verify_color.py` | — |
@@ -174,7 +174,7 @@ independent validator was available.
 | 14.9.2 | Catalog `Lang` | Partial | document | Set from metadata language; not validated against BCP 47 |
 | 9.2.4 | Glyph metrics, text measurement (`measure`, `ShapedText::width`) | Done | fonts, document `text` | Widths from `hmtx` plus pair kerning; no complex shaping (GSUB ligatures, contextual forms, bidi) |
 | 9.3 | Text state operators Tc Tw Tz TL Tf Tr Ts | Done | document, example `text.pdf` | `Tw` has no effect on 2-byte codes (9.3.3); use `TJ` |
-| 9.4 | Text objects BT/ET, Td Tm T*, Tj TJ | Done | document, example | `TD`, `'` and `"` are parsed but not emitted by the builder |
+| 9.4 | Text objects BT/ET, Td TD Tm T*, Tj TJ ' " | Done | document, example, `tools/verify_print_control.py` | `'` and `"` cannot show kerned text |
 | 9.6.3 / ISO/IEC 14496-22 | TrueType parsing: head, hhea, maxp, hmtx, loca, glyf (incl. composites), cmap 0/4/6/12, name, OS/2, post; GPOS PairPos kerning (formats 1, 2, extension), legacy kern format 0 | Done | fonts (cross-checked with MuPDF and fontTools) | Variable fonts embed the default instance |
 | 9.6.4, 9.6.5.3 | Type 3 fonts: glyphs with and without colours, resources, encoding, `ToUnicode`, font descriptor; diagnostics | Done | document `type3`, `tools/verify_type3.py` (MuPDF, pypdf, pdfminer, Windows PDF engine), font rules of veraPDF | Bounding boxes of glyphs are not compared with their marks; fonts that are direct objects in resources are not checked; not for form fields (ADR 0014) |
 | 9.7.4 | CIDFontType2, CIDSystemInfo, DW, W, CIDToGIDMap (Identity or stream) | Done | document `text` | — |
@@ -199,11 +199,11 @@ independent validator was available.
 | 14.11.5 | Output intents of documents and pages (Table 401) | Done | document `output_intent`, veraPDF (PDF/A-4 rules) | `DestOutputProfileRef`, `MixingHints` and `SpectralData` are not written |
 | 12.3.5, 12.3.6 | Collections (portfolios): fields, view, sorting, colours, split, folders, navigators; reading, diagnostics | Done | document `collections`, `tools/verify_collections.py` (pypdf, MuPDF) | Not tested in a viewer that presents collections. Collections of existing files cannot be changed. Names in folders are compared without canonical equivalence (ADR 0016) |
 | 8.9.5.4 | Alternate images, also by layer; diagnostics | Done | document `images`, `tools/verify_image_options.py` (pypdf) | Which version is shown is up to the viewer; no program here chooses another one |
-| 8.10.4 | Reference XObjects | Planned | — | — |
-| 10.4–10.7 | Colour conversion for devices, transfer functions, halftones, scan conversion | Planned | — | Work of a renderer; the entries of graphics states that control it are not written |
+| 8.10.4 | Reference XObjects: writing, reading, finding the page in the target, diagnostics | Done | document `reference`, `tools/verify_print_control.py` (pypdf) | Nothing tested shows the referenced page; all programs show the proxy |
+| 10.4–10.7 | Transfer functions, black generation, undercolour removal, halftones of types 1, 5, 6, 10 and 16 with all predefined spot functions, flatness, smoothness: written, read, diagnostics | Partial | document `halftone`, `tools/verify_print_control.py` (pypdf) | Colour conversion, halftoning and scan conversion themselves are work of a renderer. No program that applies halftones was available for tests |
 | 12.7.7 | Named pages | Planned | — | — |
 | 7.7.4 | Name dictionary | Partial | document | `Dests`, `EmbeddedFiles` and `JavaScript`; the other name trees are neither written nor checked |
-| 8.6.5.8, 8.6.5.9, 8.6.7 | Rendering intents, black point compensation, overprint control as entries of graphics states | Partial | document `graphics`, `color` | The effect was not checked by rendering; rendering intents and overprint are hardly tested |
+| 8.6.5.8, 8.6.5.9, 8.6.7 | Rendering intents, black point compensation, overprint control as entries of graphics states, and as operator `ri` | Done | document `graphics`, `content`, `color`, `tools/verify_print_control.py`: separations of overprinted colours with MuPDF; colours of all intents with a CMYK profile, compared with LittleCMS | — |
 | 9.7.5.3 | Embedded CMap files | Planned | — | Only the predefined CMaps of 9.7.5.2 |
 | 14.9.6 | Pronunciation hints | Planned | — | — |
 | 14.11.7 | Open prepress interface (deprecated) | Not used | — | — |

@@ -37,6 +37,14 @@ pub struct ShapedText {
 }
 
 impl ShapedText {
+    /// The text without kerning, for operators that cannot show it
+    /// ([`ContentBuilder::show_next_line`]).
+    #[must_use]
+    pub fn without_kerning(mut self) -> Self {
+        self.kerning.fill(0.0);
+        self
+    }
+
     /// Total advance in glyph space units (1/1000 em): the width, or the
     /// height of vertical text.
     #[must_use]
@@ -590,6 +598,14 @@ impl ContentBuilder {
         self
     }
 
+    /// `TD`: like [`ContentBuilder::move_text`], and sets the leading to
+    /// -`ty` (9.4.2).
+    pub fn move_text_with_leading(&mut self, tx: f64, ty: f64) -> &mut Self {
+        self.require_text("TD");
+        self.op(&[tx, ty], "TD");
+        self
+    }
+
     /// `Tm`: sets the text matrix and text line matrix (9.4.2).
     pub fn text_matrix(&mut self, m: crate::geometry::Matrix) -> &mut Self {
         self.require_text("Tm");
@@ -618,6 +634,35 @@ impl ContentBuilder {
         self.require_text("Tj");
         self.object(&Object::String(text.encoded()));
         self.raw(b" Tj\n");
+        self
+    }
+
+    /// `'`: moves to the next line using the leading, and shows text (9.4.3).
+    /// The text cannot be kerned; use [`ContentBuilder::next_line`] and
+    /// [`ContentBuilder::show`] for such text, or
+    /// [`ShapedText::without_kerning`].
+    pub fn show_next_line(&mut self, text: &ShapedText) -> &mut Self {
+        self.show_line(text, "'")
+    }
+
+    /// `"`: sets word and character spacing, which stay in effect, and does
+    /// the same as [`ContentBuilder::show_next_line`] (9.4.3).
+    pub fn show_next_line_spaced(&mut self, word: f64, character: f64, text: &ShapedText) -> &mut Self {
+        for spacing in [word, character] {
+            self.num(spacing);
+            self.raw(b" ");
+        }
+        self.show_line(text, "\"")
+    }
+
+    fn show_line(&mut self, text: &ShapedText, operator: &str) -> &mut Self {
+        self.require_text(operator);
+        if text.is_kerned() {
+            self.fail(format!("{operator} cannot show kerned text; use T* and TJ, or text without kerning (9.4.3)"));
+        }
+        self.object(&Object::String(text.encoded()));
+        self.raw(b" ");
+        self.op(&[], operator);
         self
     }
 

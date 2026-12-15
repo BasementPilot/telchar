@@ -121,7 +121,7 @@ impl ContentBuilder {
             self.raw(b"/Pattern cs ");
             self.name(pattern);
             self.raw(b" scn\n");
-            self.spaces.fill = None;
+            self.spaces.set(false, None, false);
         }
         self
     }
@@ -133,7 +133,7 @@ impl ContentBuilder {
             self.raw(b"/Pattern CS ");
             self.name(pattern);
             self.raw(b" SCN\n");
-            self.spaces.stroke = None;
+            self.spaces.set(true, None, false);
         }
         self
     }

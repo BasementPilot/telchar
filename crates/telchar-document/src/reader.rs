@@ -423,6 +423,9 @@ impl<'a> Document<'a> {
         self.check_form(&mut push);
         self.check_layers(&mut push);
         self.check_images(&mut push);
+        self.check_functions(&mut push);
+        self.check_graphics(&mut push);
+        self.check_page_references(&mut push);
         self.check_type3_fonts(&mut push);
         if let Err(e) = self.outline() {
             push("12.3.3", e.to_string());

@@ -195,7 +195,8 @@ struct Run {
     /// The default coordinate system, on which patterns depend (8.7.3.1).
     base: Matrix,
     state: State,
-    stack: Vec<State>,
+    /// The saved states, and the matrices if it was in a text object.
+    stack: Vec<(State, Option<(Matrix, Matrix)>)>,
     marks: Vec<Mark>,
     out: Vec<Operation>,
     text: TextObject,
@@ -413,6 +414,10 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
             state.clip_to(area);
         }
         state.pending = [None, None];
+        // Some programs show a page of another file in place of the content
+        // (8.10.4). It is not known what that page shows under a mark.
+        let shows_other_page = stream.dict.contains_key("Ref")
+            && self.regions.iter().any(|r| state.clip.is_none_or(|clip| rects_touch(&r.bounds(), &clip)));
         // Old files let forms use the resources of the page.
         let own = match self.objects.entry(&stream.dict, "Resources")? {
             Object::Dictionary(own) => own,
@@ -421,7 +426,7 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
         let data = self.objects.decode(stream)?;
         let cleaned = self.content(&data, &own, state, Some(id))?;
         self.active.remove(&id);
-        if !cleaned.changed {
+        if !cleaned.changed && !shows_other_page {
             return Ok(None);
         }
         let mut dict = stream.dict.clone();
@@ -437,11 +442,26 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
     fn operation(&mut self, run: &mut Run, op: Operation) -> Result<()> {
         let text = &mut run.state.text;
         match op.operator.as_slice() {
-            b"q" => run.stack.push(run.state.clone()),
-            b"Q" => match run.stack.pop() {
-                Some(state) => run.state = state,
-                None => return Ok(()),
-            },
+            b"q" => {
+                let matrices = run.in_text.then_some((run.text.matrix, run.text.line));
+                run.stack.push((run.state.clone(), matrices));
+            }
+            b"Q" => {
+                let Some((state, matrices)) = run.stack.pop() else { return Ok(()) };
+                run.state = state;
+                if run.in_text {
+                    // By an erratum, the text matrices are restored as well.
+                    // Not all programs do this, so that the position of the
+                    // glyphs would be a matter of opinion.
+                    if !self.regions.is_empty()
+                        && matrices.is_some_and(|saved| saved != (run.text.matrix, run.text.line))
+                    {
+                        let message = "Q changes the text matrix inside of a text object (9.4.1)";
+                        return Err(Error::new(ErrorKind::Unsupported("9.4.1"), message));
+                    }
+                    run.text.moved |= run.text.changed;
+                }
+            }
             b"cm" => {
                 let [a, b, c, d, e, f] = values(&op)?;
                 run.state.ctm = Matrix { a, b, c, d, e, f }.then(&run.state.ctm);

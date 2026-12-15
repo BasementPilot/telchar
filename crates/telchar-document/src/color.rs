@@ -557,6 +557,8 @@ pub struct NamedColorSpace {
     name: Name,
     ranges: Ranges,
     pattern: bool,
+    /// Whether `SC` and `sc` can set its colours.
+    basic: bool,
 }
 
 impl NamedColorSpace {
@@ -585,6 +587,13 @@ impl Resources {
             name,
             ranges: space.space.ranges().into(),
             pattern: matches!(space.space, ColorSpace::Pattern(_)),
+            basic: !matches!(
+                space.space,
+                ColorSpace::Pattern(_)
+                    | ColorSpace::IccBased(_)
+                    | ColorSpace::Separation { .. }
+                    | ColorSpace::DeviceN { .. }
+            ),
         }
     }
 
@@ -610,33 +619,52 @@ impl Resources {
 /// pattern.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct PaintSpaces {
-    pub(crate) fill: Option<Ranges>,
-    pub(crate) stroke: Option<Ranges>,
+    fill: PaintSpace,
+    stroke: PaintSpace,
+}
+
+#[derive(Debug, Clone, Default)]
+struct PaintSpace {
+    ranges: Option<Ranges>,
+    /// Whether `SC` and `sc` can set colours.
+    basic: bool,
+}
+
+impl PaintSpaces {
+    pub(crate) fn set(&mut self, stroke: bool, ranges: Option<Ranges>, basic: bool) {
+        *(if stroke { &mut self.stroke } else { &mut self.fill }) = PaintSpace { ranges, basic };
+    }
 }
 
 impl ContentBuilder {
-    fn paint_space(&mut self, stroke: bool) -> &mut Option<Ranges> {
-        if stroke { &mut self.spaces.stroke } else { &mut self.spaces.fill }
-    }
-
     fn select_space(&mut self, space: &NamedColorSpace, stroke: bool) {
         if !self.color_op() {
             return;
         }
         self.name(&space.name);
         self.raw(if stroke { b" CS\n" } else { b" cs\n" });
-        *self.paint_space(stroke) = (!space.pattern).then(|| Arc::clone(&space.ranges));
+        self.spaces.set(stroke, (!space.pattern).then(|| Arc::clone(&space.ranges)), space.basic);
     }
 
-    fn set_color(&mut self, values: &[f64], stroke: bool) {
+    fn set_color(&mut self, values: &[f64], stroke: bool, only_basic: bool) {
         if !self.color_op() {
             return;
         }
-        let Some(ranges) = self.paint_space(stroke).clone() else {
+        let PaintSpace { ranges, basic } = if stroke { &self.spaces.stroke } else { &self.spaces.fill }.clone();
+        let Some(ranges) = ranges else {
             return self.fail("select a colour space before its components (8.6.8)");
         };
+        if only_basic && !basic {
+            return self.fail("SC and sc are only for device, CIE-based (not ICCBased) and Indexed spaces (Table 73)");
+        }
+        let operator = match (stroke, only_basic) {
+            (true, true) => "SC",
+            (false, true) => "sc",
+            (true, false) => "SCN",
+            (false, false) => "scn",
+        };
         match check_values(&ranges, values) {
-            Ok(()) => self.op(values, if stroke { "SCN" } else { "scn" }),
+            Ok(()) => self.op(values, operator),
             Err(m) => self.fail(m),
         }
     }
@@ -677,13 +705,26 @@ impl ContentBuilder {
     /// [`ContentBuilder::fill_color_space`]. Number and range of the
     /// components are checked.
     pub fn fill_color(&mut self, components: &[f64]) -> &mut Self {
-        self.set_color(components, false);
+        self.set_color(components, false, false);
+        self
+    }
+
+    /// `sc`: like [`ContentBuilder::fill_color`], but only for device and
+    /// CIE-based spaces except ICCBased, and for Indexed spaces.
+    pub fn fill_basic_color(&mut self, components: &[f64]) -> &mut Self {
+        self.set_color(components, false, true);
+        self
+    }
+
+    /// `SC`: like [`ContentBuilder::fill_basic_color`] for stroking.
+    pub fn stroke_basic_color(&mut self, components: &[f64]) -> &mut Self {
+        self.set_color(components, true, true);
         self
     }
 
     /// `SCN`: sets the stroking colour in the current stroking space.
     pub fn stroke_color(&mut self, components: &[f64]) -> &mut Self {
-        self.set_color(components, true);
+        self.set_color(components, true, false);
         self
     }
 
@@ -794,7 +835,7 @@ mod tests {
         assert!(ColorSpace::spot("X", ColorSpace::DeviceRgb, &[1.0]).is_err(), "component count");
         assert!(ColorSpace::spot("", ColorSpace::DeviceRgb, &[1.0; 3]).is_err());
         assert!(ColorSpace::spot("X", logo, &[1.0]).is_err(), "special alternate space");
-        let narrow = Function::Exponential { domain: [0.0, 0.5], c0: vec![0.0], c1: vec![1.0], n: 1.0 };
+        let narrow = Function::Exponential { domain: [0.0, 0.5], c0: vec![0.0], c1: vec![1.0], n: 1.0, range: None };
         let s = ColorSpace::Separation { name: name("X"), alternate: Box::new(ColorSpace::DeviceGray), tint: narrow };
         assert!(s.validate().is_err(), "tints run to 1.0");
     }

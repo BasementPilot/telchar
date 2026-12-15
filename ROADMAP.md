@@ -37,4 +37,5 @@ clause-level status.
 | M26 | Applying redactions | 12.5.6.23 | Done (limitations in CONFORMANCE.md) |
 | M27 | Images: `Decode`, `Interpolate`, alternate images, matte colours, colours of PNG files, data in external files | 7.3.8, 8.9.3–8.9.7, 11.6.5.2 | Done (limitations in CONFORMANCE.md) |
 | M28 | Image filters: CCITTFax, JBIG2, JPX and DCT | 7.4.6–7.4.9 | Done (limitations in CONFORMANCE.md) |
-| M29–M39 | The remaining gaps, listed in docs/implementation-plan.md | 7–14 | Planned |
+| M29 | Parameters for devices, halftones, functions from files, reference XObjects, remaining operators | 7.10, 8.4–8.11, 9.4, 10.4–10.7 | Done |
+| M30–M39 | The remaining gaps, listed in docs/implementation-plan.md | 7–14 | Planned |

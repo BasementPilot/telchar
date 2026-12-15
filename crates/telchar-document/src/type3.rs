@@ -216,8 +216,11 @@ pub(crate) fn paints_inline_picture(operation: &Operation) -> bool {
 }
 
 /// The operators that are ignored in uncoloured content (8.6.8).
-const COLOR_OPERATORS: [&[u8]; 14] =
+pub(crate) const COLOR_OPERATORS: [&[u8]; 14] =
     [b"CS", b"cs", b"SC", b"SCN", b"sc", b"scn", b"G", b"g", b"RG", b"rg", b"K", b"k", b"ri", b"sh"];
+
+/// The graphics state parameters that are ignored there.
+pub(crate) const COLOR_STATE: [&str; 8] = ["TR", "TR2", "HT", "BG", "BG2", "UCR", "UCR2", "UseBlackPtComp"];
 
 /// Checks that content that shall not specify colours does not do it: an
 /// uncoloured pattern or glyph, and the forms that it paints (8.6.8). A
@@ -241,6 +244,17 @@ pub(crate) fn check_uncolored(doc: &DocumentBuilder, operations: &[Operation], r
             }
             if paints_inline_picture(op) {
                 return Err(err("uncoloured content shall only paint images that are stencil masks (8.6.8)"));
+            }
+            if let (b"gs", Some(Object::Name(name))) = (op.operator.as_slice(), op.operands.first()) {
+                let state = match resources("ExtGState").and_then(|d| d.get_bytes(name.as_bytes())) {
+                    Some(Object::Reference(id)) => doc.object(*id).and_then(IndirectBody::dictionary),
+                    other => other.and_then(Object::as_dictionary),
+                };
+                if let Some(key) = COLOR_STATE.iter().find(|key| state.is_some_and(|d| d.contains_key(key))) {
+                    let message =
+                        format!("uncoloured content shall not use the graphics state parameter {key} (8.6.8)");
+                    return Err(err(message));
+                }
             }
             let (b"Do", Some(Object::Name(name))) = (op.operator.as_slice(), op.operands.first()) else { continue };
             let Some(id) = resources("XObject").and_then(|d| d.get_bytes(name.as_bytes())?.as_reference()) else {

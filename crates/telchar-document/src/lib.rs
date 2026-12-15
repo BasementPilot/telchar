@@ -47,6 +47,8 @@ pub mod geometry;
 pub mod geospatial;
 mod glyph_font;
 pub mod graphics;
+mod graphics_check;
+pub mod halftone;
 pub mod icc;
 pub mod image;
 mod image_check;
@@ -70,6 +72,7 @@ mod redact_content;
 mod redact_image;
 mod redact_path;
 pub mod redaction;
+pub mod reference;
 pub mod requirement;
 mod rewrite;
 mod rich_layout;
@@ -130,6 +133,9 @@ pub use function::{Function, Sampled};
 pub use geometry::{Matrix, Rect, mm};
 pub use geospatial::{AngleUnit, AreaUnit, CoordinateSystem, GeoMeasure, GeoPoint, LengthUnit, PointData, PointValue};
 pub use graphics::{BlendMode, ExtGState, FormBuilder, RenderingIntent};
+pub use halftone::{
+    CurrentHalftone, Halftone, InkFunction, PredefinedSpot, Screen, SpotFunction, TransferFunction, TransferFunctions,
+};
 pub use icc::{IccClass, IccColorSpace, IccProfile, ToneCurve};
 pub use image::{AlternateImage, ImageOptions, ImageSource};
 pub use inline_image::InlineImage;
@@ -141,7 +147,7 @@ pub use metadata::Metadata;
 pub use navigation::{Destination, LabelStyle, Link, OutlineItem, PageLabel, Target, View};
 pub use optional::{
     BaseState, Intent, Layer, LayerConfiguration, LayerContext, LayerEvent, LayerId, LayerInfo, LayerList, LayerUsage,
-    Layers, OptionalContent, PageElement, UserKind, Visibility,
+    Layers, OptionalContent, PageElement, UserKind, Visibility, VisibleContent,
 };
 pub use output_intent::{OutputIntent, OutputIntentSubtype};
 pub use part::{DocumentPart, PartId, PartInfo, PartTree, PartValue};
@@ -153,6 +159,7 @@ pub use presentation::{
 pub use presentation_check::ArticleInfo;
 pub use reader::{Document, LinkEntry, OutlineEntry, PageInfo};
 pub use redaction::{Redacted, RedactedPage, RedactionOptions, RedactionReport, RedactionTrace};
+pub use reference::{ImportedPage, PageReference, PageReferenceInfo, TargetMatch};
 pub use requirement::{Requirement, RequirementInfo, RequirementKind};
 pub use rich_text::{Paragraph, ParagraphAlign, RichText, Script, TextFormat, TextRun, Underline};
 pub use shading::{ColorFunction, Geometry, MeshEdge, MeshVertex, Patch, Shading};

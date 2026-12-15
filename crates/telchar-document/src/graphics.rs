@@ -4,8 +4,11 @@
 use crate::builder::{DocumentBuilder, ResourceKind, Resources};
 use crate::content::{ContentBuilder, LineCap, LineJoin};
 use crate::geometry::{Matrix, Rect, number, numbers};
+use crate::halftone::{CurrentHalftone, InkFunction, TransferFunctions};
 use crate::optional::OptionalContent;
+use crate::reference::PageReference;
 use crate::transparency::{SoftMask, TransparencyGroup};
+use telchar_file::Version;
 use telchar_syntax::{Dictionary, Error, ErrorKind, Name, Object, ObjectId, Result};
 
 fn bad(m: impl Into<String>) -> Error {
@@ -121,6 +124,22 @@ pub struct ExtGState {
     pub soft_mask: Option<SoftMask>,
     /// `UseBlackPtComp`: black point compensation ON or OFF (8.6.5.9).
     pub black_point_compensation: Option<bool>,
+    /// `Font`: a font object, for example from
+    /// [`DocumentBuilder::font_object`], and its size, like the operator `Tf`.
+    /// Better set the font with `Tf` after `gs`: the Windows PDF engine
+    /// ignores this entry, and PDFium shows wrong characters with it.
+    pub font: Option<(ObjectId, f64)>,
+    /// `BG` or `BG2`: how much black ink replaces the others (10.4.2.4).
+    pub black_generation: Option<InkFunction>,
+    /// `UCR` or `UCR2`: by how much the other inks are reduced for it.
+    pub undercolor_removal: Option<InkFunction>,
+    /// `TR` or `TR2` (10.5). Deprecated since PDF 2.0.
+    pub transfer: Option<TransferFunctions>,
+    /// `HT` (10.6).
+    pub halftone: Option<CurrentHalftone>,
+    /// `HTO`: the origin of the halftone in the current coordinate system
+    /// (PDF 2.0).
+    pub halftone_origin: Option<(f64, f64)>,
 }
 
 impl ExtGState {
@@ -202,6 +221,37 @@ impl ExtGState {
         if let Some(v) = self.black_point_compensation {
             d.set("UseBlackPtComp", Object::name(if v { "ON" } else { "OFF" }));
         }
+        if let Some((font, size)) = self.font {
+            // Fonts of the builder are only written at the end.
+            if doc.object(font).is_some_and(|o| o.dictionary().is_none_or(|d| !d.has_type("Font"))) {
+                return Err(bad("Font shall be a font object (Table 57)"));
+            }
+            if !size.is_finite() {
+                return Err(bad("the font size shall be finite"));
+            }
+            d.set("Font", Object::Array(vec![font.into(), number(size)]));
+        }
+        if let Some(f) = &self.black_generation {
+            f.write(doc, &mut d, true)?;
+        }
+        if let Some(f) = &self.undercolor_removal {
+            f.write(doc, &mut d, false)?;
+        }
+        if let Some(f) = &self.transfer {
+            f.write(doc, &mut d)?;
+        }
+        if let Some(halftone) = self.halftone {
+            d.set("HT", halftone.write(doc)?);
+        }
+        if let Some((x, y)) = self.halftone_origin {
+            if doc.version() < Version::PDF_2_0 {
+                return Err(bad("HTO requires PDF 2.0 (Table 57)"));
+            }
+            if !(x.is_finite() && y.is_finite()) {
+                return Err(bad("the halftone origin shall be finite"));
+            }
+            d.set("HTO", numbers(&[x, y]));
+        }
         Ok(d)
     }
 }
@@ -212,6 +262,7 @@ pub struct FormBuilder {
     bbox: Rect,
     matrix: Option<Matrix>,
     group: Option<TransparencyGroup>,
+    reference: Option<PageReference>,
     resources: Resources,
     content: ContentBuilder,
 }
@@ -220,7 +271,14 @@ impl FormBuilder {
     /// A form with bounding box `bbox` in form space.
     #[must_use]
     pub fn new(bbox: Rect) -> Self {
-        Self { bbox, matrix: None, group: None, resources: Resources::default(), content: ContentBuilder::new() }
+        Self {
+            bbox,
+            matrix: None,
+            group: None,
+            reference: None,
+            resources: Resources::default(),
+            content: ContentBuilder::new(),
+        }
     }
 
     /// Sets the form matrix (form space to user space).
@@ -233,6 +291,14 @@ impl FormBuilder {
     /// whole when painted (11.6.6).
     pub fn set_group(&mut self, group: TransparencyGroup) -> &mut Self {
         self.group = Some(group);
+        self
+    }
+
+    /// Makes the form a reference XObject: a program that supports this and
+    /// has the other file shows the page instead of the content of the form,
+    /// in the same place (8.10.4). Most programs show the content.
+    pub fn set_reference(&mut self, reference: PageReference) -> &mut Self {
+        self.reference = Some(reference);
         self
     }
 
@@ -276,6 +342,9 @@ impl FormBuilder {
         }
         if let Some(g) = &self.group {
             d.set("Group", g.write(doc, false)?);
+        }
+        if let Some(reference) = &self.reference {
+            d.set("Ref", reference.write(doc)?);
         }
         let data = self.content.finish()?;
         let id = doc.add_stream(d, &data);
