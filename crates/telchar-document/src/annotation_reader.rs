@@ -82,7 +82,7 @@ pub(crate) fn text(file: &PdfFile<'_>, dict: &Dictionary, key: &str) -> Result<O
 
 /// The corners counterclockwise from the start of the text. Many programs
 /// write them line by line: first the upper, then the lower corners.
-fn quad(values: &[f64]) -> Option<Quad> {
+pub(crate) fn points_of_quad(values: &[f64]) -> Option<Quad> {
     let [a, b, c, d] = points(values)[..] else { return None };
     // The edges from b to c and from d to a cross in that order.
     let side = |p: Point, q: Point, r: Point| (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0);
@@ -191,7 +191,7 @@ impl Document<'_> {
                 .as_chunks::<8>()
                 .0
                 .iter()
-                .filter_map(|q| quad(q))
+                .filter_map(|q| points_of_quad(q))
                 .collect(),
             paths,
             dict: dict.clone(),
@@ -492,8 +492,8 @@ mod tests {
     fn quads_in_other_orders() {
         let expected = Quad::from(Rect::new(1.0, 2.0, 11.0, 6.0));
         // The order of the standard, and the one of many programs.
-        assert_eq!(quad(&[1.0, 2.0, 11.0, 2.0, 11.0, 6.0, 1.0, 6.0]), Some(expected));
-        assert_eq!(quad(&[1.0, 6.0, 11.0, 6.0, 1.0, 2.0, 11.0, 2.0]), Some(expected));
-        assert_eq!(quad(&[1.0, 2.0]), None);
+        assert_eq!(points_of_quad(&[1.0, 2.0, 11.0, 2.0, 11.0, 6.0, 1.0, 6.0]), Some(expected));
+        assert_eq!(points_of_quad(&[1.0, 6.0, 11.0, 6.0, 1.0, 2.0, 11.0, 2.0]), Some(expected));
+        assert_eq!(points_of_quad(&[1.0, 2.0]), None);
     }
 }

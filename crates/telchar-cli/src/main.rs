@@ -32,6 +32,11 @@
 //!                           writes form data and annotations as FDF file
 //! telchar import <file> <data.fdf> --output <new file> [--font <file>]
 //!                           takes over form data and annotations
+//! telchar redact <file> --output <new file> [--remove-signatures]
+//!                 [--remove-undecodable-images] [--decrypt]
+//!                           removes what the redaction annotations mark and
+//!                           lists where the removed text still occurs (exit
+//!                           code 1 if it does)
 //! telchar signatures <file> [--trust <certificates.pem>]
 //!                           checks the signatures (exit code 1 unless all
 //!                           are valid and, with --trust, trusted)
@@ -45,7 +50,7 @@
 use telchar::document::{AllowedChanges, SignatureKind, SignatureReport, TimeSource, VerificationOptions};
 use telchar::document::{
     AnnotationInfo, ChoiceKind, CollectionFile, CollectionValue, Document, Fdf, FieldInfo, FieldSelection, FieldType,
-    FieldValue, FileEntry, Measure, Permissions, StructureKid, WtpdfLevel,
+    FieldValue, FileEntry, Measure, Permissions, Redacted, RedactionOptions, StructureKid, WtpdfLevel,
 };
 use telchar::file::CryptMethod;
 use telchar::pki::{Certificate, chain::Store};
@@ -55,6 +60,21 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let mut flag = |name: &str| {
+        let before = args.len();
+        args.retain(|a| a != name);
+        args.len() != before
+    };
+    let mut redaction = RedactionOptions::new();
+    if flag("--remove-signatures") {
+        redaction = redaction.remove_signatures();
+    }
+    if flag("--remove-undecodable-images") {
+        redaction = redaction.remove_undecodable_images();
+    }
+    if flag("--decrypt") {
+        redaction = redaction.decrypt();
+    }
     let mut options = [None, None, None, None, None];
     for (name, value) in ["--password", "--trust", "--extract", "--output", "--font"].into_iter().zip(&mut options) {
         if let Some(at) = args.iter().position(|a| a == name) {
@@ -70,7 +90,7 @@ fn main() -> ExitCode {
     let password = password.or_else(|| std::env::var("TELCHAR_PASSWORD").ok()).unwrap_or_default();
     let (Some(command), Some(path)) = (args.first(), args.get(1)) else {
         eprintln!(
-            "usage: telchar <info|check|wtpdf|tags|pages|objects|files|collection|layers|parts|requirements|measures|annotations|actions|fields|fill|export|import|signatures> <file.pdf> [<name>=<value>...|<data.fdf>] [--password <password>] [--trust <certificates.pem>] [--extract <folder>] [--output <file.pdf>] [--font <file>]"
+            "usage: telchar <info|check|wtpdf|tags|pages|objects|files|collection|layers|parts|requirements|measures|annotations|actions|fields|fill|export|import|redact|signatures> <file.pdf> [<name>=<value>...|<data.fdf>] [--password <password>] [--trust <certificates.pem>] [--extract <folder>] [--output <file.pdf>] [--font <file>]"
         );
         return ExitCode::from(2);
     };
@@ -94,6 +114,8 @@ fn main() -> ExitCode {
     };
     let result = if command == "fill" {
         fill(&bytes, &password, &args[2..], output.as_deref(), font.as_deref())
+    } else if command == "redact" {
+        redact(&bytes, &password, output.as_deref(), &redaction)
     } else if command == "export" {
         export(&bytes, &password, output.as_deref())
     } else if command == "import" {
@@ -400,6 +422,38 @@ fn export(bytes: &[u8], password: &str, output: Option<&str>) -> telchar::Result
 }
 
 /// Takes over form data, in up to two incremental updates.
+fn redact(
+    bytes: &[u8],
+    password: &str,
+    output: Option<&str>,
+    options: &RedactionOptions,
+) -> telchar::Result<ExitCode> {
+    let Some(output) = output else {
+        eprintln!("error: name the new file with --output");
+        return Ok(ExitCode::from(2));
+    };
+    let Redacted { pdf, report } = Document::open_with_password(bytes, password)?.apply_redactions(options)?;
+    let written = write_new(output, &pdf)?;
+    for page in &report.pages {
+        println!("page {}", page.page + 1);
+        // The removed text itself is not shown.
+        println!("  pieces of text removed: {}", page.text.len());
+        println!("  images changed: {}, removed: {}", page.images_changed, page.images_removed);
+        println!("  graphics cut or removed: {}", page.graphics);
+        println!("  annotations removed: {}", page.annotations);
+    }
+    for trace in &report.traces {
+        println!("removed text still occurs: {} ({})", trace.text, trace.place);
+    }
+    for place in &report.still_used {
+        println!("the original of something that was changed is still used: {place}");
+    }
+    for place in &report.unsearched {
+        println!("not searched: {place}");
+    }
+    Ok(if report.traces.is_empty() && report.still_used.is_empty() { written } else { ExitCode::from(1) })
+}
+
 fn import(
     bytes: &[u8],
     password: &str,

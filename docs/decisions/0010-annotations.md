@@ -33,7 +33,7 @@ without fields then has a form dictionary with empty `Fields`.
 
 **Redaction annotations only mark.** Nothing is removed from the content, and the
 text below stays in the file and readable. The documentation says so at the
-type. Applying redactions is a follow-up.
+type. Applying redactions: ADR 0020.
 
 **Adding is an incremental update.** It respects the permissions of encrypted
 files and the certification level of signed ones. In tagged documents the new

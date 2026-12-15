@@ -520,8 +520,9 @@ pub enum AnnotationKind {
         /// The type of the mark, such as `ColorBar`.
         name: Option<String>,
     },
-    /// Content that is to be removed (12.5.6.23). **Nothing is removed yet**:
-    /// this only marks it for a program that applies redactions.
+    /// Content that is to be removed (12.5.6.23). This only marks it;
+    /// [`Document::apply_redactions`](crate::Document::apply_redactions)
+    /// removes it.
     Redaction {
         /// The areas.
         areas: Vec<Quad>,
@@ -529,6 +530,10 @@ pub enum AnnotationKind {
         interior: Option<[f64; 3]>,
         /// The text after the removal.
         overlay: Option<Overlay>,
+        /// A form XObject that is drawn after the removal instead of colour
+        /// and text, with its origin at the lower left corner of the
+        /// annotation rectangle (`RO`).
+        form: Option<ObjectId>,
     },
 }
 
@@ -753,11 +758,13 @@ impl Annotation {
         Self::new(AnnotationKind::Watermark { rect, form, fixed_print: None })
     }
 
-    /// Marks areas whose content is to be removed. **Nothing is removed yet.**
+    /// Marks areas whose content is to be removed by
+    /// [`Document::apply_redactions`](crate::Document::apply_redactions).
+    /// They will be black then.
     #[must_use]
     pub fn redaction<Q: Into<Quad>>(areas: impl IntoIterator<Item = Q>) -> Self {
         let areas = areas.into_iter().map(Into::into).collect();
-        Self::new(AnnotationKind::Redaction { areas, interior: Some([0.0; 3]), overlay: None })
+        Self::new(AnnotationKind::Redaction { areas, interior: Some([0.0; 3]), overlay: None, form: None })
     }
 
     /// Sets the text with formats, and its plain text as contents. Text boxes

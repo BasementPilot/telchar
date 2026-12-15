@@ -218,7 +218,7 @@ fn second_page(sheet: &mut Sheet, style: TextStyle) -> telchar::Result<()> {
     let secret = sheet.text(T::P, 12.0, LEFT, 480.0, "The code is 12345, and nobody must know.")?;
     let overlay = Overlay { text: "removed".into(), style, repeat: false };
     let areas = vec![Quad::from(Rect::new(secret.llx + 68.0, secret.lly, secret.llx + 108.0, secret.ury))];
-    let redaction = AnnotationKind::Redaction { areas, interior: Some([0.0; 3]), overlay: Some(overlay) };
+    let redaction = AnnotationKind::Redaction { areas, interior: Some([0.0; 3]), overlay: Some(overlay), form: None };
     sheet.annotate(Annotation::new(redaction).with_contents("To be removed"))?;
 
     // Not tagged: an artifact.

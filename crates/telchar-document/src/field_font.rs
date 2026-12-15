@@ -212,7 +212,7 @@ fn standard_font(name: &str) -> Option<(Option<Widths>, f64, f64)> {
 }
 
 /// The character for a glyph name, as far as Latin text needs it.
-fn glyph_character(name: &[u8]) -> Option<char> {
+pub(crate) fn glyph_character(name: &[u8]) -> Option<char> {
     let name = std::str::from_utf8(name).ok()?;
     if let Some(&(_, c)) = tables::GLYPH_NAMES.iter().find(|(n, _)| *n == name) {
         return Some(c);
@@ -225,30 +225,33 @@ fn glyph_character(name: &[u8]) -> Option<char> {
     char::from_u32(u32::from_str_radix(digits, 16).ok()?)
 }
 
+/// The widths of all single-byte codes, and the ascent and descent.
+pub(crate) type CodeWidths = (Vec<Option<f64>>, (f64, f64));
+
 /// A font dictionary of an existing file.
-struct FontReader<'r, 'a> {
-    file: &'r PdfFile<'a>,
-    dict: &'r Dictionary,
+pub(crate) struct FontReader<'r, 'a> {
+    pub(crate) file: &'r PdfFile<'a>,
+    pub(crate) dict: &'r Dictionary,
 }
 
 impl FontReader<'_, '_> {
-    fn get(&self, dict: &Dictionary, key: &str) -> Result<Object> {
+    pub(crate) fn get(&self, dict: &Dictionary, key: &str) -> Result<Object> {
         dict.get(key).map_or(Ok(Object::Null), |o| self.file.resolve(o))
     }
 
-    fn dictionary(&self, dict: &Dictionary, key: &str) -> Result<Dictionary> {
+    pub(crate) fn dictionary(&self, dict: &Dictionary, key: &str) -> Result<Dictionary> {
         Ok(self.get(dict, key)?.as_dictionary().cloned().unwrap_or_default())
     }
 
     /// Ascent and descent from the descriptor, if they make sense.
-    fn heights(&self, descriptor: &Dictionary, default: (f64, f64)) -> Result<(f64, f64)> {
+    pub(crate) fn heights(&self, descriptor: &Dictionary, default: (f64, f64)) -> Result<(f64, f64)> {
         let get = |key| Ok::<_, Error>(self.get(descriptor, key)?.as_number().unwrap_or(0.0).abs() / 1000.0);
         let heights = (get("Ascent")?, get("Descent")?);
         Ok(if (0.3..2.0).contains(&heights.0) && heights.1 < 1.0 { heights } else { default })
     }
 
     /// The characters of the codes of a simple font (9.6.5).
-    fn encoding(&self) -> Result<BTreeMap<u8, char>> {
+    pub(crate) fn encoding(&self) -> Result<BTreeMap<u8, char>> {
         let table = |name: Option<&Name>| match name.map(Name::as_bytes) {
             Some(b"WinAnsiEncoding") => tables::WIN_ANSI,
             Some(b"MacRomanEncoding") => tables::MAC_ROMAN,
@@ -279,6 +282,42 @@ impl FontReader<'_, '_> {
             }
             other => Ok(table(other.as_name()).iter().copied().collect()),
         }
+    }
+
+    /// The widths of all codes of a simple font in glyph space, `None` for
+    /// characters of standard fonts that are not known, with ascent and
+    /// descent for font size 1.
+    pub(crate) fn code_widths(&self) -> Result<CodeWidths> {
+        let descriptor = self.dictionary(self.dict, "FontDescriptor")?;
+        let base = self.get(self.dict, "BaseFont")?;
+        let base = base.as_name().map(|n| String::from_utf8_lossy(n.as_bytes()).into_owned()).unwrap_or_default();
+        let base = base.split_once('+').map_or(base.as_str(), |(_, name)| name);
+        let standard = standard_font(base);
+        let heights = self.heights(&descriptor, standard.map_or((0.9, 0.25), |(_, up, down)| (up, down)))?;
+        if let Object::Array(list) = self.get(self.dict, "Widths")? {
+            let first = self.get(self.dict, "FirstChar")?.as_integer().unwrap_or(0);
+            let missing = self.get(&descriptor, "MissingWidth")?.as_number().unwrap_or(0.0);
+            let width = |code: i64| -> Result<Option<f64>> {
+                let width = usize::try_from(code - first).ok().and_then(|i| list.get(i));
+                let width = width.map(|o| self.file.resolve(o)).transpose()?;
+                Ok(Some(width.and_then(|o| o.as_number()).unwrap_or(missing)))
+            };
+            return Ok(((0..256).map(width).collect::<Result<_>>()?, heights));
+        }
+        let widths = match standard {
+            Some((None, ..)) => vec![Some(600.0); 256],
+            Some((Some(table), ..)) => {
+                let encoding = self.encoding()?;
+                let width = |code: u8| {
+                    let c = encoding.get(&code)?;
+                    table.iter().find(|(other, _)| other == c).map(|&(_, w)| f64::from(w))
+                };
+                (0..=255).map(width).collect()
+            }
+            None if base.starts_with("ZapfDingbats") || base.starts_with("Symbol") => vec![None; 256],
+            None => return Err(err(format!("the font {base} has no Widths (Table 109)"))),
+        };
+        Ok((widths, heights))
     }
 
     fn simple(&self) -> Result<TextFont> {
@@ -326,7 +365,7 @@ impl FontReader<'_, '_> {
     }
 
     /// The widths of the CIDs (9.7.4.3).
-    fn cid_widths(&self, cid_font: &Dictionary) -> Result<BTreeMap<i64, f64>> {
+    pub(crate) fn cid_widths(&self, cid_font: &Dictionary) -> Result<BTreeMap<i64, f64>> {
         let mut widths = BTreeMap::new();
         let bad = || err("W shall contain CIDs and widths (9.7.4.3)");
         let items = self.get(cid_font, "W")?;
@@ -349,15 +388,19 @@ impl FontReader<'_, '_> {
         Ok(widths)
     }
 
+    pub(crate) fn cid_font(&self) -> Result<Dictionary> {
+        let descendants = self.get(self.dict, "DescendantFonts")?;
+        match descendants.as_array().and_then(<[Object]>::first) {
+            Some(font) => Ok(self.file.resolve(font)?.as_dictionary().cloned().unwrap_or_default()),
+            None => Err(err("DescendantFonts shall be an array with one font (Table 119)")),
+        }
+    }
+
     fn composite(&self) -> Result<TextFont> {
         if self.get(self.dict, "Encoding")?.as_name().is_none_or(|n| *n != "Identity-H") {
             return Err(Error::unsupported("9.7.5", "form fields with Type 0 fonts that do not use Identity-H"));
         }
-        let descendants = self.get(self.dict, "DescendantFonts")?;
-        let cid_font = match descendants.as_array().and_then(<[Object]>::first) {
-            Some(font) => self.file.resolve(font)?.as_dictionary().cloned().unwrap_or_default(),
-            None => return Err(err("DescendantFonts shall be an array with one font (Table 119)")),
-        };
+        let cid_font = self.cid_font()?;
         let to_unicode = self.dict.get_reference("ToUnicode").map(|id| self.file.get(id)).transpose()?.flatten();
         let Some(IndirectBody::Stream(to_unicode)) = to_unicode else {
             return Err(Error::unsupported("9.10.2", "form fields with Type 0 fonts without ToUnicode"));

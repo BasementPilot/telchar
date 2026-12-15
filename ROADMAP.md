@@ -34,4 +34,5 @@ clause-level status.
 | M23 | Measures, viewports, dimension lines, maps | 12.9, 12.10 | Done (limitations in CONFORMANCE.md) |
 | M24 | Forms data format (FDF) | 12.7.8 | Done (limitations in CONFORMANCE.md) |
 | M25 | Rich text of fields and annotations | 12.7.4.3, 12.5.6.2, 12.5.6.6 | Done (limitations in CONFORMANCE.md) |
-| M26–M39 | The remaining gaps, listed in docs/implementation-plan.md | 7–14 | Planned |
+| M26 | Applying redactions | 12.5.6.23 | Done (limitations in CONFORMANCE.md) |
+| M27–M39 | The remaining gaps, listed in docs/implementation-plan.md | 7–14 | Planned |

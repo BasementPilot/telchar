@@ -517,7 +517,7 @@ impl DocumentBuilder {
                 }
                 Ok(d)
             }
-            AnnotationKind::Redaction { areas, interior, overlay } => {
+            AnnotationKind::Redaction { areas, interior, overlay, form } => {
                 let corners: Vec<Point> = areas.iter().flat_map(|q| q.0).collect();
                 check_points(&corners, 4)?;
                 let around = bounds(corners).unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0));
@@ -529,6 +529,10 @@ impl DocumentBuilder {
                 }
                 if let Some(overlay) = overlay {
                     self.overlay_entries(overlay, &mut d.entries)?;
+                }
+                if let Some(form) = form {
+                    self.form_box(*form)?;
+                    d.entries.set("RO", *form);
                 }
                 let content = d.form.content();
                 if a.pen(content) {

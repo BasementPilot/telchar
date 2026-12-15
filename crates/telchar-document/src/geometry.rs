@@ -168,6 +168,21 @@ impl Matrix {
         (self.a * x + self.c * y + self.e, self.b * x + self.d * y + self.f)
     }
 
+    /// The matrix that undoes this one, if there is one.
+    #[must_use]
+    pub fn inverse(&self) -> Option<Self> {
+        let det = self.a * self.d - self.b * self.c;
+        let inverse = Self {
+            a: self.d / det,
+            b: -self.b / det,
+            c: -self.c / det,
+            d: self.a / det,
+            e: (self.c * self.f - self.d * self.e) / det,
+            f: (self.b * self.e - self.a * self.f) / det,
+        };
+        (det != 0.0 && inverse.to_array().iter().all(|v| v.is_finite())).then_some(inverse)
+    }
+
     /// The six components.
     #[must_use]
     pub fn to_array(&self) -> [f64; 6] {
@@ -207,5 +222,10 @@ mod tests {
         let (x, y) = r.apply(1.0, 0.0);
         assert!(x.abs() < 1e-12 && (y - 1.0).abs() < 1e-12);
         assert_eq!(Matrix::IDENTITY.then(&m), m);
+        let skewed = Matrix { a: 2.0, b: 1.0, c: -1.0, d: 3.0, e: 5.0, f: 7.0 };
+        let (x, y) = skewed.apply(4.0, -2.0);
+        let (x, y) = skewed.inverse().unwrap().apply(x, y);
+        assert!((x - 4.0).abs() < 1e-12 && (y + 2.0).abs() < 1e-12);
+        assert_eq!(Matrix::scale(0.0, 1.0).inverse(), None);
     }
 }

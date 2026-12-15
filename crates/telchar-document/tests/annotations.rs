@@ -420,7 +420,12 @@ fn watermarks_printer_marks_files_and_redactions() {
         let (_, font) = fonts(doc);
         let overlay = Overlay { text: "removed".into(), style: TextStyle::new(font, 10.0), repeat: true };
         let areas = vec![Quad::from(rect())];
-        Annotation::new(AnnotationKind::Redaction { areas, interior: Some([0.0; 3]), overlay: Some(overlay) })
+        Annotation::new(AnnotationKind::Redaction {
+            areas,
+            interior: Some([0.0; 3]),
+            overlay: Some(overlay),
+            form: None,
+        })
     });
     assert_eq!(info.subtype, "Redact");
     assert!(["DA", "OverlayText", "Repeat", "IC", "QuadPoints"].iter().all(|k| info.dict.contains_key(k)));
