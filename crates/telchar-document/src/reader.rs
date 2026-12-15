@@ -462,6 +462,8 @@ impl<'a> Document<'a> {
                         Err(e) => push("7.8.2", format!("page {}: {e}", page.id)),
                     }
                 }
+                self.check_presentation(&pages, &mut push);
+                self.check_actions(&pages, &mut push);
                 self.check_structure(&pages, &mut push);
                 self.check_files(&pages, &mut push);
                 self.check_marked_properties(&pages, &mut push);

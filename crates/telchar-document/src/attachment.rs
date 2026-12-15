@@ -291,6 +291,13 @@ impl DocumentBuilder {
         Ok(id)
     }
 
+    /// Every file, and whether it is embedded.
+    pub(crate) fn known_files(&self) -> Vec<(FileId, bool)> {
+        let embedded =
+            |id: FileId| self.object(id.0).and_then(IndirectBody::dictionary).is_some_and(|d| d.contains_key("EF"));
+        self.files.added.iter().map(|(id, _)| (*id, embedded(*id))).collect()
+    }
+
     /// Lists a file among the attachments of the document (`EmbeddedFiles`,
     /// 7.11.4). `name` identifies it there and shall be unique.
     pub fn attach_file(&mut self, name: &str, file: FileId) -> Result<()> {
@@ -299,10 +306,12 @@ impl DocumentBuilder {
         if !embedded {
             return Err(err("only embedded files can be attached to the document (7.11.4)"));
         }
-        match self.files.attached.insert(encode_text_string(name).as_bytes().to_vec(), file) {
-            None => Ok(()),
-            Some(_) => Err(err(format!("there are two attachments with the name '{name}' (7.9.6)"))),
+        let key = encode_text_string(name).as_bytes().to_vec();
+        if self.files.attached.contains_key(&key) {
+            return Err(err(format!("there are two attachments with the name '{name}' (7.9.6)")));
         }
+        self.files.attached.insert(key, file);
+        Ok(())
     }
 
     /// Associates a file with the document as a whole (14.13.3). Requires

@@ -3,6 +3,7 @@
 //! link annotations (12.5.6.5) with go-to and URI actions (12.6.4.2,
 //! 12.6.4.8).
 
+use crate::action::{Action, Known};
 use crate::geometry::{Rect, number};
 use crate::optional::OptionalContent;
 use crate::structure::{ElementId, Resolved};
@@ -67,10 +68,11 @@ impl Destination {
 
 impl View {
     /// The destination array for a page or, in a structure destination, a
-    /// structure element (Table 149, 12.3.2.3).
-    fn destination(&self, first: ObjectId) -> Object {
+    /// structure element (Table 149, 12.3.2.3). For another file, the first
+    /// item is a page number or an element identifier.
+    pub(crate) fn destination(&self, first: impl Into<Object>) -> Object {
         let opt = |v: Option<f64>| v.map_or(Object::Null, number);
-        let mut a = vec![Object::Reference(first)];
+        let mut a = vec![first.into()];
         match *self {
             View::Xyz { left, top, zoom } => {
                 a.extend([Object::name("XYZ"), opt(left), opt(top), opt(zoom)]);
@@ -106,6 +108,8 @@ pub enum Target {
         /// How its page is displayed.
         view: View,
     },
+    /// Another action (12.6); `Target::from(action)` creates it.
+    Action(Box<Action>),
 }
 
 impl Target {
@@ -121,6 +125,7 @@ impl Target {
 pub(crate) struct Targets<'t> {
     pub(crate) pages: &'t [ObjectId],
     pub(crate) structure: &'t Resolved,
+    pub(crate) known: &'t Known,
 }
 
 impl Targets<'_> {
@@ -167,6 +172,7 @@ pub(crate) fn target_entry(target: &Target, targets: Targets<'_>) -> Result<(&'s
             targets.structure_destination(&mut action, *element, *view)?;
             Ok(("A", action.into()))
         }
+        Target::Action(action) => Ok(("A", action.write(targets)?.into())),
         Target::Named(name) => Ok(("Dest", Object::String(encode_text_string(name)))),
         Target::Uri(uri) => Ok((
             "A",

@@ -115,6 +115,22 @@ fn associations_with_every_kind_of_object() {
     assert_eq!(lists.get_array("MC1").unwrap().len(), 1, "an array of file specifications");
 }
 
+/// A refused name does not replace the attachment that has it.
+#[test]
+fn names_are_not_replaced() {
+    let mut doc = DocumentBuilder::new();
+    doc.add_page(page()).unwrap();
+    for (index, data) in ["first", "second"].into_iter().enumerate() {
+        let file = doc.add_file(&AttachedFile::embedded("a.txt", data)).unwrap();
+        assert_eq!(doc.attach_file("a", file).is_err(), index == 1);
+    }
+    let bytes = doc.finish().unwrap();
+    let read = Document::open(&bytes).unwrap();
+    let files = read.attachments().unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(read.file_data(&files[0].1).unwrap().unwrap(), b"first");
+}
+
 #[test]
 fn requirements_for_writing() {
     let mut doc = DocumentBuilder::new();
@@ -127,7 +143,8 @@ fn requirements_for_writing() {
     let number = doc.add_object(Object::from(1));
     assert!(doc.associate_file_with(number, external).is_err());
     doc.attach_file("a", undated).unwrap();
-    assert!(doc.attach_file("a", undated).is_err(), "names are unique");
+    let other = doc.add_file(&AttachedFile::embedded("other.txt", "other")).unwrap();
+    assert!(doc.attach_file("a", other).is_err(), "names are unique");
     for wrong in ["text", "", "text/", "text/plain; charset=utf-8", "text/a b", "text/ä"] {
         assert!(doc.add_file(&AttachedFile::embedded("a", "").with_media_type(wrong)).is_err(), "{wrong}");
     }

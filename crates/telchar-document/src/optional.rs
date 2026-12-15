@@ -407,6 +407,10 @@ impl LayerSet {
         self.layers.is_empty()
     }
 
+    pub(crate) fn ids(&self) -> impl Iterator<Item = LayerId> {
+        self.layers.iter().map(|(id, _)| *id)
+    }
+
     fn get(&self, id: LayerId) -> Result<&Layer> {
         let layer = self.layers.iter().find(|(l, _)| *l == id).map(|(_, l)| l);
         layer.ok_or_else(|| err("the layer was not added to this document"))

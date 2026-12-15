@@ -5,6 +5,7 @@
 //! a layout library) build on: it accepts finished content streams and resources and
 //! takes care of the document structure.
 
+use crate::action::Known;
 use crate::annotation::{Annotation, AnnotationId, AnnotationKind};
 use crate::attachment::{FileAttachment, FileId, Files};
 use crate::color::{ColorSpace, EmbeddedColorSpace};
@@ -18,6 +19,7 @@ use crate::icc::{IccColorSpace, IccProfile};
 use crate::navigation::{Destination, Link, OutlineItem, PageLabel, Target, Targets, View};
 use crate::optional::{LayerSet, OptionalContent};
 use crate::output_intent::OutputIntent;
+use crate::presentation::{DocumentView, PageBox, PageView};
 use crate::signature::FieldLock;
 use crate::standard::StandardType;
 use crate::structure::{Element, ElementId, NamespaceId, PageRef, PageTags, Resolved, Structure, err};
@@ -136,7 +138,6 @@ impl Resources {
 #[derive(Debug, Clone)]
 pub struct PageBuilder {
     media_box: Rect,
-    crop_box: Option<Rect>,
     rotate: i64,
     resources: Resources,
     content: ContentBuilder,
@@ -147,6 +148,7 @@ pub struct PageBuilder {
     group: Option<TransparencyGroup>,
     output_intents: Vec<ObjectId>,
     files: Vec<FileId>,
+    pub(crate) view: PageView,
 }
 
 /// An annotation that is written when the document is finished.
@@ -165,7 +167,6 @@ impl PageBuilder {
     pub fn new(media_box: Rect) -> Self {
         Self {
             media_box,
-            crop_box: None,
             rotate: 0,
             resources: Resources::default(),
             content: ContentBuilder::new(),
@@ -175,6 +176,7 @@ impl PageBuilder {
             group: None,
             output_intents: Vec::new(),
             files: Vec::new(),
+            view: PageView::default(),
         }
     }
 
@@ -200,8 +202,7 @@ impl PageBuilder {
 
     /// Sets the crop box.
     pub fn set_crop_box(&mut self, crop_box: Rect) -> &mut Self {
-        self.crop_box = Some(crop_box);
-        self
+        self.set_box(PageBox::Crop, crop_box)
     }
 
     /// Sets `Rotate`; shall be a multiple of 90 (Table 31).
@@ -558,6 +559,7 @@ struct FinishedPage {
     dict: Dictionary,
     links: Vec<(PageAnnotation, bool)>,
     tags: PageTags,
+    view: PageView,
 }
 
 /// What a name in the `Dests` name tree stands for.
@@ -587,6 +589,7 @@ pub struct DocumentBuilder {
     pub(crate) form: FormState,
     pub(crate) files: Files,
     pub(crate) layers: LayerSet,
+    pub(crate) view: DocumentView,
 }
 
 impl std::fmt::Debug for DocumentBuilder {
@@ -630,6 +633,7 @@ impl DocumentBuilder {
             form: FormState::default(),
             files: Files::default(),
             layers: LayerSet::default(),
+            view: DocumentView::default(),
         }
     }
 
@@ -1009,9 +1013,7 @@ impl DocumentBuilder {
         let data = page.content.finish()?;
         let mut dict =
             Dictionary::new().with("Type", Object::name("Page")).with("MediaBox", page.media_box.to_object());
-        if let Some(crop) = page.crop_box {
-            dict.set("CropBox", crop.to_object());
-        }
+        self.write_page_view(&page.view, page.media_box, &mut dict)?;
         if page.rotate != 0 {
             dict.set("Rotate", page.rotate);
         }
@@ -1034,9 +1036,12 @@ impl DocumentBuilder {
             dict.set("AF", self.associations(&page.files)?);
         }
         for (k, v) in page.extra.iter() {
+            if dict.get_bytes(k.as_bytes()).is_some() {
+                return Err(err(format!("the page entry {} is set twice", String::from_utf8_lossy(k.as_bytes()))));
+            }
             dict.insert(k.clone(), v.clone());
         }
-        self.pages.push(FinishedPage { dict, links: page.links, tags: page.tags });
+        self.pages.push(FinishedPage { dict, links: page.links, tags: page.tags, view: page.view });
         Ok(self.pages.len() - 1)
     }
 
@@ -1044,8 +1049,25 @@ impl DocumentBuilder {
     pub fn finish(mut self) -> Result<Vec<u8>> {
         let page_ids: Vec<ObjectId> = (0..self.pages.len()).map(|_| self.writer.reserve()).collect();
         let resolved = self.resolve_structure()?;
-        let targets = Targets { pages: &page_ids, structure: &resolved };
+        let annotations = self.pages.iter().flat_map(|p| &p.links).filter_map(|(annotation, _)| match annotation {
+            PageAnnotation::Ready(id, _) => Some(*id),
+            _ => None,
+        });
+        let known = Known {
+            annotations: annotations.collect(),
+            fields: self.form.names(),
+            files: self.known_files(),
+            layers: self.layers.ids().collect(),
+            articles: self.view.articles(),
+        };
+        let targets = Targets { pages: &page_ids, structure: &resolved, known: &known };
         self.number_fields();
+        for (index, &id) in page_ids.iter().enumerate() {
+            let view = std::mem::take(&mut self.pages[index].view);
+            let mut dict = std::mem::take(&mut self.pages[index].dict);
+            self.write_page_actions(&view, id, targets, &mut dict)?;
+            self.pages[index].dict = dict;
+        }
         let structure_root = self.write_links(targets)?;
         let root_node = self.build_page_tree(&page_ids)?;
         let mut catalog = Dictionary::new().with("Type", Object::name("Catalog")).with("Pages", root_node);
@@ -1055,6 +1077,12 @@ impl DocumentBuilder {
             catalog.set("StructTreeRoot", root);
         }
         self.write_navigation(targets, &mut catalog)?;
+        self.write_view(targets, &mut catalog)?;
+        for key in ["PageMode", "PageLayout", "ViewerPreferences", "OpenAction", "AA", "URI", "Threads"] {
+            if catalog.contains_key(key) && self.catalog.contains_key(key) {
+                return Err(err(format!("the catalog entry {key} is set twice")));
+            }
+        }
         if let Some(properties) = self.layers.write()? {
             if self.catalog.contains_key("OCProperties") {
                 return Err(err("OCProperties is managed by the builder"));
@@ -1247,14 +1275,6 @@ impl DocumentBuilder {
         self.structure.map_role(namespace, name, role)
     }
 
-    /// Shows the document title instead of the file name in the window title
-    /// (`DisplayDocTitle`, Table 147).
-    pub fn set_display_doc_title(&mut self) {
-        let mut preferences = self.catalog.get_dictionary("ViewerPreferences").cloned().unwrap_or_default();
-        preferences.set("DisplayDocTitle", true);
-        self.catalog.set("ViewerPreferences", preferences);
-    }
-
     /// Writes the outline, the name trees and `PageLabels`.
     fn write_navigation(&mut self, targets: Targets<'_>, catalog: &mut Dictionary) -> Result<()> {
         if !self.outline.is_empty() {
@@ -1291,6 +1311,18 @@ impl DocumentBuilder {
             let writer = &mut self.writer;
             let tree = crate::navigation::build_tree(entries, false, &mut |d| writer.add(d));
             trees.push(("EmbeddedFiles", self.writer.add(tree)));
+        }
+        if !self.view.scripts.is_empty() {
+            let script = |(name, script): (&Vec<u8>, &String)| {
+                (
+                    Object::String(telchar_syntax::PdfString::literal(name.clone())),
+                    crate::action::script_action(script).into(),
+                )
+            };
+            let entries = self.view.scripts.iter().map(script).collect();
+            let writer = &mut self.writer;
+            let tree = crate::navigation::build_tree(entries, false, &mut |d| writer.add(d));
+            trees.push(("JavaScript", self.writer.add(tree)));
         }
         if !trees.is_empty() {
             let mut names = match self.catalog.remove(b"Names") {

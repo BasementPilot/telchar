@@ -1,14 +1,15 @@
 //! Writing the fields and widgets of a new document (ISO 32000-2 12.7.3,
 //! 12.7.4, 12.5.6.19). The types are in [`crate::form`].
 
+use crate::action::{Action, FieldEvent, WidgetEvent, additional_actions, script_action};
 use crate::appearance::{
     DefaultAppearance, DeviceColor, Frame, Mark, Shown, VariableText, characteristics, draw_mark, rotated,
 };
 use crate::builder::{DocumentBuilder, ResourceKind};
 use crate::field_font::FieldFontEntry;
 use crate::form::{
-    Alignment, CheckBox, ChoiceKind, ChoiceOption, Field, FieldId, FieldKind, FieldSelection, Highlight, PushButton,
-    RadioButtons, TextStyle, Widget, check_text, choice_value, flags,
+    Alignment, CheckBox, ChoiceKind, ChoiceOption, Field, FieldId, FieldKind, Highlight, PushButton, RadioButtons,
+    TextStyle, Widget, check_text, choice_value, flags,
 };
 use crate::geometry::Rect;
 use crate::graphics::FormBuilder;
@@ -39,6 +40,7 @@ struct PlacedWidget {
     normal: Option<ObjectId>,
     /// The appearance of a button that is on.
     on: Option<ObjectId>,
+    events: Vec<(WidgetEvent, Action)>,
     written: bool,
 }
 
@@ -48,6 +50,8 @@ struct FieldEntry {
     kind: Kind,
     dict: Dictionary,
     widgets: Vec<PlacedWidget>,
+    /// Whether the field has a script that calculates its value.
+    calculated: bool,
 }
 
 /// The form of the document being built.
@@ -59,8 +63,17 @@ pub(crate) struct FormState {
     /// The number of the first font name that the document does not use.
     pub(crate) first_font: usize,
     fields: Vec<FieldEntry>,
+    /// The order in which fields are calculated, as far as it was given.
+    calculation_order: Vec<FieldId>,
     /// The fields' identifiers, assigned when the document is finished.
     ids: Vec<ObjectId>,
+}
+
+impl FormState {
+    /// The fully qualified names of all fields.
+    pub(crate) fn names(&self) -> Vec<String> {
+        self.fields.iter().map(|f| f.name.clone()).collect()
+    }
 }
 
 /// Identifies a widget of a field.
@@ -243,7 +256,36 @@ impl DocumentBuilder {
                 dict.set(key, encode_text_string(text));
             }
         }
-        self.add_entry(field.name, kind, dict)
+        let mut scripts = Dictionary::new();
+        for (event, script) in &field.scripts {
+            if matches!(kind, Kind::CheckBox(_) | Kind::Radio(_) | Kind::Button(_)) {
+                return Err(err(format!("the button field {} has no events (12.6.3 NOTE 2)", field.name)));
+            }
+            if scripts.contains_key(event.key()) {
+                return Err(err(format!("the field {} has two scripts for an event", field.name)));
+            }
+            scripts.set(event.key(), script_action(script));
+        }
+        let calculated = scripts.contains_key(FieldEvent::Calculate.key());
+        if !scripts.is_empty() {
+            dict.set("AA", scripts);
+        }
+        let id = self.add_entry(field.name, kind, dict)?;
+        self.form.fields[id.0].calculated = calculated;
+        Ok(id)
+    }
+
+    /// Sets the order in which the scripts for [`FieldEvent::Calculate`] run
+    /// (`CO`, Table 224). Fields that are not named follow in the order in
+    /// which they were added.
+    pub fn set_calculation_order(&mut self, fields: &[FieldId]) -> Result<()> {
+        for (index, field) in fields.iter().enumerate() {
+            if !self.form.fields.get(field.0).is_some_and(|f| f.calculated) || fields[..index].contains(field) {
+                return Err(err("the calculation order shall name fields with a calculation script, each once"));
+            }
+        }
+        self.form.calculation_order = fields.to_vec();
+        Ok(())
     }
 
     fn add_entry(&mut self, name: String, kind: Kind, dict: Dictionary) -> Result<FieldId> {
@@ -255,7 +297,7 @@ impl DocumentBuilder {
             let message = format!("the field name {name:?} conflicts with the field {:?} (12.7.4.2)", other.name);
             return Err(err(message));
         }
-        self.form.fields.push(FieldEntry { name, kind, dict, widgets: Vec::new() });
+        self.form.fields.push(FieldEntry { name, kind, dict, widgets: Vec::new(), calculated: false });
         Ok(FieldId(self.form.fields.len() - 1))
     }
 
@@ -311,8 +353,9 @@ impl DocumentBuilder {
         if let Some(highlight) = highlight {
             dict.set("H", Object::name(highlight.name()));
         }
+        let events = widget.events.clone();
         let mut placed =
-            PlacedWidget { id: self.reserve(), dict, option: None, normal: None, on: None, written: false };
+            PlacedWidget { id: self.reserve(), dict, option: None, normal: None, on: None, events, written: false };
         if signature {
             // Nothing is visible before signing, but there shall be an
             // appearance unless the rectangle is empty (Table 166).
@@ -461,12 +504,24 @@ impl DocumentBuilder {
         if let Kind::Button(PushButton { action: Some(action), .. }) = &entry.kind {
             dict.set("A", action.write(targets)?);
         }
+        let events = widget.events.iter().map(|(event, action)| (event.key(), action));
+        let mut events = additional_actions(events, targets)?;
         if entry.widgets.len() == 1 {
             for (key, value) in entry.dictionary()?.iter() {
-                dict.insert(key.clone(), value.clone());
+                // The events of the widget and of the field have different keys.
+                if *key == "AA"
+                    && let Object::Dictionary(scripts) = value
+                {
+                    scripts.iter().for_each(|(k, v)| events.insert(k.clone(), v.clone()));
+                } else {
+                    dict.insert(key.clone(), value.clone());
+                }
             }
         } else {
             dict.set("Parent", self.form.ids[placed.field]);
+        }
+        if !events.is_empty() {
+            dict.set("AA", events);
         }
         let id = widget.id;
         self.set_object(id, dict)?;
@@ -484,14 +539,6 @@ impl DocumentBuilder {
         for entry in &self.form.fields {
             if entry.widgets.iter().any(|w| !w.written) {
                 return Err(err(format!("a page with the form field {} was not added to the document", entry.name)));
-            }
-            let Kind::Button(PushButton { action: Some(action), .. }) = &entry.kind else { continue };
-            for name in action.fields() {
-                let selection = FieldSelection::Only(vec![name.clone()]);
-                if !self.form.fields.iter().any(|f| selection.contains(&f.name)) {
-                    let message = format!("the action of the button {} names no field: {name:?}", entry.name);
-                    return Err(err(message));
-                }
             }
         }
         // Non-terminal fields by name, and the kids of every node. The kids
@@ -548,6 +595,13 @@ impl DocumentBuilder {
                 fonts.insert(font.name.clone(), font.id);
             }
             form.set("DR", Dictionary::new().with("Font", fonts));
+        }
+        let mut order: Vec<usize> = self.form.calculation_order.iter().map(|f| f.0).collect();
+        let rest = (0..self.form.fields.len()).filter(|i| self.form.fields[*i].calculated && !order.contains(i));
+        let rest: Vec<usize> = rest.collect();
+        order.extend(rest);
+        if !order.is_empty() {
+            form.set("CO", Object::Array(order.into_iter().map(|i| self.form.ids[i].into()).collect()));
         }
         if self.form.fields.iter().any(|f| matches!(f.kind, Kind::Signature)) {
             // SignaturesExist (Table 225).

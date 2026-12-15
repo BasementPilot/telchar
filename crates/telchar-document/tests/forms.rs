@@ -3,10 +3,10 @@
 //! (ISO 32000-2 12.7).
 
 use telchar_document::{
-    Access, Alignment, BorderStyle, ButtonAction, CheckBox, ChoiceField, ChoiceKind, ChoiceOption, Destination,
-    DeviceColor, Document, DocumentBuilder, Encryption, EncryptionAlgorithm, Field, FieldFont, FieldKind,
-    FieldSelection, FieldType, FieldValue, FontId, Mark, PageBuilder, Permissions, RadioButtons, Rect, SubmitFormat,
-    Target, TextField, TextStyle, Widget,
+    Access, Action, Alignment, BorderStyle, CheckBox, ChoiceField, ChoiceKind, ChoiceOption, Destination, DeviceColor,
+    Document, DocumentBuilder, Encryption, EncryptionAlgorithm, Field, FieldFont, FieldKind, FieldSelection, FieldType,
+    FieldValue, FontId, Mark, PageBuilder, Permissions, RadioButtons, Rect, SubmitFormat, Target, TextField, TextStyle,
+    Widget,
 };
 use telchar_file::{IncrementalUpdate, PdfFile};
 use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, PdfString};
@@ -74,7 +74,7 @@ fn sample() -> Vec<u8> {
     let list = doc.add_field(Field::choice("list", list)).unwrap();
     page.add_widget(&mut doc, list, Widget::new(Rect::new(240.0, 200.0, 380.0, 260.0))).unwrap();
 
-    let reset = ButtonAction::Reset(FieldSelection::AllExcept(vec!["person".into()]));
+    let reset = Action::Reset(FieldSelection::AllExcept(vec!["person".into()]));
     let reset = doc.add_field(Field::button("reset", style, "Löschen", Some(reset))).unwrap();
     page.add_widget(&mut doc, reset, Widget::new(Rect::new(240.0, 20.0, 320.0, 40.0))).unwrap();
     doc.add_page(page).unwrap();
@@ -505,7 +505,7 @@ fn documents_must_be_complete() {
     });
     assert!(option.unwrap_err().to_string().contains("option"));
     let action = build(&|doc, first, style| {
-        let action = ButtonAction::Reset(FieldSelection::Only(vec!["missing".into()]));
+        let action = Action::Reset(FieldSelection::Only(vec!["missing".into()]));
         let button = doc.add_field(Field::button("b", style, "Reset", Some(action))).unwrap();
         first.add_widget(doc, button, Widget::new(rect(0))).unwrap();
     });
@@ -524,7 +524,7 @@ fn button_actions() {
     let style = TextStyle { alignment: Alignment::Right, ..TextStyle::new(font, 10.0) };
     doc.add_field(Field::text("a.b", TextField::new(style))).unwrap();
     let mut first = page();
-    let submit = |format| ButtonAction::Submit {
+    let submit = |format| Action::Submit {
         url: "https://example.com/ä".into(),
         fields: FieldSelection::Only(vec!["a".into()]),
         format,
@@ -534,9 +534,9 @@ fn button_actions() {
         submit(SubmitFormat::Fdf),
         submit(SubmitFormat::HtmlGet),
         submit(SubmitFormat::Pdf),
-        ButtonAction::Go(Target::Destination(Destination::page_top(0, 400.0))),
-        ButtonAction::Go(Target::Uri("https://example.com/".into())),
-        ButtonAction::Reset(FieldSelection::All),
+        Action::Go(Target::Destination(Destination::page_top(0, 400.0))),
+        Action::Go(Target::Uri("https://example.com/".into())),
+        Action::Reset(FieldSelection::All),
     ];
     for (i, action) in actions.into_iter().enumerate() {
         let button = doc.add_field(Field::button(format!("button{i}"), style, "Go", Some(action))).unwrap();

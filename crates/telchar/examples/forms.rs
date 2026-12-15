@@ -12,9 +12,9 @@
 
 use telchar::document::metadata::{WTPDF_ACCESSIBILITY, WTPDF_REUSE};
 use telchar::document::{
-    Alignment, BorderStyle, ButtonAction, ChoiceField, ChoiceKind, ChoiceOption, DeviceColor, Document,
-    DocumentBuilder, ElementId, Field, FieldId, FieldSelection, FontId, Mark, Metadata, PageBuilder, Rect,
-    StandardType as T, SubmitFormat, TextField, TextStyle, Widget, WtpdfLevel,
+    Action, Alignment, BorderStyle, ChoiceField, ChoiceKind, ChoiceOption, DeviceColor, Document, DocumentBuilder,
+    ElementId, Field, FieldId, FieldSelection, FontId, Mark, Metadata, PageBuilder, Rect, StandardType as T,
+    SubmitFormat, TextField, TextStyle, Widget, WtpdfLevel,
 };
 
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../");
@@ -125,14 +125,13 @@ fn build(declare: bool) -> telchar::Result<Vec<u8>> {
     let widget = input(Rect::new(FIELDS, 344.0, FIELDS + 14.0, 358.0)).with_mark(Mark::Check, BLUE);
     form.labelled(root, "Send me the newsletter", FIELDS + 20.0, 347.0, news, widget)?;
 
-    let submit = ButtonAction::Submit {
+    let submit = Action::Submit {
         url: "https://example.com/register".into(),
         fields: FieldSelection::All,
         format: SubmitFormat::Fdf,
         include_empty: false,
     };
-    let buttons =
-        [("submit", "Send", submit, FIELDS), ("reset", "Clear", ButtonAction::Reset(FieldSelection::All), 290.0)];
+    let buttons = [("submit", "Send", submit, FIELDS), ("reset", "Clear", Action::Reset(FieldSelection::All), 290.0)];
     for (name, caption, action, x) in buttons {
         let button = form.doc.add_field(Field::button(name, style, caption, Some(action)))?;
         let element = form.doc.add_element(Some(root), T::Form)?;

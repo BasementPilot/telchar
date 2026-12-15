@@ -44,7 +44,7 @@ fn book(mode: XrefMode, open_at: usize) -> telchar::Result<Vec<u8>> {
     doc.attach_file("readme.txt", file)?;
     if open_at > 0 {
         doc.add_named_destination("start", Destination::page_top(open_at, size.height()));
-        doc.set_catalog_entry("OpenAction", telchar::syntax::PdfString::literal("start"))?;
+        doc.set_open_action(Target::Named("start".into()));
     }
     doc.finish()
 }

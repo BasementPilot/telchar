@@ -7,7 +7,7 @@ use telchar_document::{
 };
 use telchar_file::{IncrementalUpdate, PdfFile, Version, check_file};
 use telchar_images::{ColorSpace, Image};
-use telchar_syntax::{Dictionary, ErrorKind, Object, ObjectId, PdfString};
+use telchar_syntax::{Dictionary, ErrorKind, Object, ObjectId};
 
 const FONT: &[u8] = include_bytes!("../../../tests/fixtures/fonts/Inter-Regular.ttf");
 
@@ -108,7 +108,7 @@ fn same_document() {
                 doc.set_linearized(true);
                 if open.is_some() {
                     // A named destination.
-                    doc.set_catalog_entry("OpenAction", PdfString::literal("ende")).unwrap();
+                    doc.set_open_action(Target::Named("ende".into()));
                 }
                 let bytes = doc.finish().unwrap();
                 let file = PdfFile::parse(&bytes).unwrap();

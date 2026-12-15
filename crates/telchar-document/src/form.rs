@@ -12,14 +12,14 @@
 //! [`Document::form`](crate::Document::form) and
 //! [`Document::fill_form`](crate::Document::fill_form).
 
+use crate::action::{Action, FieldEvent, WidgetEvent};
 use crate::appearance::{BorderStyle, DeviceColor, Mark};
 use crate::field_font::FieldFont;
 use crate::fields::LockedFields;
 use crate::geometry::Rect;
-use crate::navigation::{Target, Targets, target_entry, uri_ascii};
 use crate::optional::OptionalContent;
 use crate::structure::err;
-use telchar_syntax::{Dictionary, Object, PdfString, Result, encode_text_string};
+use telchar_syntax::{Object, Result, encode_text_string};
 
 /// Flags of fields (Tables 227, 229, 231 and 233).
 pub(crate) mod flags {
@@ -315,79 +315,6 @@ pub enum SubmitFormat {
     Pdf,
 }
 
-/// What a push-button does.
-#[derive(Debug, Clone, PartialEq)]
-pub enum ButtonAction {
-    /// Goes to a destination or opens a URI.
-    Go(Target),
-    /// Sets fields to their default values (12.7.6.3).
-    Reset(FieldSelection),
-    /// Sends the values of fields to a server (12.7.6.2).
-    Submit {
-        /// The address of the script on the server.
-        url: String,
-        /// The fields.
-        fields: FieldSelection,
-        /// The format of the data.
-        format: SubmitFormat,
-        /// Whether names of fields without value are sent as well.
-        include_empty: bool,
-    },
-}
-
-impl ButtonAction {
-    /// The fields that the action names.
-    pub(crate) fn fields(&self) -> &[String] {
-        match self {
-            Self::Reset(selection) | Self::Submit { fields: selection, .. } => match selection {
-                FieldSelection::All => &[],
-                FieldSelection::Only(names) | FieldSelection::AllExcept(names) => names,
-            },
-            Self::Go(_) => &[],
-        }
-    }
-
-    pub(crate) fn write(&self, targets: Targets<'_>) -> Result<Dictionary> {
-        let action =
-            |s: &'static str| Dictionary::new().with("Type", Object::name("Action")).with("S", Object::name(s));
-        // `Fields` and the flag Include/Exclude (Tables 239 to 242).
-        let select = |d: Dictionary, selection: &FieldSelection| {
-            let names = |names: &[String]| Object::Array(names.iter().map(|n| encode_text_string(n).into()).collect());
-            match selection {
-                FieldSelection::All => (d, 0),
-                FieldSelection::Only(list) => (d.with("Fields", names(list)), 0),
-                FieldSelection::AllExcept(list) => (d.with("Fields", names(list)), 1),
-            }
-        };
-        Ok(match self {
-            Self::Go(target) => match target_entry(target, targets)? {
-                ("Dest", destination) => action("GoTo").with("D", destination),
-                (_, Object::Dictionary(action)) => action,
-                _ => return Err(err("a button cannot have this target")),
-            },
-            Self::Reset(selection) => {
-                let (d, flags) = select(action("ResetForm"), selection);
-                d.with("Flags", flags)
-            }
-            Self::Submit { url, fields, format, include_empty } => {
-                let file = Dictionary::new()
-                    .with("Type", Object::name("Filespec"))
-                    .with("FS", Object::name("URL"))
-                    .with("F", PdfString::literal(uri_ascii(url)));
-                let format = match format {
-                    SubmitFormat::Fdf => 0,
-                    SubmitFormat::Html => 1 << 2,
-                    SubmitFormat::HtmlGet => (1 << 2) | (1 << 3),
-                    SubmitFormat::Xfdf => 1 << 5,
-                    SubmitFormat::Pdf => 1 << 8,
-                };
-                let (d, flags) = select(action("SubmitForm").with("F", file), fields);
-                d.with("Flags", flags | format | if *include_empty { 1 << 1 } else { 0 })
-            }
-        })
-    }
-}
-
 /// A push-button (12.7.5.2.2).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PushButton {
@@ -396,7 +323,7 @@ pub struct PushButton {
     /// The caption (`CA`, Table 192).
     pub caption: String,
     /// What the button does.
-    pub action: Option<ButtonAction>,
+    pub action: Option<Action>,
 }
 
 /// The type of a field with its value.
@@ -432,6 +359,9 @@ pub struct Field {
     pub required: bool,
     /// Whether the field is never submitted.
     pub no_export: bool,
+    /// ECMAScript programs that run at events (Table 199). Not for buttons,
+    /// check boxes and radio buttons.
+    pub scripts: Vec<(FieldEvent, String)>,
 }
 
 impl Field {
@@ -446,6 +376,7 @@ impl Field {
             read_only: false,
             required: false,
             no_export: false,
+            scripts: Vec::new(),
         }
     }
 
@@ -476,8 +407,15 @@ impl Field {
 
     /// A push-button.
     #[must_use]
-    pub fn button(name: impl Into<String>, style: TextStyle, caption: &str, action: Option<ButtonAction>) -> Self {
+    pub fn button(name: impl Into<String>, style: TextStyle, caption: &str, action: Option<Action>) -> Self {
         Self::new(name, FieldKind::Button(PushButton { style, caption: caption.to_owned(), action }))
+    }
+
+    /// Sets the ECMAScript program that runs at an event.
+    #[must_use]
+    pub fn with_script(mut self, event: FieldEvent, script: impl Into<String>) -> Self {
+        self.scripts.push((event, script.into()));
+        self
     }
 
     /// Sets the name that viewers show.
@@ -546,6 +484,8 @@ pub struct Widget {
     pub hidden: bool,
     /// `OC`: when the widget is visible (8.11.3.3).
     pub visibility: Option<OptionalContent>,
+    /// What happens at events (Table 197).
+    pub events: Vec<(WidgetEvent, Action)>,
 }
 
 impl Widget {
@@ -567,7 +507,15 @@ impl Widget {
             print: true,
             hidden: false,
             visibility: None,
+            events: Vec::new(),
         }
+    }
+
+    /// Sets what happens at an event.
+    #[must_use]
+    pub fn on(mut self, event: WidgetEvent, action: Action) -> Self {
+        self.events.push((event, action));
+        self
     }
 
     /// The button for this option of a radio button field.

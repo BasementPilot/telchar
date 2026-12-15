@@ -16,6 +16,8 @@
 //! ```
 #![forbid(unsafe_code)]
 
+pub mod action;
+pub mod action_reader;
 pub mod annotation;
 mod annotation_check;
 pub mod annotation_reader;
@@ -49,6 +51,8 @@ pub mod navigation;
 pub mod optional;
 pub mod output_intent;
 pub mod pattern;
+pub mod presentation;
+pub mod presentation_check;
 pub mod reader;
 pub mod shading;
 pub mod signature;
@@ -62,6 +66,11 @@ pub mod transparency;
 pub mod verify;
 pub mod wtpdf;
 
+pub use action::{
+    Action, DocumentEvent, EmbeddedStep, FieldEvent, HideTarget, LayerChange, NamedAction, PageEvent, RemoteArticle,
+    RemoteDestination, WidgetEvent,
+};
+pub use action_reader::{ActionInfo, ActionPlace};
 pub use annotation::{
     Annotation, AnnotationId, AnnotationKind, AnnotationState, Callout, Caption, FixedPrint, FreeText, Leaders,
     LineEnding, LineShape, NoteIcon, Overlay, Point, Popup, Quad, Reply, Stamp, StampName, TextMarkup,
@@ -83,8 +92,8 @@ pub use telchar_images::StencilMask;
 pub use field_font::FieldFont;
 pub use fields::{FormField, LockedFields};
 pub use form::{
-    Alignment, ButtonAction, CheckBox, ChoiceField, ChoiceKind, ChoiceOption, Field, FieldId, FieldKind,
-    FieldSelection, Highlight, PushButton, RadioButtons, SubmitFormat, TextField, TextStyle, Widget,
+    Alignment, CheckBox, ChoiceField, ChoiceKind, ChoiceOption, Field, FieldId, FieldKind, FieldSelection, Highlight,
+    PushButton, RadioButtons, SubmitFormat, TextField, TextStyle, Widget,
 };
 pub use form_reader::{FieldInfo, FieldType, FieldValue, Form, FormFiller};
 pub use function::{Function, Sampled};
@@ -102,6 +111,11 @@ pub use optional::{
 };
 pub use output_intent::{OutputIntent, OutputIntentSubtype};
 pub use pattern::{TilingPattern, TilingType};
+pub use presentation::{
+    Article, ArticleId, Duplex, Guideline, Motion, PageBox, PageLayout, PageMode, PresentationStep, PrintScaling,
+    ReadingDirection, Transition, TransitionStyle, ViewerPreferences,
+};
+pub use presentation_check::ArticleInfo;
 pub use reader::{Document, LinkEntry, OutlineEntry, PageInfo};
 pub use shading::{ColorFunction, Geometry, MeshEdge, MeshVertex, Patch, Shading};
 pub use signature::{AllowedChanges, FieldLock, SignatureFormat, SignatureOptions};

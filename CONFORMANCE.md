@@ -69,9 +69,9 @@ independent validator was available.
 | ISO/TS 32001 | SHA-3 and SHAKE256 in signatures and time-stamps | Done | crypto, pki, document `signature` | — |
 | ISO/TS 32002 | ECDSA (NIST and Brainpool curves), Ed25519, Ed448 | Done | crypto, pki, document `signature` (all nine key types) | Checked with OpenSSL, EdDSA with `cryptography` |
 | ISO/TS 32004 | MAC tokens, standalone and attached to signatures | Done | pki `mac`, file `integrity`, example `signed-encrypted.pdf` | The attached token was checked with an independent implementation; no reader that supports this was available |
-| 7.7.2 | Catalog (Type, Version, Pages) | Partial | document | Other catalog entries are passed through, not validated |
+| 7.7.2 | Catalog: Type, Version, Pages, page mode and layout, `OpenAction`, base URI and the entries in the rows below | Partial | document | Other entries are passed through, not validated |
 | 7.7.3.2 | Page tree nodes, Count, Parent | Done | document | Builder writes balanced trees (fan-out 32); reader detects cycles and shared nodes |
-| 7.7.3.3 | Page objects (MediaBox, CropBox, Rotate, Resources, Contents) | Partial | document | Other page entries pass through via `set_entry` |
+| 7.7.3.3 | Page objects: boundaries, Rotate, Resources, Contents, `UserUnit`, `Dur`, `Trans`, `Thumb`, `B`, `AA`, `PresSteps` | Partial | document | Other page entries pass through via `set_entry`; `PieceInfo`, `SeparationInfo`, `VP` and `DPart` are not supported |
 | 7.7.3.4 | Inheritance of page attributes | Done | document | — |
 | 7.8.2 | Content streams, BX/EX, operand counts, inline images | Done | document | — |
 | 7.8.3 | Resource dictionaries | Done | document | — |
@@ -107,11 +107,15 @@ independent validator was available.
 | 14.3.2 | Metadata streams (XMP, ISO 16684-1) written natively | Done | document, pypdf XMP parser, MuPDF | dc:title/creator/description/language, pdf:Keywords/Producer, xmp:CreatorTool/CreateDate/ModifyDate/MetadataDate; reading returns the XML text only |
 | 14.3.3 | Document information dictionary | Done | document | Builder writes only CreationDate and ModDate (others deprecated in 2.0); reader decodes all entries and diagnoses invalid ones |
 | 7.9.6 / 7.9.7 | Name and number trees: balanced writing with Limits, reading with order and Limits checks | Done | document `navigation` | Intermediate-node Limits are written but only leaf Limits are verified when reading |
+| 12.2 | Viewer preferences (Table 147), page mode, page layout | Done | document `actions`, `tools/verify_presentation.py` (MuPDF, pypdf) | — |
 | 12.3.2 | Explicit destinations (all Table 149 forms), named destinations (Dests name tree, catalog Dests) | Done | document, MuPDF, pypdf | — |
 | 12.3.2.3 | Structure destinations (`SD` with `D`) for links, outline items and named destinations | Done | document `structure`, MuPDF (page destination) | — |
 | 12.3.3 | Document outline: linked lists, Count (open/closed), colour, flags; reader validates structure | Done | document, MuPDF, pypdf | — |
+| 12.3.4 | Thumbnail images | Done | document `actions`, `tools/verify_presentation.py` (MuPDF, pypdf) | The caller provides the images; not in linearized files |
 | 12.4.2 | Page labels (all styles, prefix, St) | Done | document, MuPDF, pypdf | — |
-| 12.5.2, 12.5.3 | Entries of all annotations, flags; unique names; reading with `Document::annotations`, diagnostics | Done | document `annotations`, `tools/verify_annotations.py` (MuPDF, pypdf), Windows PDF engine | `BM` is not written: blend modes are part of the appearance. Additional actions are not written |
+| 12.4.3 | Articles: threads and beads, with their metadata entries; `Document::articles`, diagnostics | Done | document `actions`, `tools/verify_presentation.py` (MuPDF, pypdf) | Not in linearized files |
+| 12.4.4 | Presentations: display duration, all transitions, navigation nodes | Done | document `actions`, `tools/verify_presentation.py` (MuPDF, pypdf) | No available viewer plays the steps; the script follows 12.4.4.2 |
+| 12.5.2, 12.5.3 | Entries of all annotations, flags; unique names; reading with `Document::annotations`, diagnostics | Done | document `annotations`, `tools/verify_annotations.py` (MuPDF, pypdf), Windows PDF engine | `BM` is not written: blend modes are part of the appearance |
 | 12.5.4 | Border styles: solid, dashed, cloudy | Partial | document `annotations`, `tools/verify_annotations.py` (MuPDF, pypdf), Windows PDF engine | Beveled, inset and underlined borders only for widgets; `Border` only for links |
 | 12.5.5 | Appearance streams for all annotations that are created | Done | document `annotations`, `tools/verify_annotations.py` (MuPDF, pypdf), Windows PDF engine | Normal appearances only, except for buttons of forms |
 | 12.5.6.2, 12.5.6.3 | Markup annotations: author, dates, opacity, replies, groups, states | Partial | document `annotations`, `tools/verify_annotations.py` (MuPDF, pypdf), Windows PDF engine | Rich text (`RC`) and `ExData` are not written |
@@ -124,15 +128,15 @@ independent validator was available.
 | 12.5.6.12, 12.5.6.13 | Rubber stamps (14 standard names, own names, images, forms) and ink | Partial | document `annotations`, `tools/verify_annotations.py` (MuPDF, pypdf), Windows PDF engine | `Path` of ink annotations is not written |
 | 12.5.6.14 | Popup annotations | Done | document `annotations`, `tools/verify_annotations.py` (MuPDF, pypdf), Windows PDF engine | — |
 | 12.5.6.15 | File attachment annotations with appearances for the four standard icons | Done | document `attachments`, MuPDF, Windows | Other names for icons need a custom appearance, which is not available |
-| 12.5.6.19 | Widget annotations: appearance characteristics (`MK`: `R`, `BC`, `BG`, `CA`), border styles, highlighting, visibility | Partial | document `forms`, MuPDF, Windows PDF engine | Rollover and alternate captions, icons (`RC`, `AC`, `I`, `RI`, `IX`, `IF`) and additional actions are not written |
+| 12.5.6.19 | Widget annotations: appearance characteristics (`MK`: `R`, `BC`, `BG`, `CA`), border styles, highlighting, visibility | Partial | document `forms`, MuPDF, Windows PDF engine | Rollover and alternate captions, icons (`RC`, `AC`, `I`, `RI`, `IX`, `IF`) are not written |
 | 12.5.6.20, 14.11.3 | Printer's mark annotations | Partial | document `annotations`, `tools/verify_annotations.py` (MuPDF, pypdf), Windows PDF engine | Colorants and `MarkStyle` of the form are not written |
 | 12.5.6.22 | Watermark annotations with `FixedPrint` | Done | document `annotations`, `tools/verify_annotations.py` (MuPDF, pypdf), Windows PDF engine | How viewers place them when printing was not checked |
 | 12.5.6.23 | Redaction annotations: marking, overlay text | Partial | document `annotations`, `tools/verify_annotations.py` (MuPDF, pypdf), Windows PDF engine | **Nothing is removed**: applying redactions is not implemented, and the marked content stays readable. `RO` is not written |
 | 12.5.6.16–12.5.6.18, 12.5.6.21, 12.5.6.24, 12.5.6.25 | Sound, movie, screen, trap network, projection, 3D and rich media annotations | Planned | — | Read with their common entries only; sound, movie and trap network are deprecated and will not be written |
-| 12.7.3 | Interactive form dictionary (`Fields`, `DR`, `DA`, `SigFlags`) | Done | document `forms` | `NeedAppearances` and `XFA` (deprecated) are not written; calculation order (`CO`) is kept, not created |
+| 12.7.3 | Interactive form dictionary (`Fields`, `DR`, `DA`, `SigFlags`, calculation order `CO`) | Done | document `forms` | `NeedAppearances` and `XFA` (deprecated) are not written |
 | 12.7.4 | Field dictionaries: names, hierarchy, inheritance, flags; variable text with `DA`, `Q`, automatic font size | Done | document `forms`, pypdf, MuPDF | Rich text (`DS`, `RV`) raises Unsupported |
-| 12.7.5.2–12.7.5.4 | Push-buttons, check boxes, radio buttons, text fields, choice fields: creating, reading, filling in, checking | Done | document `forms`, `tools/verify_forms.py` (pypdf, MuPDF in both directions) | Scripts are not run, only reported |
-| 12.7.6.2, 12.7.6.3 | Submit-form and reset-form actions of push-buttons | Partial | document `forms` | Written only; flags for coordinates, FDF annotations and canonical dates are not offered; import-data is missing |
+| 12.7.5.2–12.7.5.4 | Push-buttons, check boxes, radio buttons, text fields, choice fields: creating, reading, filling in, checking | Done | document `forms`, `tools/verify_forms.py` (pypdf, MuPDF in both directions) | Scripts for formatting and calculating are written, not run; filling in reports them |
+| 12.7.6.2–12.7.6.4 | Submit-form, reset-form and import-data actions | Partial | document `forms`, `actions` | Flags for coordinates, FDF annotations and canonical dates are not offered |
 | 12.7.8 | Forms data format (FDF) | Planned | — | — |
 | 12.7.5.5 | Signature fields: prepared or created when signing, visible or invisible, `Lock` | Partial | document `signature`, MuPDF, pypdf | Binding seed values (`SV`) raise Unsupported |
 | 12.8.1 | Signature dictionaries, `ByteRange` | Done | document `signatures`, OpenSSL | `Changes`, `Prop_Build` and `Prop_AuthTime` are not written |
@@ -144,7 +148,15 @@ independent validator was available.
 | 12.8.5 | Document time-stamps | Done | document, OpenSSL in both directions | — |
 | 12.8.6 | Permissions dictionary: `DocMDP` | Done | document | — |
 | 12.8.7 | Legal attestation dictionary | Planned | — | — |
-| 12.6.4.2 / 12.6.4.8 | GoTo (via Dest) and URI actions (ASCII, percent-encoded UTF-8) | Done | document, MuPDF | Submit-form and reset-form: see 12.7.6; other action types not implemented |
+| 12.6.2, 12.6.3 | Actions, sequences (`Next`), events of the document, pages, annotations and fields; `Document::actions`, diagnostics | Done | document `actions`, `tools/verify_presentation.py` (MuPDF, pypdf) | Scripts are written and listed, never run or checked (ADR 0013). Additional actions of annotations other than widgets are read, not written |
+| 12.6.4.2–12.6.4.4 | Go-to actions, also to other files and embedded files, with structure destinations in other files | Done | document `actions` (examples of the standard), MuPDF (links in the document) | Remote and embedded targets were not checked with a viewer |
+| 12.6.4.5 | Go-to-document-part actions | Planned | — | Reported by `actions`; needs document parts (14.12) |
+| 12.6.4.6 | Launch actions | Partial | document `actions` | `Win`, `Mac` and `Unix` are not written |
+| 12.6.4.7, 12.6.4.8 | Thread actions; URI actions (ASCII, percent-encoded UTF-8, `IsMap`) with the base URI of the document | Done | document `actions`, MuPDF | — |
+| 12.6.4.11–12.6.4.13 | Hide, named and set-OCG-state actions | Done | document `actions`, `tools/verify_presentation.py` (MuPDF, pypdf) | Only the four named actions of Table 216 are written |
+| 12.6.4.15 | Transition actions | Done | document `actions` | — |
+| 12.6.4.17 | ECMAScript actions; scripts of the document (`JavaScript` name tree) | Done | document `actions`, MuPDF starts the script of a field | Scripts are never run; they are written as strings, not as streams |
+| 12.6.4.9, 12.6.4.10, 12.6.4.14, 12.6.4.16, 12.6.4.18 | Sound, movie, rendition, 3D view and rich media actions | Planned | — | Listed when reading; sound and movie are deprecated and will not be written |
 | 14.6 | Marked content: BMC BDC EMC MP DP, nesting with text objects; artifacts (Table 363); `Span` properties; property lists in resources | Done | document `marked`, `structure`, `optional` | Property lists are written inline, except for layers and associated files |
 | 14.7.2, 14.7.5 | Structure tree: elements (Table 355), MCR, OBJR, parent tree, ID tree; reading and diagnostics | Done | document `structure`, `tools/verify_tags.py` | Content items inside form XObjects (`Stm`) are read but not written: a form is tagged as a whole. Revision numbers, pronunciation entries are not written |
 | 14.7.4, 14.8.6 | Structure namespaces and role maps (`RoleMapNS`); `RoleMap` when reading | Done | document `structure` | — |
@@ -178,4 +190,19 @@ independent validator was available.
 | 7.4.8 | DCTDecode pass-through of baseline and progressive JPEG; Adobe APP14 CMYK inversion; `ColorTransform` for plain RGB | Done | images, document `images`, `tools/verify_images.py` (MuPDF, Windows PDF engine) | Extended, lossless, hierarchical and arithmetic-coded JPEGs raise Unsupported; JPEGs are not decoded |
 | PNG (ISO/IEC 15948) | Decoding: all colour types and depths, PLTE, tRNS, Adam7, CRC-32 | Done | images (17 fixtures cross-checked with Pillow) | Gamma, ICC and other ancillary chunks are ignored |
 | 8.9.7 | Inline images: reading, writing, diagnostics for pages and form XObjects | Done | document `inline_image`, `images`, `tools/verify_images.py` (MuPDF, pdfminer, Windows PDF engine) | Not checked in patterns and Type 3 fonts; the limit of 4096 bytes is not reported when reading |
+| 14.11.2 | Page boundaries and their guidelines (`BoxColorInfo`); boxes are checked against MediaBox | Done | document `actions`, `tools/verify_presentation.py` (MuPDF, pypdf) | — |
 | 14.11.5 | Output intents of documents and pages (Table 401) | Done | document `output_intent`, veraPDF (PDF/A-4 rules) | `DestOutputProfileRef`, `MixingHints` and `SpectralData` are not written |
+| 7.6.7 | Unencrypted wrapper documents | Planned | — | — |
+| 7.11.6, 12.3.5 | Collections (portfolios) | Planned | — | — |
+| 8.9.5.4 | Alternate images | Planned | — | — |
+| 8.10.4 | Reference XObjects | Planned | — | — |
+| 9.6.4 | Type 3 fonts | Planned | — | Their operators `d0` and `d1` are parsed |
+| 10.4–10.7 | Colour conversion for devices, transfer functions, halftones, scan conversion | Planned | — | Work of a renderer; the entries of graphics states that control it are not written |
+| 12.7.7 | Named pages | Planned | — | — |
+| 12.9, 12.10 | Measurement properties and geospatial features | Planned | — | — |
+| 12.11 | Document requirements | Planned | — | — |
+| 13 | Multimedia, 3D artwork, rich media | Planned | — | Sound and movies are deprecated |
+| 14.2 | Procedure sets (deprecated) | Not used | — | — |
+| 14.3.4, 14.5, 14.10 | Metadata of objects other than the document, page-piece dictionaries, web capture | Planned | — | Web capture is deprecated and will not be written |
+| 14.11.4, 14.11.6 | Separation dictionaries, trapping | Planned | — | — |
+| 14.12 | Document parts | Planned | — | — |

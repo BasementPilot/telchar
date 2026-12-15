@@ -27,3 +27,4 @@ clause-level status.
 | M16 | Annotations: notes, text boxes, lines, shapes, text markup, stamps, ink, watermarks, printer's marks, redaction marks; replies and states; adding to and removing from existing files | 12.5.2–12.5.6, 14.11.3 | Done (limitations in CONFORMANCE.md) |
 | M17 | Images: stencil and explicit masks, progressive JPEG, embedded ICC profiles, inline images, checks of image dictionaries | 7.4.8, 8.9.5–8.9.7 | Done (limitations in CONFORMANCE.md) |
 | M18 | Fonts: subsets of CFF fonts, CID-keyed CFF, vertical writing | 9.2.4, 9.7.4, 9.9 | Done (limitations in CONFORMANCE.md) |
+| M19 | Actions and presentations: all actions except multimedia, events, scripts, viewer preferences, page boundaries, transitions, presentation steps, articles, thumbnails | 12.2, 12.3.4, 12.4.3, 12.4.4, 12.6, 12.7.6.4, 14.11.2 | Done (limitations in CONFORMANCE.md) |

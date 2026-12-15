@@ -13,6 +13,9 @@
 //! telchar layers <file>    the layers (optional content) and their states
 //! telchar annotations <file>
 //!                           the annotations of each page
+//! telchar actions <file>   what the file does when it is opened, printed,
+//!                           clicked and so on, with its scripts; nothing
+//!                           is executed
 //! telchar fields <file>    the form fields with their values
 //! telchar fill <file> <name>=<value>... --output <new file> [--font <file>]
 //!                           fills in the form. Check boxes are "on" or
@@ -57,7 +60,7 @@ fn main() -> ExitCode {
     let password = password.or_else(|| std::env::var("TELCHAR_PASSWORD").ok()).unwrap_or_default();
     let (Some(command), Some(path)) = (args.first(), args.get(1)) else {
         eprintln!(
-            "usage: telchar <info|check|wtpdf|tags|pages|objects|files|layers|annotations|fields|fill|signatures> <file.pdf> [<name>=<value>...] [--password <password>] [--trust <certificates.pem>] [--extract <folder>] [--output <file.pdf>] [--font <file>]"
+            "usage: telchar <info|check|wtpdf|tags|pages|objects|files|layers|annotations|actions|fields|fill|signatures> <file.pdf> [<name>=<value>...] [--password <password>] [--trust <certificates.pem>] [--extract <folder>] [--output <file.pdf>] [--font <file>]"
         );
         return ExitCode::from(2);
     };
@@ -480,6 +483,28 @@ fn run(
             }
             for (index, name) in layers.configurations(&doc)?.iter().enumerate() {
                 println!("configuration {}: {}", index + 1, name.as_deref().unwrap_or("(no name)"));
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        "actions" => {
+            let actions = doc.actions()?;
+            for action in &actions {
+                print!("{}: {}", printable(&action.place.to_string()), printable(&action.kind));
+                // What matters most about an action: where it leads.
+                for key in ["URI", "F", "N", "D"] {
+                    if let Some(value) = action.dict.get(key) {
+                        print!(" {key}={}", printable(&String::from_utf8_lossy(&to_vec(value)?)));
+                    }
+                }
+                println!();
+                match action.script(&doc) {
+                    Ok(None) => {}
+                    Ok(Some(script)) => script.lines().for_each(|line| println!("    {}", printable(line))),
+                    Err(e) => println!("    (damaged script: {e})"),
+                }
+            }
+            if actions.is_empty() {
+                println!("no actions");
             }
             Ok(ExitCode::SUCCESS)
         }
