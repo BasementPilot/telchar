@@ -1200,8 +1200,8 @@ impl Document<'_> {
         }
     }
 
-    /// Checks the property lists and inline images of the pages and form
-    /// XObjects.
+    /// Checks the property lists and inline images of the pages, form
+    /// XObjects and tiling patterns.
     pub(crate) fn check_marked_properties(&self, pages: &[PageInfo], push: &mut impl FnMut(&'static str, String)) {
         let known: BTreeSet<ObjectId> =
             self.layers().ok().flatten().iter().flat_map(|l| &l.groups).map(|g| g.id).collect();
@@ -1210,12 +1210,13 @@ impl Document<'_> {
             if let Ok(operations) = operations {
                 let place = format!("page {}", page.id);
                 self.check_property_lists(&place, &page.resources, &operations, &known, push);
-                self.check_inline_images(&place, &page.resources, &operations, push);
+                self.check_inline_images(&place, Some(&page.resources), &operations, push);
             }
         }
         for id in self.file().object_ids() {
             let Ok(Some(IndirectBody::Stream(s))) = self.file().get(id) else { continue };
-            if !s.dict.get_name("Subtype").is_some_and(|n| *n == "Form") {
+            let is_form = s.dict.get_name("Subtype").is_some_and(|n| *n == "Form");
+            if !is_form && s.dict.get_integer("PatternType") != Some(1) {
                 continue;
             }
             let Some(Ok(Object::Dictionary(resources))) = s.dict.get("Resources").map(|r| self.file().resolve(r))
@@ -1224,9 +1225,9 @@ impl Document<'_> {
             };
             let operations = crate::decode::decode_stream(&s).and_then(|data| crate::content::parse_content(&data));
             if let Ok(operations) = operations {
-                let place = format!("form {id}");
+                let place = format!("{} {id}", if is_form { "form" } else { "pattern" });
                 self.check_property_lists(&place, &resources, &operations, &known, push);
-                self.check_inline_images(&place, &resources, &operations, push);
+                self.check_inline_images(&place, Some(&resources), &operations, push);
             }
         }
     }

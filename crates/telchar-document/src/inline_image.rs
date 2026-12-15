@@ -5,7 +5,8 @@
 use crate::color::NamedColorSpace;
 use crate::content::{ContentBuilder, Operation, operator_arity};
 use crate::geometry::Matrix;
-use crate::image::{ImageSource, image_streams, stencil_stream};
+use crate::graphics::RenderingIntent;
+use crate::image::{ImageSource, decode_array, image_streams, stencil_stream};
 use crate::reader::Document;
 use crate::tags::Push;
 use telchar_file::Version;
@@ -290,17 +291,18 @@ impl Operation {
 pub struct InlineImage {
     stream: Stream,
     stencil: bool,
+    components: usize,
 }
 
 impl InlineImage {
-    /// An image in a device colour space. Images with transparent parts or
-    /// with an ICC profile cannot be inline images; see
+    /// An image in a device colour space. Images with transparent parts, with
+    /// an ICC profile or other colours of their own cannot be inline images; see
     /// [`ImageSource::without_icc_profile`] and [`InlineImage::in_space`].
     pub fn new(image: &ImageSource) -> Result<Self> {
-        if image.icc_profile().is_some() {
+        if image.has_stated_colors() {
             return Err(Error::new(
                 ErrorKind::InvalidContent,
-                "the ICC profile of an inline image has to be a resource: use in_space, or without_icc_profile",
+                "the colour space of an inline image has to be a resource: use in_space, or without_icc_profile",
             ));
         }
         Self::build(image, None)
@@ -326,7 +328,33 @@ impl InlineImage {
 
     /// A stencil mask, which is painted in the current colour (8.9.6.2).
     pub fn stencil(mask: &StencilMask) -> Result<Self> {
-        Self::smallest(|compress| stencil_stream(mask, compress), true)
+        Self::smallest(|compress| stencil_stream(mask, compress), true, 1)
+    }
+
+    /// The image with other values for the least and the greatest sample of
+    /// each component (8.9.5.2). Stencil masks state what is painted instead.
+    pub fn with_decode(mut self, decode: &[f64]) -> Result<Self> {
+        if self.stencil {
+            return Err(Error::new(ErrorKind::InvalidContent, "StencilMask::painted decides about Decode (8.9.6.2)"));
+        }
+        self.stream.dict.set("Decode", decode_array(decode, self.components)?);
+        Ok(self)
+    }
+
+    /// Asks for smooth transitions between samples when the image is
+    /// enlarged (8.9.5.3).
+    #[must_use]
+    pub fn interpolated(mut self) -> Self {
+        self.stream.dict.set("Interpolate", true);
+        self
+    }
+
+    /// The image with a rendering intent of its own. It has no effect on
+    /// stencil masks.
+    #[must_use]
+    pub fn with_intent(mut self, intent: RenderingIntent) -> Self {
+        self.stream.dict.set("Intent", Object::name(intent.name()));
+        self
     }
 
     fn build(image: &ImageSource, space: Option<Object>) -> Result<Self> {
@@ -338,10 +366,11 @@ impl InlineImage {
         }
         // Without alpha there is no soft mask to be added.
         let none = telchar_syntax::ObjectId { number: 0, generation: 0 };
-        Self::smallest(|compress| image_streams(image, space.clone(), compress, |_| none), false)
+        let components = image.sample_components();
+        Self::smallest(|compress| image_streams(image, space.clone(), compress, |_| none), false, components)
     }
 
-    fn smallest(make: impl Fn(bool) -> Result<Stream>, stencil: bool) -> Result<Self> {
+    fn smallest(make: impl Fn(bool) -> Result<Stream>, stencil: bool, components: usize) -> Result<Self> {
         let (plain, packed) = (make(false)?, make(true)?);
         // The parameters of the filter count as well.
         let stream = if packed.data.len() + 60 < plain.data.len() { packed } else { plain };
@@ -351,7 +380,7 @@ impl InlineImage {
                 format!("an inline image should not exceed {MAX_DATA} bytes (8.9.7), this has {}", stream.data.len()),
             ));
         }
-        Ok(Self { stream, stencil })
+        Ok(Self { stream, stencil, components })
     }
 }
 
@@ -403,11 +432,12 @@ impl ContentBuilder {
 }
 
 impl Document<'_> {
-    /// Checks the inline images of a page or form.
+    /// Checks the inline images of a page, form, pattern or glyph.
+    /// `resources`: `None` if it is not known which ones apply.
     pub(crate) fn check_inline_images(
         &self,
         place: &str,
-        resources: &Dictionary,
+        resources: Option<&Dictionary>,
         operations: &[Operation],
         push: &mut Push<'_>,
     ) {
@@ -420,7 +450,7 @@ impl Document<'_> {
         }
     }
 
-    fn check_inline_image(&self, image: &Stream, resources: &Dictionary, push: &mut Push<'_>) -> Result<()> {
+    fn check_inline_image(&self, image: &Stream, resources: Option<&Dictionary>, push: &mut Push<'_>) -> Result<()> {
         let mut image = image.clone();
         let filters = match image.dict.get("Filter") {
             Some(Object::Array(items)) => items.clone(),
@@ -440,6 +470,13 @@ impl Document<'_> {
             }
             _ => {}
         }
+        if image.data.len() > MAX_DATA {
+            let length = image.data.len();
+            push(
+                "8.9.7",
+                format!("the data should not exceed {MAX_DATA} bytes, but has {length}; use an image XObject"),
+            );
+        }
         if let Some(needed) = plain_length(&image.dict)
             && image.data.len() < needed
         {
@@ -451,8 +488,9 @@ impl Document<'_> {
         match image.dict.get("ColorSpace").cloned() {
             None => {}
             space if device(space.as_ref()) => {}
-            Some(Object::Name(name)) => {
-                let spaces = resources.get("ColorSpace").map(|s| self.file().resolve(s)).transpose()?;
+            Some(Object::Name(name)) if resources.is_some() => {
+                let spaces = resources.and_then(|r| r.get("ColorSpace"));
+                let spaces = spaces.map(|s| self.file().resolve(s)).transpose()?;
                 let space = spaces.as_ref().and_then(Object::as_dictionary).and_then(|s| s.get_bytes(name.as_bytes()));
                 match space.map(|s| self.file().resolve(s)).transpose()? {
                     // For the checks that concern all images.
@@ -466,6 +504,7 @@ impl Document<'_> {
             Some(Object::Array(items))
                 if matches!(items.as_slice(), [Object::Name(family), base, Object::Integer(_), Object::String(_)]
                     if *family == "Indexed" && device(Some(base))) => {}
+            Some(Object::Name(_)) => {}
             Some(_) => {
                 push("8.9.7", "ColorSpace shall be a device space, a palette of one, or the name of a resource".into());
             }

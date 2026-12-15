@@ -55,6 +55,9 @@ pub enum ToneCurve {
     Gamma(f64),
     /// The piecewise curve of IEC 61966-2-1 (sRGB).
     Srgb,
+    /// The curve of ITU-T H.273 for BT.709, BT.601 and BT.2020: the inverse
+    /// of what cameras apply.
+    Bt709,
 }
 
 /// The profile connection space illuminant D50 (ICC.1:2010 7.2.16).
@@ -295,6 +298,7 @@ fn curve_tag(curve: ToneCurve) -> Result<Vec<u8>> {
         ToneCurve::Gamma(g) if *g > 0.0 && *g < 100.0 => (0, std::slice::from_ref(g)),
         ToneCurve::Gamma(_) => return Err(bad("gamma shall be positive")),
         ToneCurve::Srgb => (3, &[2.4, 1.0 / 1.055, 0.055 / 1.055, 1.0 / 12.92, 0.04045]),
+        ToneCurve::Bt709 => (3, &[1.0 / 0.45, 1.0 / 1.099, 0.099 / 1.099, 1.0 / 4.5, 0.081]),
     };
     let mut out = b"para\0\0\0\0\0".to_vec();
     out.extend_from_slice(&[kind, 0, 0]);

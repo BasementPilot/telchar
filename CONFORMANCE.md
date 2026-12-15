@@ -33,7 +33,7 @@ independent validator was available.
 | 7.3.5 | Names, `#xx` escapes, Table 4 | Done | syntax | Invalid `#` sequences and `#00` are errors |
 | 7.3.6 | Arrays | Done | syntax | Nesting depth limit 256 (configurable) |
 | 7.3.7 | Dictionaries | Done | syntax | Duplicate keys and non-name keys are errors; null value = absent |
-| 7.3.8 | Streams, Table 5, stream extent | Partial | syntax, file, filters | Direct and indirect `Length`; strict EOL rules; `DL` is not used. External file data (`F`, `FFilter`) raises Unsupported |
+| 7.3.8 | Streams, Table 5, stream extent | Partial | syntax, file, filters | Direct and indirect `Length`; strict EOL rules; `DL` is written for images and checked for its type. Data in external files (`F`, `FFilter`) is never opened by itself: `Document::external_data` names the file, `decode_external` decodes what the caller read, `move_data_to_file` writes such streams |
 | 7.3.9 | Null | Done | syntax, file | Undefined references resolve to null |
 | 7.3.10 | Indirect objects and references (errata #379) | Done | syntax, file | Object/generation number syntax enforced |
 | 7.4.1 | Filter pipelines, DecodeParms (null entries), Table 6 | Done | filters, document (Example 3 chain) | Decode size limit 512 MiB and at most 8 filters per stream (configurable `DecodeLimits`) |
@@ -184,18 +184,18 @@ independent validator was available.
 | 9.9.2 | Subsets of TrueType and CFF fonts, unique six-letter tags; no tag for fonts with all glyphs | Done | fonts, document | — |
 | 9.10.3 | ToUnicode CMaps (bfchar, UTF-16BE) | Done | document, text extraction with MuPDF, pypdf and pdfminer | One character per code |
 | 9.6.2.2 | Standard 14 fonts | Not used | — | PDF 2.0 requires widths and descriptors; Telchar embeds fonts instead (ADR 0001) |
-| 8.9.3–8.9.5 | Image XObjects (Table 87): device spaces, the ICC profile of the PNG or JPEG file, or any other space with matching components, 1–16 bit, Flate with PNG predictor; diagnostics for image dictionaries | Done | images, document `images`, pixel check `tools/verify_images.py` | `Decode` arrays other than the CMYK JPEG inversion, `Interpolate`, `Intent`, `Alternates` are not written; `gAMA`, `cHRM`, `sRGB` and `cICP` of PNG files are ignored (ADR 0011) |
+| 8.9.3–8.9.5 | Image XObjects (Table 87): device spaces, the ICC profile of the PNG or JPEG file, the colours stated by the PNG file (`cICP`, `sRGB`, `gAMA`, `cHRM`), or any other space with matching components; `Decode`, `Interpolate`, `Intent`, 1–16 bit, Flate with PNG predictor; diagnostics for image dictionaries | Done | images, document `images`, pixel checks `tools/verify_images.py`, `tools/verify_image_options.py` (MuPDF, PDFium, Windows PDF engine) | Code points for high dynamic range or narrow range have no ICC profile here: other statements of the file count, or else it is an error (ADR 0021) |
 | 8.6.6.3 | Indexed colour spaces | Done | images, document `color`, pixel check `tools/verify_color.py` | The table is written as a string, not as a stream |
 | 8.9.6.4 | Colour key masking (`Mask` array) | Done | document, pixel check | From PNG `tRNS` (exact values) |
-| 8.9.6.2–8.9.6.3 | Stencil masks (also in uncoloured patterns), explicit masks | Done | images, document `images`, `tools/verify_images.py` (MuPDF, Windows PDF engine) | Not written with `Interpolate` |
-| 11.6.5.2 | Soft-mask images (`SMask`, DeviceGray, 8/16 bit) | Done | document, pixel check | `Matte` is not written |
+| 8.9.6.2–8.9.6.3 | Stencil masks (also in uncoloured patterns), explicit masks | Done | images, document `images`, `tools/verify_images.py` (MuPDF, Windows PDF engine) | — |
+| 11.6.5.2 | Soft-mask images (`SMask`, DeviceGray, any depth), from alpha or given separately, also for JPEG; `Matte` | Done | document `images`, `tools/verify_image_options.py` (MuPDF, PDFium, Windows PDF engine) | Samples are checked against the matte colour, not mixed by Telchar |
 | 7.4.8 | DCTDecode pass-through of baseline and progressive JPEG; Adobe APP14 CMYK inversion; `ColorTransform` for plain RGB | Done | images, document `images`, `tools/verify_images.py` (MuPDF, Windows PDF engine) | Extended, lossless, hierarchical and arithmetic-coded JPEGs raise Unsupported; JPEGs are not decoded |
-| PNG (ISO/IEC 15948) | Decoding: all colour types and depths, PLTE, tRNS, Adam7, CRC-32 | Done | images (17 fixtures cross-checked with Pillow) | ICC profiles are used (M17); `gAMA`, `cHRM`, `sRGB`, `cICP` and other ancillary chunks are ignored |
-| 8.9.7 | Inline images: reading, writing, diagnostics for pages and form XObjects | Done | document `inline_image`, `images`, `tools/verify_images.py` (MuPDF, pdfminer, Windows PDF engine) | Not checked in patterns and Type 3 fonts; the limit of 4096 bytes is not reported when reading |
+| PNG (ISO/IEC 15948) | Decoding: all colour types and depths, PLTE, tRNS, Adam7, colour chunks, CRC-32 | Done | images (23 fixtures cross-checked with Pillow) | Other ancillary chunks are ignored |
+| 8.9.7 | Inline images: reading, writing, diagnostics for pages, form XObjects, tiling patterns and Type 3 glyphs | Done | document `inline_image`, `images`, `tools/verify_images.py` (MuPDF, pdfminer, Windows PDF engine) | — |
 | 14.11.2 | Page boundaries and their guidelines (`BoxColorInfo`); boxes are checked against MediaBox | Done | document `actions`, `tools/verify_presentation.py` (MuPDF, pypdf) | — |
 | 14.11.5 | Output intents of documents and pages (Table 401) | Done | document `output_intent`, veraPDF (PDF/A-4 rules) | `DestOutputProfileRef`, `MixingHints` and `SpectralData` are not written |
 | 12.3.5, 12.3.6 | Collections (portfolios): fields, view, sorting, colours, split, folders, navigators; reading, diagnostics | Done | document `collections`, `tools/verify_collections.py` (pypdf, MuPDF) | Not tested in a viewer that presents collections. Collections of existing files cannot be changed. Names in folders are compared without canonical equivalence (ADR 0016) |
-| 8.9.5.4 | Alternate images | Planned | — | — |
+| 8.9.5.4 | Alternate images, also by layer; diagnostics | Done | document `images`, `tools/verify_image_options.py` (pypdf) | Which version is shown is up to the viewer; no program here chooses another one |
 | 8.10.4 | Reference XObjects | Planned | — | — |
 | 10.4–10.7 | Colour conversion for devices, transfer functions, halftones, scan conversion | Planned | — | Work of a renderer; the entries of graphics states that control it are not written |
 | 12.7.7 | Named pages | Planned | — | — |

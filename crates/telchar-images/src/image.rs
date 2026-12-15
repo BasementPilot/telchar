@@ -30,6 +30,22 @@ impl ColorSpace {
     }
 }
 
+/// How a PNG file states the meaning of its colours, apart from an ICC
+/// profile. The values are those of the file.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ColorChunks {
+    /// `cICP`: colour primaries, transfer function, matrix coefficients
+    /// (codes of ITU-T H.273) and whether the samples use the full range.
+    pub code_points: Option<[u8; 4]>,
+    /// `sRGB`: the colours are sRGB, with this rendering intent (0 to 3, as
+    /// in ICC profiles).
+    pub srgb: Option<u8>,
+    /// `gAMA`: the exponent from light to samples, times 100000.
+    pub gamma: Option<u32>,
+    /// `cHRM`: x and y of white, red, green and blue, times 100000.
+    pub chromaticities: Option<[u32; 8]>,
+}
+
 /// Image samples: rows start on byte boundaries, samples are packed high
 /// bit first, 16-bit samples are big-endian (8.9.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +69,8 @@ pub struct Image {
     /// The ICC profile of the colours (of the palette, if there is one), as
     /// found in the file and not checked.
     pub icc_profile: Option<Vec<u8>>,
+    /// Other statements of a PNG file about its colours.
+    pub color_chunks: ColorChunks,
 }
 
 /// Bytes per packed row of `width` samples with `components` x `bits`.
@@ -64,8 +82,18 @@ pub fn row_bytes(width: u32, components: usize, bits: u8) -> usize {
 impl Image {
     /// Creates an image from packed samples, validating sizes (8.9.3, Table 87).
     pub fn new(width: u32, height: u32, color: ColorSpace, bits: u8, data: Vec<u8>) -> Result<Self> {
-        let img =
-            Self { width, height, color, bits, data, alpha: None, alpha_bits: 8, color_key: None, icc_profile: None };
+        let img = Self {
+            width,
+            height,
+            color,
+            bits,
+            data,
+            alpha: None,
+            alpha_bits: 8,
+            color_key: None,
+            icc_profile: None,
+            color_chunks: ColorChunks::default(),
+        };
         img.validate()?;
         Ok(img)
     }

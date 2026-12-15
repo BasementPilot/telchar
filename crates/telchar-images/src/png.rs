@@ -3,10 +3,11 @@
 //! Chunk CRCs are verified, IHDR is validated, unknown critical chunks are
 //! errors, Adam7 interlacing is supported, alpha is split into a soft mask,
 //! palette transparency becomes an 8-bit soft mask and grey/RGB `tRNS`
-//! becomes a colour key mask (8.9.6.4). The ICC profile (`iCCP`) is kept;
-//! `gAMA`, `cHRM`, `sRGB` and other ancillary chunks are ignored.
+//! becomes a colour key mask (8.9.6.4). What the file says about its colours
+//! (`cICP`, `iCCP`, `sRGB`, `gAMA`, `cHRM`) is kept; other ancillary chunks
+//! are ignored.
 
-use crate::image::{ColorSpace, Image, read_sample, row_bytes, write_sample};
+use crate::image::{ColorChunks, ColorSpace, Image, read_sample, row_bytes, write_sample};
 use telchar_filters::{PredictorParams, decode_predictor, decode_zlib};
 use telchar_syntax::{Error, ErrorKind, Result};
 
@@ -70,6 +71,7 @@ pub fn decode_png(data: &[u8], max_pixels: u64) -> Result<Image> {
     let mut palette: Option<Vec<u8>> = None;
     let mut trns: Option<Vec<u8>> = None;
     let mut profile: Option<Vec<u8>> = None;
+    let mut chunks = ColorChunks::default();
     let mut idat = Vec::new();
     let mut seen_idat = false;
     let mut idat_closed = false;
@@ -105,6 +107,12 @@ pub fn decode_png(data: &[u8], max_pixels: u64) -> Result<Image> {
                     return Err(err("iCCP shall occur once, before PLTE and IDAT"));
                 }
                 profile = Some(parse_iccp(body)?);
+            }
+            b"cICP" | b"sRGB" | b"gAMA" | b"cHRM" => {
+                if palette.is_some() || seen_idat || !color_chunk(&mut chunks, tag, body)? {
+                    let tag = String::from_utf8_lossy(tag);
+                    return Err(err(format!("{tag} shall occur once, before PLTE and IDAT")));
+                }
             }
             b"IDAT" => {
                 if idat_closed {
@@ -147,7 +155,27 @@ pub fn decode_png(data: &[u8], max_pixels: u64) -> Result<Image> {
     debug_assert_eq!(pixels.len(), full_row * h.height as usize);
     let mut image = split(&h, pixels, palette, trns)?;
     image.icc_profile = profile;
+    image.color_chunks = chunks;
     Ok(image)
+}
+
+/// Keeps a statement about the colours. Returns whether it is the first one
+/// of its kind.
+fn color_chunk(chunks: &mut ColorChunks, tag: &[u8], body: &[u8]) -> Result<bool> {
+    let invalid = || err(format!("invalid {} chunk", String::from_utf8_lossy(tag)));
+    // PNG limits numbers to 31 bits.
+    let numbers: Vec<u32> = body.as_chunks::<4>().0.iter().map(|b| u32::from_be_bytes(*b)).collect();
+    let numbers = || if numbers.iter().all(|n| *n <= 0x7FFF_FFFF) { Ok(&numbers) } else { Err(invalid()) };
+    Ok(match (tag, body.len()) {
+        (b"cICP", 4) => chunks.code_points.replace([body[0], body[1], body[2], body[3]]).is_none(),
+        (b"sRGB", 1) if body[0] <= 3 => chunks.srgb.replace(body[0]).is_none(),
+        (b"gAMA", 4) => chunks.gamma.replace(numbers()?[0]).is_none(),
+        (b"cHRM", 32) => {
+            let values = <[u32; 8]>::try_from(numbers()?.as_slice()).map_err(|_| invalid())?;
+            chunks.chromaticities.replace(values).is_none()
+        }
+        _ => return Err(invalid()),
+    })
 }
 
 /// The profile after its name and the compression method.

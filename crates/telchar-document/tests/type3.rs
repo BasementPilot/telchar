@@ -372,7 +372,7 @@ fn diagnostics() {
         ("500 0 d0 /X Do", "7.8.3"),
         ("500 0 d0 /X gs", "7.8.3"),
         ("500 0 0 0 9 9 d1 /I Do", "shall not include an image"),
-        ("500 0 0 0 9 9 d1 BI /W 1 /H 1 /CS /G /BPC 8 ID x EI", "shall not include an image"),
+        ("500 0 0 0 9 9 d1 BI /W 1 /H 1 /CS /G /BPC 8 /L 1 ID x EI", "shall not include an image"),
     ] {
         let found = problems(|file, font, _| {
             let image = Dictionary::new()

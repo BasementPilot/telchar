@@ -31,7 +31,7 @@ def pack_row(samples, bits):
 
 ADAM7 = [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)]
 
-def png(name, color_type, bits, pixel, channels, plte=None, trns=None, interlace=False, icc=None):
+def png(name, color_type, bits, pixel, channels, plte=None, trns=None, interlace=False, icc=None, chunks=()):
     raw = bytearray()
     def rows(xs, ys):
         for y in ys:
@@ -55,6 +55,8 @@ def png(name, color_type, bits, pixel, channels, plte=None, trns=None, interlace
     data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, bits, color_type, 0, 0, int(interlace)))
     if icc:
         data += chunk(b"iCCP", b"swapped\0\0" + zlib.compress(icc, 9))
+    for tag, body in chunks:
+        data += chunk(tag, body)
     if plte:
         data += chunk(b"PLTE", bytes(c for rgb in plte for c in rgb))
     if trns is not None:
@@ -117,6 +119,19 @@ png("rgb_icc", 2, 8, smooth, 3, icc=SWAPPED)
 expected("rgb_icc", lambda x, y: smooth(x, y) + [255])
 png("palette_icc", 3, 8, lambda x, y: [(x + y) % 4], 1, plte=palette, icc=SWAPPED)
 expected("palette_icc", lambda x, y: list(palette[(x + y) % 4]) + [255])
+
+# Other statements about colours: sRGB; linear samples whose red and blue are
+# exchanged; Display P3, also with values that an unaware reader uses; linear gray.
+POINTS = [31270, 32900, 15000, 6000, 30000, 60000, 64000, 33000]
+for name, chunks in {
+    "color_srgb": [(b"sRGB", b"\0"), (b"gAMA", struct.pack(">I", 45455))],
+    "color_linear": [(b"gAMA", struct.pack(">I", 100000)), (b"cHRM", struct.pack(">8I", *POINTS))],
+    "color_p3": [(b"cICP", bytes([12, 13, 0, 1])), (b"sRGB", b"\0")],
+}.items():
+    png(name, 2, 8, smooth, 3, chunks=chunks)
+    expected(name, lambda x, y: smooth(x, y) + [255])
+png("gray_linear", 0, 8, lambda x, y: [x * 21], 1, chunks=[(b"gAMA", struct.pack(">I", 100000))])
+expected("gray_linear", lambda x, y: [x * 21] * 3 + [255])
 
 img = Image.new("RGB", (40, 24))
 for y in range(24):

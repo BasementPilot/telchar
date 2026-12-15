@@ -2,10 +2,14 @@
 //! masks (8.9.6.4), Indexed colour spaces (8.6.6.3) and JPEG pass-through
 //! (7.4.8), stencil and explicit masks (8.9.6.2, 8.9.6.3).
 
+use crate::geometry::numbers;
+use crate::graphics::RenderingIntent;
 use crate::icc::{IccColorSpace, IccProfile};
+use crate::image_color::{code_point_profile, stated_intent, stated_profile};
+use crate::optional::OptionalContent;
 use telchar_filters::{PredictorParams, encode_png, encode_zlib};
-use telchar_images::{ColorSpace, Image, JpegInfo, StencilMask, inspect_jpeg};
-use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Object, PdfString, Result, Stream};
+use telchar_images::{ColorChunks, ColorSpace, Image, JpegInfo, StencilMask, inspect_jpeg};
+use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Object, ObjectId, PdfString, Result, Stream};
 
 /// An image ready to be embedded.
 #[derive(Debug, Clone, PartialEq)]
@@ -19,6 +23,61 @@ pub enum ImageSource {
         /// The JPEG file.
         data: Vec<u8>,
     },
+}
+
+/// How an image is painted, apart from its samples (Table 87), for
+/// [`DocumentBuilder::add_image_with`](crate::DocumentBuilder::add_image_with).
+/// The default is what [`add_image`](crate::DocumentBuilder::add_image) does.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ImageOptions {
+    /// The colour space of the samples, instead of the one in the file. It
+    /// has as many components as the image. For an image with a palette it
+    /// replaces the space of the palette.
+    pub space: Option<crate::color::ColorSpace>,
+    /// A stencil mask: the image is only painted where the mask is
+    /// (8.9.6.3). See [`add_masked_image`](crate::DocumentBuilder::add_masked_image).
+    pub mask: Option<ObjectId>,
+    /// The opacity of the image, for example of a JPEG file: a gray image
+    /// without transparency, which may have another size (11.6.5.2).
+    pub soft_mask: Option<Image>,
+    /// The samples are already mixed with this colour according to their
+    /// opacity, for example with black for premultiplied alpha (`Matte`). It
+    /// has one value for each component of the colour space, for an image
+    /// with a palette for those of the space of the palette. Telchar
+    /// does not mix them.
+    pub matte: Option<Vec<f64>>,
+    /// The values for the least and the greatest sample of each component
+    /// (8.9.5.2), such as `[1.0, 0.0]` for a negative. For images with a palette
+    /// they are indices.
+    pub decode: Option<Vec<f64>>,
+    /// Asks for smooth transitions between samples when the image is
+    /// enlarged (8.9.5.3). It is a hint: some readers ignore it.
+    pub interpolate: bool,
+    /// The rendering intent, instead of the one in the graphics state.
+    pub intent: Option<RenderingIntent>,
+    /// Other versions of the image, for example for printing (8.9.5.4).
+    pub alternates: Vec<AlternateImage>,
+}
+
+/// Another version of an image (Table 89).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlternateImage {
+    /// The image or stencil mask, which has no versions itself.
+    pub image: ObjectId,
+    /// Whether it is printed instead of the image. This applies to one
+    /// version at most, and not if the image itself belongs to a layer.
+    pub for_printing: bool,
+    /// When this version can be used: if the image itself belongs to a layer
+    /// that is off, the first visible version replaces it.
+    pub visibility: Option<OptionalContent>,
+}
+
+impl AlternateImage {
+    /// A version for printing.
+    #[must_use]
+    pub fn for_printing(image: ObjectId) -> Self {
+        Self { image, for_printing: true, visibility: None }
+    }
 }
 
 impl ImageSource {
@@ -42,6 +101,27 @@ impl ImageSource {
         }
     }
 
+    /// How many numbers a sample has.
+    pub(crate) fn sample_components(&self) -> usize {
+        match self {
+            Self::Raw(image) => image.color.components(),
+            Self::Jpeg { info, .. } => usize::from(info.components),
+        }
+    }
+
+    /// How many numbers a colour has.
+    pub(crate) fn color_components(&self) -> usize {
+        match self {
+            Self::Raw(Image { color: ColorSpace::Indexed { .. }, .. }) => 3,
+            _ => self.sample_components(),
+        }
+    }
+
+    /// Whether the image itself has an opacity or a colour key.
+    pub(crate) fn is_transparent(&self) -> bool {
+        matches!(self, Self::Raw(i) if i.alpha.is_some() || i.color_key.is_some())
+    }
+
     /// The ICC profile in the file, which is not checked yet.
     #[must_use]
     pub fn icc_profile(&self) -> Option<&[u8]> {
@@ -51,19 +131,54 @@ impl ImageSource {
         }
     }
 
-    /// The image without its ICC profile, so that its colours are those of
-    /// the device.
+    /// The image without its ICC profile and other statements about its
+    /// colours, so that they are those of the device.
     #[must_use]
     pub fn without_icc_profile(mut self) -> Self {
         match &mut self {
-            Self::Raw(image) => image.icc_profile = None,
+            Self::Raw(image) => {
+                image.icc_profile = None;
+                image.color_chunks = ColorChunks::default();
+            }
             Self::Jpeg { info, .. } => info.icc_profile = None,
         }
         self
     }
 
-    /// The colour space of the embedded profile.
+    /// Whether the file says what its colours mean.
+    pub(crate) fn has_stated_colors(&self) -> bool {
+        self.icc_profile().is_some() || matches!(self, Self::Raw(image) if image.color_chunks != ColorChunks::default())
+    }
+
+    /// The rendering intent in the file.
+    pub(crate) fn stated_intent(&self) -> Option<RenderingIntent> {
+        match self {
+            // Other statements precede the one about sRGB.
+            Self::Raw(image) if image.icc_profile.is_none() && image.color_chunks.code_points.is_none() => {
+                stated_intent(&image.color_chunks)
+            }
+            _ => None,
+        }
+    }
+
+    /// The colour space of the embedded profile, or of other statements in
+    /// the file.
     pub(crate) fn embedded_space(&self) -> Result<Option<crate::color::ColorSpace>> {
+        if let Self::Raw(image) = self {
+            let gray = image.color == ColorSpace::Gray;
+            let stated = match (code_point_profile(&image.color_chunks, gray), &image.icc_profile) {
+                (None, Some(_)) => None,
+                // PNG files do not have CMYK samples.
+                _ if image.color == ColorSpace::Cmyk => None,
+                _ => stated_profile(&image.color_chunks, gray).map_err(|e| {
+                    let m = format!("the colours of the image are not known ({e}); without_icc_profile ignores that");
+                    Error::new(e.kind, m)
+                })?,
+            };
+            if let Some(profile) = stated {
+                return Ok(Some(crate::color::ColorSpace::IccBased(profile)));
+            }
+        }
         let Some(data) = self.icc_profile() else { return Ok(None) };
         let expected = match self {
             Self::Raw(Image { color: ColorSpace::Gray, .. })
@@ -140,6 +255,8 @@ fn sample_stream(
     };
     let predicted = encode_png(data, &params)?;
     let compressed = encode_zlib(&predicted, telchar_filters::Level::Default);
+    // A hint for readers (Table 5).
+    dict.set("DL", data.len());
     dict.set("Filter", Object::name("FlateDecode"));
     dict.set(
         "DecodeParms",
@@ -160,13 +277,21 @@ fn base_dict(width: u32, height: u32) -> Dictionary {
         .with("Height", height)
 }
 
+/// The image of a soft mask (Table 143).
+fn soft_mask_stream((width, height): (u32, u32), bits: u8, data: &[u8], compress: bool) -> Result<Stream> {
+    let dict = base_dict(width, height)
+        .with("ColorSpace", Object::name("DeviceGray"))
+        .with("BitsPerComponent", i64::from(bits));
+    sample_stream(dict, data, width, 1, bits, compress)
+}
+
 /// Builds the image XObject stream and, if needed, its soft mask stream.
 /// `add_smask` stores the soft mask and returns its reference.
 pub(crate) fn image_streams(
     source: &ImageSource,
     space: Option<Object>,
     compress: bool,
-    mut add_smask: impl FnMut(Stream) -> telchar_syntax::ObjectId,
+    mut add_smask: impl FnMut(Stream) -> ObjectId,
 ) -> Result<Stream> {
     match source {
         ImageSource::Jpeg { info, data } => {
@@ -211,11 +336,8 @@ pub(crate) fn image_streams(
                 );
             }
             if let Some(alpha) = &img.alpha {
-                let smask_dict = base_dict(img.width, img.height)
-                    .with("ColorSpace", Object::name("DeviceGray"))
-                    .with("BitsPerComponent", i64::from(img.alpha_bits));
-                let smask = sample_stream(smask_dict, alpha, img.width, 1, img.alpha_bits, compress)?;
-                dict.set("SMask", add_smask(smask));
+                let size = (img.width, img.height);
+                dict.set("SMask", add_smask(soft_mask_stream(size, img.alpha_bits, alpha, compress)?));
             }
             sample_stream(dict, &img.data, img.width, img.color.components(), img.bits, compress)
         }
@@ -231,6 +353,88 @@ pub(crate) fn stencil_stream(mask: &StencilMask, compress: bool) -> Result<Strea
         dict.set("Decode", Object::Array(vec![1.into(), 0.into()]));
     }
     sample_stream(dict, &mask.data, mask.width, 1, 1, compress)
+}
+
+fn bad(m: impl Into<String>) -> Error {
+    Error::new(ErrorKind::InvalidContent, m)
+}
+
+/// Checks a `Decode` array for a number of components (8.9.5.2).
+pub(crate) fn decode_array(decode: &[f64], components: usize) -> Result<Object> {
+    if decode.len() != 2 * components || decode.iter().any(|v| !v.is_finite()) {
+        return Err(bad(format!("Decode needs {} finite numbers for this image (8.9.5.2)", 2 * components)));
+    }
+    Ok(numbers(decode))
+}
+
+impl ImageOptions {
+    /// The image of the soft mask, after the checks of Table 143.
+    pub(crate) fn soft_mask_stream(&self, image: &ImageSource, compress: bool) -> Result<Option<Stream>> {
+        let Some(mask) = &self.soft_mask else { return Ok(None) };
+        mask.validate()?;
+        if mask.color != ColorSpace::Gray || mask.alpha.is_some() || mask.color_key.is_some() {
+            return Err(bad("a soft mask shall be a gray image without transparency (Table 143)"));
+        }
+        if self.mask.is_some() || image.is_transparent() {
+            return Err(bad("the image has another mask already, which a soft mask would replace (Table 87)"));
+        }
+        soft_mask_stream((mask.width, mask.height), mask.bits, &mask.data, compress).map(Some)
+    }
+
+    /// The matte colour, after the checks of 11.6.5.2. `ranges` are those of
+    /// the colour space, or of the one of the palette.
+    pub(crate) fn matte(&self, image: &ImageSource, ranges: &[[f64; 2]]) -> Result<Option<Object>> {
+        let Some(matte) = &self.matte else { return Ok(None) };
+        let own = matches!(image, ImageSource::Raw(i) if i.alpha.is_some());
+        match &self.soft_mask {
+            Some(mask) if (mask.width, mask.height) != image.size() => {
+                return Err(bad("with a matte colour, the soft mask shall have the size of the image (Table 143)"));
+            }
+            None if !own => return Err(bad("a matte colour needs a soft mask (11.6.5.2)")),
+            _ => {}
+        }
+        let valid =
+            matte.len() == ranges.len() && matte.iter().zip(ranges).all(|(v, [low, high])| (low..=high).contains(&v));
+        if !valid {
+            return Err(bad("the matte colour shall be a colour in the space of the image (Table 144)"));
+        }
+        if let ImageSource::Raw(image) = image
+            && self.decode.is_none()
+            && ranges.iter().all(|r| *r == [0.0, 1.0])
+            && !self.is_mixed(image, matte)
+        {
+            return Err(bad("the samples are not mixed with the matte colour according to their opacity (11.6.5.2)"));
+        }
+        Ok(Some(numbers(matte)))
+    }
+
+    /// Whether all samples can be mixtures of a colour with the matte
+    /// colour: the nearer, the less opaque. Colours of palettes are not
+    /// examined.
+    fn is_mixed(&self, image: &Image, matte: &[f64]) -> bool {
+        if matches!(image.color, ColorSpace::Indexed { .. }) {
+            return true;
+        }
+        let greatest = |bits: u8| f64::from((1u32 << bits) - 1);
+        let (alpha, bits) = match (&image.alpha, &self.soft_mask) {
+            (Some(alpha), _) => (alpha, image.alpha_bits),
+            (None, Some(mask)) => (&mask.data, mask.bits),
+            _ => return true,
+        };
+        let row = telchar_images::row_bytes(image.width, 1, bits);
+        // Both values are rounded.
+        let slack = 1.0 / greatest(image.bits) + 1.0 / greatest(bits);
+        (0..image.height).all(|y| {
+            let Some(line) = alpha.get(y as usize * row..) else { return true };
+            (0..image.width).all(|x| {
+                let alpha = f64::from(telchar_images::read_sample(line, x as usize, bits)) / greatest(bits);
+                matte.iter().enumerate().all(|(c, m)| {
+                    let sample = f64::from(image.sample(x, y, c)) / greatest(image.bits);
+                    (m * (1.0 - alpha) - slack..=m + alpha * (1.0 - m) + slack).contains(&sample)
+                })
+            })
+        })
+    }
 }
 
 /// Whether a stream with these entries is an image XObject.

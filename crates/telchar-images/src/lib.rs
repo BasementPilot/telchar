@@ -8,7 +8,7 @@ pub mod jpeg;
 pub mod png;
 pub mod stencil;
 
-pub use image::{ColorSpace, Image, read_sample, row_bytes, write_sample};
+pub use image::{ColorChunks, ColorSpace, Image, read_sample, row_bytes, write_sample};
 pub use jpeg::{JpegInfo, inspect_jpeg, is_jpeg};
 pub use png::{crc32, decode_png, is_png};
 pub use stencil::StencilMask;

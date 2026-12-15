@@ -1,5 +1,5 @@
 //! Diagnostics for image XObjects in existing files (ISO 32000-2 8.9.5,
-//! 8.9.6, 11.6.5.2).
+//! 8.9.6, 11.6.5.2), and for stream entries about their data (7.3.8.2).
 
 use crate::reader::Document;
 use crate::tags::Push;
@@ -11,6 +11,17 @@ impl Document<'_> {
         for id in self.file().object_ids() {
             // Errors of the object itself are reported by the file checks.
             let Ok(Some(IndirectBody::Stream(stream))) = self.file().get(id) else { continue };
+            // Table 5. The value itself is only a hint.
+            if let Ok(Some(length)) = self.entry(&stream.dict, "DL")
+                && length.as_integer().is_none_or(|n| n < 0)
+            {
+                push("7.3.8.2", format!("stream {id}: DL shall be a non-negative integer (Table 5)"));
+            }
+            if stream.is_external()
+                && let Err(e) = self.external_data(&stream)
+            {
+                push("7.3.8.2", format!("stream {id}: {}", e.message));
+            }
             if !crate::image::is_image_dictionary(&stream.dict) {
                 continue;
             }
@@ -52,6 +63,74 @@ impl Document<'_> {
         })
     }
 
+    /// Checks the other versions of an image (8.9.5.4).
+    fn check_alternates(&self, alternates: &Object, push: &mut Push<'_>) -> Result<()> {
+        let Some(items) = alternates.as_array() else {
+            push("8.9.5.4", "Alternates shall be an array (Table 87)".into());
+            return Ok(());
+        };
+        let mut for_printing = 0;
+        for item in items {
+            let Object::Dictionary(alternate) = self.file().resolve(item)? else {
+                push("8.9.5.4", "Alternates shall contain dictionaries (Table 89)".into());
+                continue;
+            };
+            match self.entry(&alternate, "DefaultForPrinting")? {
+                None => {}
+                Some(Object::Boolean(flag)) => for_printing += usize::from(flag),
+                Some(_) => push("8.9.5.4", "DefaultForPrinting shall be true or false (Table 89)".into()),
+            }
+            let image = alternate.get_reference("Image").map(|id| self.file().get(id)).transpose()?.flatten();
+            match image {
+                Some(IndirectBody::Stream(image)) if crate::image::is_image_dictionary(&image.dict) => {
+                    if image.dict.contains_key("Alternates") {
+                        push("8.9.5.4", "a version of an image shall not have Alternates itself (Table 87)".into());
+                    }
+                }
+                _ => push("8.9.5.4", "Image of another version shall be an image (Table 89)".into()),
+            }
+        }
+        if for_printing > 1 {
+            push("8.9.5.4", "at most one version of an image shall be the one for printing (Table 89)".into());
+        }
+        Ok(())
+    }
+
+    /// Checks the colour that the samples are mixed with (11.6.5.2).
+    fn check_matte(
+        &self,
+        image: &Dictionary,
+        mask: &Dictionary,
+        space: Option<&Object>,
+        components: Option<usize>,
+        push: &mut Push<'_>,
+    ) -> Result<()> {
+        let Some(matte) = self.entry(mask, "Matte")? else { return Ok(()) };
+        for key in ["Width", "Height"] {
+            if self.entry(image, key)? != self.entry(mask, key)? {
+                push("11.6.5.2", format!("with Matte, {key} of the soft mask shall be that of the image (Table 143)"));
+            }
+        }
+        // For a palette, the colours of its base space count.
+        let base = match space {
+            Some(Object::Array(items)) if items.first().and_then(Object::as_name).is_some_and(|n| *n == "Indexed") => {
+                let base = items.get(1).map(|o| self.file().resolve(o)).transpose()?;
+                base.map(|b| self.image_components(&b)).transpose()?.flatten()
+            }
+            _ => components,
+        };
+        let values = match &matte {
+            Object::Array(values) => {
+                values.iter().map(|v| Ok(self.file().resolve(v)?.as_number())).collect::<Result<Option<Vec<_>>>>()?
+            }
+            _ => None,
+        };
+        if values.is_none_or(|v| base.is_some_and(|n| n != v.len())) {
+            push("11.6.5.2", "Matte shall be a colour in the space of the image (Table 144)".into());
+        }
+        Ok(())
+    }
+
     pub(crate) fn check_image(&self, stream: &Stream, push: &mut Push<'_>) -> Result<()> {
         let dict = &stream.dict;
         let integer = |key: &str| Ok::<_, telchar_syntax::Error>(self.entry(dict, key)?.and_then(|o| o.as_integer()));
@@ -73,6 +152,17 @@ impl Document<'_> {
             None => None,
         };
 
+        for key in ["ImageMask", "Interpolate"] {
+            if self.entry(dict, key)?.is_some_and(|v| !matches!(v, Object::Boolean(_))) {
+                push("8.9.5.1", format!("{key} shall be true or false (Table 87)"));
+            }
+        }
+        if self.entry(dict, "Intent")?.is_some_and(|v| v.as_name().is_none()) {
+            push("8.9.5.1", "Intent shall be a name (Table 87)".into());
+        }
+        if let Some(alternates) = self.entry(dict, "Alternates")? {
+            self.check_alternates(&alternates, push)?;
+        }
         if self.entry(dict, "ImageMask")? == Some(Object::Boolean(true)) {
             for key in ["ColorSpace", "Mask", "SMask"] {
                 if self.entry(dict, key)?.is_some() {
@@ -144,6 +234,10 @@ impl Document<'_> {
                             push("11.6.5.2", format!("the soft mask shall not have {key} (Table 143)"));
                         }
                     }
+                    if self.entry(&mask.dict, "ImageMask")? == Some(Object::Boolean(true)) {
+                        push("11.6.5.2", "the soft mask shall not be a stencil mask (Table 143)".into());
+                    }
+                    self.check_matte(dict, &mask.dict, space.as_ref(), components, push)?;
                 }
                 _ => push("11.6.5.2", "SMask shall be an image".into()),
             }
@@ -153,7 +247,7 @@ impl Document<'_> {
             Some(Object::Array(filters)) => filters.len() == 1,
             _ => true,
         };
-        if filtered("DCTDecode") && only_filter {
+        if filtered("DCTDecode") && only_filter && !stream.is_external() {
             match inspect_jpeg(&stream.data) {
                 Err(e) => push("7.4.8", e.to_string()),
                 Ok(jpeg) => {

@@ -70,7 +70,7 @@ pub enum RenderingIntent {
 }
 
 impl RenderingIntent {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::AbsoluteColorimetric => "AbsoluteColorimetric",
             Self::RelativeColorimetric => "RelativeColorimetric",

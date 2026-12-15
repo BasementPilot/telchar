@@ -2,8 +2,8 @@
 //! Image XObjects (ISO 32000-2 8.9.5, 8.9.6, 8.6.6.3, 11.6.5.2, 7.4.8).
 
 use telchar_document::{
-    Document, DocumentBuilder, FormBuilder, IccProfile, ImageSource, InlineImage, Operation, PageBuilder, Rect,
-    StencilMask, TilingPattern, ToneCurve,
+    AlternateImage, AttachedFile, Document, DocumentBuilder, FormBuilder, IccProfile, ImageOptions, ImageSource,
+    InlineImage, Layer, Operation, PageBuilder, Rect, RenderingIntent, StencilMask, TilingPattern, ToneCurve,
 };
 use telchar_file::IncrementalUpdate;
 use telchar_filters::{DecodeLimits, decode_stream};
@@ -247,6 +247,13 @@ fn diagnostics_of_images() {
 
     let array = |values: &[i64]| Object::Array(values.iter().map(|&v| v.into()).collect());
     let soft = stream(&d, alpha).dict.get_reference("SMask").unwrap();
+    let page = d.pages().unwrap()[0].id;
+    let alternates = |items: &[(ObjectId, bool)]| {
+        let item = |(id, print): &(ObjectId, bool)| {
+            Object::from(Dictionary::new().with("Image", *id).with("DefaultForPrinting", *print))
+        };
+        Object::Array(items.iter().map(item).collect())
+    };
     for (id, key, value, clauses) in [
         (stencil, "ColorSpace", Object::name("DeviceGray"), &["8.9.6.2"][..]),
         (stencil, "Mask", array(&[0, 0]), &["8.9.6.2"]),
@@ -267,6 +274,21 @@ fn diagnostics_of_images() {
         (gray, "SMask", d.catalog().get("Pages").unwrap().clone(), &["11.6.5.2"]),
         (soft, "ColorSpace", Object::name("DeviceRGB"), &["11.6.5.2"]),
         (soft, "Mask", stencil.into(), &["11.6.5.2"]),
+        (soft, "ImageMask", true.into(), &["8.9.6.2", "8.9.6.2", "11.6.5.2"]),
+        (soft, "Matte", array(&[0, 0, 0]), &[]),
+        (soft, "Matte", array(&[0]), &["11.6.5.2"]),
+        (soft, "Matte", Object::name("X"), &["11.6.5.2"]),
+        (gray, "Interpolate", true.into(), &[]),
+        (gray, "Interpolate", 1.into(), &["8.9.5.1"]),
+        (gray, "Intent", 1.into(), &["8.9.5.1"]),
+        (gray, "DL", array(&[]), &["7.3.8.2"]),
+        (gray, "DL", (-1).into(), &["7.3.8.2"]),
+        (gray, "Alternates", 1.into(), &["8.9.5.4"]),
+        (gray, "Alternates", array(&[1]), &["8.9.5.4"]),
+        (gray, "Alternates", alternates(&[(jpeg, true), (stencil, false)]), &[]),
+        (gray, "Alternates", alternates(&[(jpeg, true), (stencil, true)]), &["8.9.5.4"]),
+        (gray, "Alternates", alternates(&[(page, false)]), &["8.9.5.4"]),
+        (gray, "Alternates", alternates(&[(gray, false)]), &["8.9.5.4"]),
         (jpeg, "Width", 41.into(), &["8.9.5.1"]),
         (jpeg, "ColorSpace", Object::name("DeviceGray"), &["8.9.5.1"]),
         (jpeg, "BitsPerComponent", 4.into(), &["8.9.5.1"]),
@@ -413,6 +435,264 @@ fn diagnostics_of_inline_images() {
         assert_eq!(clauses(content, new), expected, "{}", String::from_utf8_lossy(content));
     }
     assert!(clauses(b"BI /W 2 /H 1 /BPC 8 /CS /G ID ab\nEI", old).is_empty(), "Length came with PDF 2.0");
+    let long = [&b"BI /W 4097 /H 1 /BPC 8 /CS /G /L 4097 ID "[..], &[7; 4097], b"\nEI"].concat();
+    assert_eq!(clauses(&long, new), ["8.9.7"]);
+}
+
+/// Patterns and Type 3 glyphs are content streams as well.
+#[test]
+fn inline_images_outside_of_pages() {
+    let wrong = b"BI /W 2 /H 1 /BPC 8 /CS /None /L 5 ID ab\nEI";
+    let mut doc = DocumentBuilder::new();
+    let resources = Dictionary::new();
+    let pattern = Dictionary::new()
+        .with("Type", Object::name("Pattern"))
+        .with("PatternType", 1)
+        .with("PaintType", 1)
+        .with("TilingType", 1)
+        .with("BBox", Object::Array(vec![0.into(), 0.into(), 1.into(), 1.into()]))
+        .with("XStep", 1)
+        .with("YStep", 1)
+        .with("Resources", resources.clone());
+    doc.add_stream(pattern, wrong);
+    let glyph = doc.add_stream(Dictionary::new(), &[&b"1 0 d0 "[..], wrong].concat());
+    let numbers = |v: &[i64]| Object::Array(v.iter().map(|&v| v.into()).collect());
+    let font = Dictionary::new()
+        .with("Type", Object::name("Font"))
+        .with("Subtype", Object::name("Type3"))
+        .with("FontMatrix", numbers(&[1, 0, 0, 1, 0, 0]))
+        .with("FontBBox", numbers(&[0, 0, 1, 1]))
+        .with("FirstChar", 65)
+        .with("LastChar", 65)
+        .with("Widths", numbers(&[1]))
+        .with("Encoding", Dictionary::new().with("Differences", Object::Array(vec![65.into(), Object::name("A")])))
+        .with("CharProcs", Dictionary::new().with("A", glyph));
+    doc.add_object(font.clone().with("Resources", resources));
+    doc.add_object(font);
+    doc.add_page(PageBuilder::new(Rect::a5())).unwrap();
+    let bytes = doc.finish().unwrap();
+    let found = Document::open(&bytes).unwrap().check();
+    let count = |start: &str, message: &str| {
+        found.iter().filter(|d| d.message.starts_with(start) && d.message.contains(message)).count()
+    };
+    assert_eq!((count("pattern", "Length is 5"), count("pattern", "None")), (1, 1), "{found:?}");
+    // Without resources of its own, the font uses those of the page.
+    assert_eq!((count("Type 3", "Length is 5"), count("Type 3", "None")), (2, 1), "{found:?}");
+    assert_eq!(found.len(), 5);
+}
+
+fn gray(width: u32, height: u32, data: &[u8]) -> Image {
+    Image::new(width, height, ColorSpace::Gray, 8, data.to_vec()).unwrap()
+}
+
+/// Embeds an image with options and returns the document and the image.
+fn with_options(image: &ImageSource, options: &ImageOptions) -> telchar_syntax::Result<(Vec<u8>, ObjectId)> {
+    let mut doc = DocumentBuilder::new();
+    let id = doc.add_image_with(image, options)?;
+    doc.add_page(PageBuilder::new(Rect::a5())).unwrap();
+    Ok((doc.finish().unwrap(), id))
+}
+
+#[test]
+fn options_of_images() {
+    let cmyk = ImageSource::from_bytes(&fixture("cmyk.jpg")).unwrap();
+    let options = ImageOptions {
+        decode: Some([0.0, 1.0].repeat(4)),
+        interpolate: true,
+        intent: Some(RenderingIntent::Saturation),
+        soft_mask: Some(gray(2, 1, &[0, 255])),
+        ..ImageOptions::default()
+    };
+    let (bytes, id) = with_options(&cmyk, &options).unwrap();
+    let d = Document::open(&bytes).unwrap();
+    assert_eq!(d.check(), vec![]);
+    let dict = stream(&d, id).dict;
+    assert_eq!(dict.get_array("Decode").unwrap()[..2], [0.into(), 1.into()], "replaces the one of Adobe");
+    assert_eq!(dict.get("Interpolate"), Some(&Object::Boolean(true)));
+    assert_eq!(dict.get_name("Intent").unwrap(), "Saturation");
+    let mask = stream(&d, dict.get_reference("SMask").unwrap());
+    assert_eq!((mask.dict.get_integer("Width"), mask.dict.get("Interpolate")), (Some(2), Some(&Object::Boolean(true))));
+
+    // The length of the decoded data is stated (Table 5).
+    let (bytes, id) = embed(&png("rgb8.png"), true);
+    let found = stream(&Document::open(&bytes).unwrap(), id);
+    let data = decode_stream(&found, &DecodeLimits::default()).unwrap();
+    assert_eq!(found.dict.get_integer("DL"), Some(data.len() as i64));
+
+    let image = png("rgb8.png");
+    let transparent = png("rgba8.png");
+    let palette = png("palette2.png");
+    let default = ImageOptions::default;
+    assert!(with_options(&palette, &ImageOptions { decode: Some(vec![3.0, 0.0]), ..default() }).is_ok());
+    for (image, options, message) in [
+        (&image, ImageOptions { decode: Some(vec![0.0, 1.0]), ..default() }, "Decode needs 6"),
+        (&image, ImageOptions { decode: Some(vec![f64::NAN; 6]), ..default() }, "Decode needs 6"),
+        (&palette, ImageOptions { decode: Some(vec![0.0; 6]), ..default() }, "Decode needs 2"),
+        (&transparent, ImageOptions { soft_mask: Some(gray(1, 1, &[0])), ..default() }, "another mask"),
+        (
+            &image,
+            ImageOptions { soft_mask: Some(gray(1, 1, &[0]).with_alpha8(vec![0]).unwrap()), ..default() },
+            "gray image without transparency",
+        ),
+        (&image, ImageOptions { matte: Some(vec![0.0; 3]), ..default() }, "needs a soft mask"),
+        (&transparent, ImageOptions { matte: Some(vec![0.0; 1]), ..default() }, "Table 144"),
+        (&transparent, ImageOptions { matte: Some(vec![0.0, 0.0, 1.5]), ..default() }, "Table 144"),
+        (&transparent, ImageOptions { matte: Some(vec![0.0; 3]), ..default() }, "not mixed"),
+        (
+            &image,
+            ImageOptions { matte: Some(vec![0.0; 3]), soft_mask: Some(gray(1, 1, &[0])), ..default() },
+            "the size of the image",
+        ),
+    ] {
+        let error = with_options(image, &options).unwrap_err().to_string();
+        assert!(error.contains(message), "{error}");
+    }
+}
+
+#[test]
+fn matte_colors() {
+    // Half transparent white and transparent black, mixed with gray 0.5.
+    let data = [vec![191; 3], vec![128; 3]].concat();
+    let image = Image::new(2, 1, ColorSpace::Rgb, 8, data).unwrap().with_alpha8(vec![128, 0]).unwrap();
+    let options = |matte: f64| ImageOptions { matte: Some(vec![matte; 3]), ..ImageOptions::default() };
+    let (bytes, id) = with_options(&ImageSource::Raw(image.clone()), &options(0.5)).unwrap();
+    let d = Document::open(&bytes).unwrap();
+    assert_eq!(d.check(), vec![]);
+    let mask = stream(&d, stream(&d, id).dict.get_reference("SMask").unwrap());
+    assert_eq!(mask.dict.get_array("Matte").unwrap(), [0.5.into(), 0.5.into(), 0.5.into()]);
+    assert!(with_options(&ImageSource::Raw(image), &options(0.0)).is_err(), "0.5 is not black where alpha is 0");
+    // For a palette, the colours of the palette count.
+    assert!(with_options(&png("palette_trns.png"), &options(0.0)).is_ok());
+}
+
+#[test]
+fn alternate_images() {
+    let mut doc = DocumentBuilder::new();
+    let layer = doc.add_layer(Layer::new("Screen")).unwrap();
+    let fine = doc.add_image(&png("rgb16.png")).unwrap();
+    let on_layer = AlternateImage { image: fine, for_printing: false, visibility: Some(layer.into()) };
+    let versions = |alternates: Vec<AlternateImage>| ImageOptions { alternates, ..ImageOptions::default() };
+    let options = versions(vec![AlternateImage::for_printing(fine), on_layer.clone()]);
+    let id = doc.add_image_with(&png("rgb8.png"), &options).unwrap();
+    let stencil = doc.add_stencil_mask_with(&mask(), true, std::slice::from_ref(&on_layer)).unwrap();
+
+    let font = doc.add_stream(Dictionary::new(), b"");
+    for (wrong, message) in [
+        (vec![AlternateImage::for_printing(fine); 2], "at most one"),
+        (vec![AlternateImage::for_printing(id)], "versions itself"),
+        (vec![AlternateImage::for_printing(font)], "shall be an image"),
+    ] {
+        let error = doc.add_image_with(&png("rgb8.png"), &versions(wrong)).unwrap_err().to_string();
+        assert!(error.contains(message), "{error}");
+    }
+    let mut page = PageBuilder::new(Rect::a5());
+    page.draw_image(id, 10.0, 10.0, 130.0, 90.0);
+    doc.add_page(page).unwrap();
+    let bytes = doc.finish().unwrap();
+    let d = Document::open(&bytes).unwrap();
+    assert_eq!(d.check(), vec![]);
+    let dict = stream(&d, id).dict;
+    let [Object::Dictionary(print), Object::Dictionary(other)] = dict.get_array("Alternates").unwrap() else {
+        panic!()
+    };
+    assert_eq!(print.get("DefaultForPrinting"), Some(&Object::Boolean(true)));
+    assert_eq!(other.get_reference("Image"), Some(fine));
+    assert_eq!(other.get_reference("OC"), Some(layer.object()));
+    let dict = stream(&d, stencil).dict;
+    assert!(dict.contains_key("Alternates") && dict.contains_key("Interpolate"));
+}
+
+#[test]
+fn colors_stated_by_png_files() {
+    let space = |image: &ImageSource| {
+        let (bytes, id) = embed(image, true);
+        let d = Document::open(&bytes).unwrap();
+        assert_eq!(d.check(), vec![]);
+        let dict = stream(&d, id).dict;
+        let space = d.file().resolve(dict.get("ColorSpace").unwrap()).unwrap();
+        let profile = space.as_array().map(|items| {
+            let profile = stream(&d, items[1].as_reference().unwrap());
+            IccProfile::parse(decode_stream(&profile, &DecodeLimits::default()).unwrap()).unwrap()
+        });
+        (profile, dict.get_name("Intent").cloned())
+    };
+    let (srgb, intent) = space(&png("color_srgb.png"));
+    assert!(srgb.is_some() && intent.is_some_and(|i| i == "Perceptual"));
+    let (p3, intent) = space(&png("color_p3.png"));
+    assert!(p3.is_some() && p3 != srgb && intent.is_none(), "cICP precedes sRGB");
+    assert_eq!(space(&png("gray_linear.png")).0.unwrap().components(), 1);
+    assert_eq!(space(&png("color_linear.png").without_icc_profile()), (None, None));
+    // Code points without a profile are no reason to guess.
+    let ImageSource::Raw(mut image) = png("rgb8.png") else { panic!() };
+    image.color_chunks.code_points = Some([9, 16, 0, 1]);
+    let hdr = ImageSource::Raw(image);
+    let error = DocumentBuilder::new().add_image(&hdr).unwrap_err();
+    assert!(matches!(error.kind, telchar_syntax::ErrorKind::Unsupported(_)) && error.message.contains("without_icc"));
+    // Inline images need a resource for that.
+    assert!(InlineImage::new(&png("color_srgb.png")).is_err());
+    assert!(InlineImage::new(&png("color_srgb.png").without_icc_profile()).is_ok());
+}
+
+#[test]
+fn options_of_inline_images() {
+    let image = InlineImage::new(&png("gray2.png")).unwrap();
+    let image = image.with_decode(&[1.0, 0.0]).unwrap().interpolated().with_intent(RenderingIntent::Perceptual);
+    let mut page = PageBuilder::new(Rect::a5());
+    page.content().draw_inline_image(&image, 0.0, 0.0, 13.0, 9.0);
+    let mut doc = DocumentBuilder::new();
+    doc.add_page(page).unwrap();
+    let bytes = doc.finish().unwrap();
+    let d = Document::open(&bytes).unwrap();
+    assert_eq!(d.check(), vec![]);
+    let content = d.page_content(&d.pages().unwrap()[0]).unwrap();
+    let operations = telchar_document::parse_content(&content).unwrap();
+    let dict = operations.iter().find_map(Operation::inline_image).unwrap().dict;
+    assert_eq!(dict.get_array("Decode").unwrap(), [1.into(), 0.into()]);
+    assert_eq!(dict.get("Interpolate"), Some(&Object::Boolean(true)));
+    assert_eq!(dict.get_name("Intent").unwrap(), "Perceptual");
+    assert!(InlineImage::new(&png("gray2.png")).unwrap().with_decode(&[0.0; 6]).is_err());
+    assert!(InlineImage::stencil(&mask()).unwrap().with_decode(&[1.0, 0.0]).is_err());
+}
+
+#[test]
+fn data_in_other_files() {
+    for (image, filter) in [(png("rgb8.png"), "FlateDecode"), (png("rgb.jpg"), "DCTDecode")] {
+        let mut doc = DocumentBuilder::new();
+        let id = doc.add_image(&image).unwrap();
+        let file = doc.add_file(&AttachedFile::external("images/data.bin")).unwrap();
+        let embedded = doc.add_file(&AttachedFile::embedded("a.bin", b"a".to_vec())).unwrap();
+        assert!(doc.move_data_to_file(id, embedded).is_err(), "not an external file");
+        let data = doc.move_data_to_file(id, file).unwrap();
+        assert!(doc.move_data_to_file(id, file).is_err(), "only once");
+        assert!(doc.move_data_to_file(file.object(), file).is_err(), "not a stream");
+        let mut page = PageBuilder::new(Rect::a5());
+        page.draw_image(id, 10.0, 10.0, 130.0, 90.0);
+        doc.add_page(page).unwrap();
+        let bytes = doc.finish().unwrap();
+        let d = Document::open(&bytes).unwrap();
+        assert_eq!(d.check(), vec![]);
+        let image = stream(&d, id);
+        assert!(image.data.is_empty() && !image.dict.contains_key("Filter"));
+        assert_eq!(image.dict.get_name("FFilter").unwrap(), filter);
+        // Never by itself.
+        assert!(decode_stream(&image, &DecodeLimits::default()).is_err());
+        let named = d.external_data(&image).unwrap().unwrap();
+        assert_eq!((named.name.as_str(), named.is_url), ("images/data.bin", false));
+        match filter {
+            "DCTDecode" => assert_eq!(data, fixture("rgb.jpg")),
+            _ => assert_eq!(d.decode_external(&image, &data).unwrap().len(), 13 * 9 * 3),
+        }
+        assert!(d.external_data(&Stream::new(Dictionary::new(), vec![])).unwrap().is_none());
+        assert!(d.decode_external(&Stream::new(Dictionary::new(), vec![]), &data).is_err());
+        // A wrong file specification is reported.
+        let mut update = IncrementalUpdate::new(d.file());
+        let mut changed = image.clone();
+        changed.dict.set("F", 7);
+        update.set(id, changed).unwrap();
+        let bytes = update.write().unwrap();
+        let found = Document::open(&bytes).unwrap().check();
+        assert!(found.iter().any(|f| f.clause == "7.3.8.2"), "{found:?}");
+    }
 }
 
 /// Damaged content never causes a panic, and takes no long time.

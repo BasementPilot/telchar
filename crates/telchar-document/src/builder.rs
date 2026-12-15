@@ -17,6 +17,7 @@ use crate::form_writer::{FormState, PlacedId};
 use crate::function::Function;
 use crate::geometry::{Matrix, Rect, numbers};
 use crate::icc::{IccColorSpace, IccProfile};
+use crate::image::{AlternateImage, ImageOptions, ImageSource};
 use crate::navigation::{Destination, Link, OutlineItem, PageLabel, Target, Targets, View};
 use crate::optional::{LayerSet, OptionalContent};
 use crate::output_intent::OutputIntent;
@@ -820,17 +821,149 @@ impl DocumentBuilder {
     ///
     /// If the image has an ICC profile, its colours are given in that colour
     /// space. A profile that does not fit the image or the standard is an
-    /// error; [`ImageSource::without_icc_profile`] removes it.
+    /// error; [`ImageSource::without_icc_profile`] removes it. Other
+    /// statements of PNG files about their colours (code points, sRGB, gamma
+    /// and primaries) become a profile.
     ///
     /// [`ImageSource::without_icc_profile`]: crate::ImageSource::without_icc_profile
-    pub fn add_image(&mut self, image: &crate::image::ImageSource) -> Result<ObjectId> {
-        self.write_image(image, None, None)
+    pub fn add_image(&mut self, image: &ImageSource) -> Result<ObjectId> {
+        self.add_image_with(image, &ImageOptions::default())
+    }
+
+    /// Embeds an image with more control over how it is painted.
+    ///
+    /// ```
+    /// use telchar_document::{AlternateImage, DocumentBuilder, ImageOptions, ImageSource};
+    /// use telchar_images::{ColorSpace, Image};
+    ///
+    /// # fn main() -> telchar_syntax::Result<()> {
+    /// let mut doc = DocumentBuilder::new();
+    /// let fine = ImageSource::Raw(Image::new(4, 1, ColorSpace::Gray, 8, vec![0, 80, 160, 240])?);
+    /// let coarse = ImageSource::Raw(Image::new(2, 1, ColorSpace::Gray, 8, vec![40, 200])?);
+    /// let fine = doc.add_image(&fine)?;
+    /// // Smooth on the screen, and with all details on paper.
+    /// let image = doc.add_image_with(
+    ///     &coarse,
+    ///     &ImageOptions {
+    ///         interpolate: true,
+    ///         alternates: vec![AlternateImage::for_printing(fine)],
+    ///         ..ImageOptions::default()
+    ///     },
+    /// )?;
+    /// # let _ = image;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn add_image_with(&mut self, image: &ImageSource, options: &ImageOptions) -> Result<ObjectId> {
+        let bad = |m: &str| Error::new(ErrorKind::InvalidContent, m);
+        if options.mask.is_some() && image.is_transparent() {
+            return Err(bad(
+                "the image has transparent parts already; it cannot have an explicit mask as well (Table 87)",
+            ));
+        }
+        if options.mask.is_some_and(|mask| !crate::image::is_stencil(self.object(mask))) {
+            return Err(bad("an explicit mask shall be a stencil mask (8.9.6.3)"));
+        }
+        let embedded = if options.space.is_none() { image.embedded_space()? } else { None };
+        let space = options.space.as_ref().or(embedded.as_ref());
+        let ranges = match space {
+            Some(space) => space.ranges(),
+            None => vec![[0.0, 1.0]; image.color_components()],
+        };
+        let samples = space.map(|space| crate::image::sample_space(image, space)).transpose()?;
+        let matte = options.matte(image, &ranges)?;
+        let decode = options.decode.as_ref();
+        let decode = decode.map(|d| crate::image::decode_array(d, image.sample_components())).transpose()?;
+        let soft_mask = options.soft_mask_stream(image, self.compress)?;
+        let alternates = self.alternates(&options.alternates)?;
+        let space = samples.map(|space| self.color_space_object(&space)).transpose()?;
+
+        let compress = self.compress;
+        let writer = &mut self.writer;
+        let mut mask = soft_mask.map(|mask| writer.add(mask));
+        let mut stream = crate::image::image_streams(image, space, compress, |smask| {
+            let id = writer.add(smask);
+            mask = Some(id);
+            id
+        })?;
+        if let Some(id) = mask {
+            stream.dict.set("SMask", id);
+            let dict = self.object_dictionary(id)?;
+            if let Some(matte) = matte {
+                dict.set("Matte", matte);
+            }
+            if options.interpolate {
+                dict.set("Interpolate", true);
+            }
+        }
+        if let Some(mask) = options.mask {
+            stream.dict.set("Mask", mask);
+        }
+        if let Some(decode) = decode {
+            stream.dict.set("Decode", decode);
+        }
+        // An intent in the file belongs to the colours in the file.
+        let stated = if options.space.is_none() { image.stated_intent() } else { None };
+        if let Some(intent) = options.intent.or(stated) {
+            stream.dict.set("Intent", Object::name(intent.name()));
+        }
+        if options.interpolate {
+            stream.dict.set("Interpolate", true);
+        }
+        if let Some(alternates) = alternates {
+            stream.dict.set("Alternates", alternates);
+        }
+        Ok(self.writer.add(stream))
+    }
+
+    /// The entry `Alternates` (Table 89).
+    fn alternates(&self, alternates: &[AlternateImage]) -> Result<Option<Object>> {
+        let bad = |m: &str| Err(Error::new(ErrorKind::InvalidContent, m));
+        if alternates.iter().filter(|a| a.for_printing).count() > 1 {
+            return bad("at most one version of an image is for printing (Table 89)");
+        }
+        let mut out = Vec::new();
+        for alternate in alternates {
+            let object = self.object(alternate.image);
+            if !crate::image::is_image(object) {
+                return bad("another version of an image shall be an image (Table 89)");
+            }
+            if object.and_then(IndirectBody::dictionary).is_some_and(|d| d.contains_key("Alternates")) {
+                return bad("a version of an image shall not have versions itself (Table 87)");
+            }
+            let mut dict = Dictionary::new().with("Image", alternate.image);
+            if alternate.for_printing {
+                dict.set("DefaultForPrinting", true);
+            }
+            if let Some(content) = alternate.visibility {
+                dict.set("OC", content.0);
+            }
+            out.push(dict.into());
+        }
+        Ok((!out.is_empty()).then_some(Object::Array(out)))
     }
 
     /// Embeds a stencil mask (8.9.6.2). Painted like an image, it applies
     /// the current non-stroking colour or pattern through the mask.
     pub fn add_stencil_mask(&mut self, mask: &StencilMask) -> Result<ObjectId> {
-        let stream = crate::image::stencil_stream(mask, self.compress)?;
+        self.add_stencil_mask_with(mask, false, &[])
+    }
+
+    /// Embeds a stencil mask that can ask for smooth edges when it is
+    /// enlarged (8.9.5.3) and can have other versions (8.9.5.4).
+    pub fn add_stencil_mask_with(
+        &mut self,
+        mask: &StencilMask,
+        interpolate: bool,
+        alternates: &[AlternateImage],
+    ) -> Result<ObjectId> {
+        let mut stream = crate::image::stencil_stream(mask, self.compress)?;
+        if interpolate {
+            stream.dict.set("Interpolate", true);
+        }
+        if let Some(alternates) = self.alternates(alternates)? {
+            stream.dict.set("Alternates", alternates);
+        }
         Ok(self.writer.add(stream))
     }
 
@@ -843,46 +976,19 @@ impl DocumentBuilder {
     /// Images with alpha or a colour key have a mask already and are errors.
     pub fn add_masked_image(
         &mut self,
-        image: &crate::image::ImageSource,
+        image: &ImageSource,
         space: Option<&ColorSpace>,
         mask: ObjectId,
     ) -> Result<ObjectId> {
-        let bad = |m: &str| Err(Error::new(ErrorKind::InvalidContent, m));
-        if !crate::image::is_stencil(self.object(mask)) {
-            return bad("an explicit mask shall be a stencil mask (8.9.6.3)");
-        }
-        if matches!(image, crate::image::ImageSource::Raw(i) if i.alpha.is_some() || i.color_key.is_some()) {
-            return bad("the image has transparent parts already; it cannot have an explicit mask as well (Table 87)");
-        }
-        self.write_image(image, space, Some(mask))
+        self.add_image_with(image, &ImageOptions { space: space.cloned(), mask: Some(mask), ..ImageOptions::default() })
     }
 
     /// Embeds an image whose samples are colours of `space`, for example an
     /// RGB image with an ICC profile or a gray image as tints of a spot
     /// colour. The space shall have as many components as the image; for a
     /// palette image it replaces the palette's base space.
-    pub fn add_image_in(&mut self, image: &crate::image::ImageSource, space: &ColorSpace) -> Result<ObjectId> {
-        self.write_image(image, Some(space), None)
-    }
-
-    fn write_image(
-        &mut self,
-        image: &crate::image::ImageSource,
-        space: Option<&ColorSpace>,
-        mask: Option<ObjectId>,
-    ) -> Result<ObjectId> {
-        let embedded = if space.is_none() { image.embedded_space()? } else { None };
-        let space = match space.or(embedded.as_ref()) {
-            Some(space) => Some(self.color_space_object(&crate::image::sample_space(image, space)?)?),
-            None => None,
-        };
-        let compress = self.compress;
-        let writer = &mut self.writer;
-        let mut stream = crate::image::image_streams(image, space, compress, |smask| writer.add(smask))?;
-        if let Some(mask) = mask {
-            stream.dict.set("Mask", mask);
-        }
-        Ok(self.writer.add(stream))
+    pub fn add_image_in(&mut self, image: &ImageSource, space: &ColorSpace) -> Result<ObjectId> {
+        self.add_image_with(image, &ImageOptions { space: Some(space.clone()), ..ImageOptions::default() })
     }
 
     /// Writes a colour space (8.6); equal colour spaces are written once.
@@ -991,6 +1097,10 @@ impl DocumentBuilder {
     /// A defined object.
     pub(crate) fn object(&self, id: ObjectId) -> Option<&IndirectBody> {
         self.writer.get(id)
+    }
+
+    pub(crate) fn object_mut(&mut self, id: ObjectId) -> Option<&mut IndirectBody> {
+        self.writer.get_mut(id)
     }
 
     /// The dictionary of a defined dictionary or stream object.

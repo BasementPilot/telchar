@@ -125,6 +125,7 @@ fn color_spaces(doc: &mut DocumentBuilder) -> telchar::Result<PageBuilder> {
             alpha_bits: 8,
             color_key: None,
             icc_profile: None,
+            color_chunks: Default::default(),
         })
     };
     let at = |r: Rect| (r.llx, r.lly, r.width(), r.height());

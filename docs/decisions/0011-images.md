@@ -24,8 +24,8 @@ space. A profile that is damaged or belongs to another kind of samples is an
 error, not a silent change of colours; `ImageSource::without_icc_profile` is the
 explicit way out. A colour space given by the caller replaces the profile.
 
-**`gAMA`, `cHRM`, `sRGB` and `cICP` of PNG are ignored.** Such images use the device
-colour space. The caller can choose another one with `add_image_in`.
+**`gAMA`, `cHRM`, `sRGB` and `cICP` of PNG** were ignored at first. Since M27 they
+become ICC profiles (ADR 0021).
 
 **An inline image is one operation.** `parse_content` returns it as `BI` with the
 entries and the data; `ID` and `EI` do not occur. Abbreviations are replaced by

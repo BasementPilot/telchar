@@ -164,6 +164,7 @@ impl Document<'_> {
                 push("9.6.4", "the bounding box is not within FontBBox (Table 110)".into());
             }
         }
+        self.check_inline_images("the description", font.resources.as_ref(), rest, push);
         // Colours in a description with d1 are ignored, but not forbidden.
         for op in rest {
             if !colored && paints_inline_picture(op) {
