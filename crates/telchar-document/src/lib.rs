@@ -20,6 +20,7 @@ pub mod builder;
 pub mod content;
 pub mod decode;
 pub mod geometry;
+pub mod graphics;
 pub mod image;
 pub mod metadata;
 pub mod navigation;
@@ -30,6 +31,7 @@ pub use builder::{DocumentBuilder, PAGE_TREE_FANOUT, PageBuilder, ResourceKind, 
 pub use content::{ContentBuilder, FillRule, LineCap, LineJoin, Operation, check_nesting, parse_content};
 pub use telchar_file::XrefMode;
 pub use geometry::{Matrix, Rect, mm};
+pub use graphics::{BlendMode, DeviceColorSpace, ExtGState, FormBuilder, Function, RenderingIntent, Shading};
 pub use image::ImageSource;
 pub use metadata::Metadata;
 pub use navigation::{Destination, LabelStyle, OutlineItem, PageLabel, Target, View};

@@ -6,7 +6,7 @@
 //! takes care of the document structure.
 
 use crate::content::ContentBuilder;
-use crate::geometry::Rect;
+use crate::geometry::{Matrix, Rect};
 use crate::navigation::{Destination, Link, OutlineItem, PageLabel, Target};
 use crate::text::{EmbeddedFont, FontId, ShapedText};
 use telchar_file::{FileWriter, TrailerInfo, Version, XrefMode};
@@ -372,6 +372,32 @@ impl DocumentBuilder {
         let writer = &mut self.writer;
         let stream = crate::image::image_streams(image, compress, |smask| writer.add(smask))?;
         Ok(self.writer.add(stream))
+    }
+
+    /// Adds a graphics state parameter dictionary (8.4.5); register it on a
+    /// page with [`ResourceKind::ExtGState`] and select it with `gs`.
+    pub fn add_ext_gstate(&mut self, state: &crate::graphics::ExtGState) -> Result<ObjectId> {
+        Ok(self.writer.add(state.to_dictionary()?))
+    }
+
+    /// Adds a shading dictionary (8.7.4.3) for use with `sh`.
+    pub fn add_shading(&mut self, shading: &crate::graphics::Shading) -> Result<ObjectId> {
+        Ok(self.writer.add(shading.to_dictionary()?))
+    }
+
+    /// Adds a shading pattern (8.7.4) for use as a fill or stroke colour.
+    pub fn add_shading_pattern(
+        &mut self,
+        shading: &crate::graphics::Shading,
+        matrix: Option<Matrix>,
+    ) -> Result<ObjectId> {
+        Ok(self.writer.add(shading.pattern(matrix)?))
+    }
+
+    /// Adds a form XObject (8.10) and returns it for use with `Do`.
+    pub fn add_form(&mut self, form: crate::graphics::FormBuilder) -> Result<ObjectId> {
+        let (dict, data) = form.finish()?;
+        Ok(self.writer.add(crate::graphics::form_stream(dict, data, self.compress)))
     }
 
     /// Adds an arbitrary indirect object (image, font, annotation, ...).

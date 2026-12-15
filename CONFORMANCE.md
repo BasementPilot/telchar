@@ -54,11 +54,19 @@ Independent verification: generated examples are opened with MuPDF
 | 7.9.5 | Rectangles | Done | document | — |
 | 8.3.3–8.3.4 | Transformation matrices | Done | document | — |
 | 8.4.2 | Graphics state stack, q/Q balance | Done | document | — |
-| 8.4.3–8.4.4 | Line width, cap, join, miter, dash; `cm`, `gs` | Done | document, example | `gs` takes a named ExtGState; ExtGState builder is M10 |
+| 8.4.3–8.4.4 | Line width, cap, join, miter, dash; `cm`, `gs` | Done | document, example | — |
+| 8.4.5 | Graphics state parameter dictionaries (Table 57): LW LC LJ ML D RI OP op OPM FL SM SA BM CA ca AIS TK | Done | document `graphics`, pixel check `tools/verify_graphics.py` | Font, BG/BG2, UCR/UCR2, TR/TR2, HT, SMask (soft mask dictionaries) are not written |
+| 11.3.5 | Blend modes (all 16 non-deprecated names) | Done | document, pixel check (Multiply) | — |
+| 11.3.7 / 11.6.4 | Constant alpha (CA, ca) | Done | pixel check | Transparency groups and soft-mask dictionaries not implemented |
+| 7.10.3 / 7.10.4 | Type 2 (exponential) and Type 3 (stitching) functions, with evaluation | Done | document, pixel check | Type 0 (sampled) and Type 4 (PostScript calculator) functions not implemented |
+| 8.7.4.5.3–8.7.4.5.4 | Axial and radial shadings (`sh`) | Done | document, pixel check | Function-based and mesh shadings (types 1, 4–7) not implemented |
+| 8.7.4 | Shading patterns (PatternType 2), `/Pattern cs ... scn` | Done | pixel check | Tiling patterns (8.7.3) not implemented |
+| 8.10 | Form XObjects (BBox, Matrix, own Resources) | Done | pixel check | Group (transparency group) and reference XObjects not written |
 | 8.5.2 | Path construction (m l c h re) | Partial | document, example | `v`/`y` are parsed but the builder only emits `c` |
 | 8.5.3 | Path painting (S s f f* B B* b b* n) | Done | document, example | `F` (deprecated) is parsed only |
 | 8.5.4 | Clipping (W W*) | Done | example | — |
 | 8.6.8 | Device colour operators (G g RG rg K k) | Done | document, example | Range 0–1 enforced |
+| 8.6.5 | CIE-based colour spaces (ICCBased, CalRGB, Lab), Separation, DeviceN | Planned | — | Images use device spaces and Indexed only |
 | Annex A | Operator table (73 operators, arity) | Done | document | — |
 | 14.4 | File identifiers (MD5, RFC 1321) | Done | file | Content hash plus optional caller entropy |
 | 7.9.2 | Text strings: PDFDocEncoding (Table D.3), UTF-16BE and UTF-8 with BOM, language escapes | Done | syntax `text`, document | Writer uses PDFDocEncoding or UTF-16BE |
