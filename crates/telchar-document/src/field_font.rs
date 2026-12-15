@@ -91,6 +91,8 @@ pub(crate) struct FieldFontEntry {
     /// Its name in the default resources (`DR`).
     pub(crate) name: Name,
     pub(crate) id: ObjectId,
+    /// The name of the font without a subset tag.
+    pub(crate) base: String,
     pub(crate) text: TextFont,
     /// The font and characters of a simple font. Type 0 fonts are written
     /// with the other fonts of the document.
@@ -178,7 +180,8 @@ impl DocumentBuilder {
             self.embed_font(embedded);
         }
         let text = TextFont::of(&font, codes);
-        self.form.fonts.push(FieldFontEntry { name, id, text, simple: simple.then_some((font, available)) });
+        let base = base_font_name(&font);
+        self.form.fonts.push(FieldFontEntry { name, id, base, text, simple: simple.then_some((font, available)) });
         Ok(FieldFont(index))
     }
 }

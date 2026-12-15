@@ -44,7 +44,9 @@ program is not supported.
 the members of its group. Widgets, and annotations that belong to the
 structure tree, are refused.
 
-**Not created:** rich text (`RC`, `DS`), measurements (`Measure`), curved paths
+Rich text came later (ADR 0019).
+
+**Not created:** measurements (`Measure`), curved paths
 (`Path`), screen, projection, 3D and rich media annotations, and the deprecated
 types (sound, movie, trap network).
 

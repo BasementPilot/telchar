@@ -91,7 +91,8 @@ impl Document<'_> {
                     }
                 }
             };
-            fdf.fields.push(FdfField { name: field.name.clone(), value: Some(value), ..FdfField::default() });
+            let rich = info.rich;
+            fdf.fields.push(FdfField { name: field.name.clone(), value: Some(value), rich, ..FdfField::default() });
         }
         Ok(fdf)
     }
@@ -312,6 +313,25 @@ impl FormFiller<'_, '_> {
         // The common flags do not change how the field looks (Table 227).
         let redraw = (field.flags ^ old) & !(flags::READ_ONLY | flags::REQUIRED | flags::NO_EXPORT) != 0;
         let untouched = !self.changed.contains_key(&field.id);
+        if let Some(rich) = &data.rich {
+            // Without the flag, only the plain text can be used (Table 231).
+            let same = |text: &str| text.replace("\r\n", "\n").replace('\r', "\n") == rich.plain_text();
+            let fits = match &data.value {
+                None => true,
+                Some(FdfValue::Text(text)) => same(text),
+                Some(_) => false,
+            };
+            if fits && field.flags & flags::RICH_TEXT != 0 && matches!(info.field_type, FieldType::Text { .. }) {
+                if info.rich.as_ref() == Some(rich) && untouched && !redraw {
+                    return Ok((field.flags, None));
+                }
+                if !rich.ignored.is_empty() {
+                    report.ignored.push((data.name.clone(), "RV".to_owned()));
+                }
+                return Ok((field.flags, Some(self.prepare_rich(&field, rich)?)));
+            }
+            report.ignored.push((data.name.clone(), "RV".to_owned()));
+        }
         let mut state = None;
         let value = match (&info.field_type, &data.value) {
             (FieldType::Button | FieldType::Signature, value) => {

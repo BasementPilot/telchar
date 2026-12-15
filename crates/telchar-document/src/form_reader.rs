@@ -12,14 +12,18 @@ use crate::fields::{FormField, form};
 use crate::form::{ChoiceKind, ChoiceOption, FieldSelection, check_text, choice_value, flags};
 use crate::geometry::Rect;
 use crate::reader::Document;
+use crate::rich_layout::{Face, RichFont, RichLayout};
+use crate::rich_text::{DefaultStyle, RichText, TextFormat, TextRun};
 use crate::signature::AllowedChanges;
 use crate::structure::err;
+use crate::text::base_font_name;
 use telchar_file::{Access, IncrementalUpdate, PdfFile, Random};
 use telchar_filters::flate_stream;
 use telchar_fonts::Font;
 use telchar_syntax::{
     Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result, decode_text_string, encode_text_string,
 };
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Upper bound on the depth of the field tree when looking for inherited
@@ -111,6 +115,9 @@ pub struct FieldInfo {
     pub field_type: FieldType,
     /// `V`.
     pub value: FieldValue,
+    /// `RV`: the text of a rich text field with its formats, if it can be
+    /// read.
+    pub rich: Option<RichText>,
     /// `DV`: the value after the form is reset.
     pub default: FieldValue,
     /// `TU`: the name for users.
@@ -135,6 +142,7 @@ pub(crate) fn inherited(file: &PdfFile<'_>, dict: &Dictionary, key: &str) -> Res
     let mut dict = dict.clone();
     for _ in 0..MAX_DEPTH {
         if let Some(value) = dict.get(key) {
+            // References to streams stay references.
             let value = file.resolve(value)?;
             if value != Object::Null {
                 return Ok(Some(value));
@@ -157,6 +165,12 @@ pub(crate) fn text_of(file: &PdfFile<'_>, object: &Object) -> Result<Option<Stri
         Object::String(s) => Ok(Some(decode_text_string(s.as_bytes())?.text)),
         _ => Ok(None),
     }
+}
+
+/// The rich text of a string or stream object, if it can be read.
+pub(crate) fn rich_text(file: &PdfFile<'_>, object: Option<&Object>) -> Result<Option<RichText>> {
+    let text = object.map(|o| text_of(file, o)).transpose()?.flatten();
+    Ok(text.and_then(|xml| RichText::parse(&xml).ok()))
 }
 
 /// The states of a button widget other than `Off`, from its appearances.
@@ -299,6 +313,11 @@ impl Document<'_> {
         let text = |key: &str| field.dict.get(key).map_or(Ok(None), |o| text_of(file, o));
         Ok(FieldInfo {
             value: self.field_value(field, &field_type, field.value.as_ref(), Some(&indices))?,
+            rich: if flag(flags::RICH_TEXT) && matches!(field_type, FieldType::Text { .. }) {
+                rich_text(file, inherited(file, &field.dict, "RV")?.as_ref())?
+            } else {
+                None
+            },
             default: self.field_value(field, &field_type, default.as_ref(), None)?,
             name: field.name.clone(),
             id: field.id,
@@ -487,6 +506,26 @@ impl<'d, 'a> FormFiller<'d, 'a> {
         self
     }
 
+    /// Sets the text of a rich text field (flag `RichText`, Table 231) with
+    /// its formats, and its plain text as value. [`FormFiller::set_text`]
+    /// sets such a field, too, with text in the default format.
+    ///
+    /// Fonts are those of the form whose names fit. Text that they do not
+    /// cover gets the fallback font. Fails like [`FormFiller::set`].
+    pub fn set_rich_text(&mut self, name: &str, text: &RichText) -> Result<&mut Self> {
+        self.find(name)?;
+        let same: Vec<usize> =
+            (0..self.fields.len()).filter(|&i| self.fields[i].name == name && self.fields[i].terminal).collect();
+        let mut changes = Vec::with_capacity(same.len());
+        for index in same {
+            changes.push((index, self.prepare_rich(&self.fields[index], text)?));
+        }
+        for (index, change) in changes {
+            self.apply(index, change);
+        }
+        Ok(self)
+    }
+
     /// Sets the text of a text field; an empty text removes it.
     pub fn set_text(&mut self, name: &str, text: &str) -> Result<&mut Self> {
         self.set(name, &FieldValue::Text(text.to_owned()))
@@ -560,6 +599,121 @@ impl<'d, 'a> FormFiller<'d, 'a> {
             .ok_or_else(|| err(format!("the form has no field {name}")))
     }
 
+    fn check_permitted(&self, name: &str) -> Result<()> {
+        if self.form.contains_key("XFA") && !self.remove_xfa {
+            return Err(Error::unsupported("Annex K", "filling in forms that are also defined with XFA"));
+        }
+        if self.locks.iter().any(|lock| lock.contains(name)) {
+            return Err(err(format!("a signature locks the field {name} (12.8.2.4)")));
+        }
+        Ok(())
+    }
+
+    /// Like [`FormFiller::prepare_field`] for rich text.
+    pub(crate) fn prepare_rich(&self, field: &FormField, text: &RichText) -> Result<Change> {
+        self.check_permitted(&field.name)?;
+        let FieldType::Text { max_length, .. } = self.document.field_info(field)?.field_type else {
+            return Err(err(format!("{} is no text field", field.name)));
+        };
+        if field.flags & flags::RICH_TEXT == 0 {
+            return Err(err(format!("the field {} does not permit rich text (RichText, Table 231)", field.name)));
+        }
+        let plain = text.plain_text();
+        check_text(&plain, field.flags, max_length)?;
+        for &widget in &field.widgets {
+            self.needs_fallback(&self.document.file().get_dictionary(widget)?, text)?;
+        }
+        let (value, rich) = if plain.is_empty() {
+            (Object::Null, Object::Null)
+        } else {
+            (encode_text_string(&plain).into(), encode_text_string(&text.to_xml()?).into())
+        };
+        let shown = Some(Shown::Rich(text.clone(), field.flags & flags::MULTILINE != 0));
+        Ok(Change { value, rich: Some(rich), indices: None, states: Vec::new(), shown })
+    }
+
+    /// `DS` of a widget or its field.
+    fn default_style(&self, widget: &Dictionary) -> Result<DefaultStyle> {
+        let file = self.document.file();
+        let style = inherited(file, widget, "DS")?.map(|o| text_of(file, &o)).transpose()?.flatten();
+        Ok(style.map(|css| DefaultStyle::parse(&css).0).unwrap_or_default())
+    }
+
+    /// The fonts for the rich text of a widget.
+    fn rich_fonts(&self, widget: &Dictionary, resources: &Dictionary) -> Result<RichFonts> {
+        let file = self.document.file();
+        let wanted = self.default_appearance(widget)?.font;
+        let dictionary = |object: Option<&Object>| -> Result<Dictionary> {
+            let object = object.map(|o| file.resolve(o)).transpose()?;
+            Ok(object.and_then(|o| o.as_dictionary().cloned()).unwrap_or_default())
+        };
+        let own = dictionary(resources.get("Font"))?;
+        let defaults = dictionary(self.defaults.get("Font"))?;
+        // The existing appearance may have subsets under the same names.
+        let hidden = defaults.iter().filter(|(name, font)| own.get_bytes(name.as_bytes()) != Some(*font));
+        let mut out = RichFonts { fonts: Vec::new(), faces: Vec::new(), default: None };
+        for (name, font, is_hidden) in own.iter().map(|(n, f)| (n, f, false)).chain(hidden.map(|(n, f)| (n, f, true))) {
+            let dict = dictionary(Some(font))?;
+            // Fonts that cannot show text are no candidates.
+            let Ok(text) = read_font(file, &dict) else { continue };
+            let base = dict.get("BaseFont").map(|o| file.resolve(o)).transpose()?;
+            let base = base.as_ref().and_then(Object::as_name).unwrap_or(name);
+            if *name == wanted && (out.default.is_none() || is_hidden) {
+                out.default = Some(out.fonts.len());
+            }
+            out.faces.push(Face::new(&String::from_utf8_lossy(base.as_bytes())));
+            let resource = if is_hidden {
+                Name::new(format!("TelcharDR{}", out.fonts.len()).into_bytes())?
+            } else {
+                name.clone()
+            };
+            out.fonts.push(ChosenFont { name: resource, add: is_hidden.then(|| font.clone()), text });
+        }
+        Ok(out)
+    }
+
+    /// The font for a run; `None` is the fallback font.
+    fn rich_font(&self, fonts: &RichFonts, format: &TextFormat, text: &str) -> Result<Option<usize>> {
+        let text: String = text.chars().filter(|c| !c.is_control()).collect();
+        let usable = |i: usize| fonts.fonts[i].text.missing(&text).is_none();
+        if let Some(index) = Face::choose(&fonts.faces, fonts.default, format, &usable) {
+            return Ok(Some(index));
+        }
+        let missing = |font: &Font| text.chars().find(|&c| font.glyph_index(c).is_none());
+        match &self.fallback {
+            Some(fallback) => match missing(fallback) {
+                None => Ok(None),
+                Some(c) => Err(Error::new(
+                    ErrorKind::InvalidContent,
+                    format!("neither the fonts of the form nor the fallback font have U+{:04X}", u32::from(c)),
+                )),
+            },
+            None => Err(Error::new(
+                ErrorKind::InvalidContent,
+                format!("no font of the form has all characters of {text:?}; set a fallback font"),
+            )),
+        }
+    }
+
+    /// The text that needs the fallback font.
+    fn needs_fallback(&self, widget: &Dictionary, text: &RichText) -> Result<Option<String>> {
+        let resources = self.resources(self.existing(widget)?.as_ref())?;
+        let fonts = self.rich_fonts(widget, &resources)?;
+        let style = self.default_style(widget)?;
+        let mut out: Option<String> = None;
+        let default = TextRun::default();
+        let runs = text
+            .paragraphs
+            .iter()
+            .flat_map(|p| if p.runs.is_empty() { std::slice::from_ref(&default) } else { &p.runs });
+        for run in runs {
+            if self.rich_font(&fonts, &run.format.or(&style.text), &run.text)?.is_none() {
+                out.get_or_insert_default().push_str(&run.text);
+            }
+        }
+        Ok(out)
+    }
+
     /// Checks a value and returns the entries that change, and what the
     /// field shows if it contains text.
     fn prepare(&self, index: usize, value: &FieldValue, reset: bool) -> Result<Change> {
@@ -576,12 +730,7 @@ impl<'d, 'a> FormFiller<'d, 'a> {
     ) -> Result<Change> {
         let name = &field.name;
         let file = self.document.file();
-        if self.form.contains_key("XFA") && !self.remove_xfa {
-            return Err(Error::unsupported("Annex K", "filling in forms that are also defined with XFA"));
-        }
-        if self.locks.iter().any(|lock| lock.contains(name)) {
-            return Err(err(format!("a signature locks the field {name} (12.8.2.4)")));
-        }
+        self.check_permitted(name)?;
         let wrong = || err(format!("the field {name} cannot have the value {value:?}"));
         let info = self.document.field_info(field)?;
         let change = match &info.field_type {
@@ -594,7 +743,7 @@ impl<'d, 'a> FormFiller<'d, 'a> {
                     FieldValue::Selected(_) => return Err(wrong()),
                 };
                 if field.flags & flags::RICH_TEXT != 0 {
-                    return Err(Error::unsupported("12.7.4.3", "rich text fields"));
+                    return self.prepare_rich(field, &RichText::from(text));
                 }
                 check_text(text, field.flags, *max_length)?;
                 let shown = match max_length {
@@ -603,7 +752,8 @@ impl<'d, 'a> FormFiller<'d, 'a> {
                     _ => Shown::Line(text.to_owned()),
                 };
                 let value = if text.is_empty() { Object::Null } else { encode_text_string(text).into() };
-                Change { value, indices: None, states: Vec::new(), shown: Some(shown) }
+                // Rich text of the old value would contradict the new one.
+                Change { value, rich: Some(Object::Null), indices: None, states: Vec::new(), shown: Some(shown) }
             }
             FieldType::CheckBox { .. } | FieldType::Radio { .. } => {
                 let selected = match value {
@@ -629,7 +779,7 @@ impl<'d, 'a> FormFiller<'d, 'a> {
                     let is_on = on_states(file, &file.get_dictionary(widget)?)?.contains(&state);
                     states.push((widget, if is_on { state.clone() } else { off.clone() }));
                 }
-                Change { value: state.into(), indices: None, states, shown: None }
+                Change { value: state.into(), rich: None, indices: None, states, shown: None }
             }
             FieldType::Choice { kind, options } => {
                 let selected = match value {
@@ -645,7 +795,7 @@ impl<'d, 'a> FormFiller<'d, 'a> {
                         Shown::List(visible.map(|o| (o.text.clone(), selected.contains(&o.text))).collect())
                     }
                 };
-                Change { value, indices: Some(indices), states: Vec::new(), shown: Some(shown) }
+                Change { value, rich: None, indices: Some(indices), states: Vec::new(), shown: Some(shown) }
             }
         };
         if let Some(shown) = &change.shown {
@@ -674,6 +824,13 @@ impl<'d, 'a> FormFiller<'d, 'a> {
             dict.set("V", encode_text_string(""));
         } else {
             dict.remove(b"V");
+        }
+        match change.rich {
+            Some(Object::Null) => {
+                dict.remove(b"RV");
+            }
+            Some(rich) => dict.set("RV", rich),
+            None => {}
         }
         match change.indices {
             Some(Object::Null) => {
@@ -850,6 +1007,13 @@ impl<'d, 'a> FormFiller<'d, 'a> {
             let text = shown_text(shown);
             for &widget in &self.fields[index].widgets {
                 let widget = self.document.file().get_dictionary(widget)?;
+                if let Shown::Rich(rich, _) = shown {
+                    if let Some(text) = self.needs_fallback(&widget, rich)? {
+                        used = true;
+                        characters.extend(text.chars().filter(|c| !c.is_control()));
+                    }
+                    continue;
+                }
                 let resources = self.resources(self.existing(&widget)?.as_ref())?;
                 if self.choose_font(&self.default_appearance(&widget)?, &resources, &text)?.is_none() {
                     used = true;
@@ -885,12 +1049,20 @@ impl<'d, 'a> FormFiller<'d, 'a> {
         let existing = self.existing(widget)?;
         let mut resources = self.resources(existing.as_ref())?;
         let appearance = self.default_appearance(widget)?;
-        let chosen = self.choose_font(&appearance, &resources, &shown_text(shown))?;
-        let font = chosen.as_ref().or(fallback).ok_or_else(|| err("the fallback font was not embedded"))?;
-        if let Some(object) = &font.add {
-            let mut fonts = resources.get_dictionary("Font").cloned().unwrap_or_default();
-            fonts.insert(font.name.clone(), object.clone());
-            resources.set("Font", fonts);
+        let no_fallback = || err("the fallback font was not embedded");
+        let add_font = |resources: &mut Dictionary, font: &ChosenFont| {
+            if let Some(object) = &font.add {
+                let mut fonts = resources.get_dictionary("Font").cloned().unwrap_or_default();
+                fonts.insert(font.name.clone(), object.clone());
+                resources.set("Font", fonts);
+            }
+        };
+        let chosen = match shown {
+            Shown::Rich(..) => None,
+            _ => self.choose_font(&appearance, &resources, &shown_text(shown))?,
+        };
+        if !matches!(shown, Shown::Rich(..)) {
+            add_font(&mut resources, chosen.as_ref().or(fallback).ok_or_else(no_fallback)?);
         }
 
         // Everything but the text of the existing appearance is kept.
@@ -922,17 +1094,55 @@ impl<'d, 'a> FormFiller<'d, 'a> {
             Some(q) => q.as_integer(),
             None => file.resolve(self.form.get("Q").unwrap_or(&Object::Null))?.as_integer(),
         };
-        let text = VariableText {
-            appearance: &appearance,
-            font: &font.text,
-            resource: &font.name,
-            area,
-            margin: frame.margin(),
-            alignment: alignment.unwrap_or(0),
+        let (margin, alignment) = (frame.margin(), alignment.unwrap_or(0));
+        let fits = if let Shown::Rich(text, multiline) = shown {
+            let chosen = self.rich_fonts(widget, &resources)?;
+            let mut fonts: Vec<RichFont<'_>> = chosen
+                .fonts
+                .iter()
+                .zip(&chosen.faces)
+                .map(|(font, face)| RichFont { font: &font.text, resource: &font.name, face: face.clone() })
+                .collect();
+            if let (Some(font), Some(program)) = (fallback, &self.fallback) {
+                let face = Face::new(&base_font_name(program));
+                fonts.push(RichFont { font: &font.text, resource: &font.name, face });
+            }
+            let used = RefCell::new(BTreeSet::new());
+            let pick = |format: &TextFormat, text: &str| {
+                let index = self.rich_font(&chosen, format, text)?.unwrap_or(chosen.fonts.len());
+                used.borrow_mut().insert(index);
+                if index < fonts.len() { Ok(index) } else { Err(no_fallback()) }
+            };
+            let layout = RichLayout {
+                fonts: &fonts,
+                area,
+                margin,
+                multiline: *multiline,
+                size: appearance.size,
+                color: appearance.color(),
+                alignment,
+                style: &self.default_style(widget)?,
+            };
+            let fits = layout.draw(&mut content, text, &pick)?;
+            for index in used.into_inner() {
+                add_font(&mut resources, chosen.fonts.get(index).or(fallback).ok_or_else(no_fallback)?);
+            }
+            fits
+        } else {
+            let font = chosen.as_ref().or(fallback).ok_or_else(no_fallback)?;
+            let text = VariableText {
+                appearance: &appearance,
+                font: &font.text,
+                resource: &font.name,
+                area,
+                margin,
+                alignment,
+            };
+            text.draw(&mut content, shown)?
         };
-        if !text.draw(&mut content, shown)?
+        if !fits
             && field.flags & flags::NO_SCROLL != 0
-            && matches!(shown, Shown::Line(_) | Shown::Paragraphs(_))
+            && matches!(shown, Shown::Line(_) | Shown::Paragraphs(_) | Shown::Rich(..))
         {
             return Err(err(format!("the text of the field {} does not fit (DoNotScroll, Table 231)", field.name)));
         }
@@ -947,9 +1157,19 @@ impl<'d, 'a> FormFiller<'d, 'a> {
     }
 }
 
+/// Fonts that rich text can use.
+struct RichFonts {
+    fonts: Vec<ChosenFont>,
+    faces: Vec<Face>,
+    /// The font of `DA`.
+    default: Option<usize>,
+}
+
 /// The entries of a field that change.
 pub(crate) struct Change {
     value: Object,
+    /// `RV`, or nothing if the field has no text.
+    rich: Option<Object>,
     /// `I`, or nothing if the field has no options.
     indices: Option<Object>,
     /// `AS` of the widgets.
@@ -961,6 +1181,7 @@ pub(crate) struct Change {
 fn shown_text(shown: &Shown) -> String {
     let text = match shown {
         Shown::Line(text) | Shown::Paragraphs(text) | Shown::Comb(text, _) => text.clone(),
+        Shown::Rich(text, _) => text.plain_text(),
         Shown::List(options) => options.iter().map(|(text, _)| text.as_str()).collect(),
     };
     // Control characters become spaces.

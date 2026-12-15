@@ -12,7 +12,7 @@ before the first one changes. Fields that the form does not have are reported an
 since forms differ between versions. Fields whose value stays the same may be locked by a
 signature.
 
-**Actions never come from form data.** Scripts, actions, icons, options, rich text and pages from
+**Actions never come from form data.** Scripts, actions, icons, options and pages from
 templates are not applied, but named in the result (`ignored`). Actions and layers of annotations are dropped.
 Otherwise a file with a few values could change what a trusted document does.
 

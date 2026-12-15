@@ -5,6 +5,7 @@
 use crate::content::{ContentBuilder, FillRule, LineCap, LineJoin, Operation, parse_content};
 use crate::field_font::TextFont;
 use crate::geometry::{Matrix, Rect, numbers};
+use crate::rich_text::RichText;
 use crate::structure::err;
 use telchar_syntax::{Dictionary, Error, Name, Object, Result, write_object};
 
@@ -297,6 +298,15 @@ impl DefaultAppearance {
         }
     }
 
+    /// The colour of text, black if the string sets none in a device colour
+    /// space.
+    pub(crate) fn color(&self) -> DeviceColor {
+        let is_color = |op: &&Operation| matches!(op.operator.as_slice(), b"g" | b"rg" | b"k");
+        let values = self.operations.iter().rev().find(is_color).map(|op| &op.operands);
+        let values: Option<Vec<f64>> = values.and_then(|v| v.iter().map(Object::as_number).collect());
+        values.and_then(|v| DeviceColor::from_components(&v)).unwrap_or(DeviceColor::BLACK)
+    }
+
     /// Writes the string with the font that is used, its size, and the
     /// position of the first line.
     fn write(&self, content: &mut ContentBuilder, font: &Name, size: f64, x: f64, y: f64) {
@@ -338,6 +348,8 @@ pub(crate) enum Shown {
     Paragraphs(String),
     /// One character in each of so many cells.
     Comb(String, usize),
+    /// Text with formats, and whether it can have several lines.
+    Rich(RichText, bool),
     /// The options of a list box from the first visible one, and whether
     /// they are selected.
     List(Vec<(String, bool)>),
@@ -424,6 +436,8 @@ impl VariableText<'_> {
             }
             Shown::Comb(_, cells) => height.min(self.area.width() / *cells as f64).max(SMALLEST),
             Shown::List(_) => 12.0f64.min(height).max(SMALLEST),
+            // Laid out by `RichLayout`.
+            Shown::Rich(..) => 12.0,
             Shown::Paragraphs(text) => {
                 let fits = |size: f64| self.lines(text, size).len() as f64 * self.font.line_height() * size;
                 let sizes = (0..=32).map(|i| 12.0 - f64::from(i) / 4.0);
@@ -482,6 +496,7 @@ impl VariableText<'_> {
                     lines.push((self.start(width), top - i as f64 * leading, line.trim_end().to_owned()));
                 }
             }
+            Shown::Rich(..) => return Err(err("rich text has another layout")),
             Shown::Comb(text, cells) => {
                 let count = text.chars().count();
                 fits = count <= *cells;

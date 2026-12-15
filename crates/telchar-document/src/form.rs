@@ -18,6 +18,7 @@ use crate::field_font::FieldFont;
 use crate::fields::LockedFields;
 use crate::geometry::Rect;
 use crate::optional::OptionalContent;
+use crate::rich_text::RichText;
 use crate::structure::err;
 use telchar_syntax::{Object, Result, encode_text_string};
 
@@ -110,6 +111,12 @@ pub struct TextField {
     pub no_scroll: bool,
     /// Whether each character has a cell of its own. Requires `max_length`.
     pub comb: bool,
+    /// Text with formats (`RV`) instead of `value`, which makes this a rich
+    /// text field. Formats name fonts that were added with
+    /// [`DocumentBuilder::add_field_font`](crate::DocumentBuilder::add_field_font).
+    /// Bold and italic text without a font for it gets a thicker or slanted
+    /// variant of another one.
+    pub rich: Option<RichText>,
 }
 
 impl TextField {
@@ -127,6 +134,7 @@ impl TextField {
             no_spell_check: false,
             no_scroll: false,
             comb: false,
+            rich: None,
         }
     }
 }

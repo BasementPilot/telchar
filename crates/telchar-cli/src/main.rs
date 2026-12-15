@@ -287,6 +287,7 @@ fn print_field(field: &FieldInfo) {
         (field.read_only, "read-only"),
         (field.required, "required"),
         (field.no_export, "not submitted"),
+        (field.rich.is_some(), "rich text"),
         (field.has_scripts, "has scripts"),
     ] {
         if set {

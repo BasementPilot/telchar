@@ -4,9 +4,11 @@
 use crate::appearance::DefaultAppearance;
 use crate::fields::{FormField, form};
 use crate::form::{ChoiceKind, flags};
-use crate::form_reader::{FieldType, FieldValue, inherited, on_states};
+use crate::form_reader::{FieldType, FieldValue, inherited, on_states, text_of};
 use crate::geometry::Rect;
 use crate::reader::Document;
+use crate::rich_text::RichText;
+use crate::structure::err;
 use crate::tags::Push;
 use telchar_syntax::{Dictionary, Name, Object, Result};
 use std::collections::BTreeMap;
@@ -103,6 +105,12 @@ impl Document<'_> {
                     && inherited(file, &field.dict, "RV")?.is_none()
                 {
                     push("12.7.5.3", format!("{name} has the flag RichText and shall have RV (Table 231)"));
+                }
+                let rich = inherited(file, &field.dict, "RV")?;
+                if let Some(rich) = rich.map(|o| text_of(file, &o)).transpose()?
+                    && let Err(e) = rich.ok_or_else(|| err("shall be text")).and_then(|xml| RichText::parse(&xml))
+                {
+                    push("12.7.4.3", format!("RV of {name}: {}", e.message));
                 }
                 self.check_appearance_string(form, field, name, push)?;
             }

@@ -24,6 +24,7 @@
 
 use crate::builder::{DocumentBuilder, references, renumber};
 use crate::decode::decode_stream;
+use crate::rich_text::RichText;
 use crate::structure::err;
 use telchar_file::{FdfFile, Version};
 use telchar_syntax::{
@@ -122,18 +123,20 @@ const FIELD_FLAGS: [&str; 3] = ["Ff", "SetFf", "ClrFf"];
 const WIDGET_FLAGS: [&str; 3] = ["F", "SetF", "ClrF"];
 
 /// A field in an FDF file (Table 249).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct FdfField {
     /// The fully qualified name (12.7.4.2).
     pub name: String,
     /// `V`. Nothing leaves the value in the document as it is.
     pub value: Option<FdfValue>,
+    /// `RV`: the text of a rich text field with its formats.
+    pub rich: Option<RichText>,
     /// Changes of the field flags (Tables 227, 229, 231 and 233).
     pub flags: FlagChange,
     /// Changes of the annotation flags of its widgets (Table 167).
     pub widget_flags: FlagChange,
-    /// The keys of entries that Telchar does not read, such as actions,
-    /// icons and rich text. They are not written.
+    /// The keys of entries that Telchar does not read, such as actions
+    /// and icons. They are not written.
     pub ignored: Vec<String>,
 }
 
@@ -417,6 +420,9 @@ impl Fdf {
                     if let Some(value) = &field.value {
                         dict.set("V", value.to_object());
                     }
+                    if let Some(rich) = &field.rich {
+                        dict.set("RV", encode_text_string(&rich.to_xml()?));
+                    }
                     field.flags.write(&mut dict, FIELD_FLAGS);
                     field.widget_flags.write(&mut dict, WIDGET_FLAGS);
                 } else {
@@ -473,7 +479,17 @@ fn read_fields(file: &FdfFile, fdf: &Dictionary, encoding: &Encoding) -> Result<
                 field.ignored.push("V".to_owned());
             }
         }
-        for key in ["AP", "APRef", "IF", "Opt", "A", "AA", "RV"] {
+        if let Some(rich) = dict.get("RV") {
+            let text = match read_value(file, rich, encoding)? {
+                Some(FdfValue::Text(xml)) => RichText::parse(&xml).ok(),
+                _ => None,
+            };
+            if text.is_none() {
+                field.ignored.push("RV".to_owned());
+            }
+            field.rich = text;
+        }
+        for key in ["AP", "APRef", "IF", "Opt", "A", "AA"] {
             if dict.contains_key(key) {
                 field.ignored.push(key.to_owned());
             }

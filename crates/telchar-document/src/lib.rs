@@ -63,6 +63,8 @@ pub mod presentation;
 pub mod presentation_check;
 pub mod reader;
 pub mod requirement;
+mod rich_layout;
+pub mod rich_text;
 pub mod shading;
 pub mod signature;
 pub mod standard;
@@ -141,6 +143,7 @@ pub use presentation::{
 pub use presentation_check::ArticleInfo;
 pub use reader::{Document, LinkEntry, OutlineEntry, PageInfo};
 pub use requirement::{Requirement, RequirementInfo, RequirementKind};
+pub use rich_text::{Paragraph, ParagraphAlign, RichText, Script, TextFormat, TextRun, Underline};
 pub use shading::{ColorFunction, Geometry, MeshEdge, MeshVertex, Patch, Shading};
 pub use signature::{AllowedChanges, FieldLock, SignatureFormat, SignatureOptions};
 pub use standard::StandardType;

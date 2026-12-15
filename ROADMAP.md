@@ -33,4 +33,5 @@ clause-level status.
 | M22 | Collections with folders and navigators, unencrypted wrapper documents | 12.3.5, 12.3.6, 7.11.6, 7.6.7 | Done (limitations in CONFORMANCE.md) |
 | M23 | Measures, viewports, dimension lines, maps | 12.9, 12.10 | Done (limitations in CONFORMANCE.md) |
 | M24 | Forms data format (FDF) | 12.7.8 | Done (limitations in CONFORMANCE.md) |
-| M25–M39 | The remaining gaps, listed in docs/implementation-plan.md | 7–14 | Planned |
+| M25 | Rich text of fields and annotations | 12.7.4.3, 12.5.6.2, 12.5.6.6 | Done (limitations in CONFORMANCE.md) |
+| M26–M39 | The remaining gaps, listed in docs/implementation-plan.md | 7–14 | Planned |

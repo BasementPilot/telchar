@@ -6,8 +6,11 @@ use crate::annotation::AnnotationState;
 use crate::annotation_reader::{annotation_list, numbers_of};
 use crate::annotation_writer::flags;
 use crate::appearance::DefaultAppearance;
+use crate::form_reader::text_of;
 use crate::geometry::Rect;
 use crate::reader::{Document, PageInfo};
+use crate::rich_text::RichText;
+use crate::structure::err;
 use crate::tags::Push;
 use telchar_file::Version;
 use telchar_syntax::{Dictionary, IndirectBody, Name, Object, ObjectId, Result, decode_text_string};
@@ -374,6 +377,23 @@ impl Checked<'_, '_> {
         for (subtype, intents) in INTENTS {
             if *self.subtype == *subtype && self.dict.contains_key("IT") && !self.has_name("IT", intents)? {
                 push("12.5.6.2", format!("IT of {name} shall be one of {}", intents.join(", ")));
+            }
+        }
+        if let Some(rich) = self.dict.get("RC") {
+            let text = text_of(self.document.file(), rich)?;
+            if let Err(e) = text.ok_or_else(|| err("shall be text")).and_then(|xml| RichText::parse(&xml)) {
+                push("12.5.6.2", format!("RC of {name}: {}", e.message));
+            }
+        }
+        if let Some(data) = self.get("ExData")? {
+            let data = data.as_dictionary().cloned().unwrap_or_default();
+            let subtypes = ["Markup3D", "3DM", "MarkupGeo"];
+            if !data.has_type("ExData") || !data.get_name("Subtype").is_some_and(|s| subtypes.iter().any(|t| *s == **t))
+            {
+                push(
+                    "12.5.6.2",
+                    format!("ExData of {name} shall have the Type ExData and a valid Subtype (Table 173)"),
+                );
             }
         }
         let appearance_string = |push: &mut Push<'_>, clause: &'static str| -> Result<()> {

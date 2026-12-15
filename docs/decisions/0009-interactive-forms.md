@@ -42,8 +42,8 @@ Telchar draws the whole appearance anew from `MK` and `BS`.
 **`DA` never changes.** If the font of the field lacks a character, the caller can
 supply a fallback font. It is only added to the resources of that appearance.
 
-**What is not done is refused or reported.** Rich text fields and forms that are
-also defined with XFA raise `Unsupported`; XFA can be removed on request.
+**What is not done is refused or reported.** Forms that are
+also defined with XFA raise `Unsupported`; XFA can be removed on request. Rich text: ADR 0019.
 Scripts are never run; `FieldInfo::has_scripts` tells that they exist.
 
 **Checked without Telchar.** `tools/verify_forms.py` reads and renders the example

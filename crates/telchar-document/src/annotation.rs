@@ -39,6 +39,7 @@ use crate::form::TextStyle;
 use crate::geometry::{Matrix, Rect};
 use crate::measure::RectilinearMeasure;
 use crate::optional::OptionalContent;
+use crate::rich_text::RichText;
 use crate::text::FontId;
 use telchar_syntax::{ObjectId, PdfDate};
 
@@ -593,6 +594,12 @@ pub struct Annotation {
     /// `Measure`: the scale of a line, polygon or polyline (12.9), see
     /// [`Annotation::with_measure`].
     pub measure: Option<RectilinearMeasure>,
+    /// `RC`: the contents with formats, see
+    /// [`Annotation::with_rich_contents`].
+    pub rich: Option<RichText>,
+    /// Whether the annotation belongs to geographic data
+    /// (`ExData` `MarkupGeo`, Table 173). Needs PDF 2.0.
+    pub geographic: bool,
 }
 
 const YELLOW: DeviceColor = DeviceColor::Rgb(1.0, 0.85, 0.2);
@@ -632,6 +639,8 @@ impl Annotation {
             reply: None,
             visibility: None,
             measure: None,
+            rich: None,
+            geographic: false,
         }
     }
 
@@ -749,6 +758,16 @@ impl Annotation {
     pub fn redaction<Q: Into<Quad>>(areas: impl IntoIterator<Item = Q>) -> Self {
         let areas = areas.into_iter().map(Into::into).collect();
         Self::new(AnnotationKind::Redaction { areas, interior: Some([0.0; 3]), overlay: None })
+    }
+
+    /// Sets the text with formats, and its plain text as contents. Text boxes
+    /// show it, other annotations have it in their windows. The fonts of text
+    /// boxes are chosen like those of [`TextField::rich`](crate::TextField::rich).
+    #[must_use]
+    pub fn with_rich_contents(mut self, text: RichText) -> Self {
+        self.contents = Some(text.plain_text());
+        self.rich = Some(text);
+        self
     }
 
     /// Sets the text.

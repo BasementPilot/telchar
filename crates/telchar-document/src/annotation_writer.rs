@@ -306,6 +306,26 @@ impl DocumentBuilder {
                 dict.set(key, date.to_pdf_string());
             }
         }
+        if let Some(rich) = &a.rich {
+            if !a.is_markup() {
+                return Err(err("only markup annotations have rich text (Table 172)"));
+            }
+            if a.contents.as_deref() != Some(&rich.plain_text()) {
+                return Err(err("the contents of an annotation shall be the same as its rich text"));
+            }
+            match &a.kind {
+                AnnotationKind::FreeText(text) => self.rich_entries(dict, &text.style, "RC", rich)?,
+                _ => dict.set("RC", encode_text_string(&rich.to_xml()?)),
+            }
+        }
+        if a.geographic {
+            if !a.is_markup() {
+                return Err(err("only markup annotations have external data (Table 173)"));
+            }
+            self.require_2_0("markup of geographic data (Table 173)")?;
+            let data = Dictionary::new().with("Type", Object::name("ExData"));
+            dict.set("ExData", data.with("Subtype", Object::name("MarkupGeo")));
+        }
         match a.kind {
             AnnotationKind::Watermark { .. } | AnnotationKind::PrinterMark { .. } | AnnotationKind::State(_) => {}
             _ if a.color.is_none() && matches!(a.kind, AnnotationKind::File(_)) => {}
@@ -602,6 +622,13 @@ impl DocumentBuilder {
             Frame { area: inner, background: a.color, border, width, style, round: false }.draw(content);
         }
 
+        if let Some(rich) = &a.rich {
+            let margin = if border.is_some() && text.cloud.is_none() { width } else { 0.0 };
+            if !self.draw_rich_text(&mut d.form, inner, margin, &text.style, rich, true)? {
+                return Err(err("the text does not fit into the rectangle of the annotation"));
+            }
+            return Ok(d);
+        }
         let shown = a.contents.clone().unwrap_or_default();
         let font = self.field_font(&text.style)?;
         let da = DefaultAppearance::to_bytes(&font.name, text.style.size, text.style.color)?;

@@ -6,8 +6,10 @@ use crate::annotation_writer::check_reply;
 use crate::appearance::DeviceColor;
 use crate::builder::DocumentBuilder;
 use crate::fields::form;
+use crate::form_reader::rich_text;
 use crate::geometry::Rect;
 use crate::reader::{Document, PageInfo};
+use crate::rich_text::RichText;
 use crate::signature::AllowedChanges;
 use crate::structure::err;
 use telchar_file::{Access, IncrementalUpdate, PdfFile, Random};
@@ -25,6 +27,8 @@ pub struct AnnotationInfo {
     pub rect: Rect,
     /// `Contents`: the text or a description.
     pub contents: Option<String>,
+    /// `RC`: the text with formats, if it can be read.
+    pub rich: Option<RichText>,
     /// `T`: who added it.
     pub author: Option<String>,
     /// `Subj`
@@ -168,6 +172,7 @@ impl Document<'_> {
             subtype: name("Subtype")?.map(|n| String::from_utf8_lossy(n.as_bytes()).into_owned()).unwrap_or_default(),
             rect: Rect::from_object(&get("Rect")?.unwrap_or(Object::Null))?,
             contents: text(file, &dict, "Contents")?,
+            rich: rich_text(file, dict.get("RC"))?,
             author: text(file, &dict, "T")?,
             subject: text(file, &dict, "Subj")?,
             name: text(file, &dict, "NM")?,

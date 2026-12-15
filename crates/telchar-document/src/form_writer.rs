@@ -14,10 +14,13 @@ use crate::form::{
 use crate::geometry::Rect;
 use crate::graphics::FormBuilder;
 use crate::navigation::Targets;
+use crate::rich_layout::{Face, RichFont, RichLayout};
+use crate::rich_text::{DefaultStyle, ParagraphAlign, RichText, TextFormat};
 use crate::signature::FieldLock;
 use crate::structure::err;
 use telchar_syntax::{Dictionary, Name, Object, ObjectId, PdfString, Result, encode_text_string};
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The type of a field, as far as its widgets need it.
 #[derive(Debug, Clone)]
@@ -130,6 +133,81 @@ impl DocumentBuilder {
         Ok(())
     }
 
+    /// The entries for rich text: the string itself, and `DS`.
+    pub(crate) fn rich_entries(
+        &self,
+        dict: &mut Dictionary,
+        style: &TextStyle,
+        key: &'static str,
+        text: &RichText,
+    ) -> Result<()> {
+        // The style string of DA in the other notation (Table 228).
+        let base = &self.field_font(style)?.base;
+        let mut format = TextFormat::new().family(base.split('-').next().unwrap_or(base));
+        format.size = (style.size > 0.0).then_some(style.size);
+        let component = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        match style.color {
+            DeviceColor::Gray(g) => format = format.color(component(g), component(g), component(g)),
+            DeviceColor::Rgb(r, g, b) => format = format.color(component(r), component(g), component(b)),
+            DeviceColor::Cmyk(..) => {}
+        }
+        let align = match style.alignment {
+            Alignment::Left => ParagraphAlign::Left,
+            Alignment::Center => ParagraphAlign::Center,
+            Alignment::Right => ParagraphAlign::Right,
+        };
+        let style = DefaultStyle { text: format, align: Some(align), line_height: None };
+        dict.set("DS", encode_text_string(&style.to_css()?));
+        dict.set(key, encode_text_string(&text.to_xml()?));
+        Ok(())
+    }
+
+    pub(crate) fn draw_rich_text(
+        &self,
+        form: &mut FormBuilder,
+        area: Rect,
+        margin: f64,
+        style: &TextStyle,
+        text: &RichText,
+        multiline: bool,
+    ) -> Result<bool> {
+        let entries = &self.form.fonts;
+        let faces: Vec<Face> = entries.iter().map(|entry| Face::new(&entry.base)).collect();
+        let fonts: Vec<RichFont<'_>> = entries
+            .iter()
+            .zip(&faces)
+            .map(|(entry, face)| RichFont { font: &entry.text, resource: &entry.name, face: face.clone() })
+            .collect();
+        self.field_font(style)?;
+        let used = RefCell::new(BTreeSet::new());
+        let pick = |format: &TextFormat, text: &str| {
+            let text: String = text.chars().filter(|c| !c.is_control()).collect();
+            let usable = |i: usize| entries[i].text.missing(&text).is_none();
+            let Some(index) = Face::choose(&faces, Some(style.font.0), format, &usable) else {
+                // Fails with the first character that the font does not have.
+                entries[style.font.0].text.encode(&text)?;
+                return Err(err("no font for rich text"));
+            };
+            used.borrow_mut().insert(index);
+            Ok(index)
+        };
+        let layout = RichLayout {
+            fonts: &fonts,
+            area,
+            margin,
+            multiline,
+            size: style.size,
+            color: style.color,
+            alignment: style.alignment as i64,
+            style: &DefaultStyle::default(),
+        };
+        let fits = layout.draw(form.content(), text, &pick)?;
+        for index in used.into_inner() {
+            form.resources().insert(ResourceKind::Font, entries[index].name.clone(), entries[index].id)?;
+        }
+        Ok(fits)
+    }
+
     /// Adds a form field. It is shown by its widgets, see
     /// [`PageBuilder::add_widget`](crate::PageBuilder::add_widget); a field
     /// without widgets only holds a value.
@@ -142,13 +220,25 @@ impl DocumentBuilder {
         ff.set(field.required, flags::REQUIRED);
         ff.set(field.no_export, flags::NO_EXPORT);
         let kind = match field.kind {
-            FieldKind::Text(text) => {
+            FieldKind::Text(mut text) => {
                 ff.set(text.multiline, flags::MULTILINE);
                 ff.set(text.password, flags::PASSWORD);
                 ff.set(text.file_select, flags::FILE_SELECT);
                 ff.set(text.no_spell_check, flags::NO_SPELL_CHECK);
                 ff.set(text.no_scroll, flags::NO_SCROLL);
                 ff.set(text.comb, flags::COMB);
+                ff.set(text.rich.is_some(), flags::RICH_TEXT);
+                if let Some(rich) = &text.rich {
+                    if text.comb || text.password || text.file_select {
+                        return Err(err("a comb, password or file field cannot have rich text (Table 231)"));
+                    }
+                    let plain = rich.plain_text();
+                    if !text.value.is_empty() && text.value != plain {
+                        return Err(err("the value of a rich text field shall be its text (Table 231)"));
+                    }
+                    text.value = plain;
+                    self.rich_entries(&mut dict, &text.style, "RV", rich)?;
+                }
                 if text.comb && (text.multiline || text.password || text.file_select || text.max_length.is_none()) {
                     return Err(err(
                         "a comb field needs a maximum length and cannot be a multiline, password or file field \
@@ -170,6 +260,7 @@ impl DocumentBuilder {
                     dict.set("MaxLen", max);
                 }
                 let shown = match text.max_length {
+                    _ if text.rich.is_some() => Shown::Rich(text.rich.unwrap_or_default(), text.multiline),
                     Some(cells) if text.comb => Shown::Comb(text.value, cells),
                     _ if text.multiline => Shown::Paragraphs(text.value),
                     _ => Shown::Line(text.value),
@@ -442,6 +533,9 @@ impl DocumentBuilder {
         shown: &Shown,
         variable: bool,
     ) -> Result<bool> {
+        if let Shown::Rich(text, multiline) = shown {
+            return self.draw_rich_text(form, frame.area, frame.margin(), style, text, *multiline);
+        }
         let font = self.field_font(style)?;
         form.resources().insert(ResourceKind::Font, font.name.clone(), font.id)?;
         let text = VariableText {
