@@ -2,6 +2,7 @@
 //! (ISO 32000-2 7.5.4 to 7.5.8).
 
 use crate::header::{Header, Version, parse_header, rfind};
+use crate::security::{EncryptionInfo, Security};
 use crate::xref::{XrefEntry, XrefSection, XrefStreamLayout, parse_xref_section, parse_xref_stream_data};
 use telchar_filters::{DecodeLimits, decode_stream};
 use telchar_syntax::{
@@ -65,17 +66,32 @@ pub struct PdfFile<'a> {
     xref: BTreeMap<u32, XrefEntry>,
     limits: DecodeLimits,
     object_streams: RefCell<BTreeMap<u32, Rc<ObjectStream>>>,
+    security: Option<Security>,
 }
 
 impl<'a> PdfFile<'a> {
     /// Parses the header, `startxref`, and every cross-reference section and
     /// trailer reachable through `Prev` (tables, streams and hybrid files).
+    ///
+    /// Encrypted files open if their user password is empty; otherwise the
+    /// error kind is [`ErrorKind::InvalidPassword`].
     pub fn parse(input: &'a [u8]) -> Result<Self> {
         Self::parse_with_limits(input, DecodeLimits::default())
     }
 
     /// Like [`PdfFile::parse`] with explicit decoding limits.
     pub fn parse_with_limits(input: &'a [u8], limits: DecodeLimits) -> Result<Self> {
+        Self::parse_with(input, "", limits)
+    }
+
+    /// Opens an encrypted file with its owner or user password (7.6.4). The
+    /// password is ignored if the file is not encrypted.
+    pub fn parse_with_password(input: &'a [u8], password: &str) -> Result<Self> {
+        Self::parse_with(input, password, DecodeLimits::default())
+    }
+
+    /// Like [`PdfFile::parse_with_password`] with explicit decoding limits.
+    pub fn parse_with(input: &'a [u8], password: &str, limits: DecodeLimits) -> Result<Self> {
         let header = parse_header(input)?;
         let startxref = parse_startxref(input)?;
         let mut sections = Vec::new();
@@ -124,12 +140,61 @@ impl<'a> PdfFile<'a> {
                 }
             }
         }
-        let file =
-            Self { input, header, startxref, sections, xref, limits, object_streams: RefCell::new(BTreeMap::new()) };
-        if file.trailer().contains_key("Encrypt") {
-            return Err(Error::unsupported("7.6", "encrypted documents are not supported yet"));
-        }
+        let mut file = Self {
+            input,
+            header,
+            startxref,
+            sections,
+            xref,
+            limits,
+            object_streams: RefCell::new(BTreeMap::new()),
+            security: None,
+        };
+        file.unlock(password)?;
         Ok(file)
+    }
+
+    /// Sets up decryption if the trailer has an `Encrypt` entry (7.6.2).
+    fn unlock(&mut self, password: &str) -> Result<()> {
+        let bad = |message: &str| Error::new(ErrorKind::InvalidEncryption, message);
+        let (dict, id) = match self.trailer().get("Encrypt") {
+            None => return Ok(()),
+            Some(Object::Dictionary(d)) => (d.clone(), None),
+            Some(Object::Reference(id)) => {
+                // It would have to be decrypted with itself (7.5.7).
+                if matches!(self.entry_of(*id), Some(XrefEntry::Compressed { .. })) {
+                    return Err(bad("the encryption dictionary shall not be in an object stream"));
+                }
+                (self.get_dictionary(*id)?, Some(*id))
+            }
+            Some(_) => return Err(bad("trailer Encrypt shall be a dictionary")),
+        };
+        let file_id = match self.trailer().get_array("ID").and_then(<[Object]>::first) {
+            Some(Object::String(s)) => s.as_bytes(),
+            _ => &[],
+        };
+        let mut security = Security::open(&dict, file_id, password)?;
+        security.dictionary = id;
+        let encrypt_metadata = security.info.encrypt_metadata;
+        self.object_streams.borrow_mut().clear();
+        self.security = Some(security);
+        if !encrypt_metadata {
+            let metadata = self.get_dictionary(self.root()?)?.get_reference("Metadata");
+            if let Some(s) = &mut self.security {
+                s.metadata = metadata;
+            }
+        }
+        Ok(())
+    }
+
+    /// How the file is encrypted, or `None` if it is not.
+    #[must_use]
+    pub fn encryption(&self) -> Option<&EncryptionInfo> {
+        self.security.as_ref().map(|s| &s.info)
+    }
+
+    pub(crate) fn security(&self) -> Option<&Security> {
+        self.security.as_ref()
     }
 
     /// The raw input.
@@ -256,7 +321,10 @@ impl<'a> PdfFile<'a> {
                 format!("cross-reference entry for {id} points at object {}", obj.id),
             ));
         }
-        Ok(obj.body)
+        match &self.security {
+            Some(security) => security.decrypt_body(id, obj.body),
+            None => Ok(obj.body),
+        }
     }
 
     fn compressed_object(&self, id: ObjectId, stream: u32, index: u32, allow: bool) -> Result<Object> {

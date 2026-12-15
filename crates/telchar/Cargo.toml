@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 telchar-syntax.workspace = true
+telchar-crypto.workspace = true
 telchar-file.workspace = true
 telchar-filters.workspace = true
 telchar-fonts.workspace = true

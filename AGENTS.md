@@ -67,7 +67,7 @@ Telchar = native font engine + graphics engine + image engine + PDF writer
 
 `telchar-syntax` (objects, lexer, parser, serializer; no deps) <-
 `telchar-file` (header, xref, trailer, reader, writer, incremental updates,
-MD5) <- `telchar-document` (catalog, page tree, content streams, graphics
+encryption; uses `telchar-crypto`) <- `telchar-document` (catalog, page tree, content streams, graphics
 operators, resources, text; uses `telchar-filters` (7.4) and `telchar-fonts`
 (clause 9) and `telchar-images` (8.9)) <- `telchar` (facade) <- `telchar-cli`. Parsers are
 iterative with explicit depth limits. Details: docs/architecture.md;
@@ -97,6 +97,10 @@ UTF-8 with `\n` line endings.
 - Errors (`ErrorKind::clause()`): `crates/telchar-syntax/src/error.rs`
 - Objects / lexer / parser / serializer: `crates/telchar-syntax/src/`
 - Xref, trailer, reader, writer, update, checks: `crates/telchar-file/src/`
+- Encryption: primitives in `crates/telchar-crypto/src/`, security handler in
+  `crates/telchar-file/src/security.rs` (ADR 0006); check with
+  `python -I tools/verify_encryption.py`; fixtures of other writers from
+  `tools/make_encryption_fixtures.py`, tables from `tools/make_crypto_tables.py`
 - Filters (Flate, LZW, ASCII85, predictors): `crates/telchar-filters/src/`
 - Font engine (TrueType, cmap, kerning, subsetting): `crates/telchar-fonts/src/`
 - Catalog, page tree, content, geometry, text: `crates/telchar-document/src/`

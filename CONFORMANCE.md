@@ -39,17 +39,24 @@ single failure: Telchar does not write the PDF/UA identification schema.
 | 7.4.4.4 | Predictors 2 (TIFF, 1-16 bit) and 10-15 (PNG, all five tags) | Done | filters | PNG encoding chooses the filter per row (Predictor 15) |
 | 7.4.5 | RunLengthDecode (decode, encode) | Done | filters | — |
 | 7.4.6–7.4.9 | CCITTFax, JBIG2, DCT, JPX decoding | Unsupported | filters, document | Image data with these filters can be embedded unchanged (M7) |
-| 7.4.10 | Crypt filter | Unsupported | filters | Requires 7.6 |
+| 7.4.10 | Crypt filter | Done | file `security`, filters | Decrypted by the file layer; must be the first filter |
 | 7.5.2 | File header, binary comment | Done | file | Leading bytes before `%PDF-` supported; missing binary comment is a diagnostic |
 | 7.5.3 | File body | Done | file | — |
 | 7.5.4 | Cross-reference table, free list | Done | file (Examples 2, 3) | Strict 20-byte entries; gaps and free-list errors are diagnostics |
-| 7.5.5 | Trailer, Table 15, startxref, %%EOF | Done | file | `Encrypt` raises Unsupported (7.6) |
+| 7.5.5 | Trailer, Table 15, startxref, %%EOF | Done | file | — |
 | 7.5.6 | Incremental updates | Done | file (Annex H.7 stages 1–4) | See ADR 0003 for entry 0 |
 | 7.5.7 | Object streams (Table 16): reading, writing | Done | file `compressed_structure`, examples | Writer puts at most 200 objects in a stream, never streams or bare references; `Extends` is not written (readers locate objects through the xref) |
 | 7.5.8.1–7.5.8.3 | Cross-reference streams (Tables 17, 18): W, Index, types 0/1/2, unknown types as null | Done | file, examples | Field widths up to 8 bytes |
 | 7.5.8.4 | Hybrid-reference files (XRefStm, search order) | Partial | file | Read only; the writer produces pure table or pure stream files |
 | 7.5.6 | Incremental updates of stream-based files | Done | file, example `incremental-update.pdf` | The update uses the same kind of section as the latest one |
-| 7.6 | Encryption | Unsupported | file | M12 |
+| 7.6.2, 7.6.3 | Encryption of strings and streams; AES-256-CBC (`AESV3`) | Done | crypto, file `security`, example `encrypted.pdf` | Verified with MuPDF and pypdf |
+| 7.6.3.2 | RC4 and AES-128 (`V` 1, 2, 4; deprecated) | Read and update only | file `security` | New files always use AES-256; `V` 0 and 3 raise Unsupported |
+| 7.6.4 | Standard security handler, revision 6: passwords, permissions, Algorithms 2.A, 2.B, 8–13 | Done | file `security` | Permissions are reported; only updates without any permission to change are refused |
+| 7.6.4 | Standard security handler, revisions 2–4 (deprecated) | Read and update only | file `security` | Revision 5 raises Unsupported |
+| 7.6.5 | Public-key security handlers | Unsupported | file | Needs certificates (M13) |
+| 7.6.6 | Crypt filters, `Identity`, unencrypted metadata | Partial | file `security` | Writing: one filter for all, optionally plain metadata; encrypting embedded files only is read, not written |
+| ISO/TS 32003 | AES-256-GCM (`AESV4`, `V` 6, `R` 7) with extension declaration | Done | crypto, file `security`, example `encrypted-gcm.pdf` | Verified with a decryptor in Python (`tools/verify_encryption.py`), as no available reader supports it |
+| 7.12 | Extensions dictionary | Partial | file `security` | Only the entry of ISO/TS 32003 is written |
 | 7.7.2 | Catalog (Type, Version, Pages) | Partial | document | Other catalog entries are passed through, not validated |
 | 7.7.3.2 | Page tree nodes, Count, Parent | Done | document | Builder writes balanced trees (fan-out 32); reader detects cycles and shared nodes |
 | 7.7.3.3 | Page objects (MediaBox, CropBox, Rotate, Resources, Contents) | Partial | document | Other page entries pass through via `set_entry` |

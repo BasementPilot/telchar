@@ -243,7 +243,7 @@ fn replace(bytes: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn unsupported_features_are_reported() {
+fn undefined_encryption_dictionary() {
     let bytes = minimal_file();
     let encrypted = replace(
         &bytes,
@@ -253,7 +253,7 @@ fn unsupported_features_are_reported() {
 <</Encrypt 9 0 R ",
     );
     // The startxref offset is unchanged because the edit is after the xref keyword.
-    assert_eq!(PdfFile::parse(&encrypted).unwrap_err().kind, ErrorKind::Unsupported("7.6"));
+    assert_eq!(PdfFile::parse(&encrypted).unwrap_err().kind, ErrorKind::InvalidDocument);
 }
 
 #[test]

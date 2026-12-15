@@ -6,8 +6,9 @@
 
 use crate::header::Version;
 use crate::reader::PdfFile;
+use crate::security::declares_aes_gcm;
 use crate::xref::XrefEntry;
-use telchar_syntax::{MAX_GENERATION, Object};
+use telchar_syntax::{ErrorKind, MAX_GENERATION, Object};
 
 /// One conformance finding.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +84,29 @@ pub fn check_file(file: &PdfFile<'_>) -> Vec<Diagnostic> {
             }
         }
         Some(_) => push("7.5.5", "ID shall be an array".into()),
+    }
+
+    // 7.6: the encryption dictionary and the integrity of encrypted objects.
+    if let Some(security) = file.security() {
+        for problem in &security.problems {
+            push(problem.clause, problem.message.clone());
+        }
+        if !trailer.contains_key("ID") && file.header_version() < Version::PDF_2_0 {
+            push("7.5.5", "ID is required in encrypted files".into());
+        }
+        if security.info.version == 6 {
+            let declared = file.root().and_then(|id| file.get_dictionary(id)).is_ok_and(|c| declares_aes_gcm(&c));
+            if !declared {
+                push("ISO/TS 32003 4", "the catalog does not declare the AES-GCM extension".into());
+            }
+        }
+        for id in file.object_ids() {
+            if let Err(e) = file.get(id)
+                && e.kind == ErrorKind::InvalidEncryption
+            {
+                push("7.6", e.message);
+            }
+        }
     }
 
     // 7.5.4: object 0 heads the free list with generation 65535.

@@ -1,10 +1,10 @@
 //! Writing complete PDF files and incremental updates (ISO 32000-2 7.5).
 
 use crate::header::{Version, write_header};
-use crate::md5::Md5;
-use crate::reader::PdfFile;
-use crate::reader::SectionKind;
+use crate::reader::{PdfFile, SectionKind};
+use crate::security::{self, Access, Encryption, Nonces, Security};
 use crate::xref::{XrefEntry, XrefSection, write_xref_section, write_xref_stream_data};
+use telchar_crypto::{Random, md5::Md5};
 use telchar_filters::flate_stream;
 use telchar_syntax::{
     Dictionary, Error, ErrorKind, IndirectBody, IndirectObject, MAX_GENERATION, Object, ObjectId, PdfString, Result,
@@ -49,13 +49,21 @@ pub struct FileWriter {
     next_number: u32,
     id_entropy: Vec<u8>,
     mode: XrefMode,
+    encryption: Option<Encryption>,
 }
 
 impl FileWriter {
     /// A writer producing a file with the given header version.
     #[must_use]
     pub fn new(version: Version) -> Self {
-        Self { version, objects: BTreeMap::new(), next_number: 1, id_entropy: Vec::new(), mode: XrefMode::Table }
+        Self {
+            version,
+            objects: BTreeMap::new(),
+            next_number: 1,
+            id_entropy: Vec::new(),
+            mode: XrefMode::Table,
+            encryption: None,
+        }
     }
 
     /// The header version.
@@ -71,6 +79,18 @@ impl FileWriter {
             return Err(Error::new(ErrorKind::InvalidXref, "cross-reference streams require PDF 1.5 or later"));
         }
         self.mode = mode;
+        Ok(())
+    }
+
+    /// Encrypts the file (7.6). Requires PDF 2.0.
+    ///
+    /// Every call of [`FileWriter::write`] uses a new key, so the output is
+    /// no longer reproducible.
+    pub fn set_encryption(&mut self, encryption: Encryption) -> Result<()> {
+        if self.version < security::REQUIRED_VERSION {
+            return Err(Error::new(ErrorKind::InvalidEncryption, "AES-256 encryption requires PDF 2.0"));
+        }
+        self.encryption = Some(encryption);
         Ok(())
     }
 
@@ -143,6 +163,41 @@ impl FileWriter {
         let mut section = XrefSection::new();
         let mut next_number = self.objects.keys().next_back().copied().unwrap_or(0) + 1;
 
+        let mut encrypt = None;
+        let mut encrypt_entry = None;
+        let mut catalog = None;
+        if let Some(encryption) = &self.encryption {
+            let (mut security, dict, nonces) = encryption.begin()?;
+            let root = self.objects.get(&trailer.root.number).and_then(|b| b.as_ref()?.dictionary());
+            if !security.info.encrypt_metadata {
+                security.metadata = root.and_then(|d| d.get_reference("Metadata"));
+            }
+            if security.info.revision == 7 {
+                let mut root = root.cloned().unwrap_or_default();
+                security::declare_aes_gcm(&mut root)?;
+                catalog = Some(IndirectBody::from(root));
+            }
+            // The encryption dictionary is not encrypted and not stored in
+            // an object stream (7.6.2, 7.5.7).
+            let id = ObjectId { number: next_number, generation: 0 };
+            next_number += 1;
+            section.insert(id.number, XrefEntry::InUse { offset: out.len() as u64, generation: 0 });
+            write_indirect_object(&mut out, &IndirectObject { id, body: dict.into() })?;
+            encrypt = Some((security, nonces));
+            encrypt_entry = Some(id);
+        }
+        if let Some(catalog) = &catalog {
+            for (number, body) in &mut bodies {
+                if *number == trailer.root.number {
+                    *body = catalog;
+                }
+            }
+        }
+        let mut seal = |id: ObjectId, body: IndirectBody| match &mut encrypt {
+            Some((security, nonces)) => security.encrypt_body(id, body, nonces),
+            None => Ok(body),
+        };
+
         // Objects that go into object streams: non-stream objects that are
         // not a bare reference (7.5.7). All are generation 0 here.
         let (compressed, direct): (Vec<_>, Vec<_>) = bodies.into_iter().partition(|(_, body)| {
@@ -151,10 +206,8 @@ impl FileWriter {
         });
         for (number, body) in direct {
             section.insert(number, XrefEntry::InUse { offset: out.len() as u64, generation: 0 });
-            write_indirect_object(
-                &mut out,
-                &IndirectObject { id: ObjectId { number, generation: 0 }, body: body.clone() },
-            )?;
+            let id = ObjectId { number, generation: 0 };
+            write_indirect_object(&mut out, &IndirectObject { id, body: seal(id, body.clone())? })?;
         }
         for chunk in compressed.chunks(OBJECTS_PER_STREAM) {
             let stream_number = next_number;
@@ -174,13 +227,10 @@ impl FileWriter {
             let dict =
                 Dictionary::new().with("Type", Object::name("ObjStm")).with("N", chunk.len()).with("First", first);
             section.insert(stream_number, XrefEntry::InUse { offset: out.len() as u64, generation: 0 });
-            write_indirect_object(
-                &mut out,
-                &IndirectObject {
-                    id: ObjectId { number: stream_number, generation: 0 },
-                    body: flate_stream(dict, &header).into(),
-                },
-            )?;
+            // Strings in object streams are encrypted with the stream only.
+            let id = ObjectId { number: stream_number, generation: 0 };
+            let body = seal(id, flate_stream(dict, &header).into())?;
+            write_indirect_object(&mut out, &IndirectObject { id, body })?;
         }
 
         let mut hasher = Md5::new();
@@ -192,6 +242,9 @@ impl FileWriter {
             .with("ID", Object::Array(vec![PdfString::hex(id.to_vec()).into(), PdfString::hex(id.to_vec()).into()]));
         if let Some(info) = trailer.info {
             dict.set("Info", info);
+        }
+        if let Some(id) = encrypt_entry {
+            dict.set("Encrypt", id);
         }
         if self.mode == XrefMode::Table {
             let max = next_number - 1;
@@ -280,6 +333,7 @@ pub struct IncrementalUpdate<'f, 'a> {
     next_new: u32,
     trailer_entries: Dictionary,
     id_entropy: Vec<u8>,
+    random: Option<Random>,
 }
 
 impl<'f, 'a> IncrementalUpdate<'f, 'a> {
@@ -289,7 +343,56 @@ impl<'f, 'a> IncrementalUpdate<'f, 'a> {
         let max_existing = file.xref().keys().next_back().copied().unwrap_or(0);
         let size = file.size().and_then(|s| u32::try_from(s).ok()).unwrap_or(0);
         let next_new = size.max(max_existing.saturating_add(1)).max(1);
-        Self { file, changes: BTreeMap::new(), next_new, trailer_entries: Dictionary::new(), id_entropy: Vec::new() }
+        Self {
+            file,
+            changes: BTreeMap::new(),
+            next_new,
+            trailer_entries: Dictionary::new(),
+            id_entropy: Vec::new(),
+            random: None,
+        }
+    }
+
+    /// Source of initialization vectors when updating an encrypted file,
+    /// instead of the operating system. See [`Encryption::with_random`].
+    pub fn set_random(&mut self, random: Random) {
+        self.random = Some(random);
+    }
+
+    /// The encryption for this update: that of the existing file.
+    fn encryption(&self) -> Result<Option<(Security, Nonces)>> {
+        let Some(security) = self.file.security() else { return Ok(None) };
+        let allowed = security.info.permissions;
+        if security.info.access == Access::User
+            && !(allowed.modify || allowed.annotate || allowed.fill_forms || allowed.assemble)
+        {
+            return Err(Error::new(
+                ErrorKind::InvalidPassword,
+                "the file does not permit changes; open it with the owner password",
+            ));
+        }
+        let mut security = security.clone();
+        if !security.info.encrypt_metadata {
+            // The update may replace the catalog or name another one.
+            let root = self.trailer_entries.get_reference("Root").map_or_else(|| self.file.root(), Ok)?;
+            let catalog = match self.changes.get(&root.number) {
+                Some((_, Change::Set(body))) => body.dictionary().cloned().unwrap_or_default(),
+                _ => self.file.get_dictionary(root)?,
+            };
+            security.metadata = catalog.get_reference("Metadata");
+        }
+        let random = match &self.random {
+            Some(random) => random.clone(),
+            None => security::system_random()?,
+        };
+        Ok(Some((security, Nonces::new(random))))
+    }
+
+    fn refuse_encryption_dictionary(&self, id: ObjectId) -> Result<()> {
+        if self.file.security().is_some_and(|s| s.dictionary == Some(id)) {
+            return Err(Error::new(ErrorKind::InvalidEncryption, "an update cannot change the encryption"));
+        }
+        Ok(())
     }
 
     /// Extra bytes hashed into the new second file identifier (14.4).
@@ -327,6 +430,7 @@ impl<'f, 'a> IncrementalUpdate<'f, 'a> {
 
     /// Replaces an existing in-use object, or defines an allocated one.
     pub fn set(&mut self, id: ObjectId, body: impl Into<IndirectBody>) -> Result<()> {
+        self.refuse_encryption_dictionary(id)?;
         let allocated = matches!(self.changes.get(&id.number), Some((g, Change::Allocated | Change::Set(_))) if *g == id.generation);
         if !allocated && !self.is_in_use(id) {
             return Err(Error::new(ErrorKind::InvalidObjectNumber, format!("object {id} is not in use")));
@@ -338,6 +442,7 @@ impl<'f, 'a> IncrementalUpdate<'f, 'a> {
     /// Deletes an in-use object: its entry becomes free with the generation
     /// number incremented (7.5.4).
     pub fn delete(&mut self, id: ObjectId) -> Result<()> {
+        self.refuse_encryption_dictionary(id)?;
         if !self.is_in_use(id) {
             return Err(Error::new(ErrorKind::InvalidObjectNumber, format!("object {id} is not in use")));
         }
@@ -350,6 +455,9 @@ impl<'f, 'a> IncrementalUpdate<'f, 'a> {
     pub fn set_trailer_entry(&mut self, key: &'static str, value: impl Into<Object>) -> Result<()> {
         if matches!(key, "Size" | "Prev" | "ID" | "XRefStm") {
             return Err(Error::new(ErrorKind::InvalidTrailer, format!("{key} is maintained by the writer")));
+        }
+        if key == "Encrypt" {
+            return Err(Error::new(ErrorKind::InvalidEncryption, "an update cannot change the encryption"));
         }
         self.trailer_entries.set(key, value);
         Ok(())
@@ -372,6 +480,7 @@ impl<'f, 'a> IncrementalUpdate<'f, 'a> {
             out.push(b'\n');
         }
         let appended_start = out.len();
+        let mut encryption = self.encryption()?;
         let mut section = XrefSection::new();
         // State after the update: number -> entry (offsets filled below).
         let mut state: BTreeMap<u32, XrefEntry> = self.file.xref().clone();
@@ -386,7 +495,11 @@ impl<'f, 'a> IncrementalUpdate<'f, 'a> {
                 }
                 Change::Set(body) => {
                     let entry = XrefEntry::InUse { offset: (out.len() - base) as u64, generation: *generation };
-                    write_indirect_object(&mut out, &IndirectObject { id, body: body.clone() })?;
+                    let body = match &mut encryption {
+                        Some((security, nonces)) => security.encrypt_body(id, body.clone(), nonces)?,
+                        None => body.clone(),
+                    };
+                    write_indirect_object(&mut out, &IndirectObject { id, body })?;
                     state.insert(number, entry);
                     section.insert(number, entry);
                 }
@@ -468,11 +581,11 @@ impl<'f, 'a> IncrementalUpdate<'f, 'a> {
         hasher.update(&out[appended_start..]);
         hasher.update(&self.id_entropy);
         let changing = PdfString::hex(hasher.finish().to_vec());
-        let permanent = match previous.get("ID") {
-            Some(Object::Array(ids)) => match ids.first() {
-                Some(Object::String(s)) => s.clone(),
-                _ => changing.clone(),
-            },
+        let permanent = match previous.get_array("ID").and_then(<[Object]>::first) {
+            Some(Object::String(s)) => s.clone(),
+            // The key of older encrypted files depends on the identifier
+            // (Algorithm 2 e), where a missing one counts as empty.
+            _ if encryption.is_some() => PdfString::hex(Vec::new()),
             _ => changing.clone(),
         };
         trailer.set("ID", Object::Array(vec![permanent.into(), changing.into()]));

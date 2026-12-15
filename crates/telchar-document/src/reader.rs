@@ -73,9 +73,15 @@ struct Inherited {
 }
 
 impl<'a> Document<'a> {
-    /// Parses the file and its catalog.
+    /// Parses the file and its catalog. Encrypted files open if they have no
+    /// user password; see [`PdfFile::encryption`] for the permissions.
     pub fn open(input: &'a [u8]) -> Result<Self> {
         Self::from_file(PdfFile::parse(input)?)
+    }
+
+    /// Opens an encrypted file with its user or owner password (7.6.4).
+    pub fn open_with_password(input: &'a [u8], password: &str) -> Result<Self> {
+        Self::from_file(PdfFile::parse_with_password(input, password)?)
     }
 
     /// Wraps an already parsed file.

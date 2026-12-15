@@ -68,7 +68,7 @@ fn bad(message: &str) -> Error {
 /// Decodes a stream's data through its whole filter pipeline.
 ///
 /// Image-specific filters (DCTDecode, JPXDecode, JBIG2Decode, CCITTFaxDecode)
-/// and Crypt raise `Unsupported`; callers that only pass image data through
+/// raise `Unsupported`; callers that only pass image data through
 /// should check [`is_image_filter`] first. External streams (`F`) are not
 /// supported.
 pub fn decode_stream(stream: &Stream, limits: &DecodeLimits) -> Result<Vec<u8>> {
@@ -117,7 +117,12 @@ fn decode_one(data: &[u8], spec: &FilterSpec, limits: &DecodeLimits) -> Result<V
         b"JPXDecode" => Err(Error::unsupported("7.4.9", "JPXDecode (JPEG 2000) decoding is not implemented")),
         b"JBIG2Decode" => Err(Error::unsupported("7.4.7", "JBIG2Decode decoding is not implemented")),
         b"CCITTFaxDecode" => Err(Error::unsupported("7.4.6", "CCITTFaxDecode decoding is not implemented")),
-        b"Crypt" => Err(Error::unsupported("7.4.10", "Crypt filters require encryption support (7.6)")),
+        // The file layer decrypts streams and removes other crypt filters
+        // than Identity, which passes data through (Table 26).
+        b"Crypt" => match params.and_then(|d| d.get_name("Name")) {
+            Some(name) if *name != "Identity" => Err(bad("the stream is still encrypted (7.4.10)")),
+            _ => Ok(data.to_vec()),
+        },
         // Abbreviations are valid only in inline images (8.9.7, Table 92).
         other => Err(Error::new(
             ErrorKind::InvalidStream,

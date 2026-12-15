@@ -1,6 +1,6 @@
 # Implementation plan
 
-Current state: M1–M11 done (see CONFORMANCE.md). Next, in order:
+Current state: M1–M12 done (see CONFORMANCE.md). Next, in order:
 
 ## (done) M4 Filters (7.4) — crate `telchar-filters`
 - ASCIIHexDecode, ASCII85Decode (encode + decode), RunLengthDecode, LZWDecode
@@ -19,7 +19,7 @@ Current state: M1–M11 done (see CONFORMANCE.md). Next, in order:
 ## (done) M10 ExtGState, functions, shadings, patterns, form XObjects
 ## (done) M11 tagged PDF (ADR 0004). Follow-ups: PDF/UA-2 identification schema, content items inside form XObjects, ClassMap, remaining Layout attributes
 ## (done) M10b colour spaces, tiling patterns, all shadings, functions, groups, soft masks, output intents (ADR 0005). Follow-ups: PDF/A identification schema, stencil and explicit masks (8.9.6.2, 8.9.6.3), ICC profiles from PNG `iCCP` and JPEG APP2
+## (done) M12 encryption with passwords (ADR 0006). Follow-ups: public-key security handlers (7.6.5, after M13), encrypting only embedded files (with M14)
 ## Next, in order:
-1. M12 AES-256 encryption (7.6.4, 7.6.5): SHA-256/384/512 and AES in pure Rust.
-2. M13 signatures (12.8, ISO/TS 32001/32002).
-3. M14 linearization, associated/embedded files, optional content.
+1. M13 signatures and integrity (12.8, ISO/TS 32001, 32002, 32004). Signature `Contents` are already left unencrypted.
+2. M14 linearization, associated/embedded files, optional content.

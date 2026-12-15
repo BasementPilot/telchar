@@ -22,8 +22,11 @@ or to a layout library on top.
 ```
 telchar-syntax      7.2, 7.3   objects, lexer, parser, serializer, Error
       ^
-telchar-file        7.5, 14.4  header, xref table, trailer, PdfFile reader,
-      ^                         FileWriter, IncrementalUpdate, MD5, check_file
+telchar-crypto      7.6        SHA-2, AES (CBC, GCM), RC4, MD5, SASLprep,
+      ^                         random numbers; no dependencies
+telchar-file        7.5, 7.6,  header, xref table, trailer, PdfFile reader,
+      ^              14.4       FileWriter, IncrementalUpdate, encryption,
+                                check_file
 telchar-filters     7.4        ASCIIHex, ASCII85, LZW, Flate, RunLength,
       ^                         predictors, pipelines, DecodeLimits
 telchar-fonts       9          TrueType parsing, cmap, metrics, kerning,
@@ -60,7 +63,8 @@ CIDFontType2 fonts. `telchar-images` supplies samples;
 - **No recursion on untrusted depth.** Object parsing, serialization and page
   tree traversal are iterative with explicit limits.
 - **Deterministic output.** Same input, same bytes, including the file
-  identifier (MD5 of the content plus optional caller entropy).
+  identifier (MD5 of the content plus optional caller entropy). Encrypted
+  files are the exception, unless the caller supplies the random numbers.
 - **Low-level, composable API.** `DocumentBuilder` accepts finished content
   streams and resources; layout libraries build on it.
 
@@ -68,11 +72,12 @@ CIDFontType2 fonts. `telchar-images` supplies samples;
 
 `PdfFile::parse`: locate `%PDF-` (offsets are relative to it), read
 `startxref`, follow `Prev` through every section (cycle-checked), merge
-entries newest-first and reject encryption (unsupported). Cross-reference
-streams and hybrid `XRefStm` sections are decoded with the
+entries newest-first and unlock encrypted files with the password.
+Cross-reference streams and hybrid `XRefStm` sections are decoded with the
 filters crate. Objects are parsed lazily by `get`, with indirect stream
 lengths resolved through the cross-reference table; compressed objects are
-read from cached, decoded object streams.
+read from cached, decoded object streams. Strings and stream data are
+decrypted on the way out of `get`.
 
 ## Writing pipeline
 

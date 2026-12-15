@@ -1,7 +1,7 @@
 # Renders a PDF with the Windows PDF engine (Windows.Data.Pdf), one PNG per
 # page at 72 dpi times -Scale. Development tool: a renderer independent of MuPDF.
-# Usage: powershell -File tools/render_windows.ps1 <file.pdf> <output-dir> [-Scale 1]
-param([Parameter(Mandatory)][string]$Pdf, [Parameter(Mandatory)][string]$Out, [double]$Scale = 1)
+# Usage: powershell -File tools/render_windows.ps1 <file.pdf> <output-dir> [-Scale 1] [-Password x]
+param([Parameter(Mandatory)][string]$Pdf, [Parameter(Mandatory)][string]$Out, [double]$Scale = 1, [string]$Password = '')
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
@@ -18,7 +18,7 @@ function Wait-Operation($operation, [Type]$type) {
 $source = (Resolve-Path $Pdf).Path
 New-Item -ItemType Directory -Force $Out | Out-Null
 $file = Wait-Operation ([Windows.Storage.StorageFile]::GetFileFromPathAsync($source)) ([Windows.Storage.StorageFile])
-$document = Wait-Operation ([Windows.Data.Pdf.PdfDocument]::LoadFromFileAsync($file)) ([Windows.Data.Pdf.PdfDocument])
+$document = Wait-Operation ([Windows.Data.Pdf.PdfDocument]::LoadFromFileAsync($file, $Password)) ([Windows.Data.Pdf.PdfDocument])
 for ($i = 0; $i -lt $document.PageCount; $i++) {
     $page = $document.GetPage($i)
     $stream = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream

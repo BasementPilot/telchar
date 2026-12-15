@@ -20,13 +20,16 @@
 
 pub mod check;
 pub mod header;
-pub mod md5;
 pub mod reader;
+pub mod security;
 pub mod writer;
 pub mod xref;
+
+pub use telchar_crypto::{Random, md5};
 
 pub use check::{Diagnostic, check_file};
 pub use header::{Header, Version, parse_header};
 pub use reader::{PdfFile, Section, SectionKind, parse_startxref};
+pub use security::{Access, CryptMethod, Encryption, EncryptionAlgorithm, EncryptionInfo, Permissions};
 pub use writer::{FileWriter, IncrementalUpdate, OBJECTS_PER_STREAM, TrailerInfo, XrefMode};
 pub use xref::{XrefEntry, XrefSection, XrefStreamLayout};

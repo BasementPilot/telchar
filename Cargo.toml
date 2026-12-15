@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/telchar-syntax",
+    "crates/telchar-crypto",
     "crates/telchar-file",
     "crates/telchar-filters",
     "crates/telchar-fonts",
@@ -23,6 +24,7 @@ publish = false
 [workspace.dependencies]
 telchar = { path = "crates/telchar" }
 telchar-syntax = { path = "crates/telchar-syntax" }
+telchar-crypto = { path = "crates/telchar-crypto" }
 telchar-file = { path = "crates/telchar-file" }
 telchar-filters = { path = "crates/telchar-filters" }
 telchar-fonts = { path = "crates/telchar-fonts" }
@@ -40,6 +42,10 @@ panic = "deny"
 todo = "deny"
 unimplemented = "deny"
 dbg_macro = "deny"
+
+# Password hashing is deliberately slow; keep tests and examples usable.
+[profile.dev.package.telchar-crypto]
+opt-level = 3
 
 [profile.release]
 debug = 1

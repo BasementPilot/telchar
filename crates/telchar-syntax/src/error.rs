@@ -36,6 +36,11 @@ pub enum ErrorKind {
     InvalidXref,
     /// The trailer, `startxref` or `%%EOF` is malformed (7.5.5).
     InvalidTrailer,
+    /// The encryption dictionary or encrypted data is malformed (7.6).
+    InvalidEncryption,
+    /// The file needs another password, or a password for a new file is not
+    /// allowed (7.6.4).
+    InvalidPassword,
     /// The document structure violates 7.7 (catalog, page tree, page objects).
     InvalidDocument,
     /// A content stream or operator is malformed (7.8.2, clause 8).
@@ -68,6 +73,8 @@ impl ErrorKind {
             Self::InvalidHeader => "7.5.2",
             Self::InvalidXref => "7.5.4",
             Self::InvalidTrailer => "7.5.5",
+            Self::InvalidEncryption => "7.6",
+            Self::InvalidPassword => "7.6.4",
             Self::InvalidDocument => "7.7",
             Self::InvalidContent => "7.8.2",
             Self::OutOfRange => "-",

@@ -4,8 +4,9 @@
 //! This facade re-exports the layered crates:
 //!
 //! - [`syntax`](mod@syntax): objects, lexer, parser, serializer (7.2, 7.3)
-//! - [`file`](mod@file): header, cross-reference table, trailer, incremental updates (7.5)
+//! - [`file`](mod@file): header, cross-reference table, trailer, incremental updates (7.5), encryption (7.6)
 //! - [`filters`]: stream filters, Flate compression (7.4)
+//! - [`crypto`]: SHA-2, AES, AES-GCM, random numbers for encryption
 //! - [`fonts`]: native TrueType font engine: parsing, metrics, subsetting (9)
 //! - [`images`]: native image engine: PNG decoding, JPEG inspection (8.9)
 //! - [`document`](mod@document): catalog, page tree, content streams, graphics (7.7, 7.8, 8)
@@ -23,6 +24,7 @@
 //! ```
 #![forbid(unsafe_code)]
 
+pub use telchar_crypto as crypto;
 pub use telchar_document as document;
 pub use telchar_file as file;
 pub use telchar_filters as filters;

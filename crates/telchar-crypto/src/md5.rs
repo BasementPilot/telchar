@@ -1,7 +1,8 @@
 //! MD5 message digest (RFC 1321).
 //!
-//! Used only to derive file identifiers, as suggested by ISO 32000-2 14.4.
-//! MD5 is not used for any security purpose here.
+//! Used to derive file identifiers, as suggested by ISO 32000-2 14.4, and to
+//! read files encrypted with the deprecated algorithms of 7.6.4.3.2. MD5 is
+//! broken and protects nothing in new files.
 
 const S: [u32; 64] = [
     7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,

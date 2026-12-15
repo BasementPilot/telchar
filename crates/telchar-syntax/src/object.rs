@@ -238,6 +238,12 @@ impl Dictionary {
         self.entries.iter().map(|(k, v)| (k, v))
     }
 
+    /// Iterates over entries in insertion order, with values that can be
+    /// changed. Use [`Dictionary::remove`] instead of storing null.
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&Name, &mut Object)> {
+        self.entries.iter_mut().map(|(k, v)| (&*k, v))
+    }
+
     /// The value of `key` if it is a name.
     #[must_use]
     pub fn get_name(&self, key: &str) -> Option<&Name> {

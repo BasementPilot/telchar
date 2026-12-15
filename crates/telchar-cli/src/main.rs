@@ -9,16 +9,29 @@
 //! telchar pages <file>     page boxes and rotation
 //! telchar objects <file>   every indirect object
 //! ```
+//!
+//! `--password <password>` opens an encrypted file. Other users of the
+//! computer may be able to see command lines; alternatively set the
+//! environment variable `TELCHAR_PASSWORD`.
 #![forbid(unsafe_code)]
 
-use telchar::document::{Document, StructureKid, WtpdfLevel};
+use telchar::document::{Document, Permissions, StructureKid, WtpdfLevel};
 use telchar::syntax::{IndirectBody, to_vec};
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let mut password = std::env::var("TELCHAR_PASSWORD").unwrap_or_default();
+    if let Some(at) = args.iter().position(|a| a == "--password") {
+        if at + 1 >= args.len() {
+            eprintln!("error: --password needs a value");
+            return ExitCode::from(2);
+        }
+        password = args.remove(at + 1);
+        args.remove(at);
+    }
     let (Some(command), Some(path)) = (args.first(), args.get(1)) else {
-        eprintln!("usage: telchar <info|check|wtpdf|tags|pages|objects> <file.pdf>");
+        eprintln!("usage: telchar <info|check|wtpdf|tags|pages|objects> <file.pdf> [--password <password>]");
         return ExitCode::from(2);
     };
     let bytes = match std::fs::read(path) {
@@ -28,7 +41,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match run(command, &bytes) {
+    match run(command, &bytes, &password) {
         Ok(code) => code,
         Err(e) => {
             eprintln!("error: {e}");
@@ -37,8 +50,24 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(command: &str, bytes: &[u8]) -> telchar::Result<ExitCode> {
-    let doc = Document::open(bytes)?;
+fn allowed(p: Permissions) -> String {
+    let names: Vec<&str> = [
+        (p.print, "print"),
+        (p.print_high_quality, "print-high-quality"),
+        (p.modify, "modify"),
+        (p.copy, "copy"),
+        (p.annotate, "annotate"),
+        (p.fill_forms, "fill-forms"),
+        (p.assemble, "assemble"),
+    ]
+    .iter()
+    .filter_map(|&(set, name)| set.then_some(name))
+    .collect();
+    if names.is_empty() { "viewing only".into() } else { names.join(", ") }
+}
+
+fn run(command: &str, bytes: &[u8], password: &str) -> telchar::Result<ExitCode> {
+    let doc = Document::open_with_password(bytes, password)?;
     match command {
         "info" => {
             println!("version:   {}", doc.version());
@@ -50,6 +79,13 @@ fn run(command: &str, bytes: &[u8]) -> telchar::Result<ExitCode> {
                 println!("{:<10} {value}", format!("{key}:"));
             }
             println!("tagged:    {}", if doc.is_tagged()? { "yes" } else { "no" });
+            match doc.file().encryption() {
+                None => println!("encrypted: no"),
+                Some(e) => {
+                    println!("encrypted: {}, revision {}, opened as {:?}", e.streams, e.revision, e.access);
+                    println!("allowed:   {}", allowed(e.allowed()));
+                }
+            }
             println!("metadata:  {}", if doc.metadata_xml()?.is_some() { "XMP stream" } else { "none" });
             Ok(ExitCode::SUCCESS)
         }

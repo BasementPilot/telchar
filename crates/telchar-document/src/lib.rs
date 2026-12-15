@@ -49,7 +49,7 @@ pub use color::{
     ColorSpace, DeviceN, DeviceNAttributes, EmbeddedColorSpace, MixingHints, NamedColorSpace, WHITE_D50, WHITE_D65,
 };
 pub use content::{ContentBuilder, FillRule, LineCap, LineJoin, Operation, check_nesting, parse_content};
-pub use telchar_file::XrefMode;
+pub use telchar_file::{Access, Encryption, EncryptionAlgorithm, EncryptionInfo, Permissions, XrefMode};
 pub use function::{Function, Sampled};
 pub use geometry::{Matrix, Rect, mm};
 pub use graphics::{BlendMode, ExtGState, FormBuilder, RenderingIntent};

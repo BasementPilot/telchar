@@ -17,7 +17,7 @@ use crate::standard::StandardType;
 use crate::structure::{Element, ElementId, NamespaceId, PageRef, PageTags, Resolved, Structure, err};
 use crate::text::{EmbeddedFont, FontId, ShapedText};
 use crate::transparency::TransparencyGroup;
-use telchar_file::{FileWriter, TrailerInfo, Version, XrefMode};
+use telchar_file::{Encryption, FileWriter, TrailerInfo, Version, XrefMode};
 use telchar_filters::flate_stream;
 use telchar_fonts::Font;
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result, Stream};
@@ -391,6 +391,12 @@ impl DocumentBuilder {
     /// Extra bytes for the file identifier (see [`FileWriter::set_id_entropy`]).
     pub fn set_id_entropy(&mut self, entropy: impl Into<Vec<u8>>) {
         self.writer.set_id_entropy(entropy);
+    }
+
+    /// Encrypts the document (7.6). Requires PDF 2.0. Every file gets a new
+    /// key, so the output is no longer reproducible.
+    pub fn set_encryption(&mut self, encryption: Encryption) -> Result<()> {
+        self.writer.set_encryption(encryption)
     }
 
     /// Selects the cross-reference format (7.5.4 table, 7.5.8 stream, or

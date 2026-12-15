@@ -6,6 +6,7 @@ version = 4
 name = "telchar"
 version = "0.1.0"
 dependencies = [
+ "telchar-crypto",
  "telchar-document",
  "telchar-file",
  "telchar-filters",
@@ -22,6 +23,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "telchar-crypto"
+version = "0.1.0"
+
+[[package]]
 name = "telchar-document"
 version = "0.1.0"
 dependencies = [
@@ -36,6 +41,7 @@ dependencies = [
 name = "telchar-file"
 version = "0.1.0"
 dependencies = [
+ "telchar-crypto",
  "telchar-filters",
  "telchar-syntax",
 ]
