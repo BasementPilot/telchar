@@ -693,7 +693,7 @@ impl Document<'_> {
         &self,
         place: &str,
         files: Option<&Object>,
-        push: &mut impl FnMut(&'static str, String),
+        push: &mut (impl FnMut(&'static str, String) + ?Sized),
     ) {
         let files = match files.map(|f| self.file().resolve(f)) {
             Some(Ok(Object::Array(files))) => files,

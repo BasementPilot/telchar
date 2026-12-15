@@ -29,3 +29,4 @@ clause-level status.
 | M18 | Fonts: subsets of CFF fonts, CID-keyed CFF, vertical writing | 9.2.4, 9.7.4, 9.9 | Done (limitations in CONFORMANCE.md) |
 | M19 | Actions and presentations: all actions except multimedia, events, scripts, viewer preferences, page boundaries, transitions, presentation steps, articles, thumbnails | 12.2, 12.3.4, 12.4.3, 12.4.4, 12.6, 12.7.6.4, 14.11.2 | Done (limitations in CONFORMANCE.md) |
 | M20 | Type 3 fonts: bitmap fonts, pictograms, coloured glyphs | 9.6.4 | Done (limitations in CONFORMANCE.md) |
+| M21 | Document parts, actions that go to them, document requirements | 14.12, 12.6.4.5, 12.11 | Done (limitations in CONFORMANCE.md) |

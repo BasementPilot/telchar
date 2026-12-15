@@ -50,10 +50,12 @@ mod modification;
 pub mod navigation;
 pub mod optional;
 pub mod output_intent;
+pub mod part;
 pub mod pattern;
 pub mod presentation;
 pub mod presentation_check;
 pub mod reader;
+pub mod requirement;
 pub mod shading;
 pub mod signature;
 pub mod standard;
@@ -112,6 +114,7 @@ pub use optional::{
     Layers, OptionalContent, PageElement, UserKind, Visibility,
 };
 pub use output_intent::{OutputIntent, OutputIntentSubtype};
+pub use part::{DocumentPart, PartId, PartInfo, PartTree, PartValue};
 pub use pattern::{TilingPattern, TilingType};
 pub use presentation::{
     Article, ArticleId, Duplex, Guideline, Motion, PageBox, PageLayout, PageMode, PresentationStep, PrintScaling,
@@ -119,6 +122,7 @@ pub use presentation::{
 };
 pub use presentation_check::ArticleInfo;
 pub use reader::{Document, LinkEntry, OutlineEntry, PageInfo};
+pub use requirement::{Requirement, RequirementInfo, RequirementKind};
 pub use shading::{ColorFunction, Geometry, MeshEdge, MeshVertex, Patch, Shading};
 pub use signature::{AllowedChanges, FieldLock, SignatureFormat, SignatureOptions};
 pub use standard::StandardType;

@@ -19,7 +19,9 @@ use crate::icc::{IccColorSpace, IccProfile};
 use crate::navigation::{Destination, Link, OutlineItem, PageLabel, Target, Targets, View};
 use crate::optional::{LayerSet, OptionalContent};
 use crate::output_intent::OutputIntent;
+use crate::part::Parts;
 use crate::presentation::{DocumentView, PageBox, PageView};
+use crate::requirement::Requirement;
 use crate::signature::FieldLock;
 use crate::standard::StandardType;
 use crate::structure::{Element, ElementId, NamespaceId, PageRef, PageTags, Resolved, Structure, err};
@@ -601,6 +603,8 @@ pub struct DocumentBuilder {
     pub(crate) files: Files,
     pub(crate) layers: LayerSet,
     pub(crate) view: DocumentView,
+    pub(crate) parts: Parts,
+    pub(crate) requirements: Vec<Requirement>,
 }
 
 impl std::fmt::Debug for DocumentBuilder {
@@ -645,6 +649,8 @@ impl DocumentBuilder {
             files: Files::default(),
             layers: LayerSet::default(),
             view: DocumentView::default(),
+            parts: Parts::default(),
+            requirements: Vec::new(),
         }
     }
 
@@ -1100,6 +1106,7 @@ impl DocumentBuilder {
             files: self.known_files(),
             layers: self.layers.ids().collect(),
             articles: self.view.articles(),
+            parts: self.parts.known(),
         };
         let targets = Targets { pages: &page_ids, structure: &resolved, known: &known };
         self.number_fields();
@@ -1110,8 +1117,16 @@ impl DocumentBuilder {
             self.pages[index].dict = dict;
         }
         let structure_root = self.write_links(targets)?;
-        let root_node = self.build_page_tree(&page_ids)?;
-        let mut catalog = Dictionary::new().with("Type", Object::name("Catalog")).with("Pages", root_node);
+        let mut catalog = Dictionary::new().with("Type", Object::name("Catalog"));
+        for (page, part) in self.write_parts(targets, &mut catalog)?.into_iter().enumerate() {
+            let dict = &mut self.pages[page].dict;
+            if dict.contains_key("DPart") {
+                return Err(err("the page entry DPart is set twice"));
+            }
+            dict.set("DPart", part);
+        }
+        self.write_requirements(&mut catalog)?;
+        catalog.set("Pages", self.build_page_tree(&page_ids)?);
         if let Some(root) = structure_root {
             // 14.8.1: tagged PDF requires Marked true.
             catalog.set("MarkInfo", Dictionary::new().with("Marked", true));
@@ -1119,7 +1134,17 @@ impl DocumentBuilder {
         }
         self.write_navigation(targets, &mut catalog)?;
         self.write_view(targets, &mut catalog)?;
-        for key in ["PageMode", "PageLayout", "ViewerPreferences", "OpenAction", "AA", "URI", "Threads"] {
+        for key in [
+            "PageMode",
+            "PageLayout",
+            "ViewerPreferences",
+            "OpenAction",
+            "AA",
+            "URI",
+            "Threads",
+            "DPartRoot",
+            "Requirements",
+        ] {
             if catalog.contains_key(key) && self.catalog.contains_key(key) {
                 return Err(err(format!("the catalog entry {key} is set twice")));
             }

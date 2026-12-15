@@ -118,6 +118,7 @@ UTF-8 with `\n` line endings.
   `cargo build -p telchar-cli`, then `python -I tools/verify_forms.py`
 - Actions, presentations, articles, viewer preferences, `crates/telchar-document/src/`: `action`, `action_reader` (listing, checks),
   `presentation`, `presentation_check` (ADR 0013); `python -I tools/verify_presentation.py`
+- Document parts and requirements, `crates/telchar-document/src/`: `part`, `requirement` (ADR 0015); `python -I tools/verify_parts.py`
 - Annotations, `crates/telchar-document/src/`: `annotation` (types), `annotation_shapes`, `annotation_writer`, `annotation_reader`
   (reading, adding, removing), `annotation_check` (ADR 0010); `python -I tools/verify_annotations.py`
 - Filters (Flate, LZW, ASCII85, predictors): `crates/telchar-filters/src/`

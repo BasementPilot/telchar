@@ -71,7 +71,7 @@ independent validator was available.
 | ISO/TS 32004 | MAC tokens, standalone and attached to signatures | Done | pki `mac`, file `integrity`, example `signed-encrypted.pdf` | The attached token was checked with an independent implementation; no reader that supports this was available |
 | 7.7.2 | Catalog: Type, Version, Pages, page mode and layout, `OpenAction`, base URI and the entries in the rows below | Partial | document | Other entries are passed through, not validated |
 | 7.7.3.2 | Page tree nodes, Count, Parent | Done | document | Builder writes balanced trees (fan-out 32); reader detects cycles and shared nodes |
-| 7.7.3.3 | Page objects: boundaries, Rotate, Resources, Contents, `UserUnit`, `Dur`, `Trans`, `Thumb`, `B`, `AA`, `PresSteps` | Partial | document | Other page entries pass through via `set_entry`; `PieceInfo`, `SeparationInfo`, `VP` and `DPart` are not supported |
+| 7.7.3.3 | Page objects: boundaries, Rotate, Resources, Contents, `UserUnit`, `Dur`, `Trans`, `Thumb`, `B`, `AA`, `PresSteps` | Partial | document | Other page entries pass through via `set_entry`; `DPart` comes from the document parts; `PieceInfo`, `SeparationInfo` and `VP` are not supported |
 | 7.7.3.4 | Inheritance of page attributes | Done | document | — |
 | 7.8.2 | Content streams, BX/EX, operand counts, inline images | Done | document | — |
 | 7.8.3 | Resource dictionaries | Done | document | — |
@@ -150,7 +150,7 @@ independent validator was available.
 | 12.8.7 | Legal attestation dictionary | Planned | — | — |
 | 12.6.2, 12.6.3 | Actions, sequences (`Next`), events of the document, pages, annotations and fields; `Document::actions`, diagnostics | Done | document `actions`, `tools/verify_presentation.py` (MuPDF, pypdf) | Scripts are written and listed, never run or checked (ADR 0013). Additional actions of annotations other than widgets are read, not written |
 | 12.6.4.2–12.6.4.4 | Go-to actions, also to other files and embedded files, with structure destinations in other files | Done | document `actions` (examples of the standard), MuPDF (links in the document) | Remote and embedded targets were not checked with a viewer |
-| 12.6.4.5 | Go-to-document-part actions | Planned | — | Reported by `actions`; needs document parts (14.12) |
+| 12.6.4.5 | Go-to-document-part actions: writing, reading, diagnostics | Done | document `parts`, `tools/verify_parts.py` (pypdf) | None of the viewers used for testing follows them |
 | 12.6.4.6 | Launch actions | Partial | document `actions` | `Win`, `Mac` and `Unix` are not written |
 | 12.6.4.7, 12.6.4.8 | Thread actions; URI actions (ASCII, percent-encoded UTF-8, `IsMap`) with the base URI of the document | Done | document `actions`, MuPDF | — |
 | 12.6.4.11–12.6.4.13 | Hide, named and set-OCG-state actions | Done | document `actions`, `tools/verify_presentation.py` (MuPDF, pypdf) | Only the four named actions of Table 216 are written |
@@ -165,7 +165,7 @@ independent validator was available.
 | 14.8.5 | Standard attributes: List, Table, PrintField, Artifact, FENote, common Layout attributes | Partial | document `structure` | Other Layout attributes only through `Attributes::Custom` |
 | 14.9.3–14.9.5 | Alt, ActualText, E | Done | document `structure`, `marked` | — |
 | WTPDF 1.0 | Machine-checkable subset for both conformance levels | Partial | document `structure`, example `tagged.pdf`, cross-checked with veraPDF on valid and faulty files | Not a conformance check: no judgement of reading order or descriptions; header association and contrast are not covered; form fields and annotations only in part |
-| 14.13 | Associated files of the document, pages, structure elements, XObjects, annotations and marked content | Done | document `attachments`, pypdf | Requires PDF 2.0. Associations of graphics objects and document parts are read (`associated_files`), not written |
+| 14.13 | Associated files of the document, pages, document parts, structure elements, XObjects, annotations and marked content | Done | document `attachments`, pypdf | Requires PDF 2.0. Associations of graphics objects are read (`associated_files`), not written |
 | Annex F | Linearized files: writing with tables, streams and object streams, encryption and MAC; checks of all structures and of the page and shared object hint tables | Done | file `linearized`, document `linearized` (random documents, damaged tables), `tools/verify_linearization.py` | Threads, thumbnails and renditions raise Unsupported; no overflow hint stream; when reading, the tables of F.4.5 to F.4.7 are not checked |
 | 14.9.2 | Catalog `Lang` | Partial | document | Set from metadata language; not validated against BCP 47 |
 | 9.2.4 | Glyph metrics, text measurement (`measure`, `ShapedText::width`) | Done | fonts, document `text` | Widths from `hmtx` plus pair kerning; no complex shaping (GSUB ligatures, contextual forms, bidi) |
@@ -200,9 +200,9 @@ independent validator was available.
 | 10.4–10.7 | Colour conversion for devices, transfer functions, halftones, scan conversion | Planned | — | Work of a renderer; the entries of graphics states that control it are not written |
 | 12.7.7 | Named pages | Planned | — | — |
 | 12.9, 12.10 | Measurement properties and geospatial features | Planned | — | — |
-| 12.11 | Document requirements | Planned | — | — |
+| 12.11 | Document requirements: writing, reading with penalties, versions and handlers, diagnostics | Partial | document `parts`, `tools/verify_parts.py` (pypdf) | Not written: `Encryption`, `DigSig` dictionaries, types and extensions of vendors (ADR 0015). Listed, not evaluated |
 | 13 | Multimedia, 3D artwork, rich media | Planned | — | Sound and movies are deprecated |
 | 14.2 | Procedure sets (deprecated) | Not used | — | — |
 | 14.3.4, 14.5, 14.10 | Metadata of objects other than the document, page-piece dictionaries, web capture | Planned | — | Web capture is deprecated and will not be written |
 | 14.11.4, 14.11.6 | Separation dictionaries, trapping | Planned | — | — |
-| 14.12 | Document parts | Planned | — | — |
+| 14.12 | Document parts: hierarchy, levels, metadata, associated files, metadata streams; reading, diagnostics | Done | document `parts`, `tools/verify_parts.py` (pypdf) | Parts of existing files cannot be changed. The independent readers do not interpret parts; the script checks the rules on their objects |

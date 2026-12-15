@@ -469,6 +469,8 @@ impl<'a> Document<'a> {
                 }
                 self.check_presentation(&pages, &mut push);
                 self.check_actions(&pages, &mut push);
+                self.check_parts(&pages, &mut push);
+                self.check_requirements(&mut push);
                 self.check_structure(&pages, &mut push);
                 self.check_files(&pages, &mut push);
                 self.check_marked_properties(&pages, &mut push);

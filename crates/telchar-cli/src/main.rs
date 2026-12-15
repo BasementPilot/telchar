@@ -11,6 +11,9 @@
 //! telchar files <file> [--extract <folder>]
 //!                           attached files; writes them to the folder
 //! telchar layers <file>    the layers (optional content) and their states
+//! telchar parts <file>     the document parts with their metadata
+//! telchar requirements <file>
+//!                           what the file requires of programs
 //! telchar annotations <file>
 //!                           the annotations of each page
 //! telchar actions <file>   what the file does when it is opened, printed,
@@ -39,7 +42,7 @@ use telchar::document::{
 };
 use telchar::file::CryptMethod;
 use telchar::pki::{Certificate, chain::Store};
-use telchar::syntax::{IndirectBody, to_vec};
+use telchar::syntax::{IndirectBody, Object, decode_text_string, to_vec};
 use std::io::Write;
 use std::process::ExitCode;
 
@@ -60,7 +63,7 @@ fn main() -> ExitCode {
     let password = password.or_else(|| std::env::var("TELCHAR_PASSWORD").ok()).unwrap_or_default();
     let (Some(command), Some(path)) = (args.first(), args.get(1)) else {
         eprintln!(
-            "usage: telchar <info|check|wtpdf|tags|pages|objects|files|layers|annotations|actions|fields|fill|signatures> <file.pdf> [<name>=<value>...] [--password <password>] [--trust <certificates.pem>] [--extract <folder>] [--output <file.pdf>] [--font <file>]"
+            "usage: telchar <info|check|wtpdf|tags|pages|objects|files|layers|parts|requirements|annotations|actions|fields|fill|signatures> <file.pdf> [<name>=<value>...] [--password <password>] [--trust <certificates.pem>] [--extract <folder>] [--output <file.pdf>] [--font <file>]"
         );
         return ExitCode::from(2);
     };
@@ -483,6 +486,47 @@ fn run(
             }
             for (index, name) in layers.configurations(&doc)?.iter().enumerate() {
                 println!("configuration {}: {}", index + 1, name.as_deref().unwrap_or("(no name)"));
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        "parts" => {
+            let Some(tree) = doc.document_parts()? else {
+                println!("no document parts");
+                return Ok(ExitCode::SUCCESS);
+            };
+            for part in &tree.parts {
+                let name = tree.level_names.get(part.level).map_or("part", String::as_str);
+                let record = if tree.record_level == Some(part.level) { ", record" } else { "" };
+                print!(
+                    "{}{}: pages {} to {}",
+                    "  ".repeat(part.level),
+                    printable(name),
+                    part.pages.start + 1,
+                    part.pages.end
+                );
+                println!("{record}");
+                for (key, value) in part.metadata.iter() {
+                    let key = printable(&String::from_utf8_lossy(key.as_bytes()));
+                    let value = match doc.file().resolve(value)? {
+                        Object::String(s) => decode_text_string(s.as_bytes())?.text,
+                        other => String::from_utf8_lossy(&to_vec(&other)?).into_owned(),
+                    };
+                    println!("{}  {key} = {}", "  ".repeat(part.level), printable(&value));
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        "requirements" => {
+            let requirements = doc.requirements()?;
+            for requirement in &requirements {
+                print!("{}: penalty {}", printable(&requirement.kind), requirement.penalty);
+                match &requirement.version {
+                    Some(version) => println!(", version {}", printable(version)),
+                    None => println!(),
+                }
+            }
+            if requirements.is_empty() {
+                println!("no requirements");
             }
             Ok(ExitCode::SUCCESS)
         }

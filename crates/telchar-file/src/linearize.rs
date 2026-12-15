@@ -170,6 +170,9 @@ impl<'o> Planner<'o> {
             b.dictionary().is_some_and(|d| ["DPart", "DPartRoot", "EmbeddedFile"].iter().any(|t| d.has_type(t)))
         };
         let mut outside: BTreeSet<u32> = tree.pages.iter().chain(&tree.nodes).map(|id| id.number).collect();
+        // Type is optional in document parts.
+        let part = |page: &ObjectId| planner.dictionary(page.number)?.get_reference("DPart").map(|id| id.number);
+        outside.extend(tree.pages.iter().filter_map(part));
         outside.extend(planner.document(root, catalog));
         outside.extend(planner.structure(catalog));
         outside.extend(info.map(|i| i.number));
@@ -280,6 +283,13 @@ impl<'o> Planner<'o> {
     fn first_page(&self, catalog: &Dictionary, pages: &[ObjectId]) -> usize {
         let mut target = self.entry(catalog, "OpenAction");
         if let Object::Dictionary(action) = target {
+            if action.get_name("S").is_some_and(|s| *s == "GoToDp") {
+                let page = match self.entry(action, "Dp") {
+                    Object::Dictionary(part) => part.get_reference("Start"),
+                    _ => None,
+                };
+                return page.and_then(|page| pages.iter().position(|p| *p == page)).unwrap_or(0);
+            }
             if !action.get_name("S").is_some_and(|s| *s == "GoTo") {
                 return 0;
             }

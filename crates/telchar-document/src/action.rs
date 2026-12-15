@@ -23,10 +23,11 @@ use crate::fields::LockedFields as FieldSelection;
 use crate::form::SubmitFormat;
 use crate::navigation::{Destination, Target, Targets, target_entry, uri_ascii};
 use crate::optional::LayerId;
+use crate::part::PartId;
 use crate::presentation::{ArticleId, Transition};
 use crate::structure::err;
 use telchar_syntax::{Dictionary, Object, ObjectId, PdfString, Result, encode_text_string};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Something that happens when a link, a button or an outline item is
 /// activated, or when an event occurs.
@@ -59,6 +60,9 @@ pub enum Action {
         /// Whether to open a new window; `None` leaves that to the viewer.
         new_window: Option<bool>,
     },
+    /// Goes to the first page of a document part (12.6.4.5), which shall not
+    /// be a group.
+    GoPart(PartId),
     /// Starts a program or opens a file (12.6.4.6). Most viewers ask first or
     /// refuse.
     Launch {
@@ -338,6 +342,8 @@ pub(crate) struct Known {
     pub(crate) annotations: BTreeSet<ObjectId>,
     /// The threads with their beads.
     pub(crate) articles: Vec<(ObjectId, Vec<ObjectId>)>,
+    /// The document parts, and whether they have pages.
+    pub(crate) parts: BTreeMap<PartId, bool>,
 }
 
 impl Known {
@@ -500,6 +506,11 @@ impl Action {
                 }
                 window(d, new_window)
             }
+            Self::GoPart(part) => match known.parts.get(part) {
+                Some(true) => action("GoToDp").with("Dp", part.0),
+                Some(false) => return Err(err("an action cannot go to a group of document parts (12.6.4.5)")),
+                None => return Err(err("the document part was not added to this document")),
+            },
             Self::Launch { file, new_window } => {
                 window(action("Launch").with("F", known.file(*file, true)?), new_window)
             }

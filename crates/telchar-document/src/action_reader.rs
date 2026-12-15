@@ -264,6 +264,12 @@ impl Walker<'_, '_, '_> {
                     target = next;
                 }
             }
+            "GoToDp" => {
+                let part = dict.get_reference("Dp").and_then(|id| file.get_dictionary(id).ok());
+                if !part.is_some_and(|d| d.contains_key("Start")) {
+                    out.push("Dp shall refer to a document part that has pages (Table 206)");
+                }
+            }
             "Launch" if !["F", "Win", "Mac", "Unix"].iter().any(|key| dict.contains_key(key)) => {
                 out.push("a Launch action shall have the entry F (Table 207)");
             }
