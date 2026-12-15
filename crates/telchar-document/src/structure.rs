@@ -7,6 +7,7 @@
 //! in the structure in the order of these calls, which therefore is the
 //! logical content order (14.8.2.5).
 
+use crate::attachment::FileId;
 use crate::attributes::Attributes;
 use crate::navigation::build_tree;
 use crate::standard::{
@@ -64,6 +65,8 @@ pub struct Element {
     pub refs: Vec<ElementId>,
     /// `A`: attribute objects.
     pub attributes: Vec<Attributes>,
+    /// `AF`: associated files (14.13.6).
+    pub files: Vec<FileId>,
 }
 
 impl Element {
@@ -90,6 +93,7 @@ impl Element {
             id: None,
             refs: Vec::new(),
             attributes: Vec::new(),
+            files: Vec::new(),
         }
     }
 
@@ -125,6 +129,13 @@ impl Element {
     #[must_use]
     pub fn with_attributes(mut self, attributes: Attributes) -> Self {
         self.attributes.push(attributes);
+        self
+    }
+
+    /// Associates a file with the element, for example the data of a chart.
+    #[must_use]
+    pub fn with_file(mut self, file: FileId) -> Self {
+        self.files.push(file);
         self
     }
 
@@ -303,6 +314,22 @@ impl Structure {
         let page = self.token(tags);
         self.nodes[id.0].kids.push(Kid::Link { page, index });
         Ok(())
+    }
+
+    /// Attaches annotation number `index` of a page, which is not a link,
+    /// to `id`.
+    pub(crate) fn attach_annotation(&mut self, id: ElementId, tags: &mut PageTags, index: usize) -> Result<()> {
+        if self.standard(id)? != Some(StandardType::Annot) {
+            return Err(err("annotations other than links belong in Annot elements (14.8.4.7.2)"));
+        }
+        let page = self.token(tags);
+        self.nodes[id.0].kids.push(Kid::Link { page, index });
+        Ok(())
+    }
+
+    /// All files associated with elements.
+    pub(crate) fn files(&self) -> impl Iterator<Item = FileId> + '_ {
+        self.nodes.iter().flat_map(|n| n.element.files.iter().copied())
     }
 
     /// Validates the tree and assigns object identifiers.
@@ -549,6 +576,9 @@ impl Structure {
             attributes.push(Object::Dictionary(a.to_dictionary(element_ids)?));
         }
         set_one_or_many(&mut d, "A", attributes);
+        if !e.files.is_empty() {
+            d.set("AF", Object::Array(e.files.iter().map(|f| f.0.into()).collect()));
+        }
         Ok(d)
     }
 }

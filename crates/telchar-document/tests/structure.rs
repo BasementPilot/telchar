@@ -3,10 +3,10 @@
 //! the WTPDF checks.
 
 use telchar_document::{
-    Artifact, Attributes, Document, DocumentBuilder, Element, ElementId, FillRule, Layout, Link, ListNumbering,
-    Metadata, NoteType, OutlineItem, PageBuilder, Placement, Rect, Scope, StandardType as T, StructureKid,
-    StructureTree, TableAttributes, Target, View, WtpdfLevel, XrefMode, standard::NAMESPACE_MATHML,
-    standard::NAMESPACE_PDF_2_0,
+    Artifact, AttachedFile, Attributes, Document, DocumentBuilder, Element, ElementId, FileAttachment, FillRule,
+    Layout, Link, ListNumbering, Metadata, NoteType, OutlineItem, PageBuilder, Placement, Rect, Scope,
+    StandardType as T, StructureKid, StructureTree, TableAttributes, Target, View, WtpdfLevel, XrefMode,
+    standard::NAMESPACE_MATHML, standard::NAMESPACE_PDF_2_0,
 };
 use telchar_file::Version;
 use telchar_syntax::{Dictionary, Object};
@@ -361,6 +361,31 @@ fn findings(level: WtpdfLevel, build: impl FnOnce(&mut DocumentBuilder, ElementI
     wtpdf(&doc.finish().unwrap(), level)
 }
 
+/// Attachments of pages, in the right and in a wrong element, and without
+/// a relationship.
+#[test]
+fn wtpdf_file_annotations() {
+    let mut doc = builder();
+    metadata(&mut doc);
+    let root = doc.add_element(None, T::Document).unwrap();
+    let element = doc.add_element(Some(root), T::Annot).unwrap();
+    let file = doc.add_file(&AttachedFile::embedded("a", "")).unwrap();
+    let mut p = page();
+    p.add_tagged_file_attachment(&mut doc, element, FileAttachment::new(Rect::from_size(9.0, 9.0), file)).unwrap();
+    doc.add_page(p).unwrap();
+    let bytes = doc.finish().unwrap();
+    assert_eq!(wtpdf(&bytes, WtpdfLevel::Accessibility), Vec::<String>::new());
+    for (from, to, clause) in
+        [("/AFRelationship", "/AfRelationship", "8.9.2.4.10"), ("/S /Annot", "/S /Aside", "8.9.2.3")]
+    {
+        let at = bytes.windows(from.len()).position(|w| w == from.as_bytes()).unwrap();
+        let mut changed = bytes.clone();
+        changed[at..at + from.len()].copy_from_slice(to.as_bytes());
+        let found = wtpdf(&changed, WtpdfLevel::Accessibility);
+        assert!(found.iter().any(|m| m.contains(&format!("WTPDF {clause}:"))), "{found:?}");
+    }
+}
+
 #[test]
 fn wtpdf_rules() {
     use WtpdfLevel::{Accessibility as A, Reuse as R};
@@ -374,6 +399,13 @@ fn wtpdf_rules() {
     });
     one(A, "8.2.5.28.2", |d, r, _| {
         d.add_element(Some(r), T::Figure).unwrap();
+    });
+    one(A, "8.14.1", |d, _, _| {
+        for (name, description) in [("a", "The data"), ("b", "")] {
+            let file = AttachedFile::embedded(name, "").with_description(description);
+            let file = d.add_file(&file).unwrap();
+            d.attach_file(name, file).unwrap();
+        }
     });
     assert_eq!(
         findings(R, |d, r, _| {

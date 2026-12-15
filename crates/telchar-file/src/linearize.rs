@@ -1,0 +1,707 @@
+//! Planning of linearized files (Annex F): which object belongs to which
+//! part of the file. The assembly of the file is in `linearized`.
+//!
+//! The writer keeps to the recommended layout: catalog and hint stream, the
+//! first page with everything it needs, the other pages, objects shared by
+//! them, and then everything that no page needs (ADR 0008).
+
+use crate::hints::DENOMINATOR;
+use telchar_filters::{DecodeLimits, decode_stream};
+use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(crate) type Objects = BTreeMap<u32, IndirectBody>;
+
+fn bad(message: impl Into<String>) -> Error {
+    Error::new(ErrorKind::InvalidDocument, message)
+}
+
+/// The page objects in page order, and the other nodes of the page tree.
+/// `visit` gets every page with the inheritable attributes of its ancestors.
+pub(crate) struct PageTree {
+    pub(crate) pages: Vec<ObjectId>,
+    pub(crate) nodes: Vec<ObjectId>,
+    /// Inherited attributes that a page does not have itself.
+    inherited: Vec<Dictionary>,
+}
+
+impl PageTree {
+    pub(crate) fn read(root: Option<ObjectId>, get: &dyn Fn(ObjectId) -> Option<Dictionary>) -> Result<Self> {
+        let root = root.ok_or_else(|| bad("catalog Pages shall be an indirect reference"))?;
+        let mut tree = Self { pages: Vec::new(), nodes: Vec::new(), inherited: Vec::new() };
+        let mut seen = BTreeSet::new();
+        let mut stack = vec![(root, Dictionary::new())];
+        while let Some((id, above)) = stack.pop() {
+            if !seen.insert(id) {
+                return Err(bad(format!("page tree node {id} is referenced more than once (7.7.3.2)")));
+            }
+            let d = get(id).ok_or_else(|| bad(format!("page tree node {id} is not a dictionary")))?;
+            let mut attributes = Dictionary::new();
+            for key in ["Resources", "MediaBox", "CropBox", "Rotate"] {
+                if let Some(value) = d.get(key).or_else(|| above.get(key)) {
+                    attributes.set(key, value.clone());
+                }
+            }
+            if d.has_type("Page") {
+                for (key, _) in d.iter() {
+                    attributes.remove(key.as_bytes());
+                }
+                tree.pages.push(id);
+                tree.inherited.push(attributes);
+                continue;
+            }
+            tree.nodes.push(id);
+            let kids = match d.get("Kids") {
+                Some(Object::Array(kids)) => kids,
+                _ => return Err(bad(format!("page tree node {id} has no direct Kids array"))),
+            };
+            for kid in kids.iter().rev() {
+                let kid = kid.as_reference().ok_or_else(|| bad("Kids shall contain indirect references"))?;
+                stack.push((kid, attributes.clone()));
+            }
+        }
+        Ok(tree)
+    }
+}
+
+/// The references in an object, in order.
+fn references(body: &IndirectBody) -> Vec<u32> {
+    let mut out = Vec::new();
+    let mut stack: Vec<&Object> = Vec::new();
+    match body {
+        IndirectBody::Object(o) => stack.push(o),
+        IndirectBody::Stream(s) => stack.extend(s.dict.iter().map(|(_, v)| v)),
+    }
+    if matches!(body, IndirectBody::Stream(_)) {
+        stack.reverse();
+    }
+    while let Some(object) = stack.pop() {
+        match object {
+            Object::Reference(id) if id.generation == 0 => out.push(id.number),
+            Object::Array(items) => stack.extend(items.iter().rev()),
+            Object::Dictionary(d) => {
+                let from = stack.len();
+                stack.extend(d.iter().map(|(_, v)| v));
+                stack[from..].reverse();
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Replaces the object numbers. References to objects that do not exist are
+/// equivalent to null (7.3.10) and become null, so that they do not refer to
+/// another object by accident.
+pub(crate) fn renumber(object: &mut Object, numbers: &BTreeMap<u32, u32>) {
+    match object {
+        Object::Reference(id) => match numbers.get(&id.number) {
+            Some(&number) if id.generation == 0 => id.number = number,
+            _ => *object = Object::Null,
+        },
+        Object::Array(items) => items.iter_mut().for_each(|o| renumber(o, numbers)),
+        Object::Dictionary(d) => d.iter_mut().for_each(|(_, o)| renumber(o, numbers)),
+        _ => {}
+    }
+}
+
+/// Objects of the document that belong together in part 9 (F.3.10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Category {
+    PageTree,
+    Outline,
+    Destinations,
+    Information,
+    Form,
+    Structure,
+    PageLabels,
+    EmbeddedFiles,
+    Other,
+}
+
+/// Which object is where. All numbers are those before renumbering.
+#[derive(Debug)]
+pub(crate) struct Plan {
+    /// Page number of the first page (`P`).
+    pub(crate) first_page: usize,
+    pub(crate) page_count: usize,
+    /// Part 4; the catalog is the first object.
+    pub(crate) document: Vec<u32>,
+    /// Part 6 and 7: the first page, then the others in page order.
+    pub(crate) pages: Vec<PagePlan>,
+    /// Part 8.
+    pub(crate) shared: Vec<u32>,
+    /// Part 9.
+    pub(crate) other: Vec<(Category, Vec<u32>)>,
+    /// The number of objects of the outline that follow the page object of
+    /// the first page, if the outline is shown on opening (F.3.5).
+    pub(crate) first_outline: usize,
+    /// The entries of the shared object hint table for the first page: the
+    /// number of objects of each.
+    pub(crate) first_groups: Vec<usize>,
+    /// The shared objects that the form and the structure refer to.
+    pub(crate) category_references: BTreeMap<Category, Vec<u32>>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct PagePlan {
+    /// The page object and the objects that only this page needs; for the
+    /// first page all objects that it needs.
+    pub(crate) objects: Vec<u32>,
+    /// The content streams, which are adjacent.
+    pub(crate) contents: Vec<u32>,
+    /// Shared objects that the page needs, and where its contents first
+    /// refer to them. Empty for the first page (Table F.4 item 3).
+    pub(crate) shared: Vec<(u32, u32)>,
+}
+
+pub(crate) struct Planner<'o> {
+    objects: &'o Objects,
+    /// Objects that are not part of any page although one refers to them.
+    outside: BTreeSet<u32>,
+}
+
+impl<'o> Planner<'o> {
+    pub(crate) fn new(objects: &'o Objects, root: ObjectId, info: Option<ObjectId>, tree: &PageTree) -> Self {
+        let mut planner = Self { objects, outside: BTreeSet::new() };
+        let empty = Dictionary::new();
+        let catalog = planner.dictionary(root.number).unwrap_or(&empty);
+        let parts = |b: &IndirectBody| {
+            b.dictionary().is_some_and(|d| ["DPart", "DPartRoot", "EmbeddedFile"].iter().any(|t| d.has_type(t)))
+        };
+        let mut outside: BTreeSet<u32> = tree.pages.iter().chain(&tree.nodes).map(|id| id.number).collect();
+        outside.extend(planner.document(root, catalog));
+        outside.extend(planner.structure(catalog));
+        outside.extend(info.map(|i| i.number));
+        outside.extend(objects.iter().filter(|(_, b)| parts(b)).map(|(&n, _)| n));
+        planner.outside = outside;
+        planner
+    }
+
+    /// Part 4: the catalog and what is needed to open the document (F.3.5).
+    fn document(&self, root: ObjectId, catalog: &Dictionary) -> Vec<u32> {
+        let mut document = vec![root.number];
+        for key in ["ViewerPreferences", "PageMode", "OpenAction", "AcroForm"] {
+            let number = catalog.get_reference(key).map(|r| r.number);
+            document.extend(number.filter(|n| self.objects.contains_key(n) && !document.contains(n)));
+        }
+        document
+    }
+
+    /// A page object, followed by everything that the page needs.
+    pub(crate) fn page(&self, page: u32) -> Vec<u32> {
+        let mut closure = vec![page];
+        closure.extend(self.closure(nested_of(self.objects, page), &self.outside));
+        closure
+    }
+
+    fn dictionary(&self, number: u32) -> Option<&Dictionary> {
+        self.objects.get(&number)?.dictionary()
+    }
+
+    /// Follows references to other objects; streams stay references.
+    fn resolve<'s>(&'s self, object: &'s Object) -> &'s Object {
+        let mut object = object;
+        for _ in 0..32 {
+            match object {
+                Object::Reference(id) => match self.objects.get(&id.number) {
+                    Some(IndirectBody::Object(next)) => object = next,
+                    Some(IndirectBody::Stream(_)) => return object,
+                    None => return &Object::Null,
+                },
+                _ => return object,
+            }
+        }
+        &Object::Null
+    }
+
+    fn entry<'s>(&'s self, d: &'s Dictionary, key: &str) -> &'s Object {
+        d.get(key).map_or(&Object::Null, |o| self.resolve(o))
+    }
+
+    /// Everything that the objects refer to, directly or indirectly, in the
+    /// order in which it is found; without objects in `stop`.
+    fn closure(&self, roots: impl IntoIterator<Item = u32>, stop: &BTreeSet<u32>) -> Vec<u32> {
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut stack: Vec<u32> = roots.into_iter().collect();
+        stack.reverse();
+        while let Some(number) = stack.pop() {
+            if stop.contains(&number) || !seen.insert(number) {
+                continue;
+            }
+            let Some(body) = self.objects.get(&number) else { continue };
+            out.push(number);
+            stack.extend(references(body).into_iter().rev());
+        }
+        out
+    }
+
+    /// The structure elements (14.7.2) and their root, which belong to the
+    /// document even if a link of a page refers to one (F.3.10).
+    fn structure(&self, catalog: &Dictionary) -> Vec<u32> {
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut stack: Vec<&Object> = catalog.get("StructTreeRoot").into_iter().collect();
+        while let Some(kid) = stack.pop() {
+            let d = match kid {
+                Object::Reference(id) => {
+                    if !seen.insert(id.number) {
+                        continue;
+                    }
+                    match self.objects.get(&id.number) {
+                        Some(IndirectBody::Object(o @ Object::Array(_))) => {
+                            stack.push(o);
+                            continue;
+                        }
+                        Some(IndirectBody::Object(Object::Dictionary(d))) => {
+                            if d.has_type("OBJR") || d.has_type("MCR") {
+                                continue;
+                            }
+                            out.push(id.number);
+                            d
+                        }
+                        _ => continue,
+                    }
+                }
+                Object::Array(items) => {
+                    stack.extend(items.iter().rev());
+                    continue;
+                }
+                Object::Dictionary(d) => d,
+                _ => continue,
+            };
+            stack.extend(d.get("K"));
+        }
+        out
+    }
+
+    /// The page that is shown first: that of `OpenAction` (F.3.7).
+    fn first_page(&self, catalog: &Dictionary, pages: &[ObjectId]) -> usize {
+        let mut target = self.entry(catalog, "OpenAction");
+        if let Object::Dictionary(action) = target {
+            if !action.get_name("S").is_some_and(|s| *s == "GoTo") {
+                return 0;
+            }
+            target = self.entry(action, "D");
+        }
+        let named = match target {
+            Object::Name(name) => match self.entry(catalog, "Dests") {
+                Object::Dictionary(d) => d.get_bytes(name.as_bytes()).map(|o| self.resolve(o)),
+                _ => None,
+            },
+            Object::String(name) => match self.entry(catalog, "Names") {
+                Object::Dictionary(names) => names.get("Dests").and_then(|t| self.find_name(t, name.as_bytes())),
+                _ => None,
+            },
+            _ => None,
+        };
+        target = named.unwrap_or(target);
+        if let Object::Dictionary(d) = target {
+            target = self.entry(d, "D");
+        }
+        let page = target.as_array().and_then(<[Object]>::first).and_then(Object::as_reference);
+        page.and_then(|page| pages.iter().position(|p| *p == page)).unwrap_or(0)
+    }
+
+    /// Looks up a name in a name tree (7.9.6).
+    fn find_name<'s>(&'s self, root: &'s Object, name: &[u8]) -> Option<&'s Object> {
+        let mut stack = vec![root];
+        let mut visited = 0;
+        while let Some(node) = stack.pop() {
+            visited += 1;
+            if visited > self.objects.len() + 1 {
+                return None;
+            }
+            let Object::Dictionary(d) = self.resolve(node) else { continue };
+            if let Object::Array(pairs) = self.entry(d, "Names") {
+                let found = pairs
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .find(|p| matches!(&p[0], Object::String(s) if s.as_bytes() == name));
+                if let Some(pair) = found {
+                    return Some(self.resolve(&pair[1]));
+                }
+            }
+            if let Object::Array(kids) = self.entry(d, "Kids") {
+                stack.extend(kids);
+            }
+        }
+        None
+    }
+
+    /// The content streams of a page.
+    pub(crate) fn contents(&self, page: u32) -> Vec<u32> {
+        match self.dictionary(page).and_then(|d| d.get("Contents")) {
+            Some(Object::Reference(id)) => match self.objects.get(&id.number) {
+                Some(IndirectBody::Object(Object::Array(items))) => refs(items),
+                _ => vec![id.number],
+            },
+            Some(Object::Array(items)) => refs(items),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Orders the objects of a page as F.3.7 recommends: what is needed to
+    /// interact and to paint comes first, images and replaceable fonts last.
+    fn order(&self, page: u32, mut objects: Vec<u32>) -> Vec<u32> {
+        let Some(d) = self.dictionary(page) else { return objects };
+        let mut ranks: BTreeMap<u32, u8> = BTreeMap::new();
+        for &number in &objects {
+            let Some(d) = self.dictionary(number) else { continue };
+            if d.get_name("Subtype").is_some_and(|s| *s == "Image") && d.contains_key("Width") {
+                ranks.insert(number, 5);
+            }
+            // Fonts with the Nonsymbolic flag can be substituted (Table 121).
+            if d.has_type("FontDescriptor") && d.get_integer("Flags").is_some_and(|f| f & 32 != 0) {
+                let files = ["FontFile", "FontFile2", "FontFile3"].iter().filter_map(|k| d.get_reference(k));
+                ranks.extend(files.map(|f| (f.number, 6)));
+            }
+        }
+        ranks.insert(page, 0);
+        ranks.extend(d.get_reference("Annots").map(|a| (a.number, 1)));
+        if let Object::Array(annotations) = self.entry(d, "Annots") {
+            ranks.extend(refs(annotations).into_iter().map(|a| (a, 1)));
+        }
+        ranks.extend(d.get_reference("Resources").map(|r| (r.number, 2)));
+        ranks.extend(d.get_reference("Contents").map(|c| (c.number, 2)));
+        ranks.extend(self.contents(page).into_iter().map(|c| (c, 3)));
+        objects.sort_by_key(|n| ranks.get(n).copied().unwrap_or(4));
+        objects
+    }
+
+    /// Where the contents of a page first refer to each of the `shared`
+    /// objects, as the numerator of Table F.4 item 5.
+    fn positions(&self, page: u32, shared: &BTreeSet<u32>) -> BTreeMap<u32, u32> {
+        // Not referenced from the contents: needed after everything else.
+        let mut out: BTreeMap<u32, u32> = shared.iter().map(|&s| (s, DENOMINATOR + 1)).collect();
+        let Some(d) = self.dictionary(page) else { return out };
+        let mut content = Vec::new();
+        let mut readable = true;
+        for number in self.contents(page) {
+            out.entry(number).and_modify(|p| *p = 0);
+            if let Some(IndirectBody::Stream(s)) = self.objects.get(&number) {
+                match decode_stream(s, &DecodeLimits::default()) {
+                    Ok(data) => content.extend(data),
+                    Err(_) => readable = false,
+                }
+                content.push(b'\n');
+            }
+        }
+        let mut place = |value: &Object, position: u32| {
+            let roots = references(&IndirectBody::Object(value.clone()));
+            for number in self.closure(roots, &self.outside) {
+                out.entry(number).and_modify(|p| *p = position.min(*p));
+            }
+        };
+        place(&Object::Array(d.get("Group").cloned().into_iter().collect()), 0);
+        let direct = |o: Option<&Object>| o.and_then(Object::as_reference).map(|r| r.number);
+        let mut dictionaries: Vec<u32> = direct(d.get("Resources")).into_iter().collect();
+        if let Object::Dictionary(resources) = self.entry(d, "Resources") {
+            for (_, category) in resources.iter() {
+                dictionaries.extend(direct(Some(category)));
+                let Object::Dictionary(category) = self.resolve(category) else { continue };
+                for (name, value) in category.iter() {
+                    let found = if readable { find_name_token(&content, name) } else { Some(0) };
+                    if let Some(at) = found {
+                        // Below the denominator, as `at` is inside of the contents.
+                        place(value, (at as u64 * u64::from(DENOMINATOR) / content.len().max(1) as u64) as u32);
+                    }
+                }
+            }
+        }
+        for number in dictionaries {
+            out.entry(number).and_modify(|p| *p = 0);
+        }
+        out
+    }
+
+    /// The outline items in the order of F.3.10: as displayed, and then the
+    /// closed parts.
+    fn outline(&self, root: u32) -> Vec<u32> {
+        let mut out = vec![root];
+        let mut seen = BTreeSet::from([root]);
+        let mut levels: std::collections::VecDeque<u32> = [root].into();
+        while let Some(parent) = levels.pop_front() {
+            let first = |n: u32| self.dictionary(n).and_then(|d| d.get_reference("First")).map(|r| r.number);
+            let mut stack: Vec<u32> = first(parent).into_iter().collect();
+            while let Some(item) = stack.pop() {
+                let Some(d) = self.dictionary(item) else { continue };
+                if !seen.insert(item) {
+                    continue;
+                }
+                out.push(item);
+                stack.extend(d.get_reference("Next").map(|r| r.number));
+                if d.get_integer("Count").is_some_and(|c| c < 0) {
+                    levels.push_back(item);
+                } else {
+                    stack.extend(first(item));
+                }
+            }
+        }
+        out
+    }
+}
+
+fn refs(items: &[Object]) -> Vec<u32> {
+    items.iter().filter_map(Object::as_reference).map(|r| r.number).collect()
+}
+
+/// Finds `/name` as a complete token.
+fn find_name_token(content: &[u8], name: &Name) -> Option<usize> {
+    let mut token = Vec::new();
+    telchar_syntax::serialize::write_name(&mut token, name);
+    content.windows(token.len()).enumerate().find_map(|(at, w)| {
+        let next = content.get(at + token.len()).copied();
+        (w == token && next.is_none_or(|b| !telchar_syntax::chars::is_regular(b))).then_some(at)
+    })
+}
+
+/// Copies inherited attributes into the pages (F.3.7, F.3.10).
+pub(crate) fn push_down_attributes(objects: &mut Objects, root: ObjectId) -> Result<PageTree> {
+    let get = |id: ObjectId| objects.get(&id.number).filter(|_| id.generation == 0)?.dictionary().cloned();
+    let tree = PageTree::read(get(root).and_then(|c| c.get_reference("Pages")), &get)?;
+    for (page, inherited) in tree.pages.iter().zip(&tree.inherited) {
+        if let Some(IndirectBody::Object(Object::Dictionary(d))) = objects.get_mut(&page.number) {
+            for (key, value) in inherited.iter() {
+                d.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    Ok(tree)
+}
+
+impl Plan {
+    pub(crate) fn new(objects: &Objects, root: ObjectId, info: Option<ObjectId>, tree: &PageTree) -> Result<Self> {
+        let empty = Dictionary::new();
+        let planner = Planner::new(objects, root, info, tree);
+        let catalog = planner.dictionary(root.number).unwrap_or(&empty);
+        if tree.pages.is_empty() {
+            return Err(bad("a linearized file needs at least one page"));
+        }
+        let names = match planner.entry(catalog, "Names") {
+            Object::Dictionary(names) => names,
+            _ => &empty,
+        };
+        for (clause, feature, used) in [
+            ("F.4.5", "article threads", catalog.contains_key("Threads")),
+            ("F.4.6", "renditions", names.contains_key("Renditions")),
+            (
+                "F.4.4",
+                "thumbnail images",
+                tree.pages.iter().any(|p| planner.dictionary(p.number).is_some_and(|d| d.contains_key("Thumb"))),
+            ),
+        ] {
+            if used {
+                return Err(Error::unsupported(clause, format!("linearized files with {feature}")));
+            }
+        }
+
+        let document = planner.document(root, catalog);
+        let structure = planner.structure(catalog);
+        let embedded: Vec<u32> = objects
+            .iter()
+            .filter(|(_, b)| matches!(b, IndirectBody::Stream(s) if s.dict.has_type("EmbeddedFile")))
+            .map(|(&n, _)| n)
+            .collect();
+
+        // The objects that each page needs.
+        let first_page = planner.first_page(catalog, &tree.pages);
+        let mut order: Vec<usize> = (0..tree.pages.len()).filter(|&i| i != first_page).collect();
+        order.insert(0, first_page);
+        let closures: Vec<Vec<u32>> = order.iter().map(|&i| planner.page(tree.pages[i].number)).collect();
+        let mut users: BTreeMap<u32, usize> = BTreeMap::new();
+        for number in closures.iter().skip(1).flatten() {
+            *users.entry(*number).or_default() += 1;
+        }
+
+        let mut first = planner.order(closures[0][0], closures[0].clone());
+        let outline = catalog.get_reference("Outlines").filter(|o| objects.contains_key(&o.number));
+        let mut assigned = planner.outside.clone();
+        assigned.extend(&first);
+        let mut outline_objects = Vec::new();
+        if let Some(outline) = outline {
+            outline_objects = planner.outline(outline.number);
+            assigned.extend(closures.iter().flatten());
+            let rest = planner.closure(outline_objects.iter().flat_map(|n| references(&objects[n])), &assigned);
+            let known: BTreeSet<u32> = outline_objects.iter().copied().collect();
+            outline_objects.extend(rest.into_iter().filter(|n| !known.contains(n)));
+            outline_objects.retain(|n| !assigned.contains(n));
+        }
+        let mut first_outline = 0;
+        if planner.entry(catalog, "PageMode").as_name().is_some_and(|m| *m == "UseOutlines") {
+            first_outline = outline_objects.len();
+            first.splice(1..1, outline_objects.drain(..));
+        }
+        let first_set: BTreeSet<u32> = first.iter().copied().collect();
+        let mut shared = Vec::new();
+        let mut shared_set = BTreeSet::new();
+        for &number in closures.iter().skip(1).flatten() {
+            if !first_set.contains(&number) && users[&number] > 1 && shared_set.insert(number) {
+                shared.push(number);
+            }
+        }
+
+        let mut pages = Vec::with_capacity(closures.len());
+        for (index, closure) in closures.into_iter().enumerate() {
+            let page = closure[0];
+            let contents = planner.contents(page);
+            if index == 0 {
+                let contents = contents.into_iter().filter(|c| first_set.contains(c)).collect();
+                pages.push(PagePlan { objects: first.clone(), contents, shared: Vec::new() });
+                continue;
+            }
+            let (common, own): (Vec<u32>, Vec<u32>) =
+                closure.into_iter().partition(|n| first_set.contains(n) || shared_set.contains(n));
+            let positions = planner.positions(page, &common.iter().copied().collect());
+            let shared = common.into_iter().map(|n| (n, positions.get(&n).copied().unwrap_or(0))).collect();
+            let own_set: BTreeSet<u32> = own.iter().copied().collect();
+            pages.push(PagePlan {
+                objects: planner.order(page, own),
+                contents: contents.into_iter().filter(|c| own_set.contains(c)).collect(),
+                shared,
+            });
+        }
+
+        // Part 9, in categories.
+        assigned.extend(pages.iter().flat_map(|p| &p.objects).chain(&shared).chain(&outline_objects));
+        let mut other = vec![
+            (Category::PageTree, tree.nodes.iter().map(|id| id.number).collect::<Vec<_>>()),
+            (Category::Outline, outline_objects),
+        ];
+        let number = |o: Option<&Object>| o.and_then(Object::as_reference).map(|r| r.number);
+        let nested = |o: Option<&Object>| o.map(|o| references(&IndirectBody::Object(o.clone()))).unwrap_or_default();
+        let mut add = |category: Category, start: Vec<u32>, roots: Vec<u32>, assigned: &mut BTreeSet<u32>| {
+            let mut objects: Vec<u32> = start;
+            assigned.extend(&objects);
+            objects.extend(planner.closure(roots, assigned));
+            assigned.extend(&objects);
+            other.push((category, objects));
+        };
+        if catalog.contains_key("Dests") || names.contains_key("Dests") {
+            let start = number(catalog.get("Names")).filter(|n| objects.contains_key(n) && !assigned.contains(n));
+            let roots = [nested(catalog.get("Dests")), nested(names.get("Dests"))].concat();
+            add(Category::Destinations, start.into_iter().collect(), roots, &mut assigned);
+        }
+        if let Some(info) = info {
+            add(Category::Information, vec![info.number], nested_of(objects, info.number), &mut assigned);
+        }
+        if let Object::Dictionary(form) = planner.entry(catalog, "AcroForm") {
+            let roots = references(&IndirectBody::Object(form.clone().into()));
+            add(Category::Form, Vec::new(), roots, &mut assigned);
+        }
+        if !structure.is_empty() {
+            let roots = structure.iter().flat_map(|&n| nested_of(objects, n)).collect();
+            add(Category::Structure, structure, roots, &mut assigned);
+        }
+        if let Some(labels) = catalog.get("PageLabels") {
+            add(Category::PageLabels, Vec::new(), nested(Some(labels)), &mut assigned);
+        }
+        // Every stream is a group of its own (Table F.12); objects that it
+        // refers to are found through the cross-reference table.
+        if !embedded.is_empty() {
+            add(Category::EmbeddedFiles, embedded, Vec::new(), &mut assigned);
+        }
+        // What is left, beginning with what the catalog refers to. Objects
+        // in `outside` without a place yet are parts of the document.
+        let placed: BTreeSet<u32> = document
+            .iter()
+            .chain(pages.iter().flat_map(|p| &p.objects))
+            .chain(&shared)
+            .chain(other.iter().flat_map(|(_, o)| o))
+            .copied()
+            .collect();
+        let mut rest = planner.closure(nested_of(objects, root.number), &placed);
+        let reached: BTreeSet<u32> = rest.iter().copied().collect();
+        rest.extend(objects.keys().filter(|n| !placed.contains(n) && !reached.contains(n)));
+        other.push((Category::Other, rest));
+        other.retain(|(_, objects)| !objects.is_empty());
+
+        // Shared objects that the form and the structure need (Table F.10).
+        let table: BTreeSet<u32> = first.iter().skip(1).chain(&shared).copied().collect();
+        let mut category_references = BTreeMap::new();
+        for (category, members) in &other {
+            if matches!(category, Category::Form | Category::Structure) {
+                let mut found = BTreeSet::new();
+                let mut pending: Vec<u32> = members.iter().flat_map(|&n| nested_of(objects, n)).collect();
+                if *category == Category::Form {
+                    pending.extend(
+                        catalog
+                            .get("AcroForm")
+                            .map(|form| references(&IndirectBody::Object(planner.resolve(form).clone())))
+                            .unwrap_or_default(),
+                    );
+                }
+                while let Some(number) = pending.pop() {
+                    if table.contains(&number) && found.insert(number) {
+                        pending.extend(nested_of(objects, number));
+                    }
+                }
+                category_references.insert(*category, found.into_iter().collect::<Vec<_>>());
+            }
+        }
+        // The initial objects that only the first page needs share an entry
+        // (F.4.3), and so do later ones between shared objects. With a
+        // single page all of them count as shared.
+        let needed =
+            |n: &u32| pages.len() == 1 || users.contains_key(n) || category_references.values().any(|r| r.contains(n));
+        let mut first_groups: Vec<usize> = vec![1];
+        let mut open = true;
+        let mut complete = 1;
+        for number in first.iter().skip(1) {
+            if needed(number) {
+                first_groups.push(1);
+                complete = first_groups.len();
+                open = false;
+            } else if open {
+                if let Some(last) = first_groups.last_mut() {
+                    *last += 1;
+                }
+            } else {
+                first_groups.push(1);
+                open = true;
+            }
+        }
+        // Nothing is listed after the last shared object.
+        first_groups.truncate(complete);
+
+        Ok(Self {
+            first_page,
+            page_count: tree.pages.len(),
+            document,
+            pages,
+            shared,
+            other,
+            first_outline,
+            first_groups,
+            category_references,
+        })
+    }
+}
+
+fn nested_of(objects: &Objects, number: u32) -> Vec<u32> {
+    objects.get(&number).map(references).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn name_tokens() {
+        let find = |content: &[u8], name: &'static str| find_name_token(content, &Name::from_static(name));
+        assert_eq!(find(b"/F10 1 Tf /F1 1 Tf", "F1"), Some(10));
+        assert_eq!(find(b"/F1(x)", "F1"), Some(0));
+        assert_eq!(find(b"/F1", "F1"), Some(0));
+        assert_eq!(find(b"F1 /F", "F1"), None);
+    }
+
+    #[test]
+    fn missing_objects_become_null() {
+        let reference = |number, generation| Object::Reference(ObjectId { number, generation });
+        let mut o = Object::Array(vec![reference(1, 0), reference(2, 0), reference(1, 1)]);
+        renumber(&mut o, &BTreeMap::from([(1, 5)]));
+        assert_eq!(o, Object::Array(vec![reference(5, 0), Object::Null, Object::Null]));
+    }
+}

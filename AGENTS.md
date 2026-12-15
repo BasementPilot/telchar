@@ -109,6 +109,10 @@ UTF-8 with `\n` line endings.
   Check with `python -I tools/verify_signatures.py` (OpenSSL, `cryptography`). Fixtures from
   `tools/make_pki_fixtures.py` (test keys), `tools/make_signed_fixtures.py` (files signed by
   OpenSSL), `tools/make_signature_vectors.py`
+- Linearization: `crates/telchar-file/src/` `linearize` (which object goes where), `hints` (hint
+  tables), `linearized` (assembly, reading, checks) (ADR 0008); `python -I tools/verify_linearization.py`
+- Attached files and layers: `crates/telchar-document/src/` `attachment`, `optional`; check with
+  `python -I tools/verify_attachments.py` and `tools/verify_layers.py`
 - Filters (Flate, LZW, ASCII85, predictors): `crates/telchar-filters/src/`
 - Font engine (TrueType, cmap, kerning, subsetting): `crates/telchar-fonts/src/`
 - Catalog, page tree, content, geometry, text: `crates/telchar-document/src/`

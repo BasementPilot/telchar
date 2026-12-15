@@ -8,6 +8,9 @@
 //! telchar tags <file>      the structure tree (tagged PDF)
 //! telchar pages <file>     page boxes and rotation
 //! telchar objects <file>   every indirect object
+//! telchar files <file> [--extract <folder>]
+//!                           attached files; writes them to the folder
+//! telchar layers <file>    the layers (optional content) and their states
 //! telchar signatures <file> [--trust <certificates.pem>]
 //!                           checks the signatures (exit code 1 unless all
 //!                           are valid and, with --trust, trusted)
@@ -19,15 +22,17 @@
 #![forbid(unsafe_code)]
 
 use telchar::document::{AllowedChanges, SignatureKind, SignatureReport, TimeSource, VerificationOptions};
-use telchar::document::{Document, Permissions, StructureKid, WtpdfLevel};
+use telchar::document::{Document, FileEntry, Permissions, StructureKid, WtpdfLevel};
+use telchar::file::CryptMethod;
 use telchar::pki::{Certificate, chain::Store};
 use telchar::syntax::{IndirectBody, to_vec};
+use std::io::Write;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let mut options = [None, None];
-    for (name, value) in ["--password", "--trust"].into_iter().zip(&mut options) {
+    let mut options = [None, None, None];
+    for (name, value) in ["--password", "--trust", "--extract"].into_iter().zip(&mut options) {
         if let Some(at) = args.iter().position(|a| a == name) {
             if at + 1 >= args.len() {
                 eprintln!("error: {name} needs a value");
@@ -37,11 +42,11 @@ fn main() -> ExitCode {
             args.remove(at);
         }
     }
-    let [password, trust] = options;
+    let [password, trust, folder] = options;
     let password = password.or_else(|| std::env::var("TELCHAR_PASSWORD").ok()).unwrap_or_default();
     let (Some(command), Some(path)) = (args.first(), args.get(1)) else {
         eprintln!(
-            "usage: telchar <info|check|wtpdf|tags|pages|objects|signatures> <file.pdf> [--password <password>] [--trust <certificates.pem>]"
+            "usage: telchar <info|check|wtpdf|tags|pages|objects|files|layers|signatures> <file.pdf> [--password <password>] [--trust <certificates.pem>] [--extract <folder>]"
         );
         return ExitCode::from(2);
     };
@@ -63,7 +68,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match run(command, &bytes, &password, trusted) {
+    match run(command, &bytes, &password, trusted, folder.as_deref()) {
         Ok(code) => code,
         Err(e) => {
             eprintln!("error: {e}");
@@ -141,7 +146,48 @@ fn print_report(report: &SignatureReport, with_trust: bool) {
     }
 }
 
-fn run(command: &str, bytes: &[u8], password: &str, trusted: Option<Vec<Certificate>>) -> telchar::Result<ExitCode> {
+/// Replaces control characters, which could confuse a terminal.
+fn printable(text: &str) -> String {
+    text.chars().map(|c| if c.is_control() { '\u{FFFD}' } else { c }).collect()
+}
+
+/// Prints an attached file.
+fn print_file(file: &FileEntry) {
+    print!("{}", printable(&file.name));
+    if let Some(size) = file.size {
+        print!("  {size} bytes");
+    }
+    if let Some(media_type) = &file.media_type {
+        print!("  {}", printable(media_type));
+    }
+    if file.stream.is_none() {
+        print!("  (not embedded)");
+    }
+    println!();
+    if let Some(description) = &file.description {
+        println!("  {}", printable(description));
+    }
+}
+
+/// A name for a file in the output folder. The document states the name, so
+/// it must not lead to another folder or to a device.
+fn safe_name(name: &str, index: usize) -> String {
+    let last = name.rsplit(['/', '\\', ':']).next().unwrap_or_default();
+    let clean: String = last.chars().map(|c| if c.is_control() || "<>\"|?*".contains(c) { '_' } else { c }).collect();
+    let clean = clean.trim_matches(['.', ' ']);
+    let stem = clean.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let device = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str())
+        || ["COM", "LPT"].iter().any(|p| stem.strip_prefix(p).is_some_and(|n| n.chars().count() == 1));
+    if clean.is_empty() || device { format!("attachment-{}", index + 1) } else { clean.to_owned() }
+}
+
+fn run(
+    command: &str,
+    bytes: &[u8],
+    password: &str,
+    trusted: Option<Vec<Certificate>>,
+    folder: Option<&str>,
+) -> telchar::Result<ExitCode> {
     let doc = Document::open_with_password(bytes, password)?;
     match command {
         "info" => {
@@ -157,10 +203,16 @@ fn run(command: &str, bytes: &[u8], password: &str, trusted: Option<Vec<Certific
             match doc.file().encryption() {
                 None => println!("encrypted: no"),
                 Some(e) => {
-                    println!("encrypted: {}, revision {}, opened as {:?}", e.streams, e.revision, e.access);
+                    if e.streams == CryptMethod::Identity {
+                        print!("encrypted: only attached files, {}", e.embedded_files);
+                    } else {
+                        print!("encrypted: {}", e.streams);
+                    }
+                    println!(", revision {}, opened as {:?}", e.revision, e.access);
                     println!("allowed:   {}", allowed(e.allowed()));
                 }
             }
+            println!("linearized: {}", if doc.file().is_linearized() { "yes" } else { "no" });
             println!("metadata:  {}", if doc.metadata_xml()?.is_some() { "XMP stream" } else { "none" });
             Ok(ExitCode::SUCCESS)
         }
@@ -245,6 +297,39 @@ fn run(command: &str, bytes: &[u8], password: &str, trusted: Option<Vec<Certific
             }
             Ok(ExitCode::SUCCESS)
         }
+        "files" => {
+            let files = doc.attachments()?;
+            for (_, file) in &files {
+                print_file(file);
+            }
+            if files.is_empty() {
+                println!("no attached files");
+            }
+            if let Some(folder) = folder {
+                for (index, (_, file)) in files.iter().enumerate() {
+                    let Some(data) = doc.file_data(file)? else { continue };
+                    let path = std::path::Path::new(folder).join(safe_name(&file.name, index));
+                    // Never overwrites a file.
+                    let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
+                    out.write_all(&data)?;
+                    println!("wrote {}", path.display());
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        "layers" => {
+            let Some(layers) = doc.layers()? else {
+                println!("no layers");
+                return Ok(ExitCode::SUCCESS);
+            };
+            for group in layers.groups() {
+                println!("{:<4} {}", if layers.is_on(group.id) { "on" } else { "off" }, group.name);
+            }
+            for (index, name) in layers.configurations(&doc)?.iter().enumerate() {
+                println!("configuration {}: {}", index + 1, name.as_deref().unwrap_or("(no name)"));
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         "signatures" => {
             let with_trust = trusted.is_some();
             let store = Store { trusted: trusted.unwrap_or_default(), ..Store::default() };
@@ -263,6 +348,35 @@ fn run(command: &str, bytes: &[u8], password: &str, trusted: Option<Vec<Certific
         other => {
             eprintln!("unknown command '{other}'");
             Ok(ExitCode::from(2))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_from_documents_are_safe() {
+        for (name, expected) in [
+            ("a.txt", "a.txt"),
+            ("Größe 1.txt", "Größe 1.txt"),
+            ("../../a.txt", "a.txt"),
+            ("..\\a.txt", "a.txt"),
+            ("C:\\x\\a.txt", "a.txt"),
+            ("a.txt:stream", "stream"),
+            ("a\\/b", "b"),
+            ("..", "attachment-3"),
+            ("", "attachment-3"),
+            ("a/", "attachment-3"),
+            ("nul.txt", "attachment-3"),
+            ("CON .x", "attachment-3"),
+            ("COM1", "attachment-3"),
+            ("COMA1", "COMA1"),
+            (".hidden. ", "hidden"),
+            ("a\nb?", "a_b_"),
+        ] {
+            assert_eq!(safe_name(name, 2), expected, "{name}");
         }
     }
 }

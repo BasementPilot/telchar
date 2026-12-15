@@ -6,6 +6,7 @@
 
 use crate::extension::IsoExtension;
 use crate::header::Version;
+use crate::linearized::check_linearization;
 use crate::reader::PdfFile;
 use crate::xref::XrefEntry;
 use telchar_syntax::{ErrorKind, MAX_GENERATION, Object};
@@ -86,7 +87,9 @@ pub fn check_file(file: &PdfFile<'_>) -> Vec<Diagnostic> {
         Some(_) => push("7.5.5", "ID shall be an array".into()),
     }
 
-    if let Some(Err(e)) = file.verify_mac() {
+    if let Some(Err(e)) = file.verify_mac()
+        && e.kind != ErrorKind::InvalidPassword
+    {
         push("ISO/TS 32004 6", e.message);
     }
     // 7.6: the encryption dictionary and the integrity of encrypted objects.
@@ -146,6 +149,8 @@ pub fn check_file(file: &PdfFile<'_>) -> Vec<Diagnostic> {
     }
     // 7.5.4: the free list is a chain starting and ending at 0.
     check_free_list(file, &mut push);
+    // Annex F.
+    check_linearization(file, &mut push);
     out
 }
 

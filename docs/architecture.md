@@ -29,7 +29,8 @@ telchar-pki         12.8.3,    ASN.1, X.509, CRL, OCSP, CMS, time-stamps,
       ^              12.8.4     MAC tokens; uses only telchar-crypto
 telchar-file        7.5, 7.6,  header, xref table, trailer, PdfFile reader,
       ^              14.4       FileWriter, IncrementalUpdate, encryption,
-                                byte ranges and MACs, check_file
+                                byte ranges and MACs, linearization (Annex F),
+                                check_file
 telchar-filters     7.4        ASCIIHex, ASCII85, LZW, Flate, RunLength,
       ^                         predictors, pipelines, DecodeLimits
 telchar-fonts       9          TrueType parsing, cmap, metrics, kerning,
@@ -42,10 +43,11 @@ telchar-document    7.7, 7.8,  catalog, page tree (balanced), inheritance,
                      7.10, 11   colour spaces, ICC, functions, shadings,
                                 patterns, transparency groups, soft masks,
                      12.8       signing, verification, change analysis
+                     7.11, 8.11 attached files, layers
 telchar             facade     re-exports
       ^
 telchar-cli         binary     info / check / wtpdf / tags / pages /
-                                objects / signatures
+                                objects / files / layers / signatures
 ```
 
 `telchar-fonts` (clause 9) depends only on `telchar-syntax` for errors and
@@ -87,5 +89,7 @@ decrypted on the way out of `get`.
 
 `FileWriter`: header + binary comment, objects in number order, one
 cross-reference section covering 0..=max, trailer with `Size`, `Root`, `ID`.
+For a linearized file the same objects are planned (`linearize`), renumbered
+and assembled with hint tables (`linearized`, `hints`; ADR 0008).
 `IncrementalUpdate`: appends changed objects, a section with entry 0, changed
 and relinked free entries (as in Annex H.7), and a trailer with `Prev`.

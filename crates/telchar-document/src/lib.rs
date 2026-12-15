@@ -16,6 +16,7 @@
 //! ```
 #![forbid(unsafe_code)]
 
+pub mod attachment;
 pub mod attributes;
 pub mod builder;
 pub mod calculator;
@@ -32,6 +33,7 @@ pub mod marked;
 pub mod metadata;
 mod modification;
 pub mod navigation;
+pub mod optional;
 pub mod output_intent;
 pub mod pattern;
 pub mod reader;
@@ -46,6 +48,7 @@ pub mod transparency;
 pub mod verify;
 pub mod wtpdf;
 
+pub use attachment::{AttachedFile, AttachmentIcon, FileAttachment, FileEntry, FileId, Relationship};
 pub use attributes::{Attributes, Layout, ListNumbering, NoteType, Placement, Scope, TableAttributes, TextAlign};
 pub use builder::{DocumentBuilder, PAGE_TREE_FANOUT, PageBuilder, ResourceKind, Resources};
 pub use calculator::Calculator;
@@ -63,6 +66,10 @@ pub use image::ImageSource;
 pub use marked::{Artifact, ArtifactSubtype, ArtifactType, Edge, SpanProperties};
 pub use metadata::Metadata;
 pub use navigation::{Destination, LabelStyle, Link, OutlineItem, PageLabel, Target, View};
+pub use optional::{
+    BaseState, Intent, Layer, LayerConfiguration, LayerContext, LayerEvent, LayerId, LayerInfo, LayerList, LayerUsage,
+    Layers, OptionalContent, PageElement, UserKind, Visibility,
+};
 pub use output_intent::{OutputIntent, OutputIntentSubtype};
 pub use pattern::{TilingPattern, TilingType};
 pub use reader::{Document, LinkEntry, OutlineEntry, PageInfo};

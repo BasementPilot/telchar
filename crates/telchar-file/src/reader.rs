@@ -428,6 +428,30 @@ impl<'a> PdfFile<'a> {
         Ok(parsed)
     }
 
+    /// The dictionary of the stream object `id`, without decrypting its
+    /// data; `None` if the object is not a stream.
+    pub fn stream_dictionary(&self, id: ObjectId) -> Result<Option<Dictionary>> {
+        match self.get(id) {
+            Ok(Some(IndirectBody::Stream(s))) => Ok(Some(s.dict)),
+            // Only the embedded files need a password that was not given.
+            Err(e) if e.kind == ErrorKind::InvalidPassword => match self.entry_of(id) {
+                Some(XrefEntry::InUse { offset, .. }) => {
+                    let pos = usize::try_from(offset).unwrap_or(usize::MAX).saturating_add(self.header.base);
+                    let mut length = |id| match self.get_inner(id, false)? {
+                        Some(IndirectBody::Object(Object::Integer(n))) => Ok(Some(n)),
+                        _ => Ok(None),
+                    };
+                    let object =
+                        Parser::at(self.input, pos.min(self.input.len())).parse_indirect_object(&mut length)?;
+                    Ok(object.body.as_stream().map(|s| s.dict.clone()))
+                }
+                _ => Err(e),
+            },
+            Ok(_) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Follows references until a direct object is reached. Missing objects
     /// resolve to null; references to streams are returned unchanged.
     pub fn resolve(&self, obj: &Object) -> Result<Object> {

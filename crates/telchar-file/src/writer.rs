@@ -3,8 +3,9 @@
 use crate::extension::IsoExtension;
 use crate::header::{Version, write_header};
 use crate::integrity::{Gap, MacKeys, UnsignedFile, attached_to, write_open};
+use crate::linearized;
 use crate::reader::{PdfFile, SectionKind};
-use crate::security::{self, Access, Encryption, Nonces, Security};
+use crate::security::{self, Access, CryptMethod, Encryption, Nonces, Security};
 use crate::xref::{XrefEntry, XrefSection, write_xref_section, write_xref_stream_data};
 use telchar_crypto::{Random, md5::Md5};
 use telchar_filters::flate_stream;
@@ -52,6 +53,7 @@ pub struct FileWriter {
     id_entropy: Vec<u8>,
     mode: XrefMode,
     encryption: Option<Encryption>,
+    linearized: bool,
 }
 
 impl FileWriter {
@@ -65,6 +67,7 @@ impl FileWriter {
             id_entropy: Vec::new(),
             mode: XrefMode::Table,
             encryption: None,
+            linearized: false,
         }
     }
 
@@ -94,6 +97,16 @@ impl FileWriter {
         }
         self.encryption = Some(encryption);
         Ok(())
+    }
+
+    /// Writes a linearized file (Annex F), in which a reader finds the
+    /// first page and everything it needs at the beginning.
+    ///
+    /// The objects get new numbers. [`FileWriter::write`] fails if the
+    /// document uses features whose hint tables are not implemented:
+    /// article threads, thumbnail images and renditions.
+    pub fn set_linearized(&mut self, linearized: bool) {
+        self.linearized = linearized;
     }
 
     /// Extra bytes hashed into the file identifier (for example the current
@@ -134,6 +147,17 @@ impl FileWriter {
         id
     }
 
+    /// A defined object.
+    #[must_use]
+    pub fn get(&self, id: ObjectId) -> Option<&IndirectBody> {
+        self.objects.get(&id.number).filter(|_| id.generation == 0)?.as_ref()
+    }
+
+    /// A defined object, to be changed.
+    pub fn get_mut(&mut self, id: ObjectId) -> Option<&mut IndirectBody> {
+        self.objects.get_mut(&id.number).filter(|_| id.generation == 0)?.as_mut()
+    }
+
     /// Number of objects reserved or added.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -171,6 +195,23 @@ impl FileWriter {
             })?;
             bodies.push((number, body));
         }
+        let start = self.begin_encryption(trailer.root)?;
+        if self.linearized {
+            let mut objects: BTreeMap<u32, IndirectBody> = bodies.into_iter().map(|(n, b)| (n, b.clone())).collect();
+            let encryption = start.map(|start| {
+                objects.extend(start.catalog.map(|c| (trailer.root.number, c)));
+                (start.security, start.nonces, start.dictionary)
+            });
+            let source = linearized::Source {
+                version: self.version,
+                mode: self.mode,
+                objects,
+                trailer: trailer.clone(),
+                encryption,
+                id_entropy: &self.id_entropy,
+            };
+            return linearized::write(source);
+        }
         let mut out = Vec::new();
         write_header(&mut out, self.version, true);
         let mut section = XrefSection::new();
@@ -179,29 +220,16 @@ impl FileWriter {
         let mut encrypt = None;
         let mut encrypt_entry = None;
         let mut catalog = None;
-        if let Some(encryption) = &self.encryption {
-            let (mut security, dict, nonces) = encryption.begin()?;
-            let root = self.objects.get(&trailer.root.number).and_then(|b| b.as_ref()?.dictionary());
-            if !security.info.encrypt_metadata {
-                security.metadata = root.and_then(|d| d.get_reference("Metadata"));
-            }
-            let mut root = root.cloned().unwrap_or_default();
-            let mut changed = false;
-            for (needed, extension) in [
-                (security.info.revision == 7, IsoExtension::AesGcm),
-                (security.info.requires_mac, IsoExtension::IntegrityProtection),
-            ] {
-                changed |= needed && extension.declare(&mut root)?;
-            }
-            catalog = changed.then(|| IndirectBody::from(root));
+        if let Some(start) = start {
             // The encryption dictionary is not encrypted and not stored in
             // an object stream (7.6.2, 7.5.7).
             let id = ObjectId { number: next_number, generation: 0 };
             next_number += 1;
             section.insert(id.number, XrefEntry::InUse { offset: out.len() as u64, generation: 0 });
-            write_indirect_object(&mut out, &IndirectObject { id, body: dict.into() })?;
-            encrypt = Some((security, nonces));
+            write_indirect_object(&mut out, &IndirectObject { id, body: start.dictionary.into() })?;
+            encrypt = Some((start.security, start.nonces));
             encrypt_entry = Some(id);
+            catalog = start.catalog;
         }
         if let Some(catalog) = &catalog {
             for (number, body) in &mut bodies {
@@ -217,10 +245,8 @@ impl FileWriter {
 
         // Objects that go into object streams: non-stream objects that are
         // not a bare reference (7.5.7). All are generation 0 here.
-        let (compressed, direct): (Vec<_>, Vec<_>) = bodies.into_iter().partition(|(_, body)| {
-            self.mode == XrefMode::ObjectStreams
-                && matches!(body, IndirectBody::Object(o) if !matches!(o, Object::Reference(_)))
-        });
+        let (compressed, direct): (Vec<_>, Vec<_>) =
+            bodies.into_iter().partition(|(_, body)| self.mode == XrefMode::ObjectStreams && is_compressible(body));
         for (number, body) in direct {
             section.insert(number, XrefEntry::InUse { offset: out.len() as u64, generation: 0 });
             let id = ObjectId { number, generation: 0 };
@@ -229,37 +255,20 @@ impl FileWriter {
         for chunk in compressed.chunks(OBJECTS_PER_STREAM) {
             let stream_number = next_number;
             next_number += 1;
-            let mut header = Vec::new();
-            let mut body_bytes = Vec::new();
-            for (index, (number, body)) in chunk.iter().enumerate() {
-                let _ = write!(header, "{number} {} ", body_bytes.len());
-                if let IndirectBody::Object(o) = body {
-                    write_object(&mut body_bytes, o)?;
-                }
-                body_bytes.push(b'\n');
+            for (index, (number, _)) in chunk.iter().enumerate() {
                 section.insert(*number, XrefEntry::Compressed { stream: stream_number, index: index as u32 });
             }
-            let first = header.len();
-            header.extend_from_slice(&body_bytes);
-            let dict =
-                Dictionary::new().with("Type", Object::name("ObjStm")).with("N", chunk.len()).with("First", first);
             section.insert(stream_number, XrefEntry::InUse { offset: out.len() as u64, generation: 0 });
             // Strings in object streams are encrypted with the stream only.
             let id = ObjectId { number: stream_number, generation: 0 };
-            let body = seal(id, flate_stream(dict, &header).into())?;
+            let body = seal(id, object_stream(chunk)?.into())?;
             write_indirect_object(&mut out, &IndirectObject { id, body })?;
         }
 
         let mut hasher = Md5::new();
         hasher.update(&out);
         hasher.update(&self.id_entropy);
-        let id = hasher.finish();
-        let mut dict = Dictionary::new()
-            .with("Root", trailer.root)
-            .with("ID", Object::Array(vec![PdfString::hex(id.to_vec()).into(), PdfString::hex(id.to_vec()).into()]));
-        if let Some(info) = trailer.info {
-            dict.set("Info", info);
-        }
+        let mut dict = new_trailer(trailer, hasher);
         if let Some(id) = encrypt_entry {
             dict.set("Encrypt", id);
         }
@@ -280,6 +289,72 @@ impl FileWriter {
     }
 }
 
+/// The encryption of a new file.
+struct EncryptionStart {
+    security: Security,
+    nonces: Nonces,
+    dictionary: Dictionary,
+    /// The catalog, if it has to declare extensions.
+    catalog: Option<IndirectBody>,
+}
+
+impl FileWriter {
+    fn begin_encryption(&self, root: ObjectId) -> Result<Option<EncryptionStart>> {
+        let Some(encryption) = &self.encryption else { return Ok(None) };
+        let (mut security, dictionary, nonces) = encryption.begin()?;
+        let root = self.get(root).and_then(IndirectBody::dictionary);
+        // Without encrypted streams the metadata needs no exception.
+        if !security.info.encrypt_metadata && security.info.streams != CryptMethod::Identity {
+            security.metadata = root.and_then(|d| d.get_reference("Metadata"));
+        }
+        let mut root = root.cloned().unwrap_or_default();
+        let mut changed = false;
+        for (needed, extension) in [
+            (security.info.revision == 7, IsoExtension::AesGcm),
+            (security.info.requires_mac, IsoExtension::IntegrityProtection),
+        ] {
+            changed |= needed && extension.declare(&mut root)?;
+        }
+        let catalog = changed.then(|| IndirectBody::from(root));
+        Ok(Some(EncryptionStart { security, nonces, dictionary, catalog }))
+    }
+}
+
+/// Whether an object can be in an object stream: a non-stream object that is
+/// not a bare reference (7.5.7). All are generation 0 in new files.
+pub(crate) fn is_compressible(body: &IndirectBody) -> bool {
+    matches!(body, IndirectBody::Object(o) if !matches!(o, Object::Reference(_)))
+}
+
+/// Packs objects into an object stream (7.5.7).
+pub(crate) fn object_stream(objects: &[(u32, &IndirectBody)]) -> Result<Stream> {
+    let mut header = Vec::new();
+    let mut bodies = Vec::new();
+    for (number, body) in objects {
+        let _ = write!(header, "{number} {} ", bodies.len());
+        if let IndirectBody::Object(o) = body {
+            write_object(&mut bodies, o)?;
+        }
+        bodies.push(b'\n');
+    }
+    let first = header.len();
+    header.extend_from_slice(&bodies);
+    let dict = Dictionary::new().with("Type", Object::name("ObjStm")).with("N", objects.len()).with("First", first);
+    Ok(flate_stream(dict, &header))
+}
+
+/// The trailer entries of a new file. The identifier is the hash of its
+/// contents (14.4).
+pub(crate) fn new_trailer(info: &TrailerInfo, contents: Md5) -> Dictionary {
+    let id = PdfString::hex(contents.finish().to_vec());
+    let mut dict =
+        Dictionary::new().with("Root", info.root).with("ID", Object::Array(vec![id.clone().into(), id.into()]));
+    if let Some(info) = info.info {
+        dict.set("Info", info);
+    }
+    dict
+}
+
 /// Gives every number in 0..=max an entry; 0 heads an empty free list and
 /// unused numbers are free entries that can never be reused.
 fn complete_free_list(section: &mut XrefSection, max: u32) {
@@ -290,7 +365,7 @@ fn complete_free_list(section: &mut XrefSection, max: u32) {
 }
 
 /// What the trailer says about the MAC of the revision (ISO/TS 32004).
-struct Ending {
+pub(crate) struct Ending {
     mac: Option<(MacKeys, Random)>,
     /// The MAC is part of this signature.
     signature: Option<ObjectId>,
@@ -298,14 +373,14 @@ struct Ending {
 }
 
 impl Ending {
-    fn standalone(encryption: Option<(Security, Nonces)>) -> Self {
+    pub(crate) fn standalone(encryption: Option<(Security, Nonces)>) -> Self {
         let mac = encryption
             .filter(|(security, _)| security.info.requires_mac)
             .and_then(|(security, mut nonces)| Some((security.mac_keys()?, nonces.fork())));
         Self { mac, signature: None, gap: None }
     }
 
-    fn write_trailer(&mut self, out: &mut Vec<u8>, trailer: &Dictionary) -> Result<()> {
+    pub(crate) fn write_trailer(&mut self, out: &mut Vec<u8>, trailer: &Dictionary) -> Result<()> {
         match (&mut self.mac, self.signature) {
             (None, _) => write_open(out, trailer)?,
             (Some(_), Some(id)) => write_open(out, &trailer.clone().with("AuthCode", attached_to(id)))?,
@@ -316,7 +391,7 @@ impl Ending {
     }
 
     /// Enters the MAC into the complete file.
-    fn seal(&mut self, out: &mut [u8]) -> Result<()> {
+    pub(crate) fn seal(&mut self, out: &mut [u8]) -> Result<()> {
         match (&mut self.mac, self.gap) {
             (Some((keys, random)), Some(gap)) => keys.seal(out, gap, random),
             _ => Ok(()),
@@ -430,13 +505,16 @@ impl<'f, 'a> IncrementalUpdate<'f, 'a> {
     fn encryption(&self) -> Result<Option<(Security, Nonces)>> {
         let Some(security) = self.file.security() else { return Ok(None) };
         let allowed = security.info.permissions;
-        if security.info.access == Access::User
+        if security.info.access != Access::Owner
             && !(allowed.modify || allowed.annotate || allowed.fill_forms || allowed.assemble)
         {
             return Err(Error::new(
                 ErrorKind::InvalidPassword,
                 "the file does not permit changes; open it with the owner password",
             ));
+        }
+        if security.info.access == Access::Locked && security.info.requires_mac {
+            return Err(Security::locked());
         }
         let mut security = security.clone();
         if !security.info.encrypt_metadata {

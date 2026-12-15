@@ -2,7 +2,7 @@
 //! the integrity of encrypted files (ISO/TS 32004).
 
 use crate::reader::PdfFile;
-use crate::security::Security;
+use crate::security::{Access, Security};
 use telchar_crypto::{Hash, Random};
 use telchar_pki::mac::{self, Integrity};
 use telchar_pki::{self as pki, cms};
@@ -256,6 +256,9 @@ impl PdfFile<'_> {
 
     fn check_mac(&self, security: &Security, code: Option<&Object>) -> Result<()> {
         let bad = |message: &str| Error::new(ErrorKind::InvalidEncryption, message);
+        if security.info.access == Access::Locked {
+            return Err(Security::locked());
+        }
         let code = code
             .ok_or_else(|| bad("the MAC that the permissions require is missing"))?
             .as_dictionary()

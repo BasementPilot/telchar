@@ -16,7 +16,9 @@ The structure of tagged files is walked independently by `tools/verify_tags.py`
 single failure: Telchar does not write the PDF/UA identification schema.
 Signatures and time-stamps are verified with OpenSSL and the Python package
 `cryptography`, MAC tokens with a separate implementation, all in
-`tools/verify_signatures.py`.
+`tools/verify_signatures.py`. Linearized files are checked by
+`tools/verify_linearization.py`, which was written from Annex F because no
+independent validator was available.
 
 ## Coverage matrix
 
@@ -57,7 +59,11 @@ Signatures and time-stamps are verified with OpenSSL and the Python package
 | 7.6.4 | Standard security handler, revision 6: passwords, permissions, Algorithms 2.A, 2.B, 8–13 | Done | file `security` | Permissions are reported; only updates without any permission to change are refused |
 | 7.6.4 | Standard security handler, revisions 2–4 (deprecated) | Read and update only | file `security` | Revision 5 raises Unsupported |
 | 7.6.5 | Public-key security handlers | Unsupported | file | Follow-up of M13 |
-| 7.6.6 | Crypt filters, `Identity`, unencrypted metadata | Partial | file `security` | Writing: one filter for all, optionally plain metadata; encrypting embedded files only is read, not written |
+| 7.6.6 | Crypt filters, `Identity`, unencrypted metadata, encryption of embedded files only | Done | file `security`, document `attachments`, example `attachments-encrypted.pdf` | Written: one filter for everything, optionally without metadata, or for embedded files only. MuPDF ignores `EFF`; the result was checked with pypdf and `cryptography` |
+| 7.6.7 | Unencrypted wrapper documents | Unsupported | document `attachments` | — |
+| 7.11.1–7.11.3, 7.11.5 | File specifications: strings and dictionaries, paths, URLs, `UF`, `Desc`, `AFRelationship` | Done | document `attachment`, `attachments` | `RF` (related files), `ID`, `V` and `Thumb` are not written |
+| 7.11.4 | Embedded files: media type, size, dates, checksum; `EmbeddedFiles` name tree | Done | document `attachments`, `tools/verify_attachments.py` (pypdf, MuPDF) | — |
+| 7.11.6 | Portable collections | Planned | — | — |
 | ISO/TS 32003 | AES-256-GCM (`AESV4`, `V` 6, `R` 7) with extension declaration | Done | crypto, file `security`, example `encrypted-gcm.pdf` | Verified with a decryptor in Python (`tools/verify_encryption.py`), as no available reader supports it |
 | 7.12 | Extensions dictionary | Partial | file `extension` | Written for ISO/TS 32001 to 32004; extensions of other developers are kept, not created |
 | ISO/TS 32001 | SHA-3 and SHAKE256 in signatures and time-stamps | Done | crypto, pki, document `signature` | — |
@@ -81,6 +87,9 @@ Signatures and time-stamps are verified with OpenSSL and the Python package
 | 7.10 | Functions of types 0 (sampled), 2 (exponential), 3 (stitching) and 4 (PostScript calculator, Annex B), written and evaluated | Done | document `function`, `calculator`, pixel check `tools/verify_color.py` | `Range` of types 2 and 3 and `Order 3` (cubic interpolation) are not written; functions are not read from files |
 | 8.7.4.5 | Shadings of all types: 1 function-based, 2 axial, 3 radial, 4 and 5 triangle meshes, 6 Coons, 7 tensor-product; Background, BBox, AntiAlias (`sh`) | Done | document `shading`, pixel check `tools/verify_color.py` | Mesh data uses whole bytes (ADR 0005). Background with meshes is unverified by rendering: MuPDF and Windows do not paint it |
 | 8.7.4 | Shading patterns (PatternType 2), `/Pattern cs ... scn` | Done | pixel check | `ExtGState` entry not written |
+| 8.11.2 | Optional content groups and membership dictionaries: policies, visibility expressions, intents | Done | document `optional` (truth tables) | — |
+| 8.11.3 | Optional content in content streams, XObjects and annotations | Done | document `optional`, `tools/verify_layers.py` (MuPDF) | Visibility of operations is evaluated for one content stream; forms are evaluated by their own |
+| 8.11.4 | Configurations, usage, automatic states, list of layers, alternatives, locked layers | Done | document `optional`, `tools/verify_layers.py` | `ListMode` is not written. Automatic states were only checked with the reader of Telchar: MuPDF does not apply zoom and language |
 | 8.7.3 | Tiling patterns, coloured and uncoloured; tiling types 1–3 | Done | document `pattern`, pixel check `tools/verify_color.py` | Colour operators in uncoloured cells are errors; images in them are not detected |
 | 8.10 | Form XObjects (BBox, Matrix, own Resources, Group) | Done | pixel check | Reference XObjects are not written |
 | 8.5.2 | Path construction (m l c h re) | Partial | document, example | `v`/`y` are parsed but the builder only emits `c` |
@@ -103,6 +112,7 @@ Signatures and time-stamps are verified with OpenSSL and the Python package
 | 12.3.3 | Document outline: linked lists, Count (open/closed), colour, flags; reader validates structure | Done | document, MuPDF, pypdf | — |
 | 12.4.2 | Page labels (all styles, prefix, St) | Done | document, MuPDF, pypdf | — |
 | 12.5.6.5 | Link annotations (Dest, A; Border [0 0 0]; P) | Done | document, MuPDF | Highlighting mode is not written; QuadPoints and Contents are optional |
+| 12.5.6.15 | File attachment annotations with appearances for the four standard icons | Done | document `attachments`, MuPDF, Windows | Other names for icons need a custom appearance, which is not available |
 | 12.7.4 | Field tree: names, inheritance of `FT`, `V`, `Ff` | Partial | document `fields` | Reading only; forms other than signature fields cannot be created yet |
 | 12.7.5.5 | Signature fields: prepared or created when signing, visible or invisible, `Lock` | Partial | document `signature`, MuPDF, pypdf | Binding seed values (`SV`) raise Unsupported; not available in documents that the builder tags |
 | 12.8.1 | Signature dictionaries, `ByteRange` | Done | document `signatures`, OpenSSL | `Changes`, `Prop_Build` and `Prop_AuthTime` are not written |
@@ -115,14 +125,16 @@ Signatures and time-stamps are verified with OpenSSL and the Python package
 | 12.8.6 | Permissions dictionary: `DocMDP` | Done | document | — |
 | 12.8.7 | Legal attestation dictionary | Planned | — | — |
 | 12.6.4.2 / 12.6.4.8 | GoTo (via Dest) and URI actions (ASCII, percent-encoded UTF-8) | Done | document, MuPDF | Other action types not implemented |
-| 14.6 | Marked content: BMC BDC EMC MP DP, nesting with text objects; artifacts (Table 363); `Span` properties | Done | document `marked`, `structure` | Property lists are written inline, not through `Properties` resources |
-| 14.7.2, 14.7.5 | Structure tree: elements (Table 355), MCR, OBJR, parent tree, ID tree; reading and diagnostics | Done | document `structure`, `tools/verify_tags.py` | Content items inside form XObjects (`Stm`) are read but not written: a form is tagged as a whole. Revision numbers, `AF`, pronunciation entries are not written |
+| 14.6 | Marked content: BMC BDC EMC MP DP, nesting with text objects; artifacts (Table 363); `Span` properties; property lists in resources | Done | document `marked`, `structure`, `optional` | Property lists are written inline, except for layers and associated files |
+| 14.7.2, 14.7.5 | Structure tree: elements (Table 355), MCR, OBJR, parent tree, ID tree; reading and diagnostics | Done | document `structure`, `tools/verify_tags.py` | Content items inside form XObjects (`Stm`) are read but not written: a form is tagged as a whole. Revision numbers, pronunciation entries are not written |
 | 14.7.4, 14.8.6 | Structure namespaces and role maps (`RoleMapNS`); `RoleMap` when reading | Done | document `structure` | — |
 | 14.7.6 | Attribute objects; class map when reading | Partial | document `structure` | `ClassMap` is not written; attribute values are not checked when reading |
 | 14.8.4, Annex L, ISO/TS 32005 | Standard structure types and nesting rules, enforced when writing, diagnosed when reading | Done | document `standard`, `structure` | See ADR 0004 for two contradictions in the standards |
 | 14.8.5 | Standard attributes: List, Table, Artifact, FENote, common Layout attributes | Partial | document `structure` | Other Layout attributes only through `Attributes::Custom`; PrintField is missing with form fields (12.7) |
 | 14.9.3–14.9.5 | Alt, ActualText, E | Done | document `structure`, `marked` | — |
-| WTPDF 1.0 | Machine-checkable subset for both conformance levels | Partial | document `structure`, example `tagged.pdf`, cross-checked with veraPDF on valid and faulty files | Not a conformance check: no judgement of reading order or descriptions; header association, contrast, form fields, annotations other than links and embedded files are not covered |
+| WTPDF 1.0 | Machine-checkable subset for both conformance levels | Partial | document `structure`, example `tagged.pdf`, cross-checked with veraPDF on valid and faulty files | Not a conformance check: no judgement of reading order or descriptions; header association, contrast, form fields, and annotations other than links and markup annotations are not covered |
+| 14.13 | Associated files of the document, pages, structure elements, XObjects, annotations and marked content | Done | document `attachments`, pypdf | Requires PDF 2.0. Associations of graphics objects and document parts are read (`associated_files`), not written |
+| Annex F | Linearized files: writing with tables, streams and object streams, encryption and MAC; checks of all structures and of the page and shared object hint tables | Done | file `linearized`, document `linearized` (random documents, damaged tables), `tools/verify_linearization.py` | Threads, thumbnails and renditions raise Unsupported; no overflow hint stream; when reading, the tables of F.4.5 to F.4.7 are not checked |
 | 14.9.2 | Catalog `Lang` | Partial | document | Set from metadata language; not validated against BCP 47 |
 | 9.2.4 | Glyph metrics, text measurement (`measure`, `ShapedText::width`) | Done | fonts, document `text` | Widths from `hmtx` plus pair kerning; no complex shaping (GSUB ligatures, contextual forms, bidi) |
 | 9.3 | Text state operators Tc Tw Tz TL Tf Tr Ts | Done | document, example `text.pdf` | `Tw` has no effect on 2-byte codes (9.3.3); use `TJ` |

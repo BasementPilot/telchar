@@ -178,6 +178,29 @@ fn all_keys_and_modes() {
     }
 }
 
+/// The signature is an incremental update: the file is an ordinary one
+/// afterwards, and the signed version is still linearized.
+#[test]
+fn linearized_documents() {
+    for mode in [XrefMode::Table, XrefMode::Stream, XrefMode::ObjectStreams] {
+        let mut doc = DocumentBuilder::new();
+        doc.set_linearized(true);
+        doc.set_xref_mode(mode).unwrap();
+        let mut first = page();
+        first.add_signature_field(&mut doc, "author", Rect::new(10.0, 100.0, 100.0, 140.0), None).unwrap();
+        doc.add_page(first).unwrap();
+        doc.add_page(page()).unwrap();
+        let original = doc.finish().unwrap();
+        assert!(Document::open(&original).unwrap().file().is_linearized());
+        let signed = sign(&original, "p256", options().field("author"));
+        assert!(signed.starts_with(&original));
+        let document = Document::open(&signed).unwrap();
+        assert!(!document.file().is_linearized());
+        assert_eq!(document.check(), vec![]);
+        assert!(verify(&signed)[0].is_trusted());
+    }
+}
+
 #[test]
 fn changed_bytes() {
     let original = plain(XrefMode::Table);

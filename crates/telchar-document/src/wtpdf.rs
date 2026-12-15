@@ -21,6 +21,26 @@ pub enum WtpdfLevel {
     Accessibility,
 }
 
+/// Markup annotations (WTPDF 8.9.2.3).
+const MARKUP: [&str; 16] = [
+    "Text",
+    "FreeText",
+    "Line",
+    "Square",
+    "Circle",
+    "Polygon",
+    "PolyLine",
+    "Highlight",
+    "Underline",
+    "Squiggly",
+    "StrikeOut",
+    "Caret",
+    "Stamp",
+    "Ink",
+    "FileAttachment",
+    "Redact",
+];
+
 fn is_private_use(c: char) -> bool {
     matches!(c, '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{FFFFD}' | '\u{100000}'..='\u{10FFFD}')
 }
@@ -93,6 +113,13 @@ impl Document<'_> {
 
         self.wtpdf_annotations(tree, pages, push)?;
 
+        // 8.14.1: attachments have descriptions.
+        for (name, file) in self.attachments()? {
+            if file.description.is_none_or(|d| d.trim().is_empty()) {
+                push("WTPDF 8.14.1", format!("the file specification of attachment {name:?} shall have Desc"));
+            }
+        }
+
         // 8.8: outline and named destinations.
         let mut entries = self.outline()?;
         while let Some(e) = entries.pop() {
@@ -147,11 +174,26 @@ impl Document<'_> {
             }
             for a in annots {
                 let Object::Dictionary(d) = self.file().resolve(a)? else { continue };
-                if d.get_name("Subtype").is_none_or(|s| *s != "Link") {
+                let owner = a.as_reference().and_then(|r| owners.get(&r));
+                let Some(subtype) = d.get_name("Subtype") else { continue };
+                if MARKUP.iter().any(|m| *subtype == *m) {
+                    let name =
+                        a.as_reference().map_or_else(|| "a direct annotation".into(), |r| format!("annotation {r}"));
+                    if owner.is_some_and(|e| !matches!(e.standard, Some(T::Annot | T::Artifact))) {
+                        push("WTPDF 8.9.2.3", format!("{name} shall be enclosed in an Annot element"));
+                    }
+                    let file = d.get("FS").map(|fs| self.file().resolve(fs)).transpose()?;
+                    if *subtype == "FileAttachment"
+                        && let Some(Object::Dictionary(file)) = file
+                        && !file.contains_key("AFRelationship")
+                    {
+                        push("WTPDF 8.9.2.4.10", format!("the file specification of {name} shall have AFRelationship"));
+                    }
+                }
+                if *subtype != "Link" {
                     continue;
                 }
                 let name = a.as_reference().map_or_else(|| "a direct link".into(), |r| format!("link {r}"));
-                let owner = a.as_reference().and_then(|r| owners.get(&r));
                 // Annotations outside the structure tree are artifacts (8.9.2.2).
                 if owner.is_some_and(|e| !matches!(e.standard, Some(T::Link | T::Reference | T::Artifact))) {
                     push("WTPDF 8.2.5.20", format!("{name} shall be enclosed in a Link or Reference element"));

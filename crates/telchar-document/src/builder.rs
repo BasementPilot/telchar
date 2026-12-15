@@ -5,6 +5,7 @@
 //! a layout library) build on: it accepts finished content streams and resources and
 //! takes care of the document structure.
 
+use crate::attachment::{FileAttachment, FileId, Files};
 use crate::color::{ColorSpace, EmbeddedColorSpace};
 use crate::content::ContentBuilder;
 use crate::content::MarkKind;
@@ -12,6 +13,7 @@ use crate::function::Function;
 use crate::geometry::{Matrix, Rect, numbers};
 use crate::icc::{IccColorSpace, IccProfile};
 use crate::navigation::{Destination, Link, OutlineItem, PageLabel, Target, Targets, View};
+use crate::optional::{LayerSet, OptionalContent};
 use crate::output_intent::OutputIntent;
 use crate::signature::FieldLock;
 use crate::standard::StandardType;
@@ -135,12 +137,21 @@ pub struct PageBuilder {
     resources: Resources,
     content: ContentBuilder,
     extra: Dictionary,
-    links: Vec<(Link, bool)>,
+    /// Annotations, and whether they belong to a structure element.
+    links: Vec<(PageAnnotation, bool)>,
     /// Signature fields merged with their widget annotations.
     widgets: Vec<Dictionary>,
     tags: PageTags,
     group: Option<TransparencyGroup>,
     output_intents: Vec<ObjectId>,
+    files: Vec<FileId>,
+}
+
+/// An annotation that is written when the document is finished.
+#[derive(Debug, Clone)]
+enum PageAnnotation {
+    Link(Link),
+    File(FileAttachment),
 }
 
 impl PageBuilder {
@@ -159,6 +170,7 @@ impl PageBuilder {
             tags: PageTags::default(),
             group: None,
             output_intents: Vec::new(),
+            files: Vec::new(),
         }
     }
 
@@ -243,7 +255,13 @@ impl PageBuilder {
     /// Adds a link annotation (12.5.6.5) covering `rect`. In tagged
     /// documents use [`PageBuilder::add_tagged_link`] instead.
     pub fn add_link(&mut self, rect: Rect, target: Target) -> &mut Self {
-        self.links.push((Link::new(rect, target), false));
+        self.add_link_annotation(Link::new(rect, target))
+    }
+
+    /// Adds a link annotation with all its properties, like
+    /// [`PageBuilder::add_link`].
+    pub fn add_link_annotation(&mut self, link: Link) -> &mut Self {
+        self.links.push((PageAnnotation::Link(link), false));
         self
     }
 
@@ -251,8 +269,63 @@ impl PageBuilder {
     /// `Reference` structure element (14.7.5.3).
     pub fn add_tagged_link(&mut self, doc: &mut DocumentBuilder, element: ElementId, link: Link) -> Result<&mut Self> {
         doc.structure.attach_link(element, &mut self.tags, self.links.len())?;
-        self.links.push((link, true));
+        self.links.push((PageAnnotation::Link(link), true));
         Ok(self)
+    }
+
+    /// Adds an icon that opens a file (12.5.6.15). In tagged documents use
+    /// [`PageBuilder::add_tagged_file_attachment`] instead.
+    pub fn add_file_attachment(&mut self, attachment: FileAttachment) -> &mut Self {
+        self.links.push((PageAnnotation::File(attachment), false));
+        self
+    }
+
+    /// Adds an icon that opens a file and belongs to `element`, an `Annot`
+    /// structure element (14.8.4.7.2).
+    pub fn add_tagged_file_attachment(
+        &mut self,
+        doc: &mut DocumentBuilder,
+        element: ElementId,
+        attachment: FileAttachment,
+    ) -> Result<&mut Self> {
+        doc.structure.attach_annotation(element, &mut self.tags, self.links.len())?;
+        self.links.push((PageAnnotation::File(attachment), true));
+        Ok(self)
+    }
+
+    /// Associates a file with the page (14.13.4).
+    pub fn associate_file(&mut self, file: FileId) -> &mut Self {
+        self.files.push(file);
+        self
+    }
+
+    /// Begins content that files are associated with (14.13.5). In tagged
+    /// documents, [`Element::with_file`] is preferred.
+    pub fn begin_associated_files(&mut self, doc: &DocumentBuilder, files: &[FileId]) -> Result<&mut Self> {
+        let list = self.resources.add(ResourceKind::Properties, doc.associations(files)?);
+        self.content.begin_property_list(&Name::from_static("AF"), &list);
+        Ok(self)
+    }
+
+    /// Ends the content begun by [`PageBuilder::begin_associated_files`].
+    pub fn end_associated_files(&mut self) -> &mut Self {
+        self.content.end_marked_content();
+        self
+    }
+
+    /// Begins content that is only visible if the layer is on, or if the
+    /// condition holds (8.11.3.2). Such content can be nested. In tagged
+    /// documents it should be inside of [`PageBuilder::begin_tag`].
+    pub fn begin_layer(&mut self, layer: impl Into<OptionalContent>) -> &mut Self {
+        let list = self.resources.add(ResourceKind::Properties, layer.into().0);
+        self.content.begin_property_list(&Name::from_static("OC"), &list);
+        self
+    }
+
+    /// Ends the content begun by [`PageBuilder::begin_layer`].
+    pub fn end_layer(&mut self) -> &mut Self {
+        self.content.end_marked_content();
+        self
     }
 
     /// Adds an empty signature field (12.7.5.5) with this name, to be signed
@@ -330,6 +403,7 @@ impl PageBuilder {
                 | "StructParents"
                 | "Group"
                 | "OutputIntents"
+                | "AF"
         ) {
             return Err(Error::new(ErrorKind::InvalidDocument, format!("page entry {key} is managed by the builder")));
         }
@@ -363,7 +437,7 @@ fn renumber(object: &mut Object, numbers: &std::collections::BTreeMap<ObjectId, 
 
 struct FinishedPage {
     dict: Dictionary,
-    links: Vec<(Link, bool)>,
+    links: Vec<(PageAnnotation, bool)>,
     widgets: Vec<Dictionary>,
     tags: PageTags,
 }
@@ -395,6 +469,8 @@ pub struct DocumentBuilder {
     /// Signature fields that were written, and the names of all.
     form_fields: Vec<Object>,
     pub(crate) field_names: Vec<String>,
+    pub(crate) files: Files,
+    pub(crate) layers: LayerSet,
 }
 
 impl std::fmt::Debug for DocumentBuilder {
@@ -437,6 +513,8 @@ impl DocumentBuilder {
             form_groups: std::collections::BTreeMap::new(),
             form_fields: Vec::new(),
             field_names: Vec::new(),
+            files: Files::default(),
+            layers: LayerSet::default(),
         }
     }
 
@@ -455,6 +533,16 @@ impl DocumentBuilder {
     /// stream with object streams, 7.5.7). Stream modes need PDF 1.5+.
     pub fn set_xref_mode(&mut self, mode: XrefMode) -> Result<()> {
         self.writer.set_xref_mode(mode)
+    }
+
+    /// Writes a linearized file (Annex F), which viewers can show from the
+    /// beginning while the rest is still being transferred. See
+    /// [`FileWriter::set_linearized`].
+    ///
+    /// A signature or any other incremental update added later makes the
+    /// file an ordinary one again.
+    pub fn set_linearized(&mut self, linearized: bool) {
+        self.writer.set_linearized(linearized);
     }
 
     /// Whether content streams are Flate-compressed (default: true).
@@ -647,6 +735,26 @@ impl DocumentBuilder {
         self.writer.add(body)
     }
 
+    /// The header version.
+    #[must_use]
+    pub fn version(&self) -> Version {
+        self.writer.version()
+    }
+
+    /// A defined object.
+    pub(crate) fn object(&self, id: ObjectId) -> Option<&IndirectBody> {
+        self.writer.get(id)
+    }
+
+    /// The dictionary of a defined dictionary or stream object.
+    pub(crate) fn object_dictionary(&mut self, id: ObjectId) -> Result<&mut Dictionary> {
+        match self.writer.get_mut(id) {
+            Some(IndirectBody::Object(Object::Dictionary(d))) => Ok(d),
+            Some(IndirectBody::Stream(s)) => Ok(&mut s.dict),
+            _ => Err(err(format!("object {id} is not a dictionary or stream of this document"))),
+        }
+    }
+
     /// Reserves an object number for a forward reference.
     pub fn reserve(&mut self) -> ObjectId {
         self.writer.reserve()
@@ -733,6 +841,9 @@ impl DocumentBuilder {
             }
             dict.set("OutputIntents", Object::Array(page.output_intents.iter().map(|&i| i.into()).collect()));
         }
+        if !page.files.is_empty() {
+            dict.set("AF", self.associations(&page.files)?);
+        }
         for (k, v) in page.extra.iter() {
             dict.insert(k.clone(), v.clone());
         }
@@ -754,6 +865,18 @@ impl DocumentBuilder {
             catalog.set("StructTreeRoot", root);
         }
         self.write_navigation(targets, &mut catalog)?;
+        if let Some(properties) = self.layers.write()? {
+            if self.catalog.contains_key("OCProperties") {
+                return Err(err("OCProperties is managed by the builder"));
+            }
+            catalog.set("OCProperties", properties);
+        }
+        if !self.files.document.is_empty() {
+            if self.catalog.contains_key("AF") {
+                return Err(err("AF is managed by the builder"));
+            }
+            catalog.set("AF", self.associations(&self.files.document)?);
+        }
         if !self.form_fields.is_empty() {
             if self.catalog.contains_key("AcroForm") {
                 return Err(err("AcroForm is managed by the builder"));
@@ -784,6 +907,9 @@ impl DocumentBuilder {
     /// content to an existing file: create it here, for example as a form
     /// XObject, and refer to it in the update.
     pub fn copy_to_update(mut self, object: ObjectId, update: &mut IncrementalUpdate<'_, '_>) -> Result<ObjectId> {
+        if !self.layers.is_empty() {
+            return Err(err("layers cannot be copied to another document, which has its own (8.11.4.2)"));
+        }
         self.write_fonts()?;
         let mut objects = self.writer.into_objects()?;
         let mut numbers = std::collections::BTreeMap::new();
@@ -822,6 +948,7 @@ impl DocumentBuilder {
         if self.catalog.contains_key("StructTreeRoot") || self.catalog.contains_key("MarkInfo") {
             return Err(err("StructTreeRoot and MarkInfo are managed by the builder"));
         }
+        self.structure.files().try_for_each(|f| self.check_association(f))?;
         let tags: Vec<&PageTags> = self.pages.iter().map(|p| &p.tags).collect();
         self.structure.resolve(&mut self.writer, &tags)
     }
@@ -836,14 +963,18 @@ impl DocumentBuilder {
             next_key - 1
         };
         let mut placed = Vec::with_capacity(self.pages.len());
-        for (page, &id) in self.pages.iter_mut().zip(targets.pages) {
+        let mut pages = std::mem::take(&mut self.pages);
+        for (page, &id) in pages.iter_mut().zip(targets.pages) {
             let page_key = (!page.tags.mcids.is_empty()).then(&mut key);
             if let Some(k) = page_key {
                 page.dict.set("StructParents", k);
             }
             let mut links = Vec::with_capacity(page.links.len());
             for (link, in_structure) in &page.links {
-                let mut d = crate::navigation::link_annotation(link, id, targets)?;
+                let mut d = match link {
+                    PageAnnotation::Link(link) => crate::navigation::link_annotation(link, id, targets)?,
+                    PageAnnotation::File(file) => self.file_annotation(file)?.with("P", id),
+                };
                 let link_key = in_structure.then(&mut key);
                 if let Some(k) = link_key {
                     d.set("StructParent", k);
@@ -868,6 +999,7 @@ impl DocumentBuilder {
             }
             placed.push((page_key, links));
         }
+        self.pages = pages;
         if !tagged {
             return Ok(None);
         }
@@ -914,7 +1046,7 @@ impl DocumentBuilder {
         self.catalog.set("ViewerPreferences", preferences);
     }
 
-    /// Writes the outline, the `Dests` name tree and `PageLabels`.
+    /// Writes the outline, the name trees and `PageLabels`.
     fn write_navigation(&mut self, targets: Targets<'_>, catalog: &mut Dictionary) -> Result<()> {
         if !self.outline.is_empty() {
             let items = std::mem::take(&mut self.outline);
@@ -924,6 +1056,7 @@ impl DocumentBuilder {
             let root = crate::navigation::write_outline(&items, targets, &mut reserve, &mut set)?;
             catalog.set("Outlines", root);
         }
+        let mut trees = Vec::new();
         if !self.named_destinations.is_empty() {
             let mut entries = Vec::new();
             for (name, dest) in &self.named_destinations {
@@ -940,9 +1073,28 @@ impl DocumentBuilder {
             }
             let writer = &mut self.writer;
             let tree = crate::navigation::build_tree(entries, false, &mut |d| writer.add(d));
-            let dests = self.writer.add(tree);
-            let mut names = catalog.get_dictionary("Names").cloned().unwrap_or_default();
-            names.set("Dests", dests);
+            trees.push(("Dests", self.writer.add(tree)));
+        }
+        if !self.files.attached.is_empty() {
+            let files = std::mem::take(&mut self.files.attached);
+            let key = |name: Vec<u8>| Object::String(telchar_syntax::PdfString::literal(name));
+            let entries = files.into_iter().map(|(name, file)| (key(name), file.0.into())).collect();
+            let writer = &mut self.writer;
+            let tree = crate::navigation::build_tree(entries, false, &mut |d| writer.add(d));
+            trees.push(("EmbeddedFiles", self.writer.add(tree)));
+        }
+        if !trees.is_empty() {
+            let mut names = match self.catalog.remove(b"Names") {
+                None => Dictionary::new(),
+                Some(Object::Dictionary(names)) => names,
+                Some(_) => return Err(err("Names shall be a direct dictionary to be completed by the builder")),
+            };
+            for (key, tree) in trees {
+                if names.contains_key(key) {
+                    return Err(err(format!("{key} in Names is managed by the builder")));
+                }
+                names.set(key, tree);
+            }
             catalog.set("Names", names);
         }
         if !self.page_labels.is_empty() {

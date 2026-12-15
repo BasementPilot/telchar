@@ -1,11 +1,12 @@
 //! Graphics state parameter dictionaries (ISO 32000-2 8.4.5) and form
 //! XObjects (8.10).
 
-use crate::builder::{DocumentBuilder, Resources};
+use crate::builder::{DocumentBuilder, ResourceKind, Resources};
 use crate::content::{ContentBuilder, LineCap, LineJoin};
 use crate::geometry::{Matrix, Rect, number, numbers};
+use crate::optional::OptionalContent;
 use crate::transparency::{SoftMask, TransparencyGroup};
-use telchar_syntax::{Dictionary, Error, ErrorKind, Object, ObjectId, Result};
+use telchar_syntax::{Dictionary, Error, ErrorKind, Name, Object, ObjectId, Result};
 
 fn bad(m: impl Into<String>) -> Error {
     Error::new(ErrorKind::InvalidContent, m)
@@ -243,6 +244,21 @@ impl FormBuilder {
     /// The form's own resources (an independent form XObject, 8.10.1).
     pub fn resources(&mut self) -> &mut Resources {
         &mut self.resources
+    }
+
+    /// Begins content that is only visible if the layer is on, like
+    /// [`PageBuilder::begin_layer`](crate::PageBuilder::begin_layer). To make
+    /// the whole form optional, use [`DocumentBuilder::set_visibility`].
+    pub fn begin_layer(&mut self, layer: impl Into<OptionalContent>) -> &mut Self {
+        let list = self.resources.add(ResourceKind::Properties, layer.into().0);
+        self.content.begin_property_list(&Name::from_static("OC"), &list);
+        self
+    }
+
+    /// Ends the content begun by [`FormBuilder::begin_layer`].
+    pub fn end_layer(&mut self) -> &mut Self {
+        self.content.end_marked_content();
+        self
     }
 
     /// Writes the form with the entries of Table 93.

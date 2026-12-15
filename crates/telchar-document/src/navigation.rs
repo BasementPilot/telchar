@@ -4,6 +4,7 @@
 //! 12.6.4.8).
 
 use crate::geometry::{Rect, number};
+use crate::optional::OptionalContent;
 use crate::structure::{ElementId, Resolved};
 use telchar_file::PdfFile;
 use telchar_syntax::{Dictionary, Error, ErrorKind, Object, ObjectId, PdfString, Result, encode_text_string};
@@ -188,13 +189,15 @@ pub struct Link {
     /// `QuadPoints`: the active areas of a link that wraps over several
     /// lines. They shall lie inside `rect` (Table 176).
     pub areas: Vec<Rect>,
+    /// `OC`: when the link is active (8.11.3.3).
+    pub visibility: Option<OptionalContent>,
 }
 
 impl Link {
     /// A link without description.
     #[must_use]
     pub fn new(rect: Rect, target: Target) -> Self {
-        Self { rect, target, contents: None, areas: Vec::new() }
+        Self { rect, target, contents: None, areas: Vec::new(), visibility: None }
     }
 
     /// Sets the description.
@@ -218,6 +221,9 @@ pub(crate) fn link_annotation(link: &Link, page: ObjectId, targets: Targets<'_>)
     d.set(key, value);
     if let Some(c) = &link.contents {
         d.set("Contents", encode_text_string(c));
+    }
+    if let Some(visibility) = link.visibility {
+        d.set("OC", visibility.0);
     }
     let outer = link.rect;
     let mut quads = Vec::with_capacity(link.areas.len() * 8);

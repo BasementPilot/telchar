@@ -222,6 +222,25 @@ impl ContentBuilder {
         self
     }
 
+    /// `BDC` with a property list in the `Properties` resources (14.6.2),
+    /// given by its resource name.
+    ///
+    /// [`PageBuilder::begin_layer`](crate::PageBuilder::begin_layer) and
+    /// similar methods register the property list as well.
+    pub fn begin_property_list(&mut self, tag: &Name, properties: &Name) -> &mut Self {
+        if self.in_path() {
+            self.fail("marked content is not allowed inside a path object (14.6.1)");
+            return self;
+        }
+        self.name(tag);
+        self.raw(b" ");
+        self.name(properties);
+        self.raw(b" BDC\n");
+        let in_text = self.in_text();
+        self.marks.push(Mark { kind: MarkKind::Other, in_text });
+        self
+    }
+
     /// `EMC`: ends the innermost marked-content sequence opened by
     /// `begin_artifact`, `begin_span` or `begin_marked_content`.
     pub fn end_marked_content(&mut self) -> &mut Self {

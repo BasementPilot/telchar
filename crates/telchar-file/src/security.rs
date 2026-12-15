@@ -137,6 +137,9 @@ pub enum Access {
     User,
     /// The owner password; everything is allowed.
     Owner,
+    /// None. Only the embedded files are encrypted, and they cannot be read
+    /// (`AuthEvent` `EFOpen`, Table 25). [`Permissions`] apply.
+    Locked,
 }
 
 /// How an existing file is encrypted.
@@ -171,7 +174,7 @@ impl EncryptionInfo {
     pub fn allowed(&self) -> Permissions {
         match self.access {
             Access::Owner => Permissions::ALL,
-            Access::User => self.permissions,
+            Access::User | Access::Locked => self.permissions,
         }
     }
 }
@@ -203,6 +206,7 @@ pub struct Encryption {
     permissions: Permissions,
     algorithm: EncryptionAlgorithm,
     encrypt_metadata: bool,
+    only_files: bool,
     mac: bool,
     random: Option<Random>,
 }
@@ -213,6 +217,7 @@ impl std::fmt::Debug for Encryption {
             .field("permissions", &self.permissions)
             .field("algorithm", &self.algorithm)
             .field("encrypt_metadata", &self.encrypt_metadata)
+            .field("only_files", &self.only_files)
             .field("mac", &self.mac)
             .finish_non_exhaustive()
     }
@@ -232,6 +237,7 @@ impl Encryption {
             permissions: Permissions::ALL,
             algorithm: EncryptionAlgorithm::default(),
             encrypt_metadata: true,
+            only_files: false,
             mac: false,
             random: None,
         }
@@ -256,6 +262,18 @@ impl Encryption {
     #[must_use]
     pub fn with_plain_metadata(mut self) -> Self {
         self.encrypt_metadata = false;
+        self
+    }
+
+    /// Encrypts only the embedded files (7.6.6). All other content can be
+    /// read in the file without a password.
+    ///
+    /// Viewers may nevertheless ask for the password when the document is
+    /// opened: the standard security handler supports no crypt filters that
+    /// ask later (7.6.4.1).
+    #[must_use]
+    pub fn with_only_embedded_files(mut self) -> Self {
+        self.only_files = true;
         self
     }
 
@@ -318,7 +336,8 @@ impl Encryption {
         let mut perms: [u8; 16] = random.bytes();
         perms[..4].copy_from_slice(&bits.to_le_bytes());
         perms[4..8].fill(0xff);
-        perms[8] = if self.encrypt_metadata { b'T' } else { b'F' };
+        let encrypt_metadata = self.encrypt_metadata && !self.only_files;
+        perms[8] = if encrypt_metadata { b'T' } else { b'F' };
         perms[9..12].copy_from_slice(b"adb");
         let perms = aes(&key)?.encrypt_block(&perms);
 
@@ -337,8 +356,8 @@ impl Encryption {
             .with("V", version)
             .with("R", revision)
             .with("CF", Dictionary::new().with("StdCF", filter))
-            .with("StmF", Object::name("StdCF"))
-            .with("StrF", Object::name("StdCF"))
+            .with("StmF", Object::name(if self.only_files { "Identity" } else { "StdCF" }))
+            .with("StrF", Object::name(if self.only_files { "Identity" } else { "StdCF" }))
             .with("O", PdfString::hex(o))
             .with("U", PdfString::hex(u))
             .with("OE", PdfString::hex(oe))
@@ -346,7 +365,10 @@ impl Encryption {
             // A 32-bit two's complement number (7.6.4.2 NOTE).
             .with("P", i64::from(bits.cast_signed()))
             .with("Perms", PdfString::hex(perms.to_vec()));
-        if !self.encrypt_metadata {
+        if self.only_files {
+            dict.set("EFF", Object::name("StdCF"));
+        }
+        if !encrypt_metadata {
             dict.set("EncryptMetadata", false);
         }
         let mac_salt = self.mac.then(|| random.bytes::<32>().to_vec());
@@ -362,10 +384,10 @@ impl Encryption {
                 version,
                 revision,
                 key_bits: 256,
-                streams: method,
-                strings: method,
+                streams: if self.only_files { CryptMethod::Identity } else { method },
+                strings: if self.only_files { CryptMethod::Identity } else { method },
                 embedded_files: method,
-                encrypt_metadata: self.encrypt_metadata,
+                encrypt_metadata,
                 permissions: self.permissions,
                 access: Access::Owner,
                 requires_mac: self.mac,
@@ -601,10 +623,16 @@ impl Security {
             Some(_) => return Err(invalid("EncryptMetadata shall be a boolean")),
         };
         let mut problems = Vec::new();
+        let only_files = Self::asks_for_files_only(dict);
         let (key, access) = if key_length == 32 {
-            let found = Self::authenticate(dict, password)?;
-            Self::check_perms(dict, &found.0, bits, encrypt_metadata, &mut problems)?;
-            found
+            match Self::authenticate(dict, password) {
+                Ok(found) => {
+                    Self::check_perms(dict, &found.0, bits, encrypt_metadata, &mut problems)?;
+                    found
+                }
+                Err(_) if only_files && password.is_empty() => (Vec::new(), Access::Locked),
+                Err(e) => return Err(e),
+            }
         } else {
             let legacy = Legacy {
                 revision,
@@ -615,10 +643,12 @@ impl Security {
                 file_id,
                 encrypt_metadata,
             };
+            let is_empty = password.is_empty();
             let password = Legacy::pad(password);
             let owner = password.and_then(|p| legacy.authenticate_owner(&p)).map(|k| (k, Access::Owner));
             owner
                 .or_else(|| password.and_then(|p| legacy.authenticate_user(&p)).map(|k| (k, Access::User)))
+                .or_else(|| (only_files && is_empty).then(|| (Vec::new(), Access::Locked)))
                 .ok_or_else(Self::wrong_password)?
         };
         let requires_mac = version >= 5 && bits & Permissions::NO_MAC == 0;
@@ -640,7 +670,7 @@ impl Security {
             info: EncryptionInfo {
                 version,
                 revision,
-                key_bits: key.len() * 8,
+                key_bits: key_length * 8,
                 streams: CryptMethod::Rc4,
                 strings: CryptMethod::Rc4,
                 embedded_files: CryptMethod::Rc4,
@@ -662,9 +692,28 @@ impl Security {
         Ok(security)
     }
 
+    /// Whether only embedded files are encrypted, and readers need the
+    /// password only for them (`EFOpen`, Table 25).
+    fn asks_for_files_only(dict: &Dictionary) -> bool {
+        let plain = |key: &str| dict.get(key).is_none_or(|f| f.as_name().is_some_and(|n| *n == "Identity"));
+        let filters = dict.get_dictionary("CF");
+        let filter = dict.get_name("EFF").and_then(|eff| filters?.get_bytes(eff.as_bytes())?.as_dictionary());
+        dict.get_integer("V").is_some_and(|v| v >= 4)
+            && plain("StmF")
+            && plain("StrF")
+            && filter.and_then(|f| f.get_name("AuthEvent")).is_some_and(|event| *event == "EFOpen")
+    }
+
     /// The keys for the MAC, if the file can have one.
     pub(crate) fn mac_keys(&self) -> Option<MacKeys> {
+        if self.info.access == Access::Locked {
+            return None;
+        }
         self.mac_salt.as_ref().map(|salt| MacKeys { file_key: self.key.clone(), salt: salt.clone() })
+    }
+
+    pub(crate) fn locked() -> Error {
+        Error::new(ErrorKind::InvalidPassword, "the embedded files can only be read with the password")
     }
 
     fn wrong_password() -> Error {
@@ -800,6 +849,7 @@ impl Security {
         };
         match method {
             CryptMethod::Identity => return Ok(data.to_vec()),
+            _ if self.info.access == Access::Locked => return Err(Self::locked()),
             CryptMethod::Rc4 => return Ok(rc4(&self.object_key(id, false), data)),
             // Some writers leave empty strings and streams as they are.
             _ if data.is_empty() => return Ok(Vec::new()),
@@ -815,6 +865,9 @@ impl Security {
 
     fn encrypt(&self, method: CryptMethod, id: ObjectId, data: &[u8], nonces: &mut Nonces) -> Result<Vec<u8>> {
         let cbc = |aes: &Aes, iv: [u8; 16]| [&iv[..], &aes.encrypt_cbc_padded(&iv, data)].concat();
+        if method != CryptMethod::Identity && self.info.access == Access::Locked {
+            return Err(Self::locked());
+        }
         Ok(match method {
             CryptMethod::Identity => data.to_vec(),
             CryptMethod::Rc4 => rc4(&self.object_key(id, false), data),
