@@ -23,11 +23,13 @@
 //! ```
 
 use crate::builder::DocumentBuilder;
+use crate::collection::CollectionItem;
 use crate::content::{ContentBuilder, FillRule, LineCap, LineJoin};
 use crate::geometry::Rect;
 use crate::graphics::FormBuilder;
 use crate::navigation::{read_tree, uri_ascii};
 use crate::optional::OptionalContent;
+use crate::presentation_check::is_thumbnail;
 use crate::reader::{Document, PageInfo};
 use crate::structure::err;
 use telchar_file::{Version, md5};
@@ -50,7 +52,8 @@ pub enum Relationship {
     Alternative,
     /// A supplemental representation, for example MathML of an equation.
     Supplement,
-    /// An encrypted document that the reader should show instead (7.6.7).
+    /// An encrypted document that the reader should show instead (7.6.7), see
+    /// [`DocumentBuilder::set_encrypted_payload`].
     EncryptedPayload,
     /// Data of the interactive form.
     FormData,
@@ -110,6 +113,8 @@ pub struct AttachedFile {
     relationship: Relationship,
     created: Option<PdfDate>,
     modified: Option<PdfDate>,
+    items: Vec<(String, CollectionItem)>,
+    thumbnail: Option<ObjectId>,
 }
 
 impl AttachedFile {
@@ -122,6 +127,8 @@ impl AttachedFile {
             relationship: Relationship::default(),
             created: None,
             modified: None,
+            items: Vec::new(),
+            thumbnail: None,
         }
     }
 
@@ -185,13 +192,30 @@ impl AttachedFile {
         self
     }
 
+    /// Sets the value of a field of the collection (7.11.6), see
+    /// [`Collection::with_field`](crate::Collection::with_field). Fields
+    /// about the file itself, such as its size, need no value.
+    #[must_use]
+    pub fn with_item(mut self, key: impl Into<String>, value: impl Into<CollectionItem>) -> Self {
+        self.items.push((key.into(), value.into()));
+        self
+    }
+
+    /// Sets a thumbnail (12.3.4, PDF 2.0), an image of the document in
+    /// `DeviceGray`, `DeviceRGB` or an indexed colour space based on them.
+    #[must_use]
+    pub fn with_thumbnail(mut self, image: ObjectId) -> Self {
+        self.thumbnail = Some(image);
+        self
+    }
+
     /// The file specification dictionary without `EF` (Table 43).
     fn specification(&self, version: Version) -> Result<Dictionary> {
         if self.name.is_empty() {
             return Err(err("a file needs a name"));
         }
         if self.relationship == Relationship::EncryptedPayload {
-            return Err(telchar_syntax::Error::unsupported("7.6.7", "writing unencrypted wrapper documents"));
+            return Err(err("an encrypted payload is added with set_encrypted_payload (7.6.7)"));
         }
         let mut d = Dictionary::new().with("Type", Object::name("Filespec"));
         match &self.location {
@@ -285,6 +309,16 @@ impl DocumentBuilder {
             complete = file.modified.is_some();
         } else if file.media_type.is_some() || file.created.is_some() || file.modified.is_some() {
             return Err(err("media type and dates are only stored for embedded files (Table 44)"));
+        }
+        if let Some(image) = file.thumbnail {
+            if self.version() < Version::PDF_2_0 {
+                return Err(err("thumbnails of files require PDF 2.0 (Table 43)"));
+            }
+            self.check_thumbnail(image)?;
+            spec.set("Thumb", image);
+        }
+        if let Some(items) = self.add_collection_items(&file.items)? {
+            spec.set("CI", items);
         }
         let id = FileId(self.add_object(spec));
         self.files.added.push((id, complete));
@@ -678,6 +712,9 @@ impl Document<'_> {
         };
         if entry.relationship == Relationship::EncryptedPayload && !d.contains_key("EP") {
             push("7.11.3", format!("file specification {id} of an encrypted payload shall have an EP entry"));
+        }
+        if d.contains_key("Thumb") && !is_thumbnail(self.file(), d).unwrap_or(false) {
+            push("12.3.4", format!("Thumb of file specification {id} shall be an image in a permitted colour space"));
         }
         let Ok(Some(data)) = self.file_data(&entry) else { return };
         if entry.size.is_some_and(|size| usize::try_from(size) != Ok(data.len())) {

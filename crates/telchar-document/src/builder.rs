@@ -8,6 +8,7 @@
 use crate::action::Known;
 use crate::annotation::{Annotation, AnnotationId, AnnotationKind};
 use crate::attachment::{FileAttachment, FileId, Files};
+use crate::collection::CollectionParts;
 use crate::color::{ColorSpace, EmbeddedColorSpace};
 use crate::content::ContentBuilder;
 use crate::content::MarkKind;
@@ -604,6 +605,7 @@ pub struct DocumentBuilder {
     pub(crate) layers: LayerSet,
     pub(crate) view: DocumentView,
     pub(crate) parts: Parts,
+    pub(crate) collections: CollectionParts,
     pub(crate) requirements: Vec<Requirement>,
 }
 
@@ -650,6 +652,7 @@ impl DocumentBuilder {
             layers: LayerSet::default(),
             view: DocumentView::default(),
             parts: Parts::default(),
+            collections: CollectionParts::default(),
             requirements: Vec::new(),
         }
     }
@@ -663,6 +666,10 @@ impl DocumentBuilder {
     /// key, so the output is no longer reproducible.
     pub fn set_encryption(&mut self, encryption: Encryption) -> Result<()> {
         self.writer.set_encryption(encryption)
+    }
+
+    pub(crate) fn is_encrypted(&self) -> bool {
+        self.writer.is_encrypted()
     }
 
     /// Selects the cross-reference format (7.5.4 table, 7.5.8 stream, or
@@ -1126,6 +1133,7 @@ impl DocumentBuilder {
             dict.set("DPart", part);
         }
         self.write_requirements(&mut catalog)?;
+        self.write_collection(&mut catalog)?;
         catalog.set("Pages", self.build_page_tree(&page_ids)?);
         if let Some(root) = structure_root {
             // 14.8.1: tagged PDF requires Marked true.
@@ -1144,6 +1152,7 @@ impl DocumentBuilder {
             "Threads",
             "DPartRoot",
             "Requirements",
+            "Collection",
         ] {
             if catalog.contains_key(key) && self.catalog.contains_key(key) {
                 return Err(err(format!("the catalog entry {key} is set twice")));

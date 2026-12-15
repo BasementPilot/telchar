@@ -99,6 +99,12 @@ impl FileWriter {
         Ok(())
     }
 
+    /// Whether the file will be encrypted.
+    #[must_use]
+    pub fn is_encrypted(&self) -> bool {
+        self.encryption.is_some()
+    }
+
     /// Writes a linearized file (Annex F), in which a reader finds the
     /// first page and everything it needs at the beginning.
     ///

@@ -150,7 +150,7 @@ fn requirements_for_writing() {
     }
     assert!(doc.add_file(&AttachedFile::external("a").with_media_type("text/plain")).is_err());
     let payload = AttachedFile::embedded("a", "").with_relationship(Relationship::EncryptedPayload);
-    assert_eq!(doc.add_file(&payload).unwrap_err().kind, ErrorKind::Unsupported("7.6.7"));
+    assert!(doc.add_file(&payload).unwrap_err().message.contains("set_encrypted_payload"));
 
     // Associations that only show up when the page or document is finished.
     let mut page = page();

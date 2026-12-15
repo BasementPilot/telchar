@@ -125,6 +125,10 @@ impl Requirement {
         Self { kind, version: None, penalty: 100, scripts: Vec::new() }
     }
 
+    pub(crate) fn kind(&self) -> RequirementKind {
+        self.kind
+    }
+
     /// Sets how much is lost without the feature, from 0 (it is optional) to
     /// 100. Programs add up the values of what they do not support, and
     /// should not show a document with a sum above 100 (12.11.3).

@@ -28,6 +28,8 @@ pub mod attachment;
 pub mod attributes;
 pub mod builder;
 pub mod calculator;
+pub mod collection;
+pub mod collection_reader;
 pub mod color;
 pub mod content;
 pub mod decode;
@@ -87,6 +89,11 @@ pub use attributes::{
 };
 pub use builder::{DocumentBuilder, PAGE_TREE_FANOUT, PageBuilder, ResourceKind, Resources};
 pub use calculator::Calculator;
+pub use collection::{
+    Collection, CollectionColors, CollectionField, CollectionFieldKind, CollectionItem, CollectionLayout,
+    CollectionSplit, CollectionValue, CollectionView, EncryptedPayload, Folder, FolderId,
+};
+pub use collection_reader::{CollectionFile, CollectionInfo, FolderInfo, PayloadInfo};
 pub use color::{
     ColorSpace, DeviceN, DeviceNAttributes, EmbeddedColorSpace, MixingHints, NamedColorSpace, WHITE_D50, WHITE_D65,
 };

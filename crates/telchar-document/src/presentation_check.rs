@@ -6,6 +6,7 @@ use crate::presentation::{Duplex, PageBox, PageLayout, PageMode, is_thumbnail_sp
 use crate::reader::{Document, PageInfo};
 use crate::structure::err;
 use crate::tags::Push;
+use telchar_file::PdfFile;
 use telchar_syntax::{Dictionary, Object, ObjectId, Result, decode_text_string};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -251,19 +252,27 @@ impl Document<'_> {
         }
         if page.dict.contains_key("Thumb") {
             let id = page.dict.get_reference("Thumb").ok_or_else(|| err("Thumb shall be a stream (Table 31)"))?;
-            let dict = file.stream_dictionary(id)?.ok_or_else(|| err("Thumb shall be a stream (Table 31)"))?;
-            let space = match dict.get("ColorSpace").map(|o| file.resolve(o)).transpose()? {
-                // The base of an indexed colour space may be a reference, too.
-                Some(Object::Array(items)) => {
-                    let items = items.iter().take(2).map(|o| file.resolve(o));
-                    Object::Array(items.collect::<Result<_>>()?)
-                }
-                other => other.unwrap_or(Object::Null),
-            };
-            if !is_thumbnail_space(&space, |o| o) {
+            file.stream_dictionary(id)?.ok_or_else(|| err("Thumb shall be a stream (Table 31)"))?;
+            if !is_thumbnail(file, &page.dict)? {
                 push("12.3.4", format!("the thumbnail of page {} has a colour space that is not allowed", page.id));
             }
         }
         Ok(())
     }
+}
+
+/// Whether `Thumb` of a page, file or folder is a stream with a colour space
+/// that thumbnails may have (12.3.4).
+pub(crate) fn is_thumbnail(file: &PdfFile<'_>, owner: &Dictionary) -> Result<bool> {
+    let Some(id) = owner.get_reference("Thumb") else { return Ok(false) };
+    let Some(dict) = file.stream_dictionary(id)? else { return Ok(false) };
+    let space = match dict.get("ColorSpace").map(|o| file.resolve(o)).transpose()? {
+        // The base of an indexed colour space may be a reference, too.
+        Some(Object::Array(items)) => {
+            let items = items.iter().take(2).map(|o| file.resolve(o));
+            Object::Array(items.collect::<Result<_>>()?)
+        }
+        other => other.unwrap_or(Object::Null),
+    };
+    Ok(is_thumbnail_space(&space, |o| o))
 }

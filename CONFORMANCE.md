@@ -60,10 +60,10 @@ independent validator was available.
 | 7.6.4 | Standard security handler, revisions 2–4 (deprecated) | Read and update only | file `security` | Revision 5 raises Unsupported |
 | 7.6.5 | Public-key security handlers | Unsupported | file | Follow-up of M13 |
 | 7.6.6 | Crypt filters, `Identity`, unencrypted metadata, encryption of embedded files only | Done | file `security`, document `attachments`, example `attachments-encrypted.pdf` | Written: one filter for everything, optionally without metadata, or for embedded files only. MuPDF ignores `EFF`; the result was checked with pypdf and `cryptography` |
-| 7.6.7 | Unencrypted wrapper documents | Unsupported | document `attachments` | — |
-| 7.11.1–7.11.3, 7.11.5 | File specifications: strings and dictionaries, paths, URLs, `UF`, `Desc`, `AFRelationship` | Done | document `attachment`, `attachments` | `RF` (related files), `ID`, `V` and `Thumb` are not written |
+| 7.6.7 | Unencrypted wrapper documents: writing, reading, diagnostics | Done | document `collections`, `tools/verify_collections.py` (pypdf, MuPDF) | The payload is the caller's encrypted file; its security handler is not checked against the stated filter |
+| 7.11.1–7.11.3, 7.11.5 | File specifications: strings and dictionaries, paths, URLs, `UF`, `Desc`, `AFRelationship` | Done | document `attachment`, `attachments` | `RF` (related files), `ID` and `V` are not written |
 | 7.11.4 | Embedded files: media type, size, dates, checksum; `EmbeddedFiles` name tree | Done | document `attachments`, `tools/verify_attachments.py` (pypdf, MuPDF) | — |
-| 7.11.6 | Portable collections | Planned | — | — |
+| 7.11.6 | Collection items and subitems of files and folders | Done | document `collections`, `tools/verify_collections.py` (pypdf) | — |
 | ISO/TS 32003 | AES-256-GCM (`AESV4`, `V` 6, `R` 7) with extension declaration | Done | crypto, file `security`, example `encrypted-gcm.pdf` | Verified with a decryptor in Python (`tools/verify_encryption.py`), as no available reader supports it |
 | 7.12 | Extensions dictionary | Partial | file `extension` | Written for ISO/TS 32001 to 32004; extensions of other developers are kept, not created |
 | ISO/TS 32001 | SHA-3 and SHAKE256 in signatures and time-stamps | Done | crypto, pki, document `signature` | — |
@@ -193,8 +193,7 @@ independent validator was available.
 | 8.9.7 | Inline images: reading, writing, diagnostics for pages and form XObjects | Done | document `inline_image`, `images`, `tools/verify_images.py` (MuPDF, pdfminer, Windows PDF engine) | Not checked in patterns and Type 3 fonts; the limit of 4096 bytes is not reported when reading |
 | 14.11.2 | Page boundaries and their guidelines (`BoxColorInfo`); boxes are checked against MediaBox | Done | document `actions`, `tools/verify_presentation.py` (MuPDF, pypdf) | — |
 | 14.11.5 | Output intents of documents and pages (Table 401) | Done | document `output_intent`, veraPDF (PDF/A-4 rules) | `DestOutputProfileRef`, `MixingHints` and `SpectralData` are not written |
-| 7.6.7 | Unencrypted wrapper documents | Planned | — | — |
-| 7.11.6, 12.3.5 | Collections (portfolios) | Planned | — | — |
+| 12.3.5, 12.3.6 | Collections (portfolios): fields, view, sorting, colours, split, folders, navigators; reading, diagnostics | Done | document `collections`, `tools/verify_collections.py` (pypdf, MuPDF) | Not tested in a viewer that presents collections. Collections of existing files cannot be changed. Names in folders are compared without canonical equivalence (ADR 0016) |
 | 8.9.5.4 | Alternate images | Planned | — | — |
 | 8.10.4 | Reference XObjects | Planned | — | — |
 | 10.4–10.7 | Colour conversion for devices, transfer functions, halftones, scan conversion | Planned | — | Work of a renderer; the entries of graphics states that control it are not written |

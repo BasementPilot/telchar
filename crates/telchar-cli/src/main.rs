@@ -10,6 +10,8 @@
 //! telchar objects <file>   every indirect object
 //! telchar files <file> [--extract <folder>]
 //!                           attached files; writes them to the folder
+//! telchar collection <file>
+//!                           the collection (portfolio): fields, folders, files
 //! telchar layers <file>    the layers (optional content) and their states
 //! telchar parts <file>     the document parts with their metadata
 //! telchar requirements <file>
@@ -37,8 +39,8 @@
 
 use telchar::document::{AllowedChanges, SignatureKind, SignatureReport, TimeSource, VerificationOptions};
 use telchar::document::{
-    AnnotationInfo, ChoiceKind, Document, FieldInfo, FieldType, FieldValue, FileEntry, Permissions, StructureKid,
-    WtpdfLevel,
+    AnnotationInfo, ChoiceKind, CollectionFile, CollectionValue, Document, FieldInfo, FieldType, FieldValue, FileEntry,
+    Permissions, StructureKid, WtpdfLevel,
 };
 use telchar::file::CryptMethod;
 use telchar::pki::{Certificate, chain::Store};
@@ -63,7 +65,7 @@ fn main() -> ExitCode {
     let password = password.or_else(|| std::env::var("TELCHAR_PASSWORD").ok()).unwrap_or_default();
     let (Some(command), Some(path)) = (args.first(), args.get(1)) else {
         eprintln!(
-            "usage: telchar <info|check|wtpdf|tags|pages|objects|files|layers|parts|requirements|annotations|actions|fields|fill|signatures> <file.pdf> [<name>=<value>...] [--password <password>] [--trust <certificates.pem>] [--extract <folder>] [--output <file.pdf>] [--font <file>]"
+            "usage: telchar <info|check|wtpdf|tags|pages|objects|files|collection|layers|parts|requirements|annotations|actions|fields|fill|signatures> <file.pdf> [<name>=<value>...] [--password <password>] [--trust <certificates.pem>] [--extract <folder>] [--output <file.pdf>] [--font <file>]"
         );
         return ExitCode::from(2);
     };
@@ -188,6 +190,21 @@ fn print_file(file: &FileEntry) {
     println!();
     if let Some(description) = &file.description {
         println!("  {}", printable(description));
+    }
+}
+
+fn print_collection_file(file: &CollectionFile) {
+    print!("  ");
+    print_file(&file.file);
+    for (key, item) in &file.items {
+        let value = match &item.value {
+            Some(CollectionValue::Text(text)) => text.clone(),
+            Some(CollectionValue::Date(date)) => date.to_string(),
+            Some(CollectionValue::Integer(v)) => v.to_string(),
+            Some(CollectionValue::Real(v)) => v.to_string(),
+            None => String::new(),
+        };
+        println!("    {} = {}{}", printable(key), printable(item.prefix.as_deref().unwrap_or("")), printable(&value));
     }
 }
 
@@ -474,6 +491,31 @@ fn run(
                     println!("wrote {}", path.display());
                 }
             }
+            Ok(ExitCode::SUCCESS)
+        }
+        "collection" => {
+            if let Some(payload) = doc.encrypted_payload()? {
+                let version = payload.version.map(|v| format!(" {v}")).unwrap_or_default();
+                println!("wrapper of a document encrypted with {}{}", printable(&payload.filter), printable(&version));
+            }
+            let Some(collection) = doc.collection()? else {
+                println!("no collection");
+                return Ok(ExitCode::SUCCESS);
+            };
+            for (key, field) in &collection.fields {
+                println!("field {}: {} ({:?})", printable(key), printable(&field.name), field.kind);
+            }
+            for (index, folder) in collection.folders.iter().enumerate() {
+                let mut path = folder.name.clone();
+                let mut parent = folder.parent;
+                while let Some(folder) = parent.and_then(|p| collection.folders.get(p)) {
+                    path = format!("{}/{path}", folder.name);
+                    parent = folder.parent;
+                }
+                println!("{}/", printable(&path));
+                collection.files.iter().filter(|f| f.folder == Some(index)).for_each(print_collection_file);
+            }
+            collection.files.iter().filter(|f| f.folder.is_none()).for_each(print_collection_file);
             Ok(ExitCode::SUCCESS)
         }
         "layers" => {

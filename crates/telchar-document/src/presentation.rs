@@ -710,7 +710,7 @@ impl DocumentBuilder {
         Ok(())
     }
 
-    fn check_thumbnail(&self, image: ObjectId) -> Result<()> {
+    pub(crate) fn check_thumbnail(&self, image: ObjectId) -> Result<()> {
         let Some(IndirectBody::Stream(Stream { dict, .. })) = self.object(image) else {
             return Err(err("a thumbnail shall be an image of this document (12.3.4)"));
         };
