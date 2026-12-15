@@ -55,7 +55,7 @@ absent if the image ends properly; data that are cut off are an error, not half 
 
 **Chrominance is interpolated.** T.81 does not say how components with fewer samples are enlarged. Telchar takes their samples to be in
 the middle of the pixels they stand for, and mixes neighbours linearly. For the usual factor 2 that is what libjpeg does, with differences of at
-most 4; for other factors libjpeg repeats samples, or does not decode the image at all.
+most 4; for images of up to 4 pixels in width and for other factors libjpeg repeats samples, or does not decode the image at all.
 
 **Redacted JPEG images become lossless.** Coding them again would change the rest of the image. Damaged images are treated like
 those with unsupported features: redaction is an error unless the caller permits to remove them as a whole.
