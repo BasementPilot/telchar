@@ -55,10 +55,41 @@ Every limitation in CONFORMANCE.md belongs to a milestone here or to "Left out o
 below. A milestone that closes a gap removes it from the matrix; one that finds a new gap adds it to both.
 A milestone can be split into several commits.
 
-All milestones are done. What Acrobat Reader confirmed, what it does differently and what could not be tested is in
+All milestones up to M39 are done. What Acrobat Reader confirmed, what it does differently and what could not be tested is in
 [viewers.md](viewers.md).
 
-Next: PDF/X-4 with the test suites in `spec/print`, PDF/A-4 and PDF/UA-2 identification schemas, checked with veraPDF.
+### Next: M40 PDF/X-4 (ISO 15930-7:2010)
+
+PDF/X-4 is a restriction of PDF 1.6, not a part of PDF 2.0 (that is PDF/X-6, ISO 15930-9). Telchar can write
+everything that such a file contains; what is missing is a mode that enforces the rules, and a check of existing files.
+The text of ISO 15930-7 is not in `spec/`. The rules below come from secondary sources: the PDF/X-6 application notes of
+printtechnologies.org, the Library of Congress (fdd000124), iText, mPDF and other projects, and the X-4 files of the
+Altona and Ghent suites. They must be compared with the standard before a file is called conforming.
+
+| Part | Rules on which the sources agree | Exists already |
+|---|---|---|
+| Version | based on PDF 1.6; the files of both suites have the header 1.7, object streams and cross-reference streams | `DocumentBuilder::with_version` |
+| Identification | `pdfxid:GTS_PDFXVersion` = `PDF/X-4`, namespace `http://www.npes.org/pdfx/ns/id/` | `Metadata::properties`, no field of its own |
+| Metadata | XMP with title, the dates, `xmpMM` `DocumentID`, `VersionID`, `RenditionClass`; `pdf:Trapped` `True` or `False`; same values in the information dictionary | all but `xmpMM` as fields |
+| Output intent | one for the document, `GTS_PDFX`, embedded printer profile for gray, RGB or CMYK; none for pages | `OutputIntent` also accepts display profiles |
+| Colour | device colours only if they fit the output intent or a default colour space; one alternate for each spot colour | colour spaces, default colour spaces, reader; no such check |
+| Boxes | `TrimBox` or `ArtBox`, not both, inside `BleedBox` and `MediaBox` | page boundaries |
+| Fonts | all embedded | always for text of pages; form fields may use standard fonts |
+| Forbidden | encryption, scripts and actions, form fields and annotations inside the `BleedBox`, PostScript and reference XObjects, external data, OPI, transfer functions, LZW | readers for all of these |
+| Permitted | transparency, layers, JPEG 2000, JBIG2, 16-bit images, OpenType fonts | yes |
+
+Only the standard can settle: versions of ICC profiles, the blending colour space of page groups, overprinting with
+ICC-based CMYK, `AS` in layer configurations, halftones, alternate images, attached files, signatures, annotations that touch
+the `BleedBox`, and whether the header 1.7 is right.
+
+Steps: (1) `DocumentBuilder` for PDF/X-4, which adds identification and metadata and refuses what is forbidden;
+(2) `Document::check_pdfx` and the CLI command `pdfx`; (3) an example with a CMYK profile that may be redistributed, spot
+colours, transparency and layers; (4) the files of the Altona and Ghent suites have to pass, altered copies have to fail.
+First, examine what `telchar check` reports for files of the Ghent suites (7.5.4 free objects, F.4.2 hint tables, 14.3.2
+metadata): the files or the checks are wrong. veraPDF does not check PDF/X and Acrobat Reader has no preflight, so an
+independent verdict needs Acrobat Pro or pdfToolbox.
+
+After that: PDF/X-6, PDF/A-4 and PDF/UA-2, the last two checked with veraPDF.
 
 ### Left out on purpose
 
