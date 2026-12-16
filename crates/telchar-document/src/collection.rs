@@ -28,7 +28,6 @@
 
 use crate::attachment::{AttachedFile, FileId};
 use crate::builder::DocumentBuilder;
-use crate::requirement::RequirementKind;
 use crate::structure::err;
 use telchar_file::{PdfFile, Version};
 use telchar_syntax::{
@@ -317,6 +316,10 @@ pub struct Collection {
     sort: Vec<(String, bool)>,
     colors: Option<CollectionColors>,
     split: Option<CollectionSplit>,
+    /// Entries of an existing collection that Telchar does not know.
+    pub(crate) other: Dictionary,
+    /// The navigator of an existing collection, and its layouts.
+    pub(crate) navigator: Option<(Vec<CollectionLayout>, Object)>,
 }
 
 impl Collection {
@@ -334,6 +337,14 @@ impl Collection {
         self
     }
 
+    /// Removes the field with this key, also from the order of the files.
+    #[must_use]
+    pub fn without_field(mut self, key: &str) -> Self {
+        self.fields.retain(|(k, _)| k != key);
+        self.sort.retain(|(k, _)| k != key);
+        self
+    }
+
     /// Sets how the files are shown at first.
     #[must_use]
     pub fn with_view(mut self, view: CollectionView) -> Self {
@@ -347,6 +358,24 @@ impl Collection {
     pub fn with_initial_file(mut self, file: FileId) -> Self {
         self.initial = Some(file);
         self
+    }
+
+    /// Shows the pages of the document at first again.
+    #[must_use]
+    pub fn without_initial_file(mut self) -> Self {
+        self.initial = None;
+        self
+    }
+
+    /// Removes the order of the files; see [`Collection::sorted_by`].
+    #[must_use]
+    pub fn unsorted(mut self) -> Self {
+        self.sort.clear();
+        self
+    }
+
+    pub(crate) fn initial(&self) -> Option<FileId> {
+        self.initial
     }
 
     /// Sorts the files by a field. Further calls add fields that decide
@@ -374,12 +403,12 @@ impl Collection {
 
 /// Identifies a folder that was added to a document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FolderId(usize);
+pub struct FolderId(pub(crate) usize);
 
 /// A folder of a collection (Table 159, PDF 2.0).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Folder {
-    name: String,
+    pub(crate) name: String,
     description: Option<String>,
     created: Option<PdfDate>,
     modified: Option<PdfDate>,
@@ -497,20 +526,45 @@ pub(crate) fn split_folder(key: &str) -> Option<(i64, &str)> {
 }
 
 #[derive(Debug)]
-struct FolderNode {
-    parent: Option<usize>,
-    folder: Folder,
+pub(crate) struct FolderNode {
+    pub(crate) parent: Option<usize>,
+    pub(crate) folder: Folder,
+    /// `ID`.
+    pub(crate) number: i64,
+    /// The object of an existing folder.
+    pub(crate) id: Option<ObjectId>,
+    /// Its other entries.
+    pub(crate) entries: Dictionary,
+    pub(crate) removed: bool,
 }
 
 /// The collection of a document that is being built.
 #[derive(Debug, Default)]
 pub(crate) struct CollectionParts {
-    collection: Option<Collection>,
-    /// The root first. The index is the number of the folder.
-    folders: Vec<FolderNode>,
+    pub(crate) collection: Option<Collection>,
+    /// The root first, and each folder after its parent unless an existing
+    /// one was moved.
+    pub(crate) folders: Vec<FolderNode>,
     payload: Option<FileId>,
     /// The types of the values that were given.
-    values: Vec<(String, Option<CollectionFieldKind>)>,
+    pub(crate) values: Vec<(String, Option<CollectionFieldKind>)>,
+}
+
+impl CollectionParts {
+    pub(crate) fn is_used(&self) -> bool {
+        self.collection.is_some() || !self.folders.is_empty() || self.payload.is_some()
+    }
+
+    pub(crate) fn folder_mut(&mut self, folder: FolderId) -> Result<&mut FolderNode> {
+        let node = self.folders.get_mut(folder.0).filter(|f| !f.removed);
+        node.ok_or_else(|| err("the folder was not added to this document"))
+    }
+
+    /// The folder, unless it was removed.
+    pub(crate) fn folder(&self, folder: FolderId) -> Result<&FolderNode> {
+        let node = self.folders.get(folder.0).filter(|f| !f.removed);
+        node.ok_or_else(|| err("the folder was not added to this document"))
+    }
 }
 
 impl DocumentBuilder {
@@ -534,31 +588,38 @@ impl DocumentBuilder {
         if self.version() < Version::PDF_2_0 {
             return Err(err("folders require PDF 2.0 (12.3.5.2)"));
         }
-        let folders = &self.collections.folders;
         match parent {
-            None if !folders.is_empty() => return Err(err("only the first folder has no parent (12.3.5.2)")),
-            Some(FolderId(parent)) if parent >= folders.len() => {
-                return Err(err("the parent folder was not added to this document"));
+            None if !self.collections.folders.is_empty() => {
+                return Err(err("only the first folder has no parent (12.3.5.2)"));
             }
-            _ => {}
+            Some(parent) => drop(self.collections.folder(parent)?),
+            None => {}
         }
+        self.check_folder(&folder)?;
+        let used: BTreeSet<i64> = self.collections.folders.iter().map(|f| f.number).collect();
+        let number = match used.last() {
+            None => 0,
+            Some(last) if *last < MAX_FOLDER_NUMBER => last + 1,
+            Some(_) => (0..MAX_FOLDER_NUMBER).find(|n| !used.contains(n)).unwrap_or(0),
+        };
+        let parent = parent.map(|p| p.0);
+        let node = FolderNode { parent, folder, number, id: None, entries: Dictionary::new(), removed: false };
+        self.collections.folders.push(node);
+        Ok(FolderId(self.collections.folders.len() - 1))
+    }
+
+    pub(crate) fn check_folder(&self, folder: &Folder) -> Result<()> {
         if !is_file_name(&folder.name) {
             return Err(err(format!("{:?} is not a valid name for a folder (12.3.5.2)", folder.name)));
         }
-        if let Some(image) = folder.thumbnail {
-            self.check_thumbnail(image)?;
-        }
-        self.collections.folders.push(FolderNode { parent: parent.map(|p| p.0), folder });
-        Ok(FolderId(self.collections.folders.len() - 1))
+        folder.thumbnail.map_or(Ok(()), |image| self.check_thumbnail(image))
     }
 
     /// Lists a file among the attachments of the document, in a folder of the
     /// collection. Its own name identifies it and shall be valid for a file
     /// in a folder, see [`Folder::new`].
     pub fn attach_file_in(&mut self, folder: FolderId, file: FileId) -> Result<()> {
-        if folder.0 >= self.collections.folders.len() {
-            return Err(err("the folder was not added to this document"));
-        }
+        let number = self.collections.folder(folder)?.number;
         let name = self.object(file.object()).and_then(IndirectBody::dictionary).and_then(|d| d.get("UF"));
         let Some(Object::String(name)) = name else {
             return Err(err("the file was not added to this document or is not embedded"));
@@ -567,7 +628,7 @@ impl DocumentBuilder {
         if !is_file_name(&name) {
             return Err(err(format!("{name:?} is not a valid name for a file in a folder (12.3.5.2)")));
         }
-        self.attach_file(&format!("<{}>{name}", folder.0), file)
+        self.attach_file(&format!("<{number}>{name}"), file)
     }
 
     /// Makes this document the unencrypted wrapper of an encrypted one
@@ -658,9 +719,9 @@ impl DocumentBuilder {
             if self.is_encrypted() {
                 return Err(err("an unencrypted wrapper document shall not be encrypted (7.6.7)"));
             }
-            if self.requirements.iter().any(|r| r.kind() == RequirementKind::Collection) {
-                return Err(err("an unencrypted wrapper document should not require support for collections \
-                                (Table 275)"));
+            if let Some(unfit) = self.requirements.iter().find(|r| r.is_unfit_for_wrapper()) {
+                let name = unfit.name();
+                return Err(err(format!("an unencrypted wrapper document should not require {name} (Table 275)")));
             }
         }
         let Some(collection) = parts.collection else {
@@ -669,7 +730,7 @@ impl DocumentBuilder {
                 _ => Err(err("folders and collection items need a collection (12.3.5)")),
             };
         };
-        let mut d = Dictionary::new().with("Type", Object::name("Collection"));
+        let mut d = collection.other.clone().with("Type", Object::name("Collection"));
         let modern = self.version() >= Version::PDF_2_0;
 
         let mut schema = Dictionary::new().with("Type", Object::name("CollectionSchema"));
@@ -718,7 +779,11 @@ impl DocumentBuilder {
                 let mut names = names.collect::<Result<Vec<Object>>>()?;
                 let layout = if names.len() == 1 { names.remove(0) } else { Object::Array(names) };
                 let navigator = Dictionary::new().with("Type", Object::name("Navigator")).with("Layout", layout);
-                d.set("Navigator", self.add_object(navigator));
+                let navigator = match collection.navigator.as_ref().filter(|(known, _)| known == layouts) {
+                    Some((_, object)) => object.clone(),
+                    None => self.add_object(navigator).into(),
+                };
+                d.set("Navigator", navigator);
                 "C"
             }
         };
@@ -793,10 +858,10 @@ impl DocumentBuilder {
     }
 
     /// Writes the folders and checks the names of the files in them.
-    fn write_folders(&mut self, folders: &[FolderNode], by_name: bool) -> Result<ObjectId> {
+    pub(crate) fn write_folders(&mut self, folders: &[FolderNode], by_name: bool) -> Result<ObjectId> {
         let mut names: BTreeSet<(usize, String)> = BTreeSet::new();
         let mut children: Vec<Vec<usize>> = vec![Vec::new(); folders.len()];
-        for (index, node) in folders.iter().enumerate() {
+        for (index, node) in folders.iter().enumerate().filter(|(_, f)| !f.removed) {
             let Some(parent) = node.parent else { continue };
             children[parent].push(index);
             if !names.insert((parent, normalize_case(&node.folder.name))) {
@@ -806,7 +871,7 @@ impl DocumentBuilder {
         for key in self.files.attached.keys() {
             let key = decode_text_string(key)?.text;
             let Some((number, name)) = split_folder(&key) else { continue };
-            let folder = usize::try_from(number).ok().filter(|f| *f < folders.len());
+            let folder = folders.iter().position(|f| f.number == number && !f.removed);
             let folder = folder.ok_or_else(|| err(format!("the attachment {key:?} names a missing folder")))?;
             if !names.insert((folder, normalize_case(name))) {
                 return Err(err(format!("a folder contains {name:?} twice (12.3.5.2)")));
@@ -815,12 +880,22 @@ impl DocumentBuilder {
         if by_name {
             children.iter_mut().for_each(|c| c.sort_by_key(|&i| normalize_case(&folders[i].folder.name)));
         }
-        let ids: Vec<ObjectId> = folders.iter().map(|_| self.reserve()).collect();
-        for (index, node) in folders.iter().enumerate() {
+        let mut ids: Vec<ObjectId> = Vec::with_capacity(folders.len());
+        for node in folders {
+            ids.push(match node.id {
+                Some(id) => id,
+                // Nothing refers to it.
+                None if node.removed => ObjectId { number: 0, generation: 0 },
+                None => self.reserve(),
+            });
+        }
+        for (index, node) in folders.iter().enumerate().filter(|(_, f)| !f.removed) {
             let folder = &node.folder;
-            let mut d = Dictionary::new()
+            let mut d = node
+                .entries
+                .clone()
                 .with("Type", Object::name("Folder"))
-                .with("ID", index)
+                .with("ID", node.number)
                 .with("Name", encode_text_string(&folder.name));
             match node.parent {
                 Some(parent) => {
@@ -832,7 +907,7 @@ impl DocumentBuilder {
                     }
                 }
                 // So that other programs can add folders.
-                None => d.set("Free", Object::Array(vec![folders.len().into(), MAX_FOLDER_NUMBER.into()])),
+                None => d.set("Free", free_numbers(folders)),
             }
             if let Some(&child) = children[index].first() {
                 d.set("Child", ids[child]);
@@ -855,6 +930,24 @@ impl DocumentBuilder {
         }
         Ok(ids[0])
     }
+}
+
+/// The ranges of numbers that folders do not use (Table 159).
+fn free_numbers(folders: &[FolderNode]) -> Object {
+    let mut used: Vec<i64> = folders.iter().filter(|f| !f.removed).map(|f| f.number).collect();
+    used.sort_unstable();
+    let mut ranges = Vec::new();
+    let mut next = 0;
+    for number in used {
+        if number > next {
+            ranges.extend([Object::from(next), (number - 1).into()]);
+        }
+        next = number.saturating_add(1);
+    }
+    if next <= MAX_FOLDER_NUMBER {
+        ranges.extend([Object::from(next), MAX_FOLDER_NUMBER.into()]);
+    }
+    Object::Array(ranges)
 }
 
 #[cfg(test)]

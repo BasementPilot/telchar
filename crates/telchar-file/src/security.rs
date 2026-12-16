@@ -413,6 +413,55 @@ impl Encryption {
         Ok((key.to_vec(), dict))
     }
 
+    /// The entries that describe the method of encryption, without those that
+    /// belong to a password or a recipient: the encryption dictionary for a
+    /// document requirement (Table 274).
+    #[must_use]
+    pub fn parameters(&self) -> Dictionary {
+        let (name, filter, dict) = self.method();
+        dict.with("CF", Dictionary::new().with(name, filter))
+    }
+
+    /// The name of the crypt filter, its dictionary, and the encryption
+    /// dictionary without `CF`.
+    fn method(&self) -> (&'static str, Dictionary, Dictionary) {
+        let encrypt_metadata = self.encrypt_metadata && !self.only_files;
+        let (version, revision, cfm) = match self.algorithm {
+            EncryptionAlgorithm::Aes256Cbc => (5, 6, "AESV3"),
+            EncryptionAlgorithm::Aes256Gcm => (6, 7, "AESV4"),
+        };
+        let mut filter = Dictionary::new().with("Type", Object::name("CryptFilter")).with("CFM", Object::name(cfm));
+        let (mut dict, name) = if self.recipients.is_none() {
+            // The standard security handler gives Length in bytes (Table 25)
+            // and supports no other event (7.6.4.1).
+            filter.set("AuthEvent", Object::name("DocOpen"));
+            filter.set("Length", 32);
+            (Dictionary::new().with("Filter", Object::name("Standard")).with("R", revision), "StdCF")
+        } else {
+            filter.set("AuthEvent", Object::name(if self.only_files { "EFOpen" } else { "DocOpen" }));
+            filter.set("Length", 256);
+            if !encrypt_metadata && !self.only_files {
+                filter.set("EncryptMetadata", false);
+            }
+            let dict = Dictionary::new()
+                .with("Filter", Object::name("Adobe.PubSec"))
+                .with("SubFilter", Object::name("adbe.pkcs7.s5"))
+                .with("Length", 256);
+            (dict, "DefaultCryptFilter")
+        };
+        let default = if self.only_files { "Identity" } else { name };
+        dict.set("V", version);
+        dict.set("StmF", Object::name(default));
+        dict.set("StrF", Object::name(default));
+        if self.only_files {
+            dict.set("EFF", Object::name(name));
+        }
+        if !encrypt_metadata {
+            dict.set("EncryptMetadata", false);
+        }
+        (name, filter, dict)
+    }
+
     /// Creates key and encryption dictionary.
     pub(crate) fn begin(&self) -> Result<(Security, Dictionary, Nonces)> {
         let mut random = match &self.random {
@@ -420,49 +469,27 @@ impl Encryption {
             None => system_random()?,
         };
         let encrypt_metadata = self.encrypt_metadata && !self.only_files;
-        let (version, revision, method, cfm) = match self.algorithm {
-            EncryptionAlgorithm::Aes256Cbc => (5, 6, CryptMethod::AesV3, "AESV3"),
-            EncryptionAlgorithm::Aes256Gcm => (6, 7, CryptMethod::AesV4, "AESV4"),
+        let (version, revision, method) = match self.algorithm {
+            EncryptionAlgorithm::Aes256Cbc => (5, 6, CryptMethod::AesV3),
+            EncryptionAlgorithm::Aes256Gcm => (6, 7, CryptMethod::AesV4),
         };
-        let mut filter = Dictionary::new().with("Type", Object::name("CryptFilter")).with("CFM", Object::name(cfm));
-        let (key, entries, name) = match &self.recipients {
+        let (name, mut filter, mut dict) = self.method();
+        let key = match &self.recipients {
             None => {
-                // The standard security handler gives Length in bytes (Table
-                // 25) and supports no other event (7.6.4.1).
-                filter.set("AuthEvent", Object::name("DocOpen"));
-                filter.set("Length", 32);
                 let (key, entries) = self.standard(encrypt_metadata, &mut random)?;
-                let entries = entries.with("Filter", Object::name("Standard")).with("R", revision);
-                (key, entries, "StdCF")
+                for (name, value) in entries.iter() {
+                    dict.insert(name.clone(), value.clone());
+                }
+                key
             }
             Some((groups, padding)) => {
                 let options = (!self.only_files, !encrypt_metadata, self.mac);
                 let (key, recipients) = public_key::seal(groups, *padding, options, &mut random)?;
-                filter.set("AuthEvent", Object::name(if self.only_files { "EFOpen" } else { "DocOpen" }));
-                filter.set("Length", 256);
                 filter.set("Recipients", recipients);
-                if !encrypt_metadata && !self.only_files {
-                    filter.set("EncryptMetadata", false);
-                }
-                let entries = Dictionary::new()
-                    .with("Filter", Object::name("Adobe.PubSec"))
-                    .with("SubFilter", Object::name("adbe.pkcs7.s5"))
-                    .with("Length", 256);
-                (key, entries, "DefaultCryptFilter")
+                key
             }
         };
-        let default = if self.only_files { "Identity" } else { name };
-        let mut dict = entries
-            .with("V", version)
-            .with("CF", Dictionary::new().with(name, filter))
-            .with("StmF", Object::name(default))
-            .with("StrF", Object::name(default));
-        if self.only_files {
-            dict.set("EFF", Object::name(name));
-        }
-        if !encrypt_metadata {
-            dict.set("EncryptMetadata", false);
-        }
+        dict.set("CF", Dictionary::new().with(name, filter));
         let mac_salt = self.mac.then(|| random.bytes::<32>().to_vec());
         if let Some(salt) = &mac_salt {
             dict.set("KDFSalt", PdfString::hex(salt.clone()));

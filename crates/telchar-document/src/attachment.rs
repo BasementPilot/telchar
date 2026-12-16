@@ -329,7 +329,7 @@ impl FileId {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Files {
     /// Every file, and whether it may be associated with content.
-    added: Vec<(FileId, bool)>,
+    pub(crate) added: Vec<(FileId, bool)>,
     pub(crate) attached: std::collections::BTreeMap<Vec<u8>, FileId>,
     pub(crate) document: Vec<FileId>,
     icons: Vec<(AttachmentIcon, ObjectId)>,

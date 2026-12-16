@@ -20,7 +20,7 @@ pages in reverse), and reports everything else through `check`. The `Parent` ent
 
 **An action cannot go to a group.** 12.6.4.5 goes to the `Start` page, which groups do not have.
 
-**The requirement `Encryption` is read, not written.** It needs a complete encryption
+**The requirement `Encryption` is read, not written** (until ADR 0030)**.** It needs a complete encryption
 dictionary with all its parameters. For the same reason there is no `DigSig` dictionary for the
 requirements about signatures, which is optional. Vendors' requirements and extensions as
 versions are read only, too.

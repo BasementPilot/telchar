@@ -415,16 +415,21 @@ impl Document<'_> {
             return Err(err("a signature does not permit filling in the form (12.8.2.2)"));
         }
         let locks = self.signatures()?.into_iter().filter_map(|s| s.lock).map(|lock| lock.fields).collect();
+        Ok(FormFiller { fields: self.form_fields()?, locks, ..self.form_drawing(form)? })
+    }
+
+    /// Something that draws the appearances of widgets.
+    pub(crate) fn form_drawing(&self, form: Dictionary) -> Result<FormFiller<'_, '_>> {
         let defaults = match form.get("DR").map(|o| self.file().resolve(o)).transpose()? {
             Some(Object::Dictionary(defaults)) => defaults,
             _ => Dictionary::new(),
         };
         Ok(FormFiller {
             document: self,
-            fields: self.form_fields()?,
+            fields: Vec::new(),
             form,
             defaults,
-            locks,
+            locks: Vec::new(),
             changed: BTreeMap::new(),
             redraw: BTreeMap::new(),
             fallback: None,
@@ -476,7 +481,7 @@ impl std::fmt::Debug for FormFiller<'_, '_> {
 }
 
 /// A font for a text, and its name in the resources of the appearance.
-struct ChosenFont {
+pub(crate) struct ChosenFont {
     name: Name,
     /// The font, if it has to be added to the resources.
     add: Option<Object>,
@@ -1075,7 +1080,7 @@ impl<'d, 'a> FormFiller<'d, 'a> {
     }
 
     /// A new appearance stream for a widget, or nothing if it has no area.
-    fn appearance(
+    pub(crate) fn appearance(
         &self,
         field: &FormField,
         widget: &Dictionary,

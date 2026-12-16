@@ -10,7 +10,7 @@ use telchar_document::{
     XmpValue, xmp::namespace,
 };
 use telchar_file::{FileWriter, TrailerInfo, Version};
-use telchar_syntax::{Dictionary, ErrorKind, IndirectBody, Object, ObjectId, PdfDate, Stream, parse_object};
+use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, PdfDate, Stream, parse_object};
 
 const FONT: &[u8] = include_bytes!("../../../tests/fixtures/fonts/Inter-Regular.ttf");
 
@@ -367,7 +367,7 @@ fn templates_that_are_refused() {
     let field = doc.add_field(Field::text("name", text)).unwrap();
     let mut with_field = page();
     with_field.add_widget(&mut doc, field, Widget::new(Rect::new(0.0, 0.0, 99.0, 20.0))).unwrap();
-    assert!(matches!(doc.add_template("a", with_field).unwrap_err().kind, ErrorKind::Unsupported("12.7.7")));
+    assert!(doc.add_template("a", with_field).unwrap_err().message.contains("add_template_field"));
     let mut with_beads = page();
     with_beads.set_entry("B", Object::Array(vec![])).unwrap();
     assert!(doc.add_template("a", with_beads).is_err());

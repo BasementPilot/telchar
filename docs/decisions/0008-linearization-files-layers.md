@@ -24,7 +24,7 @@ paint it, but never misses one.
 with `XrefMode::ObjectStreams`, so that hint tables give exact places. The
 objects of part 9 are compressed for each category separately.
 
-**Features without hint tables are refused.** Article threads, thumbnail
+**Features without hint tables are refused** (until ADR 0030)**.** Article threads, thumbnail
 images and renditions raise `Unsupported`; a file without their tables would
 not be wrong, but the standard describes where their objects belong.
 
@@ -59,6 +59,6 @@ readers. The automatic states for printing, export, magnification and
 language (`AS`) follow from the usage of the layers. Reading evaluates states
 for a given `LayerContext`; nothing is applied without being asked.
 
-**Not implemented:** portable collections (7.11.6), related files (`RF`),
+**Not implemented at the time** (see ADR 0016, 0025, 0030)**:** portable collections (7.11.6), related files (`RF`),
 unencrypted wrapper documents (7.6.7), overflow hint streams, and hint tables
 for threads, thumbnails and renditions.

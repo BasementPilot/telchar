@@ -58,6 +58,15 @@ struct FieldEntry {
     widgets: Vec<PlacedWidget>,
     /// Whether the field has a script that calculates its value.
     calculated: bool,
+    place: Place,
+}
+
+/// What a field belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Form,
+    /// The template with this index, as soon as it is known (12.7.7).
+    Template(Option<usize>),
 }
 
 /// The form of the document being built.
@@ -78,8 +87,17 @@ pub(crate) struct FormState {
 impl FormState {
     /// The fully qualified names of all fields.
     pub(crate) fn names(&self) -> Vec<String> {
-        self.fields.iter().map(|f| f.name.clone()).collect()
+        self.fields.iter().filter(|f| f.place == Place::Form).map(|f| f.name.clone()).collect()
     }
+}
+
+fn within(name: &str, other: &str) -> bool {
+    name.strip_prefix(other).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
+/// Whether both cannot be names of fields with values in the same form.
+pub(crate) fn names_conflict(a: &str, b: &str) -> bool {
+    within(a, b) || within(b, a)
 }
 
 /// Identifies a widget of a field.
@@ -217,6 +235,21 @@ impl DocumentBuilder {
     ///
     /// Fails if the name is in use, or if the value does not fit the type.
     pub fn add_field(&mut self, field: Field) -> Result<FieldId> {
+        self.create_field(field, Place::Form)
+    }
+
+    /// Adds a form field for a template
+    /// ([`DocumentBuilder::add_template`], 12.7.7). All its widgets shall be
+    /// on the same template. It is not part of the form, but pages made from
+    /// the template get fields like it.
+    ///
+    /// The form and other templates may have fields of the same name; see
+    /// [`PageTemplate::rename`](crate::PageTemplate::rename).
+    pub fn add_template_field(&mut self, field: Field) -> Result<FieldId> {
+        self.create_field(field, Place::Template(None))
+    }
+
+    fn create_field(&mut self, field: Field, place: Place) -> Result<FieldId> {
         let mut dict = Dictionary::new();
         let mut ff = Flags::default();
         ff.set(field.read_only, flags::READ_ONLY);
@@ -364,7 +397,7 @@ impl DocumentBuilder {
         if !scripts.is_empty() {
             dict.set("AA", scripts);
         }
-        let id = self.add_entry(field.name, kind, dict)?;
+        let id = self.add_entry(field.name, kind, dict, place)?;
         self.form.fields[id.0].calculated = calculated;
         Ok(id)
     }
@@ -374,7 +407,8 @@ impl DocumentBuilder {
     /// which they were added.
     pub fn set_calculation_order(&mut self, fields: &[FieldId]) -> Result<()> {
         for (index, field) in fields.iter().enumerate() {
-            if !self.form.fields.get(field.0).is_some_and(|f| f.calculated) || fields[..index].contains(field) {
+            let is_calculated = |f: &FieldEntry| f.calculated && f.place == Place::Form;
+            if !self.form.fields.get(field.0).is_some_and(is_calculated) || fields[..index].contains(field) {
                 return Err(err("the calculation order shall name fields with a calculation script, each once"));
             }
         }
@@ -382,17 +416,59 @@ impl DocumentBuilder {
         Ok(())
     }
 
-    fn add_entry(&mut self, name: String, kind: Kind, dict: Dictionary) -> Result<FieldId> {
+    fn add_entry(&mut self, name: String, kind: Kind, dict: Dictionary, place: Place) -> Result<FieldId> {
         if name.split('.').any(str::is_empty) {
             return Err(err(format!("the field name {name:?} has an empty part (12.7.4.2)")));
         }
-        let within = |a: &str, b: &str| a.strip_prefix(b).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'));
-        if let Some(other) = self.form.fields.iter().find(|f| within(&f.name, &name) || within(&name, &f.name)) {
+        let mut others = self.form.fields.iter().filter(|f| f.place == place && place == Place::Form);
+        if let Some(other) = others.find(|f| names_conflict(&f.name, &name)) {
             let message = format!("the field name {name:?} conflicts with the field {:?} (12.7.4.2)", other.name);
             return Err(err(message));
         }
-        self.form.fields.push(FieldEntry { name, kind, dict, widgets: Vec::new(), calculated: false });
+        self.form.fields.push(FieldEntry { name, kind, dict, widgets: Vec::new(), calculated: false, place });
         Ok(FieldId(self.form.fields.len() - 1))
+    }
+
+    /// Checks that the widgets of a page belong to fields of the form, or
+    /// those of a template to fields of their own.
+    pub(crate) fn assign_widgets(&mut self, widgets: &[PlacedId], template: Option<usize>) -> Result<()> {
+        for (i, widget) in widgets.iter().enumerate() {
+            let others: Vec<String> = widgets[..i]
+                .iter()
+                .filter(|w| w.field != widget.field)
+                .map(|w| self.form.fields[w.field].name.clone())
+                .collect();
+            let entry = &mut self.form.fields[widget.field];
+            let name = &entry.name;
+            match (template, entry.place) {
+                (None, Place::Form) => {}
+                (None, Place::Template(_)) => {
+                    return Err(err(format!("the field {name} is for a template and cannot be on a page (12.7.7)")));
+                }
+                // Signature fields have one widget, which shows where they are.
+                (Some(_), Place::Form) if matches!(entry.kind, Kind::Signature) => {
+                    entry.place = Place::Template(template)
+                }
+                (Some(_), Place::Form) => {
+                    let message = format!(
+                        "the field {name} is part of the form; a template needs fields from add_template_field"
+                    );
+                    return Err(err(message));
+                }
+                (Some(_), Place::Template(None)) => entry.place = Place::Template(template),
+                (Some(_), Place::Template(known)) if known == template => {}
+                (Some(_), Place::Template(_)) => {
+                    return Err(err(format!("the field {name} has widgets on two templates")));
+                }
+            }
+            if template.is_some()
+                && let Some(other) = others.iter().find(|other| names_conflict(other, &entry.name))
+            {
+                let message = format!("the field name {:?} conflicts with the field {other:?} (12.7.4.2)", entry.name);
+                return Err(err(message));
+            }
+        }
+        Ok(())
     }
 
     /// Adds an empty signature field and its widget.
@@ -410,7 +486,7 @@ impl DocumentBuilder {
         if let Some(lock) = lock {
             dict.set("Lock", self.add_object(lock.to_dictionary()));
         }
-        let field = self.add_entry(name.to_owned(), Kind::Signature, dict)?;
+        let field = self.add_entry(name.to_owned(), Kind::Signature, dict, Place::Form)?;
         self.place_widget(field, Widget { contents: contents.map(str::to_owned), ..Widget::new(rect) })
     }
 
@@ -786,12 +862,53 @@ impl DocumentBuilder {
             if entry.widgets.iter().any(|w| !w.written) {
                 return Err(err(format!("a page with the form field {} was not added to the document", entry.name)));
             }
+            if entry.place == Place::Template(None) {
+                return Err(err(format!("the field {} for a template is not on any", entry.name)));
+            }
         }
+        let mut groups: BTreeMap<Option<usize>, Vec<usize>> = BTreeMap::new();
+        for (index, entry) in self.form.fields.iter().enumerate() {
+            let template = if let Place::Template(template) = entry.place { template } else { None };
+            groups.entry(template).or_default().push(index);
+        }
+        let roots = self.write_hierarchy(&groups.remove(&None).unwrap_or_default())?;
+        for fields in groups.into_values() {
+            // Only the widgets lead to these fields.
+            self.write_hierarchy(&fields)?;
+        }
+        let mut form = Dictionary::new().with("Fields", Object::Array(roots));
+        if let Some(first) = self.form.fonts.first() {
+            form.set("DA", PdfString::literal(DefaultAppearance::to_bytes(&first.name, 0.0, DeviceColor::BLACK)?));
+            let mut fonts = Dictionary::new();
+            for font in &self.form.fonts {
+                fonts.insert(font.name.clone(), font.id);
+            }
+            form.set("DR", Dictionary::new().with("Font", fonts));
+        }
+        let mut order: Vec<usize> = self.form.calculation_order.iter().map(|f| f.0).collect();
+        let rest = (0..self.form.fields.len()).filter(|i| {
+            let field = &self.form.fields[*i];
+            field.calculated && field.place == Place::Form && !order.contains(i)
+        });
+        let rest: Vec<usize> = rest.collect();
+        order.extend(rest);
+        if !order.is_empty() {
+            form.set("CO", Object::Array(order.into_iter().map(|i| self.form.ids[i].into()).collect()));
+        }
+        if self.form.fields.iter().any(|f| f.place == Place::Form && matches!(f.kind, Kind::Signature)) {
+            // SignaturesExist (Table 225).
+            form.set("SigFlags", 1);
+        }
+        Ok(Some(form))
+    }
+
+    /// Writes these fields and those above them, and returns the roots.
+    fn write_hierarchy(&mut self, fields: &[usize]) -> Result<Vec<Object>> {
         // Non-terminal fields by name, and the kids of every node. The kids
         // of "" are the root fields.
         let mut nodes: BTreeMap<String, ObjectId> = BTreeMap::new();
         let mut kids: BTreeMap<String, Vec<Object>> = BTreeMap::new();
-        for index in 0..self.form.fields.len() {
+        for &index in fields {
             let id = self.form.ids[index];
             let name = self.form.fields[index].name.clone();
             let (mut child, mut path) = (id, name.as_str());
@@ -833,27 +950,7 @@ impl DocumentBuilder {
             }
             self.set_object(*id, dict)?;
         }
-        let mut form = Dictionary::new().with("Fields", Object::Array(kids.remove("").unwrap_or_default()));
-        if let Some(first) = self.form.fonts.first() {
-            form.set("DA", PdfString::literal(DefaultAppearance::to_bytes(&first.name, 0.0, DeviceColor::BLACK)?));
-            let mut fonts = Dictionary::new();
-            for font in &self.form.fonts {
-                fonts.insert(font.name.clone(), font.id);
-            }
-            form.set("DR", Dictionary::new().with("Font", fonts));
-        }
-        let mut order: Vec<usize> = self.form.calculation_order.iter().map(|f| f.0).collect();
-        let rest = (0..self.form.fields.len()).filter(|i| self.form.fields[*i].calculated && !order.contains(i));
-        let rest: Vec<usize> = rest.collect();
-        order.extend(rest);
-        if !order.is_empty() {
-            form.set("CO", Object::Array(order.into_iter().map(|i| self.form.ids[i].into()).collect()));
-        }
-        if self.form.fields.iter().any(|f| matches!(f.kind, Kind::Signature)) {
-            // SignaturesExist (Table 225).
-            form.set("SigFlags", 1);
-        }
-        Ok(Some(form))
+        Ok(kids.remove("").unwrap_or_default())
     }
 }
 

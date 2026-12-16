@@ -666,7 +666,7 @@ struct Shown {
 }
 
 /// The dictionary of a form XObject that shows a page.
-fn page_form(page: &PageInfo) -> Dictionary {
+pub(crate) fn page_form(page: &PageInfo) -> Dictionary {
     let area = page.crop_box;
     // The page turns clockwise (Table 31).
     let quarter = match page.rotate.rem_euclid(360) {

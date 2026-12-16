@@ -90,6 +90,8 @@ decrypted on the way out of `get`.
 `FileWriter`: header + binary comment, objects in number order, one
 cross-reference section covering 0..=max, trailer with `Size`, `Root`, `ID`.
 For a linearized file the same objects are planned (`linearize`), renumbered
-and assembled with hint tables (`linearized`, `hints`; ADR 0008).
+and assembled with hint tables (`linearized`, `hints`; ADR 0008). For a
+hybrid-reference file, `hybrid` decides which objects old readers do not see
+(ADR 0030).
 `IncrementalUpdate`: appends changed objects, a section with entry 0, changed
 and relinked free entries (as in Annex H.7), and a trailer with `Prev`.

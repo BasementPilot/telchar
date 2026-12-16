@@ -161,6 +161,8 @@ pub struct DocumentPart {
     entries: Vec<(String, PartValue)>,
     metadata: Option<Metadata>,
     files: Vec<FileId>,
+    /// The object of an existing part, and its other entries.
+    pub(crate) existing: Option<(ObjectId, Dictionary)>,
 }
 
 impl DocumentPart {
@@ -174,6 +176,14 @@ impl DocumentPart {
     #[must_use]
     pub fn pages(pages: Range<usize>) -> Self {
         Self { pages: Some(pages), ..Self::default() }
+    }
+
+    /// Replaces the pages of a part of an existing document; see
+    /// [`DocumentEditor::part`](crate::DocumentEditor::part).
+    #[must_use]
+    pub fn with_pages(mut self, pages: Range<usize>) -> Self {
+        self.pages = Some(pages);
+        self
     }
 
     /// Adds an entry to the document part metadata (`DPM`), which tells the
@@ -216,9 +226,15 @@ pub(crate) struct Parts {
     nodes: Vec<PartNode>,
     level_names: Vec<String>,
     record_level: Option<usize>,
+    /// Objects of the existing document that is being changed.
+    pub(crate) existing: BTreeSet<ObjectId>,
 }
 
 impl Parts {
+    pub(crate) fn is_used(&self) -> bool {
+        !self.nodes.is_empty() || self.record_level.is_some() || !self.level_names.is_empty()
+    }
+
     /// The parts, and whether they have pages, for actions.
     pub(crate) fn known(&self) -> BTreeMap<PartId, bool> {
         self.nodes.iter().map(|n| (PartId(n.id), n.part.pages.is_some())).collect()
@@ -254,7 +270,11 @@ impl DocumentBuilder {
         if level >= MAX_DEPTH {
             return Err(err("document parts are nested too deeply"));
         }
-        let id = self.reserve();
+        let id = match &part.existing {
+            None => self.reserve(),
+            Some((id, _)) if self.parts.existing.contains(id) && self.parts.nodes.iter().all(|n| n.id != *id) => *id,
+            Some(_) => return Err(err("the document part is used already, or belongs to another document")),
+        };
         if let Some(parent) = parent {
             let index = self.parts.nodes.len();
             self.parts.nodes[parent].children.push(index);
@@ -314,7 +334,9 @@ impl DocumentBuilder {
         let mut stack = vec![(0usize, part_root)];
         while let Some((index, parent)) = stack.pop() {
             let node = &parts.nodes[index];
-            let mut d = Dictionary::new().with("Type", Object::name("DPart")).with("Parent", parent);
+            let mut d = node.part.existing.as_ref().map(|(_, entries)| entries.clone()).unwrap_or_default();
+            d.set("Type", Object::name("DPart"));
+            d.set("Parent", parent);
             if let Some(pages) = &node.part.pages {
                 if pages.start != owners.len() {
                     return Err(err(format!(
@@ -338,10 +360,18 @@ impl DocumentBuilder {
                 stack.extend(node.children.iter().rev().map(|&c| (c, node.id)));
             }
             if !node.part.entries.is_empty() {
-                d.set("DPM", dictionary(&node.part.entries, 0)?);
+                let mut metadata = d.get_dictionary("DPM").cloned().unwrap_or_default();
+                for (key, value) in dictionary(&node.part.entries, 0)?.iter() {
+                    metadata.insert(key.clone(), value.clone());
+                }
+                d.set("DPM", metadata);
             }
             if !node.part.files.is_empty() {
-                d.set("AF", self.associations(&node.part.files)?);
+                let mut files = d.get_array("AF").map(<[Object]>::to_vec).unwrap_or_default();
+                if let Object::Array(added) = self.associations(&node.part.files)? {
+                    files.extend(added);
+                }
+                d.set("AF", Object::Array(files));
             }
             if let Some(metadata) = &node.part.metadata {
                 let dict = crate::metadata_reader::stream_entries();

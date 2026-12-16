@@ -25,7 +25,8 @@ second-class names of Annex E are only a recommendation for the keys and are not
 **Templates are pages outside of the page tree.** `DocumentBuilder::add_template` takes a `PageBuilder`, so that everything
 on them is written like on a page. Three things are refused: form fields (how their names change in pages made from a
 template is the work of the program that does this; `Unsupported("12.7.7")`), tagged content (a template is not part of
-the structure) and beads. Making pages from a template in an existing file is not implemented.
+the structure) and beads. Form fields on templates, and pages made from them in
+existing files, came with ADR 0030.
 
 **Name trees.** All ten trees are read and checked. `Renditions` is written with multimedia (M38).
 `AlternatePresentations`, `IDS` and `URLS` are deprecated and not written. `Limits` that are wrong are reported for leaves

@@ -7,7 +7,7 @@ use telchar_document::{
 };
 use telchar_file::{IncrementalUpdate, PdfFile, Version, check_file};
 use telchar_images::{ColorSpace, Image};
-use telchar_syntax::{Dictionary, ErrorKind, Object, ObjectId};
+use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, PdfString, Stream};
 
 const FONT: &[u8] = include_bytes!("../../../tests/fixtures/fonts/Inter-Regular.ttf");
 
@@ -270,15 +270,6 @@ fn unusual_structures() {
     assert_eq!(doc.file().linearization().unwrap().first_page, 2);
     assert_eq!(doc.pages().unwrap()[2].dict.get("Metadata"), None, "null is the same as no entry");
 
-    // Features without hint tables.
-    for key in ["Threads", "Names"] {
-        let error = build(Version::PDF_2_0, &|_, catalog, _| {
-            catalog.set(key, Dictionary::new().with("Renditions", Dictionary::new()));
-        });
-        assert!(matches!(error.unwrap_err().kind, ErrorKind::Unsupported(_)));
-    }
-    let error = build(Version::PDF_2_0, &|file, _, pages| pages[1].set("Thumb", file.add(Dictionary::new())));
-    assert!(matches!(error.unwrap_err().kind, ErrorKind::Unsupported(_)));
     let mut empty = DocumentBuilder::new();
     empty.set_linearized(true);
     assert!(empty.finish().is_err(), "there is no first page");
@@ -392,8 +383,186 @@ fn damaged_hint_tables() {
     assert!(checked > 100, "{checked}");
     // Everything that states the place of an object is found to be wrong.
     // Nothing contradicts other positions of first references (the
-    // denominator is at 35). No shared objects are outside of the first
-    // page, so the first 8 bytes of the second table have no meaning.
-    let places = |byte: usize| byte < 33 || (36..57).contains(&byte) || (shared + 8..shared + 17).contains(&byte);
+    // denominator is at 35) and the unused bits after each item. No shared
+    // objects are outside of the first page, so the first 8 bytes of the
+    // second table have no meaning.
+    let places = |byte: usize| byte < 33 || (shared + 8..shared + 17).contains(&byte);
     assert!(!missed.iter().any(|&b| places(b)), "{missed:?} {shared}");
+}
+
+/// Four pages with two articles, thumbnail images and renditions.
+fn with_all_tables(mode: XrefMode, overflow: bool) -> Vec<u8> {
+    let mut file = telchar_file::FileWriter::new(Version::PDF_2_0);
+    file.set_linearized(true);
+    file.set_hint_overflow(overflow);
+    file.set_xref_mode(mode).unwrap();
+    let (root, tree) = (file.reserve(), file.reserve());
+    let pages: Vec<ObjectId> = (0..4).map(|_| file.reserve()).collect();
+    let typed = |name: &'static str| Dictionary::new().with("Type", Object::name(name));
+    let list = |ids: &[ObjectId]| Object::Array(ids.iter().map(|&id| id.into()).collect());
+
+    // An article over pages 0, 2 and 2, and one on page 3. The beads have no
+    // T, the pages no B, and one information dictionary is direct.
+    let threads: Vec<ObjectId> = (0..2).map(|_| file.reserve()).collect();
+    for (thread, places) in threads.iter().zip([vec![0, 2, 2], vec![3]]) {
+        let beads: Vec<ObjectId> = places.iter().map(|_| file.reserve()).collect();
+        for (i, page) in places.iter().enumerate() {
+            let (next, previous) = (beads[(i + 1) % beads.len()], beads[(i + beads.len() - 1) % beads.len()]);
+            let bead = typed("Bead").with("P", pages[*page]).with("N", next).with("V", previous);
+            file.set(beads[i], bead.with("R", Rect::from_size(5.0, 5.0).to_object())).unwrap();
+        }
+        let info = Dictionary::new().with("Title", PdfString::literal(b"Article"));
+        let info = if places.len() > 1 { file.add(info).into() } else { Object::from(info) };
+        file.set(*thread, typed("Thread").with("F", beads[0]).with("I", info)).unwrap();
+    }
+
+    // Images of pages 1 and 3 share a colour space; page 2 uses that of page
+    // 1 again, and the contents of page 3 paint its image.
+    let colors = file.add(Object::Array(vec![
+        Object::name("Indexed"),
+        Object::name("DeviceGray"),
+        1.into(),
+        PdfString::hex(vec![0, 255]).into(),
+    ]));
+    let mut image = |size: usize| {
+        let d = typed("XObject").with("Subtype", Object::name("Image")).with("Width", 8).with("Height", size);
+        file.add(Stream::new(d.with("ColorSpace", colors).with("BitsPerComponent", 1), vec![0x55; size]))
+    };
+    let images = [image(8), image(3)];
+    let rendition = |file: &mut telchar_file::FileWriter, name: &[u8]| {
+        file.add(typed("Rendition").with("S", Object::name("MR")).with("N", PdfString::literal(name)))
+    };
+    let (used, unused) = (rendition(&mut file, b"used"), rendition(&mut file, b"unused"));
+    for (index, page) in pages.iter().enumerate() {
+        let mut d = typed("Page").with("Parent", tree).with("MediaBox", Rect::from_size(50.0, 60.0).to_object());
+        let mut resources = Dictionary::new();
+        match index {
+            1 | 2 => d.set("Thumb", images[0]),
+            3 => {
+                d.set("Thumb", images[1]);
+                resources.set("XObject", Dictionary::new().with("Im", images[1]));
+                d.set("Contents", file.add(Stream::new(Dictionary::new(), b"q 9 0 0 9 0 0 cm /Im Do Q".to_vec())));
+            }
+            _ => {}
+        }
+        if index < 2 {
+            let action = Dictionary::new().with("S", Object::name("Rendition")).with("R", used).with("OP", 0);
+            d.set("AA", Dictionary::new().with("O", action));
+        }
+        file.set(*page, d.with("Resources", resources)).unwrap();
+    }
+    let names = Object::Array(vec![
+        PdfString::literal(b"a").into(),
+        used.into(),
+        PdfString::literal(b"b").into(),
+        unused.into(),
+    ]);
+    let names = file.add(Dictionary::new().with("Names", names));
+    file.set(tree, typed("Pages").with("Kids", list(&pages)).with("Count", 4)).unwrap();
+    let catalog = typed("Catalog")
+        .with("Pages", tree)
+        .with("Threads", list(&threads))
+        .with("Names", Dictionary::new().with("Renditions", names))
+        .with("AcroForm", Dictionary::new().with("Fields", Object::Array(Vec::new())));
+    file.set(root, catalog).unwrap();
+    file.write(&telchar_file::TrailerInfo { root, info: None }).unwrap()
+}
+
+#[test]
+fn threads_thumbnails_and_renditions() {
+    for mode in MODES {
+        for overflow in [false, true] {
+            let bytes = with_all_tables(mode, overflow);
+            let doc = Document::open(&bytes).unwrap();
+            let file = doc.file();
+            assert!(file.is_linearized());
+            assert_eq!(check_file(file), vec![], "{mode:?} {overflow}");
+            let parameters = file.linearization().unwrap();
+            assert_eq!(parameters.overflow_hints.is_some(), overflow);
+            let (at, _) = parameters.hints;
+            let Some(number) = file.xref().iter().find_map(|(n, e)| match e {
+                telchar_file::XrefEntry::InUse { offset, .. } if *offset == at => Some(*n),
+                _ => None,
+            }) else {
+                panic!()
+            };
+            let hints = file.stream_dictionary(ObjectId { number, generation: 0 }).unwrap().unwrap();
+            for key in ["S", "T", "A", "R", "V"] {
+                assert!(hints.contains_key(key), "{key}");
+            }
+            // Beads lead to the thread, pages to their beads.
+            let pages = doc.pages().unwrap();
+            let beads: Vec<usize> = pages.iter().map(|p| p.dict.get_array("B").map_or(0, <[Object]>::len)).collect();
+            assert_eq!(beads, [1, 0, 2, 1]);
+            let bead = pages[3].dict.get_array("B").unwrap()[0].as_reference().unwrap();
+            let thread = file.get_dictionary(bead).unwrap().get_reference("T").unwrap();
+            assert!(file.get_dictionary(thread).unwrap().get_reference("I").is_some());
+            // Every thumbnail image is an object of its own, with the same contents.
+            let thumbs: Vec<_> = pages.iter().filter_map(|p| p.dict.get_reference("Thumb")).collect();
+            assert!(thumbs.len() == 3 && thumbs[0] != thumbs[1]);
+            let data = |id| match file.get(id).unwrap() {
+                Some(IndirectBody::Stream(s)) => s.data.clone(),
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(data(thumbs[0]), data(thumbs[1]));
+            assert_eq!(data(thumbs[2]).len(), 3);
+        }
+    }
+    // A document without such tables has nothing for a second stream.
+    let mut doc = DocumentBuilder::new();
+    doc.add_page(PageBuilder::new(Rect::from_size(10.0, 10.0))).unwrap();
+    doc.set_linearized(true);
+    doc.set_hint_overflow(true);
+    let bytes = doc.finish().unwrap();
+    let file = PdfFile::parse(&bytes).unwrap();
+    assert!(file.linearization().unwrap().overflow_hints.is_none());
+    assert_eq!(check_file(&file), vec![]);
+}
+
+#[test]
+fn overflow_with_encryption() {
+    let expected = view(&sample(3).finish().unwrap(), "");
+    for mode in MODES {
+        let mut doc = sample(3);
+        doc.set_xref_mode(mode).unwrap();
+        doc.set_linearized(true);
+        doc.set_hint_overflow(true);
+        doc.set_encryption(Encryption::new("user", "owner").with_mac()).unwrap();
+        let bytes = doc.finish().unwrap();
+        let file = PdfFile::parse_with_password(&bytes, "user").unwrap();
+        assert!(file.is_linearized() && file.linearization().unwrap().overflow_hints.is_some());
+        assert!(matches!(file.verify_mac(), Some(Ok(()))));
+        assert_eq!(view(&bytes, "user").len(), expected.len());
+    }
+}
+
+/// Changes of every byte of the tables for the document.
+#[test]
+fn damaged_document_tables() {
+    let bytes = with_all_tables(XrefMode::Table, true);
+    let file = PdfFile::parse(&bytes).unwrap();
+    let (at, length) = file.linearization().unwrap().overflow_hints.unwrap();
+    let (at, end) = (at as usize, (at + length) as usize);
+    let id = ObjectId { number: *file.xref().keys().next_back().unwrap(), generation: 0 };
+    let Some(IndirectBody::Stream(stream)) = file.get(id).unwrap() else { panic!() };
+    let data = telchar_filters::decode_stream(&stream, &telchar_filters::DecodeLimits::default()).unwrap();
+    let (mut checked, mut found) = (0, 0);
+    for bit in 0..data.len() * 8 {
+        let mut changed = data.clone();
+        changed[bit / 8] ^= 1 << (bit % 8);
+        let mut object = Vec::new();
+        let body = telchar_filters::flate_stream(Dictionary::new(), &changed).into();
+        telchar_syntax::write_indirect_object(&mut object, &telchar_syntax::IndirectObject { id, body }).unwrap();
+        if object.len() > end - at {
+            continue;
+        }
+        object.resize(end - at, b' ');
+        let mut damaged = bytes.clone();
+        damaged[at..end].copy_from_slice(&object);
+        let messages = check_file(&PdfFile::parse(&damaged).unwrap());
+        checked += 1;
+        found += usize::from(messages.iter().any(|m| m.to_string().contains("hint table")));
+    }
+    // The rest is in groups without objects, and in unused bits.
+    assert!(checked > 100 && found * 10 > checked * 7, "{found} of {checked}");
 }

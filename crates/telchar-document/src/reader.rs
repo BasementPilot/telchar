@@ -506,7 +506,7 @@ impl<'a> Document<'a> {
     }
 
     /// Verifies every page tree node's `Count` against its descendants (Table 30).
-    fn check_counts(&self, push: &mut impl FnMut(&'static str, String)) {
+    pub(crate) fn check_counts(&self, push: &mut impl FnMut(&'static str, String)) {
         let Some(root) = self.catalog.get_reference("Pages") else { return };
         // Post-order traversal computing leaf counts.
         let mut stack = vec![(root, false)];

@@ -180,11 +180,14 @@ def check_pixels(clean, result, number, areas, name):
     meshes = re.search(rb"/ShadingType\s+[4-7]", everything(clean))
     cells = []
     spared = []
+    edges = []
     for drawing in page.get_drawings():
         # Thick lines lose a little more, because they are cut in the middle.
         width = drawing.get("width") or 0
         if "s" in drawing["type"]:
             spared.append((drawing["rect"] + (-width, -width, width, width), width))
+        if "f" in drawing["type"] and any(drawing["rect"].intersects(r) for r in areas):
+            edges.append(drawing["rect"])
     for info in page.get_image_info(xrefs=True):
         if info["xref"] and page.parent.xref_get_key(info["xref"], "SMaskInData")[0] != "null":
             # The engines show opacity in JPEG 2000 files wrongly, but not afterwards (ADR 0022).
@@ -211,6 +214,15 @@ def check_pixels(clean, result, number, areas, name):
                     grow = 2 * width + 2
                     x0, y0, x1, y1 = (int(v * SCALE) for v in r + (-grow, -grow, grow, grow))
                 same[max(y0 - 2, 0) : y1 + 3, max(x0 - 2, 0) : x1 + 3] = True
+        # PDFium extends rectangles to whole pixels, but not other shapes,
+        # such as what a mark leaves of a rectangle.
+        for box in edges if engine == "PDFium" else []:
+            x0, y0, x1, y1 = (int(v * SCALE) for v in box)
+            rows, columns = slice(max(y0 - 1, 0), y1 + 2), slice(max(x0 - 1, 0), x1 + 2)
+            for y in (y0, y1):
+                same[max(y - 1, 0) : y + 2, columns] = True
+            for x in (x0, x1):
+                same[rows, max(x - 1, 0) : x + 2] = True
         # Glyphs at the edge of an area go as a whole.
         for _, origin, box, size in characters(page, vertical=True):
             if any((box + (-1, -1.5 * size, 1, 1.5 * size)).intersects(r) for r in areas):

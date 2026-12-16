@@ -28,8 +28,12 @@ impl Bits {
         }
     }
 
+    /// One item for all entries. F.4.1 only says that tables begin at byte
+    /// boundaries, but in the files of Adobe every item does, and other
+    /// programs rely on it.
     fn column(&mut self, values: impl IntoIterator<Item = u32>, width: u32) {
         values.into_iter().for_each(|v| self.push(v, width));
+        self.used = 0;
     }
 
     /// Every hint table begins at a byte boundary.
@@ -83,32 +87,68 @@ pub(crate) struct Hints {
     /// Number and location of the first object of that section.
     pub(crate) shared: (u32, u32),
     pub(crate) categories: BTreeMap<Category, (Group, Vec<u32>)>,
-    /// The embedded file streams: object number and length.
-    pub(crate) files: Vec<(u32, u32)>,
+    /// Number and location of the first object of the embedded file streams,
+    /// and the group of each stream.
+    pub(crate) file_start: (u32, u32),
+    pub(crate) files: Vec<FileHint>,
+    pub(crate) thumbnails: Option<ThumbnailHints>,
+    /// The width of shared object identifiers (Table F.3 item 11).
+    pub(crate) identifier_bits: u32,
 }
 
+/// The group of an embedded file stream (Table F.12).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct FileHint {
+    pub(crate) stream: u32,
+    pub(crate) objects: u32,
+    pub(crate) length: u32,
+    pub(crate) shared: Vec<u32>,
+}
+
+/// The thumbnail images (F.4.4).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ThumbnailHints {
+    /// Number and location of the first object.
+    pub(crate) start: (u32, u32),
+    /// For every image the number of pages without one before it, the number
+    /// of its objects, and their length.
+    pub(crate) images: Vec<(u32, u32, u32)>,
+    pub(crate) shared: Group,
+}
+
+/// The tables of F.4.5 and F.4.6, and whether they list shared objects.
+const CATEGORIES: [(&str, Category, bool); 8] = [
+    ("O", Category::Outline, false),
+    ("A", Category::Threads, false),
+    ("E", Category::Destinations, false),
+    ("V", Category::Form, true),
+    ("I", Category::Information, false),
+    ("C", Category::Structure, true),
+    ("L", Category::PageLabels, false),
+    ("R", Category::Renditions, true),
+];
+
 impl Hints {
-    /// The hint stream (F.3.6) before compression.
-    pub(crate) fn stream(&self) -> Stream {
+    /// The hint stream (F.3.6) before compression, and where the tables that
+    /// do not concern pages begin.
+    pub(crate) fn stream(&self) -> (Stream, usize) {
         let mut data = self.page_table();
         let mut dict = Dictionary::new();
+        let shared = self.shared_table();
+        let split = data.len() + shared.len();
         let mut add = |key: &'static str, table: Vec<u8>| {
             dict.set(key, data.len());
             data.extend(table);
         };
-        add("S", self.shared_table());
-        for (key, category) in [
-            ("O", Category::Outline),
-            ("E", Category::Destinations),
-            ("V", Category::Form),
-            ("I", Category::Information),
-            ("C", Category::Structure),
-            ("L", Category::PageLabels),
-        ] {
+        add("S", shared);
+        if let Some(thumbnails) = &self.thumbnails {
+            add("T", thumbnails.table());
+        }
+        for (key, category, extended) in CATEGORIES {
             let Some((group, references)) = self.categories.get(&category) else { continue };
             let mut bits = Bits::default();
             bits.column([group.number, group.location, group.count, group.length], 32);
-            if matches!(category, Category::Form | Category::Structure) {
+            if extended {
                 bits.push(references.len() as u32, 32);
                 let size = width(references.iter().copied().max().unwrap_or(0));
                 bits.push(size, 16);
@@ -119,7 +159,7 @@ impl Hints {
         if !self.files.is_empty() {
             add("B", self.file_table());
         }
-        Stream::new(dict, data)
+        (Stream::new(dict, data), split)
     }
 
     /// Tables F.3 and F.4.
@@ -181,16 +221,56 @@ impl Hints {
 
     /// Tables F.11 and F.12.
     fn file_table(&self) -> Vec<u8> {
-        let location = self.categories.get(&Category::EmbeddedFiles).map_or(0, |(g, _)| g.location);
-        let number_bits = width(self.files.iter().map(|f| f.0).max().unwrap_or(0));
-        let length_bits = width(self.files.iter().map(|f| f.1).max().unwrap_or(0));
+        let files = &self.files;
+        let number_bits = width(files.iter().map(|f| f.stream).max().unwrap_or(0));
+        let object_bits = width(files.iter().map(|f| f.objects).max().unwrap_or(0));
+        let length_bits = width(files.iter().map(|f| f.length).max().unwrap_or(0));
+        let shared_bits = width(files.iter().map(|f| f.shared.len() as u32).max().unwrap_or(0));
         let mut bits = Bits::default();
-        bits.column([self.files[0].0, location, self.files.len() as u32], 32);
-        bits.column([number_bits, 1, length_bits, 0], 16);
-        bits.column(self.files.iter().map(|f| f.0), number_bits);
-        bits.column(self.files.iter().map(|_| 1), 1);
-        bits.column(self.files.iter().map(|f| f.1), length_bits);
+        bits.column([self.file_start.0, self.file_start.1, files.len() as u32], 32);
+        bits.column([number_bits, object_bits, length_bits, shared_bits], 16);
+        bits.column(files.iter().map(|f| f.stream), number_bits);
+        bits.column(files.iter().map(|f| f.objects), object_bits);
+        bits.column(files.iter().map(|f| f.length), length_bits);
+        bits.column(files.iter().map(|f| f.shared.len() as u32), shared_bits);
+        bits.column(files.iter().flat_map(|f| f.shared.iter().copied()), self.identifier_bits);
         bits.finish()
+    }
+}
+
+impl ThumbnailHints {
+    /// Tables F.7 and F.8.
+    fn table(&self) -> Vec<u8> {
+        let images = &self.images;
+        let gap_bits = width(images.iter().map(|i| i.0).max().unwrap_or(0));
+        let (objects, object_bits) = range(images.iter().map(|i| i.1));
+        let (length, length_bits) = range(images.iter().map(|i| i.2));
+        let mut bits = Bits::default();
+        bits.column([self.start.0, self.start.1, images.len() as u32], 32);
+        bits.push(gap_bits, 16);
+        bits.push(length, 32);
+        bits.push(length_bits, 16);
+        bits.push(objects, 32);
+        bits.push(object_bits, 16);
+        bits.column([self.shared.number, self.shared.location, self.shared.count, self.shared.length], 32);
+        bits.column(images.iter().map(|i| i.0), gap_bits);
+        bits.column(images.iter().map(|i| i.1 - objects), object_bits);
+        bits.column(images.iter().map(|i| i.2 - length), length_bits);
+        bits.finish()
+    }
+
+    fn read(bits: &mut BitReader<'_>) -> Result<Self> {
+        let start = (bits.take(32)?, bits.take(32)?);
+        let count = bits.take(32)? as usize;
+        let gap_bits = bits.take(16)?;
+        let (length, length_bits) = (bits.take(32)?, bits.take(16)?);
+        let (objects, object_bits) = (bits.take(32)?, bits.take(16)?);
+        let shared = bits.group()?;
+        let gaps = bits.column(count, gap_bits, 0)?;
+        let objects = bits.column(count, object_bits, objects)?;
+        let lengths = bits.column(count, length_bits, length)?;
+        let images = gaps.into_iter().zip(objects).zip(lengths).map(|((gap, objects), length)| (gap, objects, length));
+        Ok(Self { start, images: images.collect(), shared })
     }
 }
 
@@ -220,6 +300,11 @@ impl<'a> BitReader<'a> {
         Ok(value)
     }
 
+    fn group(&mut self) -> Result<Group> {
+        let (number, location) = (self.take(32)?, self.take(32)?);
+        Ok(Group { number, location, count: self.take(32)?, length: self.take(32)? })
+    }
+
     /// `count` numbers, each with `least` added.
     fn column(&mut self, count: usize, width: u32, least: u32) -> Result<Vec<u32>> {
         // Fields without bits need no data, so the count needs a limit.
@@ -227,7 +312,9 @@ impl<'a> BitReader<'a> {
             return Err(bad("a hint table has too many entries"));
         }
         let sum = |v: u32| v.checked_add(least).ok_or_else(|| bad("a value of a hint table overflows"));
-        (0..count).map(|_| self.take(width).and_then(sum)).collect()
+        let values = (0..count).map(|_| self.take(width).and_then(sum)).collect();
+        self.at = self.at.next_multiple_of(8);
+        values
     }
 }
 
@@ -240,7 +327,7 @@ fn bad(message: &str) -> Error {
 
 impl Hints {
     /// Reads the page offset and shared object hint tables. `pages` is the
-    /// number of pages. The result has no other tables.
+    /// number of pages. [`Hints::read_others`] adds the other tables.
     pub(crate) fn read(dict: &Dictionary, data: &[u8], pages: usize) -> Result<Self> {
         let mut bits = BitReader::new(data, Some(0))?;
         let objects = bits.take(32)?;
@@ -286,7 +373,43 @@ impl Hints {
         let counts = bits.column(all, count_bits, 1)?;
         let mut first_groups: Vec<(u32, u32)> = counts.into_iter().zip(lengths).collect();
         let shared_groups = first_groups.split_off(first);
-        Ok(Self { first_location, pages, first_groups, shared_groups, shared, ..Self::default() })
+        Ok(Self { first_location, pages, first_groups, shared_groups, shared, identifier_bits, ..Self::default() })
+    }
+
+    /// Reads the tables that concern the document.
+    pub(crate) fn read_others(&mut self, dict: &Dictionary, data: &[u8]) -> Result<()> {
+        for (key, category, extended) in CATEGORIES {
+            if !dict.contains_key(key) {
+                continue;
+            }
+            let mut bits = BitReader::new(data, dict.get_integer(key))?;
+            let group = bits.group()?;
+            let mut references = Vec::new();
+            if extended {
+                let (count, size) = (bits.take(32)? as usize, bits.take(16)?);
+                references = bits.column(count, size, 0)?;
+            }
+            self.categories.insert(category, (group, references));
+        }
+        if dict.contains_key("T") {
+            self.thumbnails = Some(ThumbnailHints::read(&mut BitReader::new(data, dict.get_integer("T"))?)?);
+        }
+        if dict.contains_key("B") {
+            let mut bits = BitReader::new(data, dict.get_integer("B"))?;
+            self.file_start = (bits.take(32)?, bits.take(32)?);
+            let count = bits.take(32)? as usize;
+            let (number_bits, object_bits) = (bits.take(16)?, bits.take(16)?);
+            let (length_bits, shared_bits) = (bits.take(16)?, bits.take(16)?);
+            let streams = bits.column(count, number_bits, 0)?;
+            let objects = bits.column(count, object_bits, 0)?;
+            let lengths = bits.column(count, length_bits, 0)?;
+            let shared = bits.column(count, shared_bits, 0)?;
+            for i in 0..count {
+                let shared = bits.column(shared[i] as usize, self.identifier_bits, 0)?;
+                self.files.push(FileHint { stream: streams[i], objects: objects[i], length: lengths[i], shared });
+            }
+        }
+        Ok(())
     }
 }
 
@@ -322,12 +445,34 @@ mod tests {
             first_groups: vec![(4, 100), (1, 2000)],
             shared_groups: vec![(1, 7); 5],
             shared: (77, 8888),
-            ..Hints::default()
+            categories: CATEGORIES
+                .iter()
+                .map(|&(_, category, extended)| {
+                    let group = Group { number: 5, location: 1 << 20, count: 3, length: 700 };
+                    (category, (group, if extended { vec![0, 6] } else { Vec::new() }))
+                })
+                .collect(),
+            file_start: (90, 70_000),
+            files: vec![
+                FileHint { stream: 90, objects: 3, length: 900, shared: vec![] },
+                FileHint { stream: 4, objects: 0, length: 0, shared: vec![1, 6] },
+            ],
+            thumbnails: Some(ThumbnailHints {
+                start: (60, 50_000),
+                images: vec![(1, 2, 300), (0, 1, 90)],
+                shared: Group { number: 63, location: 50_390, count: 1, length: 40 },
+            }),
+            identifier_bits: 3,
         };
-        let stream = hints.stream();
-        assert_eq!(Hints::read(&stream.dict, &stream.data, 3).unwrap(), hints);
+        let (stream, split) = hints.stream();
+        let read = |data: &[u8]| {
+            let mut read = Hints::read(&stream.dict, data, 3)?;
+            read.read_others(&stream.dict, data).map(|()| read)
+        };
+        assert_eq!(read(&stream.data).unwrap(), hints);
+        assert!(Hints::read(&stream.dict, &stream.data[..split], 3).is_ok());
         for end in 0..stream.data.len() {
-            assert!(Hints::read(&stream.dict, &stream.data[..end], 3).is_err(), "{end}");
+            assert!(read(&stream.data[..end]).is_err(), "{end}");
         }
         assert!(Hints::read(&Dictionary::new(), &stream.data, 3).is_err());
         assert!(Hints::read(&stream.dict, &stream.data, usize::MAX).is_err());

@@ -12,6 +12,7 @@ use crate::reader::{Document, PageInfo};
 use crate::signature::AllowedChanges;
 use crate::standard::StandardType;
 use crate::tags::{StructureKid, StructureTree};
+use crate::template::{annotations_of, is_widget, widget_field};
 use crate::verify::is_time_stamp;
 use telchar_file::{PdfFile, Version};
 use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, Result, decode_text_string};
@@ -228,9 +229,15 @@ impl Comparison<'_, '_> {
     fn run(&mut self, signed: &Document<'_>, current: &Document<'_>, pages: &[PageInfo]) -> Result<()> {
         let new_fields = current.form_fields()?;
         let new_pages = current.pages()?;
-        let added = self.added_fields(&new_fields);
         let templates = signed.templates().unwrap_or_default();
+        let from_templates = self.template_fields(&templates, pages, &new_pages, &new_fields)?;
+        let added = self.added_fields(&new_fields, &from_templates);
         self.grown = self.may(AllowedChanges::FillForms) && self.instantiated(&templates, pages, &new_pages, &added)?;
+        if self.grown {
+            // A reader that relies on a wrong number would not show all
+            // signed pages.
+            current.check_counts(&mut |_, message| self.report(message));
+        }
         self.form(signed, current, &added)?;
         self.catalog(signed, current, &added);
         if !self.structure(signed, current, (pages, &new_pages), &added)? {
@@ -256,8 +263,99 @@ impl Comparison<'_, '_> {
         }
     }
 
-    /// New fields are permitted for new signatures. Reports all others.
-    fn added_fields<'n>(&mut self, new_fields: &'n [FormField]) -> Vec<&'n FormField> {
+    /// The template from which a new page was made, according to its name.
+    fn template_of<'t>(templates: &'t [(String, PageInfo)], page: &PageInfo) -> Option<&'t (String, PageInfo)> {
+        let name = page.dict.get_name("TemplateInstantiated")?;
+        let name = decode_text_string(name.as_bytes()).ok()?.text;
+        templates.iter().find(|(known, _)| *known == name)
+    }
+
+    /// The new fields that belong to the widgets of pages made from
+    /// templates (12.7.7), and those above them.
+    fn template_fields(
+        &mut self,
+        templates: &[(String, PageInfo)],
+        old: &[PageInfo],
+        new: &[PageInfo],
+        new_fields: &[FormField],
+    ) -> Result<BTreeSet<ObjectId>> {
+        let mut accepted = BTreeSet::new();
+        if !self.may(AllowedChanges::FillForms) {
+            return Ok(accepted);
+        }
+        // New widgets that are copies of those of a template.
+        let mut widgets = BTreeSet::new();
+        for page in new.iter().filter(|p| !old.iter().any(|o| o.id == p.id)) {
+            let Some((_, template)) = Self::template_of(templates, page) else { continue };
+            let mut candidates = annotations_of(self.new, page)?.into_iter().filter(|(_, d)| is_widget(d));
+            for (id, widget) in annotations_of(self.old, template)?.into_iter().filter(|(_, d)| is_widget(d)) {
+                for (other, copy) in candidates.by_ref() {
+                    if self.is_copy((id, &widget), (other, &copy))? {
+                        widgets.extend(other);
+                        break;
+                    }
+                }
+            }
+        }
+        // Parents come before their children.
+        for field in new_fields.iter().rev().filter(|f| !matches!(self.roles.get(&f.id), Some(Role::Field(_)))) {
+            let locked = self.locked.is_some_and(|l| l.contains(&field.name));
+            let known = self.fields.iter().any(|f| f.name == field.name);
+            let valid = if field.terminal {
+                !field.widgets.is_empty() && field.widgets.iter().all(|id| widgets.contains(id))
+            } else {
+                let kids = field.dict.get("Kids").map(|o| self.new.resolve(o)).transpose()?;
+                let kids = kids.as_ref().and_then(Object::as_array).unwrap_or_default();
+                field.dict.iter().all(|(key, _)| matches!(key.as_bytes(), b"T" | b"Kids" | b"Parent"))
+                    && kids.iter().all(|kid| kid.as_reference().is_some_and(|id| accepted.contains(&id)))
+            };
+            if valid && !locked && !known {
+                accepted.insert(field.id);
+            }
+        }
+        Ok(accepted)
+    }
+
+    /// Whether a widget and its field are copies of those of a template,
+    /// except for what filling in a form changes.
+    fn is_copy(
+        &mut self,
+        (old_id, old): (Option<ObjectId>, &Dictionary),
+        (new_id, new): (Option<ObjectId>, &Dictionary),
+    ) -> Result<bool> {
+        let fields = (widget_field(self.old, old_id, old)?, widget_field(self.new, new_id, new)?);
+        let (Some(old_field), Some(new_field)) = fields else { return Ok(false) };
+        if is_widget(&old_field.dict) != is_widget(&new_field.dict) {
+            return Ok(false);
+        }
+        let type_of = |d: &Dictionary| d.get_name("FT").map(|t| t.as_bytes().to_vec());
+        let kind = type_of(&old_field.dict);
+        let button =
+            kind.as_deref() == Some(b"Btn") && old_field.dict.get_integer("Ff").unwrap_or(0) & PUSH_BUTTON != 0;
+        let signature = kind.as_deref() == Some(b"Sig");
+        let permitted = |key: &[u8]| match key {
+            b"T" | b"Parent" | b"Kids" | b"P" | b"StructParent" => true,
+            b"V" | b"RV" | b"AP" | b"AS" | b"I" | b"M" => !button,
+            // A signer may lock fields, which only forbids more.
+            b"Lock" => signature && !old_field.dict.contains_key("Lock"),
+            _ => false,
+        };
+        let outer = (std::mem::take(&mut self.changes), std::mem::take(&mut self.pending), self.visited.clone());
+        self.dictionaries("", old, new, &permitted);
+        self.dictionaries("", &old_field.dict, &new_field.dict, &permitted);
+        self.work();
+        let same = self.changes.is_empty();
+        (self.changes, self.pending, self.visited) = outer;
+        Ok(same)
+    }
+
+    /// New fields are permitted for new signatures and on pages made from
+    /// templates. Reports all others.
+    fn added_fields<'n>(
+        &mut self,
+        new_fields: &'n [FormField],
+        from_templates: &BTreeSet<ObjectId>,
+    ) -> Vec<&'n FormField> {
         let mut added = Vec::new();
         for field in new_fields {
             if matches!(self.roles.get(&field.id), Some(Role::Field(_))) {
@@ -276,7 +374,9 @@ impl Comparison<'_, '_> {
                 .chain([&field.id])
                 .any(|&id| self.new.get_dictionary(id).is_ok_and(|d| d.contains_key("A") || d.contains_key("AA")));
             let known = self.fields.iter().any(|f| f.name == field.name);
-            if signed && !known && !active && (time_stamp || self.may(AllowedChanges::FillForms) && !locked) {
+            if from_templates.contains(&field.id)
+                || signed && !known && !active && (time_stamp || self.may(AllowedChanges::FillForms) && !locked)
+            {
                 added.push(field);
             } else {
                 self.report(format!("the form field {} was added", field.name));
@@ -331,8 +431,20 @@ impl Comparison<'_, '_> {
                 }
             }
         }
+        if fill {
+            // New fields may calculate their values.
+            let mut order = new_form.get("CO").map(|o| self.new.resolve(o)).transpose()?.unwrap_or(Object::Null);
+            if let Object::Array(items) = &mut order {
+                items.retain(|o| !o.as_reference().is_some_and(|id| added.iter().any(|f| f.id == id)));
+                if items.is_empty() && !old_form.contains_key("CO") {
+                    order = Object::Null;
+                }
+            }
+            self.values("the calculation order", old_form.get("CO").unwrap_or(&Object::Null), &order);
+        }
         self.dictionaries("the form", &old_form, &new_form, &|key| match key {
             b"Fields" | b"SigFlags" => true,
+            b"CO" => fill,
             b"DR" | b"NeedAppearances" => fill,
             b"DA" => fill && !existed,
             _ => false,
@@ -425,10 +537,7 @@ impl Comparison<'_, '_> {
         }
         let mut pairs = Vec::new();
         for page in new.iter().filter(|p| !known.contains(&p.id)) {
-            let name = page.dict.get_name("TemplateInstantiated");
-            let name = name.and_then(|n| decode_text_string(n.as_bytes()).ok()).map(|n| n.text);
-            let template = templates.iter().find(|(known, _)| name.as_ref() == Some(known));
-            let Some((name, template)) = template else { return Ok(false) };
+            let Some((name, template)) = Self::template_of(templates, page) else { return Ok(false) };
             pairs.push((format!("the page made from the template {name}"), template, page));
         }
         for (what, template, page) in pairs {
@@ -452,9 +561,21 @@ impl Comparison<'_, '_> {
         page: &PageInfo,
         added: &[&FormField],
     ) -> Result<()> {
-        let before = annotations(self.old, template)?;
+        let mut before = annotations(self.old, template)?;
         let mut after = annotations(self.new, page)?;
-        after.retain(|o| !o.as_reference().is_some_and(|id| added.iter().any(|f| f.widgets.contains(&id))));
+        // Widgets of added fields were compared before, but none may be
+        // missing.
+        let widgets = |file: &PdfFile<'_>, list: &mut Vec<Object>| {
+            let all = list.len();
+            list.retain(|o| !dictionary(file, Some(o)).is_some_and(|d| is_widget(&d)));
+            all - list.len()
+        };
+        let is_added = |o: &Object| o.as_reference().is_some_and(|id| added.iter().any(|f| f.widgets.contains(&id)));
+        let known = after.iter().filter(|o| is_added(o)).count();
+        let all = widgets(self.new, &mut after);
+        if known != all || widgets(self.old, &mut before) > all {
+            self.report(format!("the form fields of {what} changed"));
+        }
         if self.may(AllowedChanges::Annotate) {
             // Widgets belong to fields, which were examined before.
             return Ok(());

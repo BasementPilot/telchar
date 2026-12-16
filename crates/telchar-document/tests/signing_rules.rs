@@ -6,9 +6,9 @@
 
 use telchar_document::{
     Action, AllowedChanges, Annotation, AuthenticationMethod, CertificateSeed, Document, DocumentBuilder, ExtGState,
-    Field, FieldLock, FillRule, LegalContent, LockDocument, LockedFields, NoteIcon, PageBuilder, Rect, ResourceKind,
-    Seed, SeedPurpose, SeedValues, SignatureFormat, SignatureOptions, SignatureProblem, SignatureReport, StandardType,
-    Target, TextField, TextStyle, VerificationOptions, Widget,
+    Field, FieldEvent, FieldLock, FillRule, LegalContent, LockDocument, LockedFields, NoteIcon, PageBuilder,
+    PageTemplate, Rect, ResourceKind, Seed, SeedPurpose, SeedValues, SignatureFormat, SignatureOptions,
+    SignatureProblem, SignatureReport, StandardType, Target, TextField, TextStyle, VerificationOptions, Widget,
 };
 use telchar_file::pki::chain::Store;
 use telchar_file::pki::cms::{KeySigner, SignaturePolicy};
@@ -597,6 +597,135 @@ fn pages_from_templates() {
     assert!(!annotated(AllowedChanges::FillForms).is_empty());
     let signed = sign(&bytes, options().certify(AllowedChanges::None));
     assert!(Document::open(&signed).unwrap().instantiate_template("leer", 0).is_err());
+}
+
+/// A form, and a template with fields.
+fn with_template_fields() -> Vec<u8> {
+    let mut doc = DocumentBuilder::new();
+    let font = doc.add_font(INTER).unwrap();
+    let style = TextStyle::new(doc.add_field_font(font).unwrap(), 11.0);
+    let mut first = page();
+    let name = doc.add_field(Field::text("name", TextField::new(style))).unwrap();
+    first.add_widget(&mut doc, name, Widget::new(Rect::new(100.0, 10.0, 200.0, 30.0))).unwrap();
+    doc.add_page(first).unwrap();
+    let mut template = page();
+    for (i, name) in ["name", "row.sum"].into_iter().enumerate() {
+        let field = Field::text(name, TextField::new(style));
+        let field = field.with_script(FieldEvent::Calculate, "event.value = 1;");
+        let field = doc.add_template_field(field).unwrap();
+        for x in [80.0, 190.0] {
+            let y = 40.0 * i as f64;
+            template.add_widget(&mut doc, field, Widget::new(Rect::new(x, y, x + 100.0, y + 20.0))).unwrap();
+        }
+    }
+    let news = doc.add_template_field(Field::check_box("news", false)).unwrap();
+    template.add_widget(&mut doc, news, Widget::new(Rect::new(80.0, 150.0, 95.0, 165.0))).unwrap();
+    let go = Field::button("go", style, "Go", Some(Action::Script("app.beep();".into())));
+    let go = doc.add_template_field(go).unwrap();
+    template.add_widget(&mut doc, go, Widget::new(Rect::new(80.0, 120.0, 120.0, 140.0))).unwrap();
+    template.add_signature_field(&mut doc, "author", Rect::new(200.0, 100.0, 290.0, 140.0), None).unwrap();
+    doc.add_template("Anlage", template).unwrap();
+    doc.finish().unwrap()
+}
+
+#[test]
+fn fields_of_templates_after_signing() {
+    let bytes = with_template_fields();
+    assert_eq!(messages(&bytes), NONE);
+    let signed = sign(&bytes, options().certify(AllowedChanges::FillForms));
+    let once = Document::open(&signed).unwrap().instantiate_template("Anlage", 1).unwrap();
+    assert_eq!(messages(&once), NONE);
+    assert_eq!(forbidden(&once), NONE);
+    let twice = Document::open(&once).unwrap().instantiate_template("Anlage", 1).unwrap();
+    assert_eq!(forbidden(&twice), NONE);
+
+    // The new fields can be filled in and signed.
+    let document = Document::open(&twice).unwrap();
+    let names: Vec<String> = document.form().unwrap().unwrap().fields.into_iter().map(|f| f.name).collect();
+    assert!(names.contains(&"P2_Anlage.name".to_owned()) && names.contains(&"row.sum".to_owned()), "{names:?}");
+    assert!(names.contains(&"P2_Anlage_2.row.sum".to_owned()), "{names:?}");
+    let mut form = document.fill_form().unwrap();
+    form.set_text("P2_Anlage.name", "x").unwrap().set_text("row.sum", "7").unwrap();
+    form.set_checked("news", true).unwrap().set_text("name", "y").unwrap();
+    let filled = form.finish().unwrap();
+    assert_eq!(forbidden(&filled), NONE);
+    let again = sign(&filled, options().field("P2_Anlage_2.author"));
+    assert_eq!(messages(&again), NONE);
+    assert!(verify(&again).iter().all(SignatureReport::is_trusted), "{:?}", verify(&again));
+
+    // Everything else about them still counts.
+    let document = Document::open(&once).unwrap();
+    let form = document.form().unwrap().unwrap();
+    let field = |name: &str| form.field(name).unwrap();
+    let refused = |what: &str, changed: &[u8]| assert!(!forbidden(changed).is_empty(), "{what}");
+    let empty = Dictionary::new;
+    refused("Ff", &change_object(&once, field("row.sum").id, |d| d.set("Ff", 2)));
+    refused("AA", &change_object(&once, field("row.sum").id, |d| d.set("AA", empty())));
+    refused(
+        "Rect",
+        &change_object(&once, field("row.sum").widgets[1], |d| {
+            d.set("Rect", Rect::new(0.0, 0.0, 300.0, 200.0).to_object());
+        }),
+    );
+    refused("A", &change_object(&once, field("go").id, |d| d.set("A", empty())));
+    refused("AP", &change_object(&once, field("go").id, |d| d.set("AP", empty())));
+    refused("AA of a button", &change_object(&once, field("news").id, |d| d.set("AA", empty())));
+    let row = document.file().get_dictionary(field("row.sum").id).unwrap().get_reference("Parent").unwrap();
+    refused("V", &change_object(&once, row, |d| d.set("V", 1)));
+    let page = document.pages().unwrap()[1].clone();
+    refused("last widget", &change_list(&once, page.id, "Annots", |list| drop(list.pop())));
+    refused("first widget", &change_list(&once, page.id, "Annots", |list| drop(list.remove(0))));
+    let tree = document.catalog().get_reference("Pages").unwrap();
+    refused("Count", &change_object(&once, tree, |d| d.set("Count", 1)));
+    // The widget of a field of another page.
+    let name = field("name").id;
+    refused("widget", &change_list(&once, page.id, "Annots", |list| list.push(name.into())));
+    let mut catalog = document.catalog().clone();
+    let mut dict = document.file().resolve(catalog.get("AcroForm").unwrap()).unwrap().as_dictionary().unwrap().clone();
+    let mut order = dict.get_array("CO").unwrap().to_vec();
+    order.push(name.into());
+    dict.set("CO", Object::Array(order));
+    catalog.set("AcroForm", dict);
+    refused("CO", &update(&once, |document, update| update.set(document.catalog_id(), catalog).unwrap()));
+
+    // A field of the same name belongs to the signed revision.
+    let document = Document::open(&signed).unwrap();
+    let same = [vec![PageTemplate::new("Anlage").rename(false)]];
+    assert!(document.insert_pages(1, &same).unwrap_err().message.contains("cannot get more widgets"));
+}
+
+#[test]
+fn signed_fields_are_not_copied() {
+    let mut doc = DocumentBuilder::new();
+    let mut first = page();
+    first.add_signature_field(&mut doc, "author", Rect::new(10.0, 100.0, 100.0, 140.0), None).unwrap();
+    doc.add_page(first).unwrap();
+    doc.name_page("cover", 0).unwrap();
+    let plain = doc.finish().unwrap();
+    let signed = sign(&plain, options().field("author"));
+    let target = Document::open(&plain).unwrap();
+    let copy = |source: &[u8]| {
+        let source = Document::open(source).unwrap();
+        target.insert_pages(0, &[vec![PageTemplate::new("cover").in_document(&source)]])
+    };
+    assert_eq!(messages(&copy(&plain).unwrap().bytes), NONE);
+    assert!(copy(&signed).unwrap_err().message.contains("is signed"));
+}
+
+#[test]
+fn locks_hold_for_fields_of_templates() {
+    let mut doc = DocumentBuilder::new();
+    let mut first = page();
+    let lock = FieldLock { fields: LockedFields::All, allowed: None };
+    first.add_signature_field(&mut doc, "author", Rect::new(10.0, 100.0, 100.0, 140.0), Some(&lock)).unwrap();
+    doc.add_page(first).unwrap();
+    let mut template = page();
+    let news = doc.add_template_field(Field::check_box("news", false)).unwrap();
+    template.add_widget(&mut doc, news, Widget::new(Rect::new(80.0, 150.0, 95.0, 165.0))).unwrap();
+    doc.add_template("Anlage", template).unwrap();
+    let locked = sign(&doc.finish().unwrap(), on_field());
+    let new = Document::open(&locked).unwrap().instantiate_template("Anlage", 0).unwrap();
+    assert!(forbidden(&new).iter().any(|m| m.contains("news was added")), "{:?}", forbidden(&new));
 }
 
 /// A tagged document with a text annotation in an `Annot` element.

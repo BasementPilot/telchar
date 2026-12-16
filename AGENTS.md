@@ -115,7 +115,9 @@ UTF-8 with `\n` line endings.
   `tools/make_security_fixtures.py` (OpenSSL: keys, lists, constraints), `tools/make_security_vectors.py`. Chains: `chain`, `names`, `policy`, `revocation` (ADR 0029)
 - Seed values, legal attestations, `crates/telchar-document/src/`: `seed_value`, `attestation` (ADR 0029); `cargo build -p telchar-cli`, then `python -I tools/verify_signing_rules.py`
 - Linearization: `crates/telchar-file/src/` `linearize` (which object goes where), `hints` (hint
-  tables), `linearized` (assembly, reading, checks) (ADR 0008); `python -I tools/verify_linearization.py`
+  tables), `linearized` (assembly, reading, checks) (ADR 0008, 0030); `python -I tools/verify_linearization.py`; hybrid-reference files: `hybrid`, `python -I tools/verify_hybrid.py`
+- Changing existing files (ADR 0030), `crates/telchar-document/src/`: `template` (form fields on templates, pages from templates), `editor` (`DocumentEditor`: attached files, collections,
+  viewports, parts, requirements); `python -I tools/verify_templates.py`, `tools/verify_edited.py`
 - Attached files and layers: `crates/telchar-document/src/` `attachment`, `optional`; check with
   `python -I tools/verify_attachments.py` and `tools/verify_layers.py`
 - Forms, `crates/telchar-document/src/`: `form` (types), `form_writer`, `form_reader` (reading, filling in), `form_check`,

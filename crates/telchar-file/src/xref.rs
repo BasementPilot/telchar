@@ -69,10 +69,12 @@ pub fn parse_xref_section(input: &[u8], pos: usize) -> Result<(XrefSection, usiz
     }
     let mut p = eol(input, pos + 4).ok_or_else(|| Error::at(ErrorKind::InvalidXref, pos + 4, "EOL after 'xref'"))?;
     let mut section = XrefSection::new();
+    // The second section of a hybrid-reference file has the subsection `0 0`.
+    let mut subsections = false;
     loop {
         let q = skip_ws(input, p);
         if input.get(q..).is_some_and(|s| s.starts_with(b"trailer")) {
-            if section.is_empty() {
+            if !subsections {
                 return Err(Error::at(ErrorKind::InvalidXref, q, "cross-reference section without subsections"));
             }
             return Ok((section, q));
@@ -86,6 +88,7 @@ pub fn parse_xref_section(input: &[u8], pos: usize) -> Result<(XrefSection, usiz
         }
         let (count, after_count) = digits(input, after_first + 1)
             .ok_or_else(|| Error::at(ErrorKind::InvalidXref, after_first + 1, "subsection header: entry count"))?;
+        subsections = true;
         p = eol(input, after_count)
             .ok_or_else(|| Error::at(ErrorKind::InvalidXref, after_count, "subsection header: EOL expected"))?;
         for i in 0..count {

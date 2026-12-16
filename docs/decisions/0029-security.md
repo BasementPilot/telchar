@@ -71,7 +71,7 @@ element `Annot`, `Link` or `Form` that contains nothing but this object, and tak
 changes of the tree are forbidden, since they change what a screen reader says. With this rule, `add_tagged` works in
 signed documents.
 
-**Still forbidden, although harmless cases exist:** new form fields on an instantiated page, and a template laid over an
+**Still forbidden, although harmless cases exist** (until ADR 0030, which permits the fields)**:** new form fields on an instantiated page, and a template laid over an
 existing page. `instantiate_template` refuses templates with form fields, and documents with document parts, until M36.
 
 ## Checked without Telchar

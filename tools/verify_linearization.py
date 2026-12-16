@@ -12,7 +12,7 @@ import re
 import sys
 import zlib
 
-DEFAULT = ["examples/output/linearized.pdf", "examples/output/linearized-objstm.pdf"]
+DEFAULT = [f"examples/output/linearized{name}.pdf" for name in ("", "-objstm", "-articles")]
 
 
 class Bits:
@@ -32,7 +32,10 @@ class Bits:
         return [self.take(w) for w in widths]
 
     def column(self, count, width, least=0):
-        return [self.take(width) + least for _ in range(count)]
+        values = [self.take(width) + least for _ in range(count)]
+        # Not in F.4.1, but in all files of Adobe, and expected by qpdf.
+        self.at = -(-self.at // 8) * 8
+        return values
 
 
 def number(text, key):
@@ -83,7 +86,7 @@ def check(path):
     assert dictionary.end() <= 1024 and b"/Linearized 1" in dictionary.group(2)
     parameters = dictionary.group(2)
     assert number(parameters, b"L") == len(data), "L"
-    hint_at, hint_length = (int(x) for x in re.search(rb"/H ?\[(\d+) +(\d+) *\]", parameters).groups())
+    hint_at, hint_length, *overflow = (int(x) for x in re.search(rb"/H ?\[([\d ]+)\]", parameters).group(1).split())
     first_object, first_end = number(parameters, b"O"), number(parameters, b"E")
     page_count = number(parameters, b"N")
     first_page = number(parameters, b"P") if re.search(rb"/P \d", parameters) else 0
@@ -99,8 +102,10 @@ def check(path):
     assert number(trailer2, b"Size") == len(entries2) == min(entries1), "the main section has the first numbers"
     assert number(trailer1, b"Size") == len(entries1) + len(entries2)
     assert sorted({**entries1, **entries2}) == list(range(len(entries1) + len(entries2)))
-    hint_number = max(entries1)
+    hint_number = max(entries1) - bool(overflow)
     assert entries1[hint_number] == hint_at, "the hint stream has the last number"
+    if overflow:
+        assert entries1[hint_number + 1] == overflow[0], "and then the overflow hint stream"
     assert entries1[int(dictionary.group(1))] == dictionary.start()
     offsets = {n: o for n, o in {**entries1, **entries2}.items() if isinstance(o, int)}
     for n, offset in offsets.items():
@@ -125,12 +130,13 @@ def check(path):
     assert len(pages) == page_count and pages[first_page] == first_object
     assert offsets[root.idnum] < hint_at, "the catalog is in part 4"
 
-    def references(value):
+    def references(value, without=()):
         if isinstance(value, IndirectObject):
             yield value.idnum
         elif isinstance(value, DictionaryObject):
             for key in value:
-                yield from references(value.raw_get(key))
+                if key not in without:
+                    yield from references(value.raw_get(key))
         elif isinstance(value, ArrayObject):
             for item in list.__iter__(value):
                 yield from references(item)
@@ -139,12 +145,30 @@ def check(path):
         return isinstance(value, DictionaryObject) and (
             value.get("/Type") in ("/Pages", "/Page", "/Catalog", "/StructTreeRoot", "/StructElem", "/EmbeddedFile"))
 
+    # Articles: the threads are in part 4, each bead with its page.
+    catalog = reader.trailer["/Root"]
+    threads = list(references(catalog.raw_get("/Threads"))) if "/Threads" in catalog else []
+    if threads and isinstance(reader.get_object(threads[0]), ArrayObject):
+        threads = list(references(reader.get_object(threads[0])))
+    beads = {}
+    for thread in threads:
+        assert offsets[thread] < hint_at, "threads are in part 4"
+        first = bead = reader.get_object(thread).raw_get("/F").idnum
+        while bead not in beads:
+            value = reader.get_object(bead)
+            assert value.raw_get("/T").idnum == thread, "every bead names its thread (F.3.7)"
+            beads[bead] = value.raw_get("/P").idnum
+            assert bead in list(references(reader.get_object(beads[bead])["/B"])), "and the page its beads"
+            bead = value.raw_get("/N").idnum
+        assert bead == first
+
     def needs(page):
-        found, pending = {page}, list(references(reader.get_object(page)))
+        found, pending = {page}, list(references(reader.get_object(page), ("/Thumb",)))
         while pending:
             n = pending.pop()
             value = reader.get_object(n)
-            if n not in found and value is not None and not document_level(value):
+            if n not in found and value is not None and not document_level(value) and (
+                    n not in threads and beads.get(n, page) == page):
                 found.add(n)
                 pending.extend(references(value))
         return found
@@ -152,6 +176,11 @@ def check(path):
     # Part 5: page offset hint table (Tables F.3, F.4).
     hint_dictionary, hints = stream(data, hint_at)
     assert data[:hint_at + hint_length].rstrip().endswith(b"endobj")
+    if overflow:
+        overflow_dictionary, more = stream(data, overflow[0])
+        assert data[:sum(overflow)].rstrip().endswith(b"endobj")
+        assert not re.search(rb"/[STOAEVICLRB] \d", overflow_dictionary), "positions are in the primary stream"
+        hints += more
     bits = Bits(hints, 0)
     (least_objects, location, object_bits, least_length, length_bits, least_offset, offset_bits, least_content,
      content_bits, shared_bits, identifier_bits, numerator_bits, denominator) = bits.many(
@@ -159,8 +188,11 @@ def check(path):
     counts = bits.column(page_count, object_bits, least_objects)
     lengths = bits.column(page_count, length_bits, least_length)
     shared_counts = bits.column(page_count, shared_bits)
-    identifiers = [bits.column(n, identifier_bits) for n in shared_counts]
-    numerators = [bits.column(n, numerator_bits) for n in shared_counts]
+    def divided(values):
+        return [[values.pop(0) for _ in range(n)] for n in shared_counts]
+
+    identifiers = divided(bits.column(sum(shared_counts), identifier_bits))
+    numerators = divided(bits.column(sum(shared_counts), numerator_bits))
     content_offsets = bits.column(page_count, offset_bits, least_offset)
     content_lengths = bits.column(page_count, content_bits, least_content)
     assert min(counts) == least_objects and min(lengths) == least_length
@@ -230,16 +262,48 @@ def check(path):
 
     # The other hint tables (Tables F.9 to F.12).
     others = 0
-    for key, extended in ((b"O", False), (b"E", False), (b"I", False), (b"L", False), (b"V", True), (b"C", True)):
+    for key, extended in ((b"O", False), (b"E", False), (b"I", False), (b"L", False), (b"A", False), (b"V", True),
+                          (b"C", True), (b"R", True)):
         match = re.search(rb"/" + key + rb" (\d+)", hint_dictionary)
         if not match:
             continue
         bits = Bits(hints, int(match.group(1)))
         start, where, count, length = bits.many(32, 32, 32, 32)
-        extent(list(range(start, start + count)), actual(where), length, f"hint table {key}")
+        if count:
+            extent(list(range(start, start + count)), actual(where), length, f"hint table {key}")
+        if key == b"A":
+            information = [reader.get_object(t).raw_get("/I").idnum for t in threads if "/I" in reader.get_object(t)]
+            information = [n for n in information if n in offsets]  # others are in object streams
+            assert set(information) <= set(range(start, start + count)), "information of the threads"
         if extended:
             references_count, width = bits.many(32, 16)
             assert all(g < len(groups) for g in bits.column(references_count, width))
+        others += 1
+    assert bool(threads) == bool(re.search(rb"/A \d", hint_dictionary))
+    thumbnails = {i: p.raw_get("/Thumb").idnum for i, p in enumerate(reader.pages) if "/Thumb" in p}
+    match = re.search(rb"/T (\d+)", hint_dictionary)
+    assert bool(thumbnails) == bool(match)
+    if match:
+        # Tables F.7 and F.8.
+        bits = Bits(hints, int(match.group(1)))
+        (start, where, count, gap_bits, least, width, least_count, count_width, shared_start, shared_where,
+         shared_count, shared_length) = bits.many(32, 32, 32, 16, 32, 16, 32, 16, 32, 32, 32, 32)
+        gaps = bits.column(count, gap_bits)
+        sizes = bits.column(count, count_width, least_count)
+        image_lengths = bits.column(count, width, least)
+        assert count == len(thumbnails)
+        common = set(range(shared_start, shared_start + shared_count))
+        page, where = -1, actual(where)
+        for gap, size, length in zip(gaps, sizes, image_lengths):
+            page += gap + 1
+            assert thumbnails[page] == start, f"thumbnail image of page {page}"
+            numbers = list(range(start, start + size))
+            extent(numbers, where, length, f"thumbnail image of page {page}")
+            refers = {r for n in numbers for r in references(reader.get_object(n))}
+            assert refers <= set(numbers) | common, "its other objects are shared"
+            start, where = start + size, where + length
+        if shared_count:
+            extent(sorted(common), actual(shared_where), shared_length, "shared objects of thumbnail images")
         others += 1
     match = re.search(rb"/B (\d+)", hint_dictionary)
     if match:

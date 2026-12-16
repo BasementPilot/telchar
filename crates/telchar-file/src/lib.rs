@@ -23,6 +23,7 @@ pub mod extension;
 pub mod fdf;
 pub mod header;
 mod hints;
+mod hybrid;
 pub mod integrity;
 mod linearize;
 pub mod linearized;

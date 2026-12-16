@@ -279,6 +279,10 @@ fn passwords() {
 fn encryption_requires_pdf_2() {
     let mut w = FileWriter::new(Version::PDF_1_7);
     assert_eq!(w.set_encryption(Encryption::new("a", "b")).unwrap_err().kind, ErrorKind::InvalidEncryption);
+    // The programs that hybrid-reference files are for cannot decrypt them.
+    let (mut w, trailer, _) = writer(XrefMode::Hybrid);
+    w.set_encryption(Encryption::new("a", "b")).unwrap();
+    assert_eq!(w.write(&trailer).unwrap_err().kind, ErrorKind::InvalidEncryption);
 }
 
 #[test]

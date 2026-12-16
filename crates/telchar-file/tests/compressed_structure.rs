@@ -351,3 +351,101 @@ fn xref_stream_errors() {
     broken[pos + needle.len() - 1] = b'g';
     assert_eq!(PdfFile::parse(&broken).unwrap_err().kind, ErrorKind::InvalidXref);
 }
+
+/// Two pages with a structure tree; an action of the first page goes to a
+/// structure element, and an object is shared.
+fn structured(link: bool) -> FileWriter {
+    let mut w = FileWriter::new(Version::PDF_2_0);
+    let typed = |name: &'static str| Dictionary::new().with("Type", Object::name(name));
+    let (root, tree, structure) = (w.reserve(), w.reserve(), w.reserve());
+    let pages = [w.reserve(), w.reserve()];
+    let elements: Vec<ObjectId> = (0..250).map(|_| w.reserve()).collect();
+    let refs = |ids: &[ObjectId]| Object::Array(ids.iter().map(|&i| i.into()).collect());
+    let shared = w.add(Dictionary::new().with("O", Object::name("Layout")));
+    for element in &elements {
+        let d = Dictionary::new().with("S", Object::name("P")).with("P", structure).with("Pg", pages[0]);
+        w.set(*element, d.with("ActualText", PdfString::literal(b"hidden")).with("A", shared)).unwrap();
+    }
+    w.set(structure, typed("StructTreeRoot").with("K", refs(&elements))).unwrap();
+    for (index, page) in pages.iter().enumerate() {
+        let contents = w.add(Stream::new(Dictionary::new(), b"q Q".to_vec()));
+        let mut d = typed("Page").with("Parent", tree).with("Contents", contents);
+        if link && index == 0 {
+            let action = Dictionary::new().with("S", Object::name("GoTo"));
+            let action = action.with("SD", Object::Array(vec![elements[7].into(), Object::name("Fit")]));
+            d.set("Shared", shared);
+            d.set("AA", Dictionary::new().with("O", action.with("D", PdfString::literal(b"x"))));
+        }
+        w.set(*page, d).unwrap();
+    }
+    w.set(tree, typed("Pages").with("Kids", refs(&pages)).with("Count", 2)).unwrap();
+    w.set(root, typed("Catalog").with("Pages", tree).with("StructTreeRoot", structure)).unwrap();
+    w
+}
+
+#[test]
+fn hybrid_files() {
+    let root = id(1, 0);
+    let mut w = structured(false);
+    let plain = w.write(&TrailerInfo { root, info: None }).unwrap();
+    w.set_xref_mode(XrefMode::Hybrid).unwrap();
+    let bytes = w.write(&TrailerInfo { root, info: None }).unwrap();
+    let file = PdfFile::parse(&bytes).unwrap();
+    assert_eq!(check_file(&file), vec![]);
+    let plain = PdfFile::parse(&plain).unwrap();
+    for (&number, entry) in plain.xref().iter().filter(|(_, e)| e.is_in_use()) {
+        let id = id(number, entry.generation());
+        assert_eq!(file.get(id).unwrap(), plain.get(id).unwrap(), "{id}");
+    }
+    let hidden = file.xref().values().filter(|e| matches!(e, XrefEntry::Compressed { .. })).count();
+    assert_eq!(hidden, 252);
+    // The text of the structure is not outside of the object streams.
+    assert!(!bytes.windows(6).any(|w| w == b"hidden"));
+
+    // A reader that knows no XRefStm gets null for the structure (7.3.10),
+    // and all the rest.
+    let at = bytes.windows(8).rposition(|w| w == b"/XRefStm").unwrap();
+    let mut old = bytes.clone();
+    old[at..at + 8].copy_from_slice(b"/XRefOld");
+    let old = PdfFile::parse(&old).unwrap();
+    assert_eq!(old.get(id(3, 0)).unwrap(), None);
+    assert!(old.get_dictionary(id(4, 0)).unwrap().has_type("Page"));
+    assert!(matches!(old.xref()[&3], XrefEntry::Free { .. }));
+
+    // An update leaves both parts as they are.
+    let mut update = IncrementalUpdate::new(&file);
+    update.add(Dictionary::new().with("Type", Object::name("New")));
+    let updated = update.write().unwrap();
+    let updated = PdfFile::parse(&updated).unwrap();
+    assert!(updated.get_dictionary(id(3, 0)).unwrap().has_type("StructTreeRoot"));
+    assert_eq!(check_file(&updated), vec![]);
+}
+
+#[test]
+fn hybrid_files_keep_what_pages_need() {
+    // Old programs use the other destination of the action, but the shared
+    // object stays visible.
+    let root = id(1, 0);
+    let mut w = structured(true);
+    w.set_xref_mode(XrefMode::Hybrid).unwrap();
+    let bytes = w.write(&TrailerInfo { root, info: None }).unwrap();
+    let file = PdfFile::parse(&bytes).unwrap();
+    assert_eq!(check_file(&file), vec![]);
+    let visible: Vec<u32> = (6..257).filter(|n| matches!(file.xref()[n], XrefEntry::InUse { .. })).collect();
+    assert_eq!(visible, [256]);
+
+    // Nothing to hide: an ordinary table.
+    let (bytes, _) = build(XrefMode::Hybrid, 3);
+    let file = PdfFile::parse(&bytes).unwrap();
+    assert!(file.sections().len() == 1 && !bytes.windows(7).any(|w| w == b"XRefStm"));
+
+    // Not together with linearization.
+    let mut w = structured(false);
+    w.set_xref_mode(XrefMode::Hybrid).unwrap();
+    w.set_linearized(true);
+    let error = w.write(&TrailerInfo { root, info: None }).unwrap_err();
+    assert!(matches!(error.kind, ErrorKind::Unsupported("7.5.8.4")), "{error}");
+    // A section needs at least one subsection, as `0 0` is.
+    let empty = b"%PDF-1.4\nxref\ntrailer\n<<>>\nstartxref\n9\n%%EOF\n";
+    assert!(matches!(PdfFile::parse(empty).unwrap_err().kind, ErrorKind::InvalidXref));
+}

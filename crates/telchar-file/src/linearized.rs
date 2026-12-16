@@ -1,7 +1,7 @@
 //! Linearized files (Annex F): writing, recognizing and checking them.
 
 use crate::header::{Version, write_header};
-use crate::hints::{Group, Hints, PageHint};
+use crate::hints::{FileHint, Group, Hints, PageHint};
 use crate::linearize::{Category, Objects, PageTree, Plan, Planner, push_down_attributes, renumber};
 use crate::reader::{PdfFile, SectionKind};
 use crate::security::{Nonces, Security};
@@ -27,6 +27,8 @@ pub(crate) struct Source<'a> {
     pub(crate) trailer: TrailerInfo,
     pub(crate) encryption: Option<(Security, Nonces, Dictionary)>,
     pub(crate) id_entropy: &'a [u8],
+    /// Whether to write an overflow hint stream.
+    pub(crate) hint_overflow: bool,
 }
 
 fn id(number: u32) -> ObjectId {
@@ -92,6 +94,7 @@ struct Parameters {
     number: u32,
     length: u64,
     hints: (u64, u64),
+    overflow: Option<(u64, u64)>,
     first_object: u32,
     first_end: u64,
     pages: usize,
@@ -101,9 +104,10 @@ struct Parameters {
 
 impl Parameters {
     fn write(&self) -> Vec<u8> {
+        let overflow = self.overflow.map(|(at, length)| format!(" {at:<10} {length:<10}")).unwrap_or_default();
         let first_page = if self.first_page == 0 { String::new() } else { format!("/P {}", self.first_page) };
         format!(
-            "{} 0 obj\n<</Linearized 1/L {:<10}/H [{:<10} {:<10}]/O {}/E {:<10}/N {}/T {:<10}{first_page}>>\nendobj\n",
+            "{} 0 obj\n<</Linearized 1/L {:<10}/H [{:<10} {:<10}{overflow}]/O {}/E {:<10}/N {}/T {:<10}{first_page}>>\nendobj\n",
             self.number,
             self.length,
             self.hints.0,
@@ -161,7 +165,7 @@ impl FirstSection {
 
 /// Serializes a linearized file.
 pub(crate) fn write(source: Source<'_>) -> Result<Vec<u8>> {
-    let Source { version, mode, mut objects, trailer, encryption, id_entropy } = source;
+    let Source { version, mode, mut objects, trailer, encryption, id_entropy, hint_overflow } = source;
     let tree = push_down_attributes(&mut objects, trailer.root)?;
     let plan = Plan::new(&objects, trailer.root, trailer.info, &tree)?;
 
@@ -178,8 +182,10 @@ pub(crate) fn write(source: Source<'_>) -> Result<Vec<u8>> {
     }
     let mut categories = Vec::new();
     for (category, members) in &plan.other {
+        // The table of the thumbnail images gives exact places.
+        let exact = matches!(category, Category::Thumbnails | Category::SharedThumbnails);
         let (compressed, direct): (Vec<u32>, Vec<u32>) =
-            members.iter().partition(|n| mode == XrefMode::ObjectStreams && is_compressible(&objects[n]));
+            members.iter().partition(|n| mode == XrefMode::ObjectStreams && !exact && is_compressible(&objects[n]));
         direct.iter().for_each(|&n| number(n, &mut next));
         let mut packs = Vec::new();
         for chunk in compressed.chunks(OBJECTS_PER_STREAM) {
@@ -205,7 +211,8 @@ pub(crate) fn write(source: Source<'_>) -> Result<Vec<u8>> {
     }
     plan.pages[0].objects.iter().for_each(|&n| number(n, &mut next));
     let hint_number = next;
-    let size = next + 1;
+    let overflow = hint_overflow && plan.has_document_tables();
+    let size = next + 1 + u32::from(overflow);
 
     for body in objects.values_mut() {
         match body {
@@ -265,6 +272,7 @@ pub(crate) fn write(source: Source<'_>) -> Result<Vec<u8>> {
         first_object: encoder.numbers[&plan.pages[0].objects[0]],
         pages: plan.page_count,
         first_page: plan.first_page,
+        overflow: overflow.then_some((0, 0)),
         ..Parameters::default()
     };
     let parameters_at = out.len();
@@ -308,8 +316,13 @@ pub(crate) fn write(source: Source<'_>) -> Result<Vec<u8>> {
         first_location: starts[1],
         other: categories.iter().zip(&other).zip(&starts[after_pages + 1..]).map(|((c, p), &s)| (c, p, s)).collect(),
     });
-    let Stream { dict, data } = hints.stream();
+    let (Stream { dict, mut data }, split) = hints.stream();
+    let rest = if overflow { data.split_off(split) } else { Vec::new() };
     let (_, hint_object) = hint_encoder.encode(hint_number, flate_stream(dict, &data).into())?;
+    let overflow_object = match overflow {
+        true => hint_encoder.encode(hint_number + 1, flate_stream(Dictionary::new(), &rest).into())?.1,
+        false => Vec::new(),
+    };
     let hint_length = hint_object.len() as u64;
     let hint_at = starts[1];
 
@@ -331,7 +344,11 @@ pub(crate) fn write(source: Source<'_>) -> Result<Vec<u8>> {
             at += bytes.len() as u64;
         }
     }
-    let main_at = at + hint_length;
+    let overflow_at = at + hint_length;
+    if overflow {
+        first_entries.insert(hint_number + 1, entry(overflow_at));
+    }
+    let main_at = overflow_at + overflow_object.len() as u64;
     first.write(&mut out, &first_entries, main_at, &mut ending)?;
     for (index, part) in parts.iter().enumerate() {
         if index == 1 {
@@ -339,6 +356,7 @@ pub(crate) fn write(source: Source<'_>) -> Result<Vec<u8>> {
         }
         part.objects.iter().for_each(|(_, bytes)| out.extend_from_slice(bytes));
     }
+    out.extend_from_slice(&overflow_object);
     debug_assert_eq!(out.len() as u64, main_at);
 
     // Part 11.
@@ -361,6 +379,7 @@ pub(crate) fn write(source: Source<'_>) -> Result<Vec<u8>> {
 
     parameters.length = out.len() as u64;
     parameters.hints = (hint_at, hint_length);
+    parameters.overflow = overflow.then_some((overflow_at, overflow_object.len() as u64));
     parameters.first_end = starts[2] + hint_length;
     let bytes = parameters.write();
     out[parameters_at..parameters_at + bytes.len()].copy_from_slice(&bytes);
@@ -446,11 +465,41 @@ fn measure_hints(m: &Measured<'_>) -> Hints {
             count: part.objects.len() as u32,
             length: part.len() as u32,
         };
-        let references = m.plan.category_references.get(&category.category).into_iter().flatten();
-        hints.categories.insert(category.category, (group, references.map(|n| identifiers[n]).collect()));
-        if category.category == Category::EmbeddedFiles {
-            hints.files = part.objects.iter().map(|(n, b)| (*n, b.len() as u32)).collect();
+        match category.category {
+            Category::EmbeddedFiles => {
+                hints.file_start = (group.number, group.location);
+                let file = |(n, b): &(u32, Vec<u8>)| FileHint {
+                    stream: *n,
+                    objects: 1,
+                    length: b.len() as u32,
+                    shared: Vec::new(),
+                };
+                hints.files = part.objects.iter().map(file).collect();
+            }
+            Category::Thumbnails => {
+                let mut objects = part.objects.iter().map(|(_, b)| b.len() as u32);
+                let mut next = 0;
+                let images = m.plan.thumbnails.iter().map(|&(page, count)| {
+                    let gap = page - next;
+                    next = page + 1;
+                    (gap as u32, count as u32, objects.by_ref().take(count).sum())
+                });
+                let thumbnails = hints.thumbnails.get_or_insert_default();
+                thumbnails.images = images.collect();
+                thumbnails.start = (group.number, group.location);
+            }
+            Category::SharedThumbnails => hints.thumbnails.get_or_insert_default().shared = group,
+            category => {
+                hints.categories.insert(category, (group, Vec::new()));
+            }
         }
+    }
+    for category in &m.plan.required {
+        hints.categories.entry(*category).or_default();
+    }
+    for (category, (_, references)) in &mut hints.categories {
+        let shared = m.plan.category_references.get(category).into_iter().flatten();
+        *references = shared.map(|n| identifiers[n]).collect();
     }
     hints
 }
@@ -464,6 +513,8 @@ pub struct Linearization {
     pub length: u64,
     /// Offset and length of the primary hint stream (`H`).
     pub hints: (u64, u64),
+    /// Offset and length of the overflow hint stream, if there is one.
+    pub overflow_hints: Option<(u64, u64)>,
     /// The object number of the first page (`O`).
     pub first_page_object: u32,
     /// Where the first page ends (`E`).
@@ -496,6 +547,7 @@ impl PdfFile<'_> {
             number: object.id.number,
             length: number(dict.get("L"))?,
             hints: (number(hints.first())?, number(hints.get(1))?),
+            overflow_hints: if hints.len() > 2 { Some((number(hints.get(2))?, number(hints.get(3))?)) } else { None },
             first_page_object: u32::try_from(number(dict.get("O"))?).ok()?,
             first_page_end: number(dict.get("E"))?,
             pages: number(dict.get("N"))?,
@@ -610,18 +662,11 @@ impl<P: FnMut(&'static str, String)> Checker<'_, '_, '_, P> {
     fn pages(&mut self, parameters: &Linearization) -> Result<()> {
         let file = self.file;
         let (hint_at, hint_length) = parameters.hints;
-        let hint_end = hint_at.checked_add(hint_length).filter(|&e| e <= self.input.len() as u64);
-        let hint_end = hint_end.ok_or_else(|| Error::new(ErrorKind::OutOfRange, "H is outside of the file"))?;
-        // The object number comes from the object itself.
-        let header = parse_number(&self.input[hint_at as usize..]);
-        let hint_id = header.filter(|&n| self.offset(n) == Some(hint_at)).map(id);
-        let hint_id =
-            hint_id.ok_or_else(|| Error::new(ErrorKind::InvalidXref, "H is not the location of an object"))?;
-        let Some(IndirectBody::Stream(stream)) = file.get(hint_id)? else {
-            return Err(Error::new(ErrorKind::InvalidStream, "H is not the location of a stream"));
-        };
-        if !file.sections()[0].entries.contains_key(&hint_id.number) {
-            self.report("F.3.4", "the first-page section has no entry for the hint stream".into());
+        let (dict, mut data) = self.hint_stream(parameters.hints)?;
+        let hint_end = hint_at + hint_length;
+        if let Some(place) = parameters.overflow_hints {
+            // Both are treated as a single stream (F.3.6).
+            data.extend(self.hint_stream(place)?.1);
         }
         // Locations in hint tables ignore the hint stream.
         let actual = |location: u64| if location >= hint_at { location + (hint_end - hint_at) } else { location };
@@ -638,8 +683,7 @@ impl<P: FnMut(&'static str, String)> Checker<'_, '_, '_, P> {
             self.report("F.3.3", format!("O is not the object number of page {first_page}"));
             return Ok(());
         }
-        let data = decode_stream(&stream, &DecodeLimits::default())?;
-        let hints = Hints::read(&stream.dict, &data, tree.pages.len())?;
+        let mut hints = Hints::read(&dict, &data, tree.pages.len())?;
 
         // Table F.4: where the objects of each page are.
         let mut order: Vec<usize> = (0..tree.pages.len()).filter(|&i| i != first_page).collect();
@@ -684,6 +728,11 @@ impl<P: FnMut(&'static str, String)> Checker<'_, '_, '_, P> {
             }
         }
 
+        match hints.read_others(&dict, &data) {
+            Ok(()) => self.document_tables(&hints, &tree, &actual, groups.len() as u32),
+            Err(e) => self.report("F.4", format!("the hint tables cannot be checked: {}", e.message)),
+        }
+
         // Every object that a page needs is listed (F.4.2).
         let mut objects = Objects::new();
         for id in file.object_ids() {
@@ -696,11 +745,19 @@ impl<P: FnMut(&'static str, String)> Checker<'_, '_, '_, P> {
             };
             objects.insert(id.number, body);
         }
+        let states_contents = hints.pages.iter().any(|p| p.content_offset != 0);
+        // An object stream brings all its objects.
+        let place = |n: &u32| match file.xref().get(n) {
+            Some(XrefEntry::Compressed { stream, .. }) => *stream,
+            _ => *n,
+        };
         let planner = Planner::new(&objects, root, file.trailer().get_reference("Info"), &tree);
         for ((&page, hint), own) in order.iter().zip(&hints.pages).zip(&own) {
             let number = tree.pages[page].number;
             let first = planner.contents(number).into_iter().find(|n| own.contains(n));
-            if let Some(first) = first {
+            // Adobe's programs do not fill in the offsets; 0 is the place of
+            // the page object itself.
+            if let Some(first) = first.filter(|_| states_contents) {
                 let location = self.offset(number).unwrap_or(0) + u64::from(hint.content_offset);
                 if !self.range(first, 1, location, u64::from(hint.content_length)) {
                     self.report(
@@ -718,11 +775,108 @@ impl<P: FnMut(&'static str, String)> Checker<'_, '_, '_, P> {
                     }
                 }
             }
-            if let Some(missing) = planner.page(number).iter().find(|n| !listed.contains(n)) {
+            // Adobe's programs do not list the streams with annotations, nor
+            // the appearances that these refer to, and Annex F does not say
+            // how to treat them.
+            let needed = planner.page(number);
+            let missing = needed.iter().find(|n| !listed.contains(&place(n)));
+            if let Some(missing) =
+                missing.filter(|_| needed.iter().all(|n| place(n) == *n || listed.contains(&place(n))))
+            {
                 self.report("F.4.2", format!("the hint table does not list object {missing}, which page {page} needs"));
             }
         }
         Ok(())
+    }
+
+    /// Dictionary and data of a hint stream.
+    fn hint_stream(&mut self, (at, length): (u64, u64)) -> Result<(Dictionary, Vec<u8>)> {
+        let end = at.checked_add(length).filter(|&e| e <= self.input.len() as u64);
+        end.ok_or_else(|| Error::new(ErrorKind::OutOfRange, "H is outside of the file"))?;
+        // The object number comes from the object itself.
+        let header = parse_number(&self.input[at as usize..]);
+        let hint_id = header.filter(|&n| self.offset(n) == Some(at)).map(id);
+        let hint_id =
+            hint_id.ok_or_else(|| Error::new(ErrorKind::InvalidXref, "H is not the location of an object"))?;
+        let Some(IndirectBody::Stream(stream)) = self.file.get(hint_id)? else {
+            return Err(Error::new(ErrorKind::InvalidStream, "H is not the location of a stream"));
+        };
+        if !self.file.sections()[0].entries.contains_key(&hint_id.number) {
+            self.report("F.3.4", "the first-page section has no entry for the hint stream".into());
+        }
+        let data = decode_stream(&stream, &DecodeLimits::default())?;
+        Ok((stream.dict, data))
+    }
+
+    /// Whether a group is where a table says. The place of compressed
+    /// objects is only a range that contains them (F.4.1), which the
+    /// cross-reference stream makes superfluous.
+    fn is_group_at(&self, group: &Group, actual: &dyn Fn(u64) -> u64) -> bool {
+        let numbers = group.number..group.number.saturating_add(group.count);
+        let compressed = |(_, e): (&u32, &XrefEntry)| matches!(e, XrefEntry::Compressed { .. });
+        group.count == 0
+            || self.file.xref().range(numbers).any(compressed)
+            || self.range(group.number, group.count, actual(u64::from(group.location)), u64::from(group.length))
+    }
+
+    /// The tables of F.4.4 to F.4.7.
+    fn document_tables(&mut self, hints: &Hints, tree: &PageTree, actual: &dyn Fn(u64) -> u64, shared: u32) {
+        for (category, (group, references)) in &hints.categories {
+            let what = match category {
+                Category::Outline => "outline",
+                Category::Threads => "thread information",
+                Category::Destinations => "named destinations",
+                Category::Form => "interactive form",
+                Category::Information => "information dictionary",
+                Category::Structure => "logical structure",
+                Category::PageLabels => "page labels",
+                _ => "renditions",
+            };
+            let clause = if references.is_empty() { "F.4.5" } else { "F.4.6" };
+            if !self.is_group_at(group, actual) {
+                self.report(clause, format!("the hint table has a wrong location for the {what}"));
+            }
+            if let Some(missing) = references.iter().find(|&&r| r >= shared) {
+                self.report(clause, format!("the hint table of the {what} refers to missing shared object {missing}"));
+            }
+        }
+        if let Some(thumbnails) = &hints.thumbnails {
+            let (mut number, mut location) = thumbnails.start;
+            let mut page = 0usize;
+            for &(gap, count, length) in &thumbnails.images {
+                page = page.saturating_add(gap as usize);
+                let image =
+                    tree.pages.get(page).and_then(|p| self.file.get_dictionary(*p).ok()?.get_reference("Thumb"));
+                let group = Group { number, location, count, length };
+                if image.is_none_or(|i| i.number != number) || count == 0 || !self.is_group_at(&group, actual) {
+                    self.report("F.4.4", format!("the hint table has a wrong thumbnail image for page {page}"));
+                    break;
+                }
+                page += 1;
+                number = number.saturating_add(count);
+                location = location.saturating_add(length);
+            }
+            if !self.is_group_at(&thumbnails.shared, actual) {
+                self.report("F.4.4", "the hint table has a wrong location for the shared thumbnail objects".into());
+            }
+        }
+        let (mut number, mut location) = hints.file_start;
+        for file in &hints.files {
+            let group = Group { number, location, count: file.objects, length: file.length };
+            let is_file = match self.file.stream_dictionary(id(file.stream)) {
+                Ok(Some(dict)) => dict.get("Type").is_none() || dict.has_type("EmbeddedFile"),
+                _ => false,
+            };
+            // Without objects of its own it shares them (Table F.12).
+            let empty = file.objects == 0 && (file.length != 0 || file.shared.is_empty());
+            let wrong = file.shared.iter().any(|&r| r >= shared);
+            if !is_file || empty || wrong || !self.is_group_at(&group, actual) {
+                self.report("F.4.7", format!("the hint table is wrong for the embedded file stream {}", file.stream));
+                break;
+            }
+            number = number.saturating_add(file.objects);
+            location = location.saturating_add(file.length);
+        }
     }
 
     fn blank(&self, a: u64, b: u64) -> bool {

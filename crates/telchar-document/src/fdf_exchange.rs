@@ -316,8 +316,8 @@ impl FormFiller<'_, '_> {
     ///
     /// Push-buttons get their new icons, choice fields their new options.
     /// Fields that the form does not have, and entries that Telchar does
-    /// not apply, such as actions, are in the report. Pages from templates
-    /// are not created ([`Fdf::pages`]). Nothing
+    /// not apply, such as actions, are in the report. [`Document::import_pages`]
+    /// makes the pages that the data ask for ([`Fdf::pages`]). Nothing
     /// checks whether the data are for this document, see [`Fdf::is_from`].
     pub fn import(&mut self, fdf: &Fdf) -> Result<FdfReport> {
         let mut report = FdfReport::default();

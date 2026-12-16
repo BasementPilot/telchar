@@ -532,6 +532,11 @@ impl Document<'_> {
         if self.file().trailer().contains_key("Encrypt") {
             report("the document is encrypted");
         }
+        // Damaged requirements are reported elsewhere.
+        let requirements = self.requirements().unwrap_or_default();
+        if requirements.iter().any(|r| r.kind == "Collection" || r.kind == "Encryption") {
+            report("Collection and Encryption should not be required (Table 275)");
+        }
         if listed.is_some() {
             match self.encrypted_payload() {
                 Ok(Some(payload)) if payload.version.as_deref().is_some_and(|v| !is_filter_version(v)) => {

@@ -2,6 +2,7 @@
 
 use crate::extension::IsoExtension;
 use crate::header::{Version, write_header};
+use crate::hybrid::hidden_objects;
 use crate::integrity::{Gap, MacKeys, UnsignedFile, attached_to, write_open};
 use crate::linearized;
 use crate::reader::{PdfFile, SectionKind};
@@ -13,7 +14,7 @@ use telchar_syntax::{
     Dictionary, Error, ErrorKind, IndirectBody, IndirectObject, MAX_GENERATION, Object, ObjectId, PdfString, Result,
     Stream, write_indirect_object, write_object,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 
 /// Entries the caller supplies for the trailer of a new file (Table 15).
@@ -36,6 +37,16 @@ pub enum XrefMode {
     /// A cross-reference stream, with every eligible object stored in
     /// Flate-compressed object streams (7.5.7).
     ObjectStreams,
+    /// Cross-reference tables for programs that know nothing newer than PDF
+    /// 1.4, and a cross-reference stream for the others (7.5.8.4).
+    ///
+    /// The objects of the logical structure, the properties of layers,
+    /// collections, requirements and document parts are stored in object
+    /// streams. An old program does not find them and shows the document
+    /// without these features. A document that has none of them gets an
+    /// ordinary table. Encrypted and linearized files cannot be written in
+    /// this way.
+    Hybrid,
 }
 
 /// Maximum number of objects per object stream written by [`FileWriter`]
@@ -54,6 +65,7 @@ pub struct FileWriter {
     mode: XrefMode,
     encryption: Option<Encryption>,
     linearized: bool,
+    hint_overflow: bool,
 }
 
 impl FileWriter {
@@ -68,6 +80,7 @@ impl FileWriter {
             mode: XrefMode::Table,
             encryption: None,
             linearized: false,
+            hint_overflow: false,
         }
     }
 
@@ -109,10 +122,17 @@ impl FileWriter {
     /// first page and everything it needs at the beginning.
     ///
     /// The objects get new numbers. [`FileWriter::write`] fails if the
-    /// document uses features whose hint tables are not implemented:
-    /// article threads, thumbnail images and renditions.
+    /// document has no page.
     pub fn set_linearized(&mut self, linearized: bool) {
         self.linearized = linearized;
+    }
+
+    /// Puts the hint tables that the first pages do not need into an
+    /// overflow hint stream at the end of a linearized file (F.3.6), so that
+    /// the first page arrives a little earlier. Some programs do not read
+    /// this stream.
+    pub fn set_hint_overflow(&mut self, overflow: bool) {
+        self.hint_overflow = overflow;
     }
 
     /// Extra bytes hashed into the file identifier (for example the current
@@ -201,6 +221,20 @@ impl FileWriter {
             })?;
             bodies.push((number, body));
         }
+        if self.mode == XrefMode::Hybrid {
+            if self.linearized {
+                return Err(Error::unsupported("7.5.8.4", "linearized hybrid-reference files"));
+            }
+            if self.encryption.is_some() {
+                let what = "programs that need a cross-reference table cannot decrypt AES-256 (7.5.8.4)";
+                return Err(Error::new(ErrorKind::InvalidEncryption, what));
+            }
+            let objects = bodies.iter().map(|(n, b)| (*n, (*b).clone())).collect();
+            let hidden = hidden_objects(&objects, trailer.root, trailer.info)?;
+            if !hidden.is_empty() {
+                return self.write_hybrid(&bodies, &hidden, trailer);
+            }
+        }
         let start = self.begin_encryption(trailer.root)?;
         if self.linearized {
             let mut objects: BTreeMap<u32, IndirectBody> = bodies.into_iter().map(|(n, b)| (n, b.clone())).collect();
@@ -215,6 +249,7 @@ impl FileWriter {
                 trailer: trailer.clone(),
                 encryption,
                 id_entropy: &self.id_entropy,
+                hint_overflow: self.hint_overflow,
             };
             return linearized::write(source);
         }
@@ -279,7 +314,7 @@ impl FileWriter {
             dict.set("Encrypt", id);
         }
         let mut ending = Ending::standalone(encrypt);
-        if self.mode == XrefMode::Table {
+        if matches!(self.mode, XrefMode::Table | XrefMode::Hybrid) {
             let max = next_number - 1;
             complete_free_list(&mut section, max);
             dict.set("Size", i64::from(max) + 1);
@@ -291,6 +326,69 @@ impl FileWriter {
             finish_stream(&mut out, 0, &mut section, dict, id, &mut ending)?;
         }
         ending.seal(&mut out)?;
+        Ok(out)
+    }
+}
+
+impl FileWriter {
+    /// Writes two sections as in the example of 7.5.8.4. The main table has
+    /// the hidden objects as free entries; the update has no entries of its
+    /// own, but names the cross-reference stream.
+    fn write_hybrid(
+        &self,
+        bodies: &[(u32, &IndirectBody)],
+        hidden: &BTreeSet<u32>,
+        trailer: &TrailerInfo,
+    ) -> Result<Vec<u8>> {
+        let mut out = Vec::new();
+        write_header(&mut out, self.version, true);
+        let (compressed, direct): (Vec<_>, Vec<_>) = bodies.iter().copied().partition(|(n, _)| hidden.contains(n));
+        let mut section = XrefSection::new();
+        for (number, body) in direct {
+            section.insert(number, XrefEntry::InUse { offset: out.len() as u64, generation: 0 });
+            let id = ObjectId { number, generation: 0 };
+            write_indirect_object(&mut out, &IndirectObject { id, body: body.clone() })?;
+        }
+        let first_stream = self.objects.keys().next_back().copied().unwrap_or(0) + 1;
+        let streams: Vec<&[(u32, &IndirectBody)]> = compressed.chunks(OBJECTS_PER_STREAM).collect();
+        let xref_number = first_stream + streams.len() as u32;
+        complete_free_list(&mut section, xref_number);
+
+        let mut hasher = Md5::new();
+        hasher.update(&out);
+        for (_, body) in &compressed {
+            if let IndirectBody::Object(object) = body {
+                let mut bytes = Vec::new();
+                write_object(&mut bytes, object)?;
+                hasher.update(&bytes);
+            }
+        }
+        hasher.update(&self.id_entropy);
+        let dict = new_trailer(trailer, hasher).with("Size", i64::from(xref_number) + 1);
+        let main = out.len();
+        let mut ending = Ending::standalone(None);
+        finish(&mut out, 0, &section, &dict, &mut ending)?;
+
+        let mut section = XrefSection::new();
+        for (number, chunk) in (first_stream..).zip(streams) {
+            for (index, (member, _)) in chunk.iter().enumerate() {
+                section.insert(*member, XrefEntry::Compressed { stream: number, index: index as u32 });
+            }
+            section.insert(number, XrefEntry::InUse { offset: out.len() as u64, generation: 0 });
+            let id = ObjectId { number, generation: 0 };
+            write_indirect_object(&mut out, &IndirectObject { id, body: object_stream(chunk)?.into() })?;
+        }
+        let stream = out.len();
+        section.insert(xref_number, XrefEntry::InUse { offset: stream as u64, generation: 0 });
+        let id = ObjectId { number: xref_number, generation: 0 };
+        let body = xref_stream(dict.clone(), &section).into();
+        write_indirect_object(&mut out, &IndirectObject { id, body })?;
+
+        // A section without entries still has a subsection (7.5.4).
+        let update = out.len();
+        out.extend_from_slice(b"xref\n0 0\ntrailer\n");
+        ending.write_trailer(&mut out, &dict.with("Prev", main).with("XRefStm", stream))?;
+        let _ = write!(out, "\nstartxref\n{update}\n%%EOF\n");
         Ok(out)
     }
 }
@@ -405,6 +503,18 @@ impl Ending {
     }
 }
 
+/// A cross-reference stream (7.5.8) from the entries of a trailer.
+fn xref_stream(mut trailer: Dictionary, section: &XrefSection) -> Stream {
+    let (data, w, index) = write_xref_stream_data(section);
+    trailer.set("Type", Object::name("XRef"));
+    trailer.set("W", Object::Array(w.iter().map(|&x| Object::from(x)).collect()));
+    if !(index.len() == 1 && index[0].0 == 0 && Some(i64::from(index[0].1)) == trailer.get_integer("Size")) {
+        trailer
+            .set("Index", Object::Array(index.iter().flat_map(|&(a, b)| [Object::from(a), Object::from(b)]).collect()));
+    }
+    flate_stream(trailer, &data)
+}
+
 /// Appends a cross-reference stream object `id` covering `section` plus its
 /// own entry, then `startxref` and `%%EOF` (7.5.8). `trailer` holds the
 /// Table 15 entries; `Size` is computed unless already present.
@@ -423,16 +533,9 @@ fn finish_stream(
         Some(s) => s.max(i64::from(max) + 1),
         None => i64::from(max) + 1,
     };
-    let (data, w, index) = write_xref_stream_data(section);
-    trailer.set("Type", Object::name("XRef"));
     trailer.set("Size", size);
-    trailer.set("W", Object::Array(w.iter().map(|&x| Object::from(x)).collect()));
-    if !(index.len() == 1 && index[0].0 == 0 && i64::from(index[0].1) == size) {
-        trailer
-            .set("Index", Object::Array(index.iter().flat_map(|&(a, b)| [Object::from(a), Object::from(b)]).collect()));
-    }
     // Stream entries come from the encoded stream itself.
-    let Stream { mut dict, data } = flate_stream(trailer, &data);
+    let Stream { mut dict, data } = xref_stream(trailer, section);
     dict.set("Length", data.len());
     let _ = writeln!(out, "{} {} obj", id.number, id.generation);
     ending.write_trailer(out, &dict)?;

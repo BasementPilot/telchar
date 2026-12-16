@@ -533,14 +533,19 @@ impl PageBuilder {
         Ok(())
     }
 
+    /// The widgets of form fields.
+    fn widgets(&self) -> Vec<PlacedId> {
+        let widget = |(annotation, _): &(PageAnnotation, bool)| match annotation {
+            PageAnnotation::Widget(widget) => Some(*widget),
+            _ => None,
+        };
+        self.links.iter().filter_map(widget).collect()
+    }
+
     /// An error if the page has something that a template cannot have.
     pub(crate) fn check_template(&self) -> Result<()> {
         if !self.tags.mcids.is_empty() || self.links.iter().any(|(_, tagged)| *tagged) {
             return Err(err("a template is not part of the document, so it has no tagged content (12.7.7)"));
-        }
-        if self.links.iter().any(|(annotation, _)| matches!(annotation, PageAnnotation::Widget(_))) {
-            let what = "12.7.7: form fields on templates";
-            return Err(Error::new(ErrorKind::Unsupported("12.7.7"), what));
         }
         if self.view.has_beads() || self.extra.contains_key("B") {
             return Err(err("a template shall have no parts of articles (12.7.7, Table 31)"));
@@ -709,6 +714,12 @@ impl DocumentBuilder {
     /// file an ordinary one again.
     pub fn set_linearized(&mut self, linearized: bool) {
         self.writer.set_linearized(linearized);
+    }
+
+    /// Uses a second hint stream at the end of a linearized file; see
+    /// [`FileWriter::set_hint_overflow`].
+    pub fn set_hint_overflow(&mut self, overflow: bool) {
+        self.writer.set_hint_overflow(overflow);
     }
 
     /// Whether content streams are Flate-compressed (default: true).
@@ -1205,6 +1216,10 @@ impl DocumentBuilder {
     }
 
     /// The dictionary of a defined dictionary or stream object.
+    pub(crate) fn has_pages(&self) -> bool {
+        !self.pages.is_empty() || !self.templates.is_empty()
+    }
+
     pub(crate) fn object_dictionary(&mut self, id: ObjectId) -> Result<&mut Dictionary> {
         match self.writer.get_mut(id) {
             Some(IndirectBody::Object(Object::Dictionary(d))) => Ok(d),
@@ -1284,6 +1299,7 @@ impl DocumentBuilder {
 
     /// Finishes `page` and appends it. Returns the page index.
     pub fn add_page(&mut self, page: PageBuilder) -> Result<usize> {
+        self.assign_widgets(&page.widgets(), None)?;
         let page = self.finish_page(page)?;
         self.pages.push(page);
         Ok(self.pages.len() - 1)
@@ -1294,6 +1310,7 @@ impl DocumentBuilder {
     }
 
     pub(crate) fn finish_template(&mut self, page: PageBuilder) -> Result<()> {
+        self.assign_widgets(&page.widgets(), Some(self.templates.len()))?;
         let mut page = self.finish_page(page)?;
         page.dict.set("Type", Object::name("Template"));
         self.templates.push(page);
@@ -1397,7 +1414,8 @@ impl DocumentBuilder {
             }
             dict.set("SeparationInfo", dictionary);
         }
-        self.write_requirements(&mut catalog)?;
+        let scripts: std::collections::BTreeSet<Vec<u8>> = self.view.scripts.keys().cloned().collect();
+        self.write_requirements(&mut catalog, &|name| scripts.contains(name))?;
         self.write_collection(&mut catalog)?;
         catalog.set("Pages", self.build_page_tree(&page_ids)?);
         if let Some(root) = structure_root {
@@ -1472,7 +1490,8 @@ impl DocumentBuilder {
     }
 
     /// Copies several objects. `existing` maps reserved identifiers of this
-    /// builder to objects that are in the updated file already.
+    /// builder to objects that are in the updated file already, and get a
+    /// new value if they have one in the builder.
     pub(crate) fn copy_all(
         mut self,
         roots: &[ObjectId],
@@ -1487,19 +1506,30 @@ impl DocumentBuilder {
             return Err(err("structure elements cannot be copied to another document"));
         }
         // Placeholders need a body.
+        let mut changed = std::collections::BTreeSet::new();
         for &id in existing.keys() {
-            self.writer.set(id, Object::Null)?;
+            if self.writer.get(id).is_some() {
+                changed.insert(id);
+            } else {
+                self.writer.set(id, Object::Null)?;
+            }
         }
         let mut objects = self.writer.into_objects()?;
         let mut numbers = existing.clone();
         let mut pending = roots.to_vec();
+        pending.extend(&changed);
         let mut copied = Vec::new();
         while let Some(id) = pending.pop() {
-            if numbers.contains_key(&id) {
+            if numbers.contains_key(&id) && !changed.contains(&id) {
                 continue;
             }
-            let body = objects.remove(&id.number).ok_or_else(|| err(format!("object {id} does not exist")))?;
-            numbers.insert(id, update.allocate());
+            let Some(body) = objects.remove(&id.number) else {
+                if numbers.contains_key(&id) {
+                    continue;
+                }
+                return Err(err(format!("object {id} does not exist")));
+            };
+            numbers.entry(id).or_insert_with(|| update.allocate());
             match &body {
                 IndirectBody::Object(o) => references(o, &mut pending),
                 IndirectBody::Stream(s) => s.dict.iter().for_each(|(_, o)| references(o, &mut pending)),

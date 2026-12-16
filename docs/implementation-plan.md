@@ -39,25 +39,25 @@ below close them.
 ## (done) M28 image filters (ADR 0022). Follow-ups: JPEG 2000 samples with 32 to 38 bits, and the colour spaces of ITU-T T.801 (not in `spec/`)
 ## (done) M29 content and graphics (ADR 0023). Follow-up: halftones in a program that applies them (Ghostscript)
 ## (done) M30 colour and print production (ADR 0024). Follow-up: spectral data with ISO 17972-4 and real CxF/X-4 files
-## (done) M31 metadata and document data (ADR 0025). Follow-up: form fields on templates and making pages from templates (with M36)
+## (done) M31 metadata and document data (ADR 0025).
 ## (done) M32 structure (ADR 0026). Follow-up: WTPDF rules on widths and glyph names (with M37)
 
 ## (done) M33 annotations (ADR 0027). Follow-ups: additional actions of screen annotations and `ExData` of projections (with M38), what only a viewer can show (with M39)
-## (done) M34 forms and actions (ADR 0028). Follow-ups: pages from templates of form data (with M36), predefined CMaps in fields (with M37), what only a viewer can show (with M39)
-## (done) M35 security (ADR 0029). Follow-ups: form fields on templates, also after signing (with M36), a check with Acrobat Reader (with M39)
+## (done) M34 forms and actions (ADR 0028). Follow-ups: predefined CMaps in fields (with M37), what only a viewer can show (with M39)
+## (done) M35 security (ADR 0029). Follow-up: a check with Acrobat Reader (with M39)
+## (done) M36 changing existing files (ADR 0030). Follow-up: portfolios and hybrid files in Acrobat Reader (with M39)
 
 ## Next: closing the gaps in PDF 2.0
 
 Every limitation in CONFORMANCE.md belongs to a milestone here or to "Left out on purpose"
 below. A milestone that closes a gap removes it from the matrix; one that finds a new gap adds it to both.
-M36 to M39 come in this order, unless something else is needed first. A milestone can be split into several commits.
+M37 to M39 come in this order, unless something else is needed first. A milestone can be split into several commits.
 
 | # | Milestone | Clauses | What is missing | Checked with, besides MuPDF and pypdf |
 |---|---|---|---|---|
-| M36 | Changing existing files | 12.3.5, 12.9, 14.12, 12.11, 7.5.8.4, 12.7.7, Annex F | Form fields on templates, and pages made from templates, also those that form data ask for; collections, viewports, document parts and requirements of existing files; all requirements with `Encryption`, `DigSig`; writing hybrid-reference files; linearized files with threads, thumbnails and renditions, the remaining hint tables, the overflow hint stream | qpdf (`--check-linearization`) |
 | M37 | Fonts | 9.2–9.10 | CFF2; Type 1 charstrings; CFF and Type 1 in simple fonts; variable fonts at a chosen instance; embedded CMap files and the other predefined CMaps, also for redactions; several characters per code; `StemV`; vertical kerning; GSUB ligatures and contextual forms; diagnostics of Type 3 bounding boxes and direct font objects; WTPDF rules on widths and glyph names | fontTools, PDFium |
 | M38 | Multimedia and 3D | 13, 12.5.6.18, 12.5.6.24, 12.5.6.25, 12.6.4.14, 12.6.4.16, 12.6.4.18, 12.10 | Screen annotations with renditions and additional actions, 3D annotations with views, rich media, their actions, geospatial data of 3D, `ExData` of 3D markup. The media are embedded, not interpreted | Acrobat Reader |
-| M39 | Tests that no program here could do | 12.2–12.10, 14.12, ISO/TS 32003, 32004 | Layers by zoom and language, `ListMode`, `BM`, rollover and down appearances, also of buttons; sending and importing form data; portfolios, presentation steps, remote targets, measures, maps and printing of watermarks in a viewer; AES-GCM and integrity protection in a second reader; editing rich text; alternate images when printing; canonical equivalence of folder names | Acrobat Reader |
+| M39 | Tests that no program here could do | 7.5.8.4, 12.2–12.10, 14.12, ISO/TS 32003, 32004 | Layers by zoom and language, `ListMode`, `BM`, rollover and down appearances, also of buttons; sending and importing form data; portfolios, presentation steps, remote targets, measures, maps and printing of watermarks in a viewer; AES-GCM and integrity protection in a second reader; editing rich text; alternate images when printing; canonical equivalence of folder names | Acrobat Reader |
 
 After that: PDF/A-4 and PDF/UA-2 identification schemas, checked with veraPDF.
 

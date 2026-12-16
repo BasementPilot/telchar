@@ -46,7 +46,7 @@ change the form, not only its values, so a signed document refuses them, as it r
 - Push-buttons are exported only if the selection names them (12.7.5.2.2).
 - Scripts and actions are still never applied. Scripts can be read and written.
 
-**Pages from templates are data, not yet pages.** `Fdf::pages` reads and writes them. Creating pages from templates in
+**Pages from templates are data, not yet pages** (until ADR 0030)**.** `Fdf::pages` reads and writes them. Creating pages from templates in
 existing files is work for M36, and an import does not pretend otherwise: `Fdf::pages` is documented as not applied, and
 the command line program says so.
 

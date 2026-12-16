@@ -16,15 +16,14 @@
 
 use crate::builder::DocumentBuilder;
 use crate::reader::Document;
+use crate::signature::SignatureFormat;
 use crate::structure::err;
 use crate::tags::Push;
-use telchar_file::Version;
+use telchar_file::{DeveloperExtension, Encryption, Version};
 use telchar_syntax::{Dictionary, Name, Object, Result, decode_text_string, encode_text_string};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A feature that a document needs (Table 275).
-///
-/// `Encryption` is missing: it needs a complete encryption dictionary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(clippy::upper_case_acronyms)]
 pub enum RequirementKind {
@@ -76,10 +75,11 @@ pub enum RequirementKind {
     SeparationSimulation,
     /// Transitions and presentations.
     Transitions,
+    /// A method of encryption; see [`Requirement::encryption`].
+    Encryption,
 }
 
-/// The names of Table 275 in the order of [`RequirementKind`], and
-/// `Encryption`.
+/// The names of Table 275 in the order of [`RequirementKind`].
 const NAMES: [&str; 25] = [
     "OCInteract",
     "OCAutoStates",
@@ -111,10 +111,17 @@ const NAMES: [&str; 25] = [
 /// A requirement of a document (Table 273).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Requirement {
-    kind: RequirementKind,
+    /// `S`.
+    name: String,
     version: Option<String>,
+    extension: Option<DeveloperExtension>,
     penalty: u8,
     scripts: Vec<String>,
+    no_op: bool,
+    /// Other entries, and those of an existing requirement.
+    entries: Dictionary,
+    /// Whether the requirement comes from an existing document.
+    pub(crate) existing: bool,
 }
 
 impl Requirement {
@@ -122,11 +129,58 @@ impl Requirement {
     /// (penalty 100).
     #[must_use]
     pub fn new(kind: RequirementKind) -> Self {
-        Self { kind, version: None, penalty: 100, scripts: Vec::new() }
+        Self::named(NAMES[kind as usize].into())
     }
 
-    pub(crate) fn kind(&self) -> RequirementKind {
-        self.kind
+    fn named(name: String) -> Self {
+        Self {
+            name,
+            version: None,
+            extension: None,
+            penalty: 100,
+            scripts: Vec::new(),
+            no_op: false,
+            entries: Dictionary::new(),
+            existing: false,
+        }
+    }
+
+    /// A feature of a vendor. The name begins with the prefix of the
+    /// developer, four characters, and `_` or `:` (Annex E).
+    #[must_use]
+    pub fn vendor(name: impl Into<String>) -> Self {
+        Self::named(name.into())
+    }
+
+    /// Support for the method with which `encryption` encrypts. Passwords
+    /// and recipients are not stored.
+    #[must_use]
+    pub fn encryption(encryption: &Encryption) -> Self {
+        let mut requirement = Self::new(RequirementKind::Encryption);
+        requirement.entries.set("Encrypt", encryption.parameters());
+        requirement
+    }
+
+    /// A requirement of an existing document. The references in `dict` are
+    /// those of the document that is written.
+    pub(crate) fn existing(info: RequirementInfo, dict: Dictionary) -> Self {
+        Self { penalty: info.penalty, entries: dict, existing: true, ..Self::named(info.kind) }
+    }
+
+    /// The type of the requirement (`S`).
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn is(&self, kind: RequirementKind) -> bool {
+        self.name == NAMES[kind as usize]
+    }
+
+    /// Whether an unencrypted wrapper document should not have this
+    /// requirement (Table 275).
+    pub(crate) fn is_unfit_for_wrapper(&self) -> bool {
+        self.is(RequirementKind::Collection) || self.is(RequirementKind::Encryption)
     }
 
     /// Sets how much is lost without the feature, from 0 (it is optional) to
@@ -146,6 +200,35 @@ impl Requirement {
         self
     }
 
+    /// Requires support for a vendor's extension of PDF instead of a version
+    /// (12.11.4).
+    #[must_use]
+    pub fn with_extension(mut self, extension: DeveloperExtension) -> Self {
+        self.extension = Some(extension);
+        self
+    }
+
+    /// Names the format of the signatures that are to be validated or
+    /// created (`DigSig`, Table 274). Only for the three requirements about
+    /// signatures.
+    #[must_use]
+    pub fn with_signature_format(mut self, format: SignatureFormat) -> Self {
+        let signature = Dictionary::new()
+            .with("Type", Object::name("Sig"))
+            .with("Filter", Object::name("Adobe.PPKLite"))
+            .with("SubFilter", Object::name(format.name()));
+        self.entries.set("DigSig", signature);
+        self
+    }
+
+    /// Lets older programs ignore the requirement if they do not know it
+    /// (the handler `NoOp`, Table 276).
+    #[must_use]
+    pub fn ignored_if_unknown(mut self) -> Self {
+        self.no_op = true;
+        self
+    }
+
     /// Names a script of the document (see [`DocumentBuilder::add_script`])
     /// that checks the same requirement. Programs that check it themselves
     /// do not run the script (12.11.5).
@@ -158,23 +241,37 @@ impl Requirement {
 
 /// Whether the version has the form that a requirement needs (12.11.4).
 fn is_version(text: &str, kind: &str) -> bool {
-    let numbers = if matches!(kind, "U3D" | "PRC") { 3 } else { 2 };
     let parts: Vec<&str> = text.split('.').collect();
-    parts.len() == numbers && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    let length = match kind {
+        "U3D" | "PRC" => parts.len() == 3,
+        _ if NAMES.contains(&kind) => parts.len() == 2,
+        // That depends on the technique.
+        _ => parts.len() >= 2,
+    };
+    length && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
 }
 
 impl DocumentBuilder {
     /// Adds a requirement (12.11). It only concerns programs that support
     /// document requirements, which is not common.
     pub fn add_requirement(&mut self, requirement: Requirement) -> Result<&mut Self> {
-        let name = NAMES[requirement.kind as usize];
+        let name = requirement.name.as_str();
         if self.version() < Version::PDF_2_0
             && (self.version() < Version::PDF_1_7
-                || requirement.kind != RequirementKind::Scripts
+                || !requirement.is(RequirementKind::Scripts)
                 || requirement.penalty != 100
-                || requirement.version.is_some())
+                || requirement.version.is_some()
+                || requirement.extension.is_some()
+                || requirement.no_op)
+            && !requirement.existing
         {
             return Err(err("this requirement needs PDF 2.0 (12.11)"));
+        }
+        if !NAMES.contains(&name) && !requirement.existing {
+            let separator = name.as_bytes().get(4).is_some_and(|b| b"_:".contains(b));
+            if !separator || name.len() < 6 || !name.bytes().all(|b| b.is_ascii_graphic()) {
+                return Err(err(format!("{name:?} has no prefix of a developer (Annex E)")));
+            }
         }
         if requirement.penalty > 100 {
             return Err(err("the penalty of a requirement shall be 0 to 100 (Table 273)"));
@@ -184,11 +281,27 @@ impl DocumentBuilder {
         {
             return Err(err(format!("{version:?} is not a version for the requirement {name} (12.11.4)")));
         }
+        if requirement.extension.is_some() && (requirement.version.is_some() || matches!(name, "U3D" | "PRC")) {
+            return Err(err("an extension takes the place of a version of PDF (12.11.4)"));
+        }
+        let signatures = [RequirementKind::SignatureValidation, RequirementKind::Signing];
+        let signatures = signatures.into_iter().chain([RequirementKind::ModificationDetection]);
+        if requirement.entries.contains_key("DigSig") && !signatures.into_iter().any(|kind| requirement.is(kind)) {
+            return Err(err(format!("the requirement {name} is not about signatures (Table 274)")));
+        }
+        if requirement.is(RequirementKind::Encryption) && !requirement.entries.contains_key("Encrypt") {
+            return Err(err("the requirement needs the method of encryption, see Requirement::encryption (Table 274)"));
+        }
         self.requirements.push(requirement);
         Ok(self)
     }
 
-    pub(crate) fn write_requirements(&mut self, catalog: &mut Dictionary) -> Result<()> {
+    /// `has_script` tells whether the document has a script with the name.
+    pub(crate) fn write_requirements(
+        &mut self,
+        catalog: &mut Dictionary,
+        has_script: &dyn Fn(&[u8]) -> bool,
+    ) -> Result<()> {
         if self.requirements.is_empty() {
             return Ok(());
         }
@@ -196,28 +309,47 @@ impl DocumentBuilder {
         for requirement in &self.requirements {
             let mut d = Dictionary::new()
                 .with("Type", Object::name("Requirement"))
-                .with("S", Object::name(NAMES[requirement.kind as usize]));
+                .with("S", Name::new(requirement.name.clone().into_bytes())?);
+            for (key, value) in requirement.entries.iter() {
+                d.insert(key.clone(), value.clone());
+            }
             if let Some(version) = &requirement.version {
                 d.set("V", Name::new(version.clone().into_bytes())?);
             }
-            let mut handlers = Vec::new();
+            if let Some(extension) = &requirement.extension {
+                let mut declared = Dictionary::new();
+                extension.declare(&mut declared, self.version())?;
+                let mut extensions = declared.get_dictionary("Extensions").cloned().unwrap_or_default();
+                // Exactly one entry (12.11.4).
+                extensions.remove(b"Type");
+                d.set("V", extensions);
+            }
+            let mut handlers = match d.remove(b"RH") {
+                None => Vec::new(),
+                Some(Object::Array(handlers)) => handlers,
+                Some(handler) => vec![handler],
+            };
+            let handler = |kind: &'static str| {
+                Dictionary::new().with("Type", Object::name("ReqHandler")).with("S", Object::name(kind))
+            };
             for script in &requirement.scripts {
                 let name = encode_text_string(script);
-                if !self.view.scripts.contains_key(name.as_bytes()) {
+                if !has_script(name.as_bytes()) {
                     return Err(err(format!("a requirement names a script that does not exist: {script:?}")));
                 }
-                let handler = Dictionary::new()
-                    .with("Type", Object::name("ReqHandler"))
-                    .with("S", Object::name("JS"))
-                    .with("Script", name);
-                handlers.push(handler.into());
+                handlers.push(handler("JS").with("Script", name).into());
+            }
+            if requirement.no_op {
+                handlers.push(handler("NoOp").into());
             }
             match handlers.len() {
                 0 => {}
                 1 => d.set("RH", handlers.remove(0)),
                 _ => d.set("RH", Object::Array(handlers)),
             }
-            if requirement.penalty != 100 {
+            if requirement.penalty == 100 {
+                d.remove(b"Penalty");
+            } else {
                 d.set("Penalty", i64::from(requirement.penalty));
             }
             out.push(d.into());
@@ -232,8 +364,10 @@ impl DocumentBuilder {
 pub struct RequirementInfo {
     /// The feature (`S`), a name of Table 275 or of a vendor.
     pub kind: String,
-    /// The lowest version. `None` also stands for a vendor's extension.
+    /// The lowest version.
     pub version: Option<String>,
+    /// The vendor's extension of PDF that is needed, instead of a version.
+    pub extension: Option<DeveloperExtension>,
     /// How much is lost without the feature, 0 to 100.
     pub penalty: u8,
     /// The scripts that check the same requirement.
@@ -273,9 +407,20 @@ impl Document<'_> {
             if !NAMES.contains(&kind.as_str()) && !kind.contains(['_', ':']) {
                 report("12.11.2", "this type does not exist (Table 275)");
             }
-            let version = match value("V")? {
+            let value_of_version = value("V")?;
+            let mut extension = None;
+            if let Object::Dictionary(_) = &value_of_version {
+                let mut found = DeveloperExtension::read(&value_of_version, &|o| file.resolve(o)).unwrap_or_default();
+                extension = found.pop().filter(|_| found.is_empty());
+            }
+            let version = match value_of_version {
                 Object::Null => None,
-                Object::Dictionary(d) if d.iter().filter(|(k, _)| **k != "Type").count() == 1 => None,
+                Object::Dictionary(_) if extension.is_some() => {
+                    if matches!(kind.as_str(), "U3D" | "PRC") {
+                        report("12.11.4", "an extension of PDF in V has no meaning for this requirement");
+                    }
+                    None
+                }
                 other => {
                     let version = name(&other).filter(|v| is_version(v, &kind));
                     // The versions of other techniques are not known.
@@ -295,8 +440,22 @@ impl Document<'_> {
                     }
                 },
             };
-            if kind == "Encryption" && !matches!(value("Encrypt")?, Object::Dictionary(_)) {
-                report("12.11.1", "an encryption dictionary Encrypt is required (Table 274)");
+            match value("Encrypt")? {
+                Object::Dictionary(d) if d.get_name("Filter").is_none() || d.get_integer("V").is_none() => {
+                    report("12.11.1", "Encrypt shall be an encryption dictionary with Filter and V (Table 20)");
+                }
+                Object::Dictionary(_) => {}
+                Object::Null if kind != "Encryption" => {}
+                _ => report("12.11.1", "an encryption dictionary Encrypt is required (Table 274)"),
+            }
+            match value("DigSig")? {
+                Object::Null => {}
+                Object::Dictionary(d) if d.get_name("Filter").is_some() => {
+                    if !kind.starts_with("DigSig") {
+                        report("12.11.1", "DigSig is only for requirements about signatures (Table 274)");
+                    }
+                }
+                _ => report("12.11.1", "DigSig shall be a signature dictionary with a Filter (Table 255)"),
             }
             let mut scripts = Vec::new();
             let handlers = match value("RH")? {
@@ -319,7 +478,7 @@ impl Document<'_> {
                     scripts.push(decode_text_string(script.as_bytes())?.text);
                 }
             }
-            out.push(RequirementInfo { kind, version, penalty, scripts, dict });
+            out.push(RequirementInfo { kind, version, extension, penalty, scripts, dict });
         }
         Ok(out)
     }

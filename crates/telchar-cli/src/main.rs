@@ -559,7 +559,7 @@ fn import(
         eprintln!("error: name the form data, and the new file with --output");
         return Ok(ExitCode::from(2));
     };
-    let data = Fdf::parse(&std::fs::read(data)?)?;
+    let mut data = Fdf::parse(&std::fs::read(data)?)?;
     let mut bytes = bytes.to_vec();
     let doc = access.open(&bytes)?;
     if data.is_from(&doc) == Some(false) {
@@ -568,16 +568,21 @@ fn import(
     for key in &data.ignored {
         eprintln!("note: {key} of the form data was ignored");
     }
-    if !data.pages.is_empty() {
-        eprintln!("note: {} new pages from templates were not created", data.pages.len());
-    }
     if data.scripts != FdfScripts::default() {
         eprintln!("note: the form data have scripts, which were not run");
     }
     if data.differences.is_some() {
         eprintln!("note: the form data also have incremental updates, whose values count if they are signed");
     }
+    if !data.pages.is_empty() {
+        let pages = doc.import_pages(&data, &[])?;
+        for name in pages.missing {
+            eprintln!("note: pages from templates of the file {name} were not created");
+        }
+        (bytes, data) = (pages.bytes, pages.data);
+    }
     if !data.fields.is_empty() {
+        let doc = access.open(&bytes)?;
         let mut form = doc.fill_form()?;
         if let Some(font) = font {
             form.set_fallback_font(std::fs::read(font)?)?;
@@ -878,9 +883,12 @@ fn run(
             let requirements = doc.requirements()?;
             for requirement in &requirements {
                 print!("{}: penalty {}", printable(&requirement.kind), requirement.penalty);
-                match &requirement.version {
-                    Some(version) => println!(", version {}", printable(version)),
-                    None => println!(),
+                match (&requirement.version, &requirement.extension) {
+                    (Some(version), _) => println!(", version {}", printable(version)),
+                    (_, Some(e)) => {
+                        println!(", extension {} {} of PDF {}", printable(&e.prefix), e.level, e.base_version)
+                    }
+                    _ => println!(),
                 }
             }
             if requirements.is_empty() {

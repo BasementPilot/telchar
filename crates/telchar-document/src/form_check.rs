@@ -10,7 +10,8 @@ use crate::reader::Document;
 use crate::rich_text::RichText;
 use crate::structure::err;
 use crate::tags::Push;
-use telchar_syntax::{Dictionary, Name, Object, Result};
+use crate::template::{annotations_of, is_widget, widget_field};
+use telchar_syntax::{Dictionary, Name, Object, ObjectId, Result};
 use std::collections::BTreeMap;
 
 impl Document<'_> {
@@ -51,6 +52,42 @@ impl Document<'_> {
             }
             if let Err(e) = self.field_rules(&form, field, &name, push) {
                 push("12.7.4.1", format!("{name}: {e}"));
+            }
+        }
+        // Templates have fields that are not in the form (12.7.7).
+        for (template, page) in self.templates().unwrap_or_default() {
+            let mut known = std::collections::BTreeSet::new();
+            for (id, widget) in annotations_of(file, &page)? {
+                if !is_widget(&widget) {
+                    continue;
+                }
+                let Some(field) = widget_field(file, id, &widget)? else {
+                    push("12.7.4.1", format!("a widget of the template {template:?} has no field"));
+                    continue;
+                };
+                if !known.insert(field.id) || fields.iter().any(|f| f.id == field.id) {
+                    continue;
+                }
+                let name = format!("field {:?} ({}) of the template {template:?}", field.name, field.id);
+                let mut widgets: Vec<ObjectId> = Vec::new();
+                if let Some(Object::Array(kids)) = field.dict.get("Kids").map(|o| file.resolve(o)).transpose()? {
+                    widgets.extend(kids.iter().filter_map(Object::as_reference));
+                } else {
+                    widgets.extend(id);
+                }
+                let field = FormField {
+                    name: field.name.clone(),
+                    id: field.id,
+                    field_type: field.dict.get_name("FT").cloned(),
+                    value: field.dict.get("V").cloned(),
+                    flags: field.dict.get_integer("Ff").unwrap_or(0),
+                    dict: field.dict,
+                    terminal: true,
+                    widgets,
+                };
+                if let Err(e) = self.field_rules(&form, &field, &name, push) {
+                    push("12.7.4.1", format!("{name}: {e}"));
+                }
             }
         }
         Ok(())
