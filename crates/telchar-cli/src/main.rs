@@ -52,9 +52,9 @@
 
 use telchar::document::{AllowedChanges, SignatureKind, SignatureReport, TimeSource, VerificationOptions};
 use telchar::document::{
-    AnnotationInfo, ChoiceKind, CollectionFile, CollectionValue, Document, Fdf, FieldInfo, FieldSelection, FieldType,
-    FieldValue, FileEntry, Measure, NameTree, Permissions, PieceInfo, Redacted, RedactionOptions, StructureKid,
-    WtpdfLevel, XmpProperty, XmpValue,
+    AnnotationInfo, ChoiceKind, CollectionFile, CollectionValue, Document, Fdf, FdfScripts, FieldInfo, FieldSelection,
+    FieldType, FieldValue, FileEntry, Measure, NameTree, Permissions, PieceInfo, Redacted, RedactionOptions,
+    StructureKid, WtpdfLevel, XmpProperty, XmpValue,
 };
 use telchar::file::CryptMethod;
 use telchar::pki::{Certificate, chain::Store};
@@ -473,7 +473,7 @@ fn export(bytes: &[u8], password: &str, output: Option<&str>) -> telchar::Result
     write_new(output, &data.write()?)
 }
 
-/// Takes over form data, in up to two incremental updates.
+/// Applies the redaction annotations, and reports what was removed.
 fn redact(
     bytes: &[u8],
     password: &str,
@@ -506,6 +506,7 @@ fn redact(
     Ok(if report.traces.is_empty() && report.still_used.is_empty() { written } else { ExitCode::from(1) })
 }
 
+/// Takes over form data, in up to two incremental updates.
 fn import(
     bytes: &[u8],
     password: &str,
@@ -525,6 +526,15 @@ fn import(
     }
     for key in &data.ignored {
         eprintln!("note: {key} of the form data was ignored");
+    }
+    if !data.pages.is_empty() {
+        eprintln!("note: {} new pages from templates were not created", data.pages.len());
+    }
+    if data.scripts != FdfScripts::default() {
+        eprintln!("note: the form data have scripts, which were not run");
+    }
+    if data.differences.is_some() {
+        eprintln!("note: the form data also have incremental updates, whose values count if they are signed");
     }
     if !data.fields.is_empty() {
         let mut form = doc.fill_form()?;
@@ -546,6 +556,9 @@ fn import(
         let report = annotator.import(&data)?;
         for name in report.skipped {
             eprintln!("note: the annotation {name} is there already");
+        }
+        for name in report.unknown_layers {
+            eprintln!("note: the document has no layer {name}, so its annotations are always visible");
         }
         bytes = annotator.finish()?;
     }

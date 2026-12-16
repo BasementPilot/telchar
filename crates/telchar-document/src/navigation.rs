@@ -212,6 +212,8 @@ pub struct Link {
     pub highlight: Option<Highlight>,
     /// Own appearances. Links without border and appearances are invisible.
     pub appearances: Appearances,
+    /// `PA`: the URI to which the link led before it got its target.
+    pub former_uri: Option<String>,
 }
 
 impl Link {
@@ -228,6 +230,7 @@ impl Link {
             color: DeviceColor::BLACK,
             highlight: None,
             appearances: Appearances::default(),
+            former_uri: None,
         }
     }
 
@@ -312,6 +315,9 @@ pub(crate) fn link_annotation(link: &Link, page: ObjectId, targets: Targets<'_>)
     }
     if let Some(highlight) = link.highlight {
         d.set("H", Object::name(highlight.name()));
+    }
+    if let Some(uri) = &link.former_uri {
+        d.set("PA", Dictionary::new().with("S", Object::name("URI")).with("URI", PdfString::literal(uri_ascii(uri))));
     }
     let outer = link.rect;
     let mut quads = Vec::with_capacity(link.areas.len() * 8);

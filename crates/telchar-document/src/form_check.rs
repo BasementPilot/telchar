@@ -65,6 +65,13 @@ impl Document<'_> {
             if visible && !widget.contains_key("AP") {
                 push("12.5.2", format!("a widget of {name} shall have an appearance AP (Table 166)"));
             }
+            let mk = self.resolved_dictionary(&widget, "MK")?.unwrap_or_default();
+            let is_button = field.field_type.as_ref().is_some_and(|t| *t == "Btn");
+            if !(is_button && field.flags & flags::PUSH_BUTTON != 0) {
+                for key in ["RC", "AC", "I", "RI", "IX", "IF"].into_iter().filter(|key| mk.contains_key(key)) {
+                    push("12.5.6.19", format!("{key} in MK of {name} is only for push-buttons (Table 192)"));
+                }
+            }
         }
         let info = match self.field_info(field) {
             Ok(info) => info,
@@ -81,6 +88,11 @@ impl Document<'_> {
                 }
                 if field.value.is_some() || inherited(file, &field.dict, "DV")?.is_some() {
                     push("12.7.5.2.2", format!("{name} is a push-button and shall not have V or DV"));
+                }
+                for &widget in &field.widgets {
+                    if let Err(e) = self.button_look(widget) {
+                        push("12.5.6.19", format!("{name}: {}", e.message));
+                    }
                 }
             }
             FieldType::CheckBox { .. } | FieldType::Radio { .. } => {

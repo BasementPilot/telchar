@@ -23,10 +23,13 @@
 //! [`Annotator::import`]: crate::Annotator::import
 
 use crate::builder::{DocumentBuilder, references, renumber};
+use crate::button::IconFit;
 use crate::decode::decode_stream;
+use crate::east_asian::EastAsian;
 use crate::rich_text::RichText;
 use crate::structure::err;
-use telchar_file::{FdfFile, Version};
+use telchar_file::{FdfFile, IncrementalUpdate, PdfFile, Version};
+use telchar_filters::flate_stream;
 use telchar_syntax::{
     Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, PdfString, Result, decode_text_string,
     encode_text_string,
@@ -50,6 +53,13 @@ pub enum FdfValue {
     State(Name),
     /// The selected options of a list box.
     Selected(Vec<String>),
+    /// The file that a field with the flag `FileSelect` names (12.7.5.3).
+    File {
+        /// Its name. Never use it as a path without checks.
+        name: String,
+        /// Its contents, if they are in the FDF file.
+        data: Option<Vec<u8>>,
+    },
 }
 
 impl FdfValue {
@@ -58,12 +68,13 @@ impl FdfValue {
         Ok(Self::State(Name::new(name.into())?))
     }
 
-    fn to_object(&self) -> Object {
-        match self {
+    fn to_object(&self, file: &mut FdfFile) -> Result<Object> {
+        Ok(match self {
             Self::Text(text) => encode_text_string(text).into(),
             Self::State(name) => Object::Name(name.clone()),
             Self::Selected(texts) => Object::Array(texts.iter().map(|t| encode_text_string(t).into()).collect()),
-        }
+            Self::File { name, data } => file_object(file, name, data.as_deref())?,
+        })
     }
 }
 
@@ -122,6 +133,205 @@ impl FlagChange {
 const FIELD_FLAGS: [&str; 3] = ["Ff", "SetFf", "ClrFf"];
 const WIDGET_FLAGS: [&str; 3] = ["F", "SetF", "ClrF"];
 
+/// What a push-button shows according to an FDF file (`AP`, `APRef` and `IF`,
+/// Table 249).
+///
+/// With [`FdfAppearance::fit`], the forms are the icons of the button, which
+/// keeps its border and caption. Without it, they are its whole appearance.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FdfAppearance {
+    /// For the normal, rollover and down appearance.
+    pub(crate) faces: [Option<FdfFace>; 3],
+    /// `IF`: how the icons fill their space.
+    pub fit: Option<IconFit>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum FdfFace {
+    /// A form XObject of the FDF file.
+    Form(ObjectId),
+    /// A named page, in another file if that has a name.
+    Page(String, Option<String>),
+}
+
+const FACES: [&str; 3] = ["N", "R", "D"];
+
+impl FdfAppearance {
+    /// The contents of a named page or template of the document that has the
+    /// form ([`DocumentBuilder::name_page`]).
+    #[must_use]
+    pub fn of_page(name: impl Into<String>) -> Self {
+        Self { faces: [Some(FdfFace::Page(name.into(), None)), None, None], fit: None }
+    }
+
+    /// Sets the named page that the button shows while the cursor is over it.
+    #[must_use]
+    pub fn with_rollover_page(mut self, name: impl Into<String>) -> Self {
+        self.faces[1] = Some(FdfFace::Page(name.into(), None));
+        self
+    }
+
+    /// Sets the named page that the button shows while it is pressed.
+    #[must_use]
+    pub fn with_down_page(mut self, name: impl Into<String>) -> Self {
+        self.faces[2] = Some(FdfFace::Page(name.into(), None));
+        self
+    }
+
+    /// Uses the appearances as icons.
+    #[must_use]
+    pub fn as_icons(mut self, fit: IconFit) -> Self {
+        self.fit = Some(fit);
+        self
+    }
+
+    /// The names of the pages that it refers to, for the normal, rollover
+    /// and down appearance.
+    #[must_use]
+    pub fn pages(&self) -> [Option<&str>; 3] {
+        self.faces.each_ref().map(|face| match face {
+            Some(FdfFace::Page(name, _)) => Some(name.as_str()),
+            _ => None,
+        })
+    }
+
+    fn read(file: &FdfFile, field: &Dictionary) -> Result<Option<Self>> {
+        let dictionary = |key: &str| match field.get(key).map(|o| file.resolve(o)).transpose()? {
+            None | Some(Object::Null) => Ok(None),
+            Some(Object::Dictionary(dict)) => Ok(Some(dict)),
+            Some(_) => Err(err(format!("{key} of a field shall be a dictionary (Table 249)"))),
+        };
+        let mut out = Self::default();
+        // With AP, APRef does not count.
+        if let Some(ap) = dictionary("AP")? {
+            for (face, key) in out.faces.iter_mut().zip(FACES) {
+                *face = match ap.get(key).map(|o| file.resolve(o)).transpose()? {
+                    None | Some(Object::Null) => None,
+                    Some(Object::Reference(id)) => Some(FdfFace::Form(id)),
+                    Some(_) => return Err(err("appearances in FDF files shall be streams (Table 249)")),
+                };
+            }
+        } else if let Some(pages) = dictionary("APRef")? {
+            for (face, key) in out.faces.iter_mut().zip(FACES) {
+                if let Some(Object::Dictionary(page)) = pages.get(key).map(|o| file.resolve(o)).transpose()? {
+                    let (name, source) = read_page_reference(file, &page)?;
+                    *face = Some(FdfFace::Page(name, source));
+                }
+            }
+        }
+        if let Some(fit) = dictionary("IF")? {
+            out.fit = Some(IconFit::read(&fit, &|o| file.resolve(o))?);
+        }
+        Ok(Some(out).filter(|out| *out != Self::default()))
+    }
+
+    fn write(
+        &self,
+        file: &mut FdfFile,
+        dict: &mut Dictionary,
+        numbers: &mut BTreeMap<ObjectId, ObjectId>,
+        source: &FdfFile,
+    ) -> Result<()> {
+        let (mut forms, mut pages) = (Dictionary::new(), Dictionary::new());
+        for (face, key) in self.faces.iter().zip(FACES) {
+            match face {
+                None => {}
+                Some(FdfFace::Form(id)) => forms.set(key, copy_object(file, *id, numbers, source)?),
+                Some(FdfFace::Page(name, other)) => pages.set(key, page_reference(file, name, other.as_deref())?),
+            }
+        }
+        if !forms.is_empty() && !pages.is_empty() {
+            return Err(err("a button shall not have appearances and named pages (APRef, Table 249)"));
+        }
+        for (key, entries) in [("AP", forms), ("APRef", pages)] {
+            if !entries.is_empty() {
+                dict.set(key, entries);
+            }
+        }
+        if let Some(fit) = &self.fit {
+            fit.check()?;
+            dict.set("IF", fit.to_dictionary());
+        }
+        Ok(())
+    }
+}
+
+/// Copies an object of `source` with everything that it refers to.
+fn copy_object(
+    file: &mut FdfFile,
+    id: ObjectId,
+    numbers: &mut BTreeMap<ObjectId, ObjectId>,
+    source: &FdfFile,
+) -> Result<ObjectId> {
+    if let Some(&new) = numbers.get(&id) {
+        return Ok(new);
+    }
+    let body = source.get(id).cloned().ok_or_else(|| err("the form data do not have the object of an appearance"))?;
+    let new = file.reserve()?;
+    numbers.insert(id, new);
+    define_copy(file, new, body, numbers, &|id| Ok(source.get(id).cloned()))?;
+    Ok(new)
+}
+
+/// A named page reference dictionary (Table 253).
+fn page_reference(file: &mut FdfFile, name: &str, source: Option<&str>) -> Result<Dictionary> {
+    let mut dict = Dictionary::new().with("Name", encode_text_string(name));
+    if let Some(source) = source {
+        dict.set("F", file_object(file, source, None)?);
+    }
+    Ok(dict)
+}
+
+fn read_page_reference(file: &FdfFile, dict: &Dictionary) -> Result<(String, Option<String>)> {
+    let name = text(file, dict, "Name")?;
+    let name = name.ok_or_else(|| err("a named page reference shall have a Name (Table 253)"))?;
+    let source = dict.get("F").map(|o| read_file(file, o)).transpose()?.flatten();
+    Ok((name, source.map(|(name, _)| name)))
+}
+
+/// A new page that FDF data describe (Table 251), made from templates.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FdfPage {
+    /// The templates, whose contents are on top of each other.
+    pub templates: Vec<FdfTemplate>,
+}
+
+/// A template for a page (Table 252).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FdfTemplate {
+    /// The name of the template.
+    pub name: String,
+    /// The file that has it; `None` is the document of the form.
+    pub source: Option<String>,
+    /// The data for the fields of the template.
+    pub fields: Vec<FdfField>,
+    /// Whether fields get other names if the document has their names
+    /// already. Otherwise they have the same value as those.
+    pub rename: bool,
+}
+
+impl FdfTemplate {
+    /// A template of the document.
+    #[must_use]
+    pub fn new(name: impl Into<String>) -> Self {
+        Self { name: name.into(), source: None, fields: Vec::new(), rename: true }
+    }
+}
+
+/// ECMAScript programs in an FDF file (Table 248). Telchar neither runs them
+/// nor takes them over.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FdfScripts {
+    /// `Before`: runs before the data are imported.
+    pub before: Option<String>,
+    /// `After`: runs when they are imported.
+    pub after: Option<String>,
+    /// `AfterPermsReady`: runs after that, when the usage rights are known.
+    pub after_permissions: Option<String>,
+    /// `Doc`: names and programs to add to those of the document.
+    pub document: Vec<(String, String)>,
+}
+
 /// A field in an FDF file (Table 249).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct FdfField {
@@ -135,8 +345,12 @@ pub struct FdfField {
     pub flags: FlagChange,
     /// Changes of the annotation flags of its widgets (Table 167).
     pub widget_flags: FlagChange,
-    /// The keys of entries that Telchar does not read, such as actions
-    /// and icons. They are not written.
+    /// `AP`, `APRef` and `IF`: what a push-button shows.
+    pub appearance: Option<FdfAppearance>,
+    /// `Opt`: new options of a choice field.
+    pub options: Option<Vec<String>>,
+    /// The keys of entries that Telchar does not read, such as actions.
+    /// They are not written.
     pub ignored: Vec<String>,
 }
 
@@ -178,9 +392,22 @@ pub struct Fdf {
     pub status: Option<String>,
     /// `Target`: the name of the browser frame for the document.
     pub target: Option<String>,
-    /// The keys of entries that Telchar does not read: pages from
-    /// templates, scripts, embedded FDF files and incremental updates. They
-    /// are not written.
+    /// The document itself, if the file has it (`EmbedForm`, Table 240).
+    pub source_data: Option<Vec<u8>>,
+    /// `Differences`: all incremental updates of the document since it was
+    /// opened, see [`Document::updates_since`] and [`Fdf::apply_updates`].
+    ///
+    /// [`Document::updates_since`]: crate::Document::updates_since
+    pub differences: Option<Vec<u8>>,
+    /// `EmbeddedFDFs`: names and contents of other FDF files.
+    pub embedded: Vec<(String, Vec<u8>)>,
+    /// `Pages`: new pages from templates. Such data have neither fields nor
+    /// a status.
+    pub pages: Vec<FdfPage>,
+    /// `JavaScript`: programs.
+    pub scripts: FdfScripts,
+    /// The keys of entries that Telchar does not read, such as encrypted
+    /// FDF files within this one. They are not written.
     pub ignored: Vec<String>,
     pub(crate) annotations: Vec<FdfAnnotation>,
     /// The objects to which the annotations refer.
@@ -194,13 +421,22 @@ impl Default for Fdf {
 }
 
 /// The encoding of texts without byte order mark (`Encoding`, Table 246).
-struct Encoding(Option<String>);
+enum Encoding {
+    /// `utf_8`, `utf_16`, or `PDFDocEncoding`.
+    Named(Option<String>),
+    Table(EastAsian),
+}
 
 impl Encoding {
     fn decode(&self, bytes: &[u8]) -> Result<String> {
         let has_mark = [&[0xFE, 0xFF][..], &[0xEF, 0xBB, 0xBF]].iter().any(|mark| bytes.starts_with(mark));
         let bad = || err("a string in the FDF file does not have the encoding of the file (Table 246)");
-        match self.0.as_deref() {
+        let name = match self {
+            Self::Table(table) if !has_mark => return table.decode(bytes),
+            Self::Table(_) => None,
+            Self::Named(name) => name.as_deref(),
+        };
+        match name {
             Some("utf_8") if !has_mark => String::from_utf8(bytes.to_vec()).map_err(|_| bad()),
             Some("utf_16") if !has_mark => {
                 let (pairs, rest) = bytes.as_chunks::<2>();
@@ -208,15 +444,8 @@ impl Encoding {
                 if rest.is_empty() { String::from_utf16(&units).map_err(|_| bad()) } else { Err(bad()) }
             }
             None | Some("PDFDocEncoding") => Ok(decode_text_string(bytes)?.text),
-            // These encodings extend ASCII, except for two characters in
-            // Shift_JIS: 5C and 7E.
-            Some(name) if !has_mark => {
-                let is_plain = |b: &u8| b.is_ascii() && !(name == "Shift_JIS" && matches!(b, b'\\' | b'~'));
-                if bytes.iter().all(is_plain) {
-                    Ok(String::from_utf8_lossy(bytes).into_owned())
-                } else {
-                    Err(Error::unsupported("12.7.8.3", "this encoding of FDF files"))
-                }
+            Some(_) if !has_mark && !bytes.is_ascii() => {
+                Err(Error::unsupported("12.7.8.3", "encodings of FDF files that are not in Table 246"))
             }
             Some(_) => Ok(decode_text_string(bytes)?.text),
         }
@@ -242,9 +471,35 @@ impl Fdf {
             status: None,
             target: None,
             ignored: Vec::new(),
+            source_data: None,
+            differences: None,
+            embedded: Vec::new(),
+            pages: Vec::new(),
+            scripts: FdfScripts::default(),
             annotations: Vec::new(),
             objects: FdfFile::new(),
         }
+    }
+
+    /// The document with the incremental updates of `differences`, which
+    /// have for example its signatures. `original` is the file that was
+    /// opened when the form was filled in.
+    ///
+    /// The fields of the form data are only a copy of the values in the
+    /// updates. If these are signed, the latter count (Table 246).
+    pub fn apply_updates(&self, original: &[u8]) -> Result<Vec<u8>> {
+        let updates =
+            self.differences.as_deref().ok_or_else(|| err("the form data have no Differences (Table 246)"))?;
+        let mut out = original.to_vec();
+        out.extend_from_slice(updates);
+        // An update refers to the cross-reference section before it.
+        let file = PdfFile::parse(&out)?;
+        let before = PdfFile::parse(original)?;
+        let is_update = file.sections().len() > before.sections().len();
+        if !updates.is_empty() && !is_update {
+            return Err(err("Differences does not belong to this file (Table 246)"));
+        }
+        Ok(out)
     }
 
     /// Adds a field with a value.
@@ -291,15 +546,13 @@ impl Fdf {
             Some(Object::Name(name)) => Some(String::from_utf8_lossy(name.as_bytes()).into_owned()),
             _ => None,
         };
-        out.source = match fdf.get("F").map(|o| file.resolve(o)).transpose()? {
-            Some(Object::String(name)) => Some(file_name(name.as_bytes())?),
-            Some(Object::Dictionary(spec)) => match (text(&file, &spec, "UF")?, spec.get("F")) {
-                (Some(name), _) => Some(name),
-                (None, Some(Object::String(name))) => Some(file_name(name.as_bytes())?),
-                _ => None,
-            },
-            _ => None,
+        let encoding = match encoding.as_deref().map(EastAsian::new).transpose()?.flatten() {
+            Some(table) => Encoding::Table(table),
+            None => Encoding::Named(encoding),
         };
+        if let Some((name, data)) = fdf.get("F").map(|o| read_file(&file, o)).transpose()?.flatten() {
+            (out.source, out.source_data) = (Some(name), data);
+        }
         if let Some(Object::Array(id)) = fdf.get("ID").map(|o| file.resolve(o)).transpose()? {
             let parts = id.iter().map(|o| file.resolve(o)).collect::<Result<Vec<Object>>>()?;
             let [Object::String(first), Object::String(second)] = &parts[..] else {
@@ -312,42 +565,103 @@ impl Fdf {
         if fdf.contains_key("Pages") && (fdf.contains_key("Fields") || fdf.contains_key("Status")) {
             return Err(err("Pages shall not be present together with Fields or Status (Table 246)"));
         }
-        for key in ["Pages", "Differences", "EmbeddedFDFs", "JavaScript"] {
-            if fdf.contains_key(key) {
-                out.ignored.push(key.to_owned());
+        out.differences = match fdf.get("Differences").map(|o| file.resolve(o)).transpose()? {
+            None | Some(Object::Null) => None,
+            Some(object) => {
+                let data = stream_data(&file, &object)?;
+                Some(data.ok_or_else(|| err("Differences shall be a stream (Table 246)"))?)
+            }
+        };
+        for object in array(&file, &fdf, "EmbeddedFDFs")? {
+            match read_file(&file, &object)? {
+                Some((name, Some(data))) => out.embedded.push((name, data)),
+                _ if out.ignored.is_empty() => out.ignored.push("EmbeddedFDFs".to_owned()),
+                _ => {}
             }
         }
-        out.fields = read_fields(&file, &fdf, &Encoding(encoding))?;
+        out.pages = read_pages(&file, &fdf, &encoding)?;
+        out.scripts = read_scripts(&file, &fdf)?;
+        out.fields = read_fields(&file, &fdf, &encoding)?;
         out.annotations = read_annotations(&mut file, &fdf)?;
         out.objects = file;
         Ok(out)
     }
 
-    /// Writes the file. Its media type is `application/vnd.fdf`, its
-    /// extension `.fdf`.
+    /// Writes the file. Its media type is `application/fdf`, for older
+    /// programs `application/vnd.fdf`, and its extension `.fdf`.
     pub fn write(&self) -> Result<Vec<u8>> {
         let mut version = self.version;
         let mut file = FdfFile::new();
         let root = file.reserve()?;
         let mut fdf = Dictionary::new();
-        match &self.source {
-            None => {}
-            Some(name) if name.is_ascii() => fdf.set("F", PdfString::literal(name.clone().into_bytes())),
-            Some(name) => {
+        // The objects of appearances and annotations that are copied.
+        let mut numbers = BTreeMap::new();
+        if let Some(name) = &self.source {
+            if !name.is_ascii() {
                 version = version.max(Version::PDF_1_7);
-                let spec = Dictionary::new()
-                    .with("Type", Object::name("Filespec"))
-                    .with("F", PdfString::literal(name.clone().into_bytes()))
-                    .with("UF", encode_text_string(name));
-                fdf.set("F", spec);
             }
+            fdf.set("F", file_object(&mut file, name, self.source_data.as_deref())?);
+        } else if self.source_data.is_some() {
+            return Err(err("the document in the form data shall have a name (Table 240)"));
+        }
+        if let Some(updates) = &self.differences {
+            fdf.set("Differences", file.add(flate_stream(Dictionary::new(), updates))?);
+        }
+        if !self.embedded.is_empty() {
+            let files = self.embedded.iter().map(|(name, data)| file_object(&mut file, name, Some(data)));
+            fdf.set("EmbeddedFDFs", Object::Array(files.collect::<Result<_>>()?));
+        }
+        if !self.pages.is_empty() {
+            if !self.fields.is_empty() || self.status.is_some() {
+                return Err(err("form data with pages shall have neither fields nor a status (Table 246)"));
+            }
+            let mut pages = Vec::with_capacity(self.pages.len());
+            for page in &self.pages {
+                let mut templates = Vec::with_capacity(page.templates.len());
+                for template in &page.templates {
+                    let reference = page_reference(&mut file, &template.name, template.source.as_deref())?;
+                    let mut dict = Dictionary::new().with("TRef", reference);
+                    if !template.fields.is_empty() {
+                        let fields = field_tree(&template.fields, &mut file, &mut numbers, &self.objects)?;
+                        dict.set("Fields", fields);
+                    }
+                    if !template.rename {
+                        dict.set("Rename", false);
+                    }
+                    templates.push(Object::Dictionary(dict));
+                }
+                if templates.is_empty() {
+                    return Err(err("a page of form data shall have a template (Table 251)"));
+                }
+                pages.push(Object::Dictionary(Dictionary::new().with("Templates", Object::Array(templates))));
+            }
+            fdf.set("Pages", Object::Array(pages));
+        }
+        if self.scripts != FdfScripts::default() {
+            let scripts = &self.scripts;
+            let mut dict = Dictionary::new();
+            for (key, script) in [
+                ("Before", &scripts.before),
+                ("After", &scripts.after),
+                ("AfterPermsReady", &scripts.after_permissions),
+            ] {
+                if let Some(script) = script {
+                    dict.set(key, encode_text_string(script));
+                }
+            }
+            if !scripts.document.is_empty() {
+                let pairs = scripts.document.iter();
+                let pairs = pairs.flat_map(|(name, script)| [name, script].map(|text| encode_text_string(text).into()));
+                dict.set("Doc", Object::Array(pairs.collect()));
+            }
+            fdf.set("JavaScript", dict);
         }
         if let Some((first, second)) = &self.source_id {
             let id = [first, second].map(|part| PdfString::hex(part.clone()).into());
             fdf.set("ID", Object::Array(id.to_vec()));
         }
         if !self.fields.is_empty() {
-            fdf.set("Fields", self.field_tree()?);
+            fdf.set("Fields", field_tree(&self.fields, &mut file, &mut numbers, &self.objects)?);
         }
         if let Some(status) = &self.status {
             let status = encode_text_string(status);
@@ -360,7 +674,6 @@ impl Fdf {
             fdf.set("Target", encode_text_string(target));
         }
         if !self.annotations.is_empty() {
-            let mut numbers = BTreeMap::new();
             for annotation in &self.annotations {
                 numbers.insert(annotation.id, file.reserve()?);
             }
@@ -368,7 +681,7 @@ impl Fdf {
             fdf.set("Annots", Object::Array(list));
             for annotation in &self.annotations {
                 let source = |id| Ok(self.objects.get(id).cloned());
-                let body = Object::Dictionary(annotation.dict.clone());
+                let body = annotation.dict.clone().into();
                 define_copy(&mut file, numbers[&annotation.id], body, &mut numbers, &source)?;
             }
         }
@@ -379,61 +692,187 @@ impl Fdf {
         file.set(root, catalog);
         file.write(root)
     }
+}
 
-    /// `Fields`: the tree of partial names.
-    fn field_tree(&self) -> Result<Object> {
-        #[derive(Default)]
-        struct Node<'f> {
-            name: String,
-            field: Option<&'f FdfField>,
-            kids: Vec<usize>,
-        }
-        let mut nodes = vec![Node::default()];
-        // Finds a child by its parent and partial name.
-        let mut index: BTreeMap<(usize, &str), usize> = BTreeMap::new();
-        for field in &self.fields {
-            let mut at = 0;
-            for (depth, partial) in field.name.split('.').enumerate() {
-                if partial.is_empty() || depth >= MAX_DEPTH {
-                    return Err(err(format!("{:?} is no name of a field (12.7.4.2)", field.name)));
-                }
-                at = *index.entry((at, partial)).or_insert_with(|| {
-                    nodes.push(Node { name: partial.to_owned(), ..Node::default() });
-                    let new = nodes.len() - 1;
-                    nodes[at].kids.push(new);
-                    new
-                });
-            }
-            if nodes[at].field.replace(field).is_some() {
-                return Err(err(format!("the field {} occurs twice", field.name)));
-            }
-        }
-        fn objects(nodes: &[Node<'_>], kids: &[usize]) -> Result<Object> {
-            let mut out = Vec::with_capacity(kids.len());
-            for &kid in kids {
-                let node = &nodes[kid];
-                let mut dict = Dictionary::new().with("T", encode_text_string(&node.name));
-                if let Some(field) = node.field {
-                    if !node.kids.is_empty() {
-                        return Err(err(format!("the field {} has both data and children", field.name)));
-                    }
-                    if let Some(value) = &field.value {
-                        dict.set("V", value.to_object());
-                    }
-                    if let Some(rich) = &field.rich {
-                        dict.set("RV", encode_text_string(&rich.to_xml()?));
-                    }
-                    field.flags.write(&mut dict, FIELD_FLAGS);
-                    field.widget_flags.write(&mut dict, WIDGET_FLAGS);
-                } else {
-                    dict.set("Kids", objects(nodes, &node.kids)?);
-                }
-                out.push(Object::Dictionary(dict));
-            }
-            Ok(Object::Array(out))
-        }
-        objects(&nodes, &nodes[0].kids)
+/// `Fields`: the tree of partial names. `source` has the objects of
+/// appearances.
+fn field_tree(
+    fields: &[FdfField],
+    file: &mut FdfFile,
+    numbers: &mut BTreeMap<ObjectId, ObjectId>,
+    source: &FdfFile,
+) -> Result<Object> {
+    #[derive(Default)]
+    struct Node<'f> {
+        name: String,
+        field: Option<&'f FdfField>,
+        kids: Vec<usize>,
     }
+    let mut nodes = vec![Node::default()];
+    // Finds a child by its parent and partial name.
+    let mut index: BTreeMap<(usize, &str), usize> = BTreeMap::new();
+    for field in fields {
+        let mut at = 0;
+        for (depth, partial) in field.name.split('.').enumerate() {
+            if partial.is_empty() || depth >= MAX_DEPTH {
+                return Err(err(format!("{:?} is no name of a field (12.7.4.2)", field.name)));
+            }
+            at = *index.entry((at, partial)).or_insert_with(|| {
+                nodes.push(Node { name: partial.to_owned(), ..Node::default() });
+                let new = nodes.len() - 1;
+                nodes[at].kids.push(new);
+                new
+            });
+        }
+        if nodes[at].field.replace(field).is_some() {
+            return Err(err(format!("the field {} occurs twice", field.name)));
+        }
+    }
+    fn objects(
+        nodes: &[Node<'_>],
+        kids: &[usize],
+        file: &mut FdfFile,
+        numbers: &mut BTreeMap<ObjectId, ObjectId>,
+        source: &FdfFile,
+    ) -> Result<Object> {
+        let mut out = Vec::with_capacity(kids.len());
+        for &kid in kids {
+            let node = &nodes[kid];
+            let mut dict = Dictionary::new().with("T", encode_text_string(&node.name));
+            if let Some(field) = node.field {
+                if !node.kids.is_empty() {
+                    return Err(err(format!("the field {} has both data and children", field.name)));
+                }
+                if let Some(value) = &field.value {
+                    dict.set("V", value.to_object(file)?);
+                }
+                if let Some(rich) = &field.rich {
+                    dict.set("RV", encode_text_string(&rich.to_xml()?));
+                }
+                field.flags.write(&mut dict, FIELD_FLAGS);
+                field.widget_flags.write(&mut dict, WIDGET_FLAGS);
+                if let Some(appearance) = &field.appearance {
+                    appearance.write(file, &mut dict, numbers, source)?;
+                }
+                if let Some(options) = &field.options {
+                    dict.set("Opt", Object::Array(options.iter().map(|o| encode_text_string(o).into()).collect()));
+                }
+            } else {
+                dict.set("Kids", objects(nodes, &node.kids, file, numbers, source)?);
+            }
+            out.push(Object::Dictionary(dict));
+        }
+        Ok(Object::Array(out))
+    }
+    objects(&nodes, &nodes[0].kids, file, numbers, source)
+}
+
+/// A file specification (7.11.3), or only a name if that is enough.
+fn file_object(file: &mut FdfFile, name: &str, data: Option<&[u8]>) -> Result<Object> {
+    let simple = PdfString::literal(name.as_bytes().to_vec());
+    if data.is_none() && name.is_ascii() {
+        return Ok(simple.into());
+    }
+    let mut spec =
+        Dictionary::new().with("Type", Object::name("Filespec")).with("F", simple).with("UF", encode_text_string(name));
+    if let Some(data) = data {
+        let params = Dictionary::new().with("Size", data.len());
+        let dict = Dictionary::new().with("Type", Object::name("EmbeddedFile")).with("Params", params);
+        let id = file.add(flate_stream(dict, data))?;
+        spec.set("EF", Dictionary::new().with("F", id).with("UF", id));
+    }
+    Ok(spec.into())
+}
+
+fn stream_data(file: &FdfFile, object: &Object) -> Result<Option<Vec<u8>>> {
+    match object.as_reference().and_then(|id| file.get(id)) {
+        Some(IndirectBody::Stream(stream)) => decode_stream(stream).map(Some),
+        _ => Ok(None),
+    }
+}
+
+/// The name and the contents of a file specification.
+fn read_file(file: &FdfFile, object: &Object) -> Result<Option<(String, Option<Vec<u8>>)>> {
+    let spec = match file.resolve(object)? {
+        Object::String(name) => return Ok(Some((file_name(name.as_bytes())?, None))),
+        Object::Dictionary(spec) => spec,
+        _ => return Ok(None),
+    };
+    let name = match (text(file, &spec, "UF")?, spec.get("F").map(|o| file.resolve(o)).transpose()?) {
+        (Some(name), _) => name,
+        (None, Some(Object::String(name))) => file_name(name.as_bytes())?,
+        _ => return Ok(None),
+    };
+    let mut data = None;
+    if let Some(Object::Dictionary(embedded)) = spec.get("EF").map(|o| file.resolve(o)).transpose()?
+        && let Some(object) = embedded.get("UF").or_else(|| embedded.get("F"))
+    {
+        let object = file.resolve(object)?;
+        let body = object.as_reference().and_then(|id| file.get(id));
+        // Such files are encrypted (Table 247).
+        let encrypted = body.and_then(IndirectBody::dictionary).is_some_and(|d| d.contains_key("EncryptionRevision"));
+        if !encrypted {
+            data = stream_data(file, &object)?;
+        }
+    }
+    Ok(Some((name, data)))
+}
+
+fn array(file: &FdfFile, dict: &Dictionary, key: &str) -> Result<Vec<Object>> {
+    match dict.get(key).map(|o| file.resolve(o)).transpose()? {
+        None | Some(Object::Null) => Ok(Vec::new()),
+        Some(Object::Array(items)) => Ok(items),
+        Some(_) => Err(err(format!("{key} shall be an array (12.7.8.3)"))),
+    }
+}
+
+fn read_pages(file: &FdfFile, fdf: &Dictionary, encoding: &Encoding) -> Result<Vec<FdfPage>> {
+    let dictionary = |object: &Object, what: &str| match file.resolve(object)? {
+        Object::Dictionary(dict) => Ok(dict),
+        _ => Err(err(format!("{what} of form data shall be a dictionary (12.7.8.3.3)"))),
+    };
+    let mut pages = Vec::new();
+    for page in array(file, fdf, "Pages")? {
+        let mut templates = Vec::new();
+        for template in array(file, &dictionary(&page, "a page")?, "Templates")? {
+            let template = dictionary(&template, "a template")?;
+            let reference = dictionary(template.get("TRef").unwrap_or(&Object::Null), "the reference of a template")?;
+            let (name, source) = read_page_reference(file, &reference)?;
+            let rename = match template.get("Rename").map(|o| file.resolve(o)).transpose()? {
+                None | Some(Object::Null) => true,
+                Some(Object::Boolean(rename)) => rename,
+                Some(_) => return Err(err("Rename of a template shall be a boolean (Table 252)")),
+            };
+            templates.push(FdfTemplate { name, source, fields: read_fields(file, &template, encoding)?, rename });
+        }
+        pages.push(FdfPage { templates });
+    }
+    Ok(pages)
+}
+
+fn read_scripts(file: &FdfFile, fdf: &Dictionary) -> Result<FdfScripts> {
+    let Some(Object::Dictionary(dict)) = fdf.get("JavaScript").map(|o| file.resolve(o)).transpose()? else {
+        return Ok(FdfScripts::default());
+    };
+    let script = |object: &Object| -> Result<Option<String>> {
+        match file.resolve(object)? {
+            Object::String(text) => Ok(Some(decode_text_string(text.as_bytes())?.text)),
+            other => stream_data(file, &other)?.map(|data| Ok(decode_text_string(&data)?.text)).transpose(),
+        }
+    };
+    let get = |key: &str| dict.get(key).map(script).transpose().map(Option::flatten);
+    let mut document = Vec::new();
+    for [name, program] in array(file, &dict, "Doc")?.as_chunks::<2>().0 {
+        if let (Some(name), Some(program)) = (script(name)?, script(program)?) {
+            document.push((name, program));
+        }
+    }
+    Ok(FdfScripts {
+        before: get("Before")?,
+        after: get("After")?,
+        after_permissions: get("AfterPermsReady")?,
+        document,
+    })
 }
 
 /// A name in a simple file specification: bytes of the system, often UTF-8.
@@ -445,15 +884,10 @@ fn file_name(bytes: &[u8]) -> Result<String> {
 }
 
 fn read_fields(file: &FdfFile, fdf: &Dictionary, encoding: &Encoding) -> Result<Vec<FdfField>> {
-    let list = |dict: &Dictionary, key: &str| match dict.get(key).map(|o| file.resolve(o)).transpose()? {
-        None | Some(Object::Null) => Ok(Vec::new()),
-        Some(Object::Array(items)) => Ok(items),
-        Some(_) => Err(err(format!("{key} shall be an array (12.7.8.3)"))),
-    };
     let mut out = Vec::new();
     let mut visited = 0usize;
     let mut pending: Vec<(Object, String, usize)> =
-        list(fdf, "Fields")?.into_iter().rev().map(|o| (o, String::new(), 1)).collect();
+        array(file, fdf, "Fields")?.into_iter().rev().map(|o| (o, String::new(), 1)).collect();
     while let Some((object, prefix, depth)) = pending.pop() {
         visited += 1;
         if depth > MAX_DEPTH || visited > MAX_FIELDS {
@@ -475,7 +909,7 @@ fn read_fields(file: &FdfFile, fdf: &Dictionary, encoding: &Encoding) -> Result<
         if let Some(value) = dict.get("V") {
             field.value = read_value(file, value, encoding)?;
             if field.value.is_none() && file.resolve(value)? != Object::Null {
-                // A file, or a signature.
+                // For example a signature.
                 field.ignored.push("V".to_owned());
             }
         }
@@ -489,12 +923,35 @@ fn read_fields(file: &FdfFile, fdf: &Dictionary, encoding: &Encoding) -> Result<
             }
             field.rich = text;
         }
-        for key in ["AP", "APRef", "IF", "Opt", "A", "AA"] {
+        field.appearance = FdfAppearance::read(file, &dict)?;
+        let options = array(file, &dict, "Opt")?;
+        if dict.contains_key("Opt") {
+            let mut texts = Vec::with_capacity(options.len());
+            for option in &options {
+                // The second part of a pair is a default appearance, which
+                // options of fields do not have.
+                let text = match file.resolve(option)? {
+                    Object::Array(pair) => {
+                        if !field.ignored.iter().any(|key| key == "Opt") {
+                            field.ignored.push("Opt".to_owned());
+                        }
+                        pair.first().map(|o| file.resolve(o)).transpose()?
+                    }
+                    other => Some(other),
+                };
+                let Some(Object::String(text)) = text else {
+                    return Err(err("Opt shall contain text strings or pairs of them (Table 249)"));
+                };
+                texts.push(encoding.decode(text.as_bytes())?);
+            }
+            field.options = Some(texts);
+        }
+        for key in ["A", "AA"] {
             if dict.contains_key(key) {
                 field.ignored.push(key.to_owned());
             }
         }
-        let kids = list(&dict, "Kids")?;
+        let kids = array(file, &dict, "Kids")?;
         pending.extend(kids.into_iter().rev().map(|kid| (kid, name.clone(), depth + 1)));
         if field != FdfField::default() {
             out.push(FdfField { name, ..field });
@@ -517,6 +974,9 @@ fn read_value(file: &FdfFile, value: &Object, encoding: &Encoding) -> Result<Opt
     Ok(match file.resolve(value)? {
         Object::Name(name) => Some(FdfValue::State(name)),
         Object::Array(items) => items.iter().map(one).collect::<Result<Option<_>>>()?.map(FdfValue::Selected),
+        Object::Dictionary(dict) if !dict.contains_key("ByteRange") => {
+            read_file(file, &dict.into())?.map(|(name, data)| FdfValue::File { name, data })
+        }
         other => one(&other)?.map(FdfValue::Text),
     })
 }
@@ -581,6 +1041,16 @@ impl Objects for FdfFile {
     }
 }
 
+impl Objects for IncrementalUpdate<'_, '_> {
+    fn new_id(&mut self) -> Result<ObjectId> {
+        Ok(self.allocate())
+    }
+
+    fn define(&mut self, id: ObjectId, body: IndirectBody) -> Result<()> {
+        self.set(id, body)
+    }
+}
+
 impl Objects for DocumentBuilder {
     fn new_id(&mut self) -> Result<ObjectId> {
         Ok(self.reserve())
@@ -591,17 +1061,17 @@ impl Objects for DocumentBuilder {
     }
 }
 
-/// Defines `id` in the target as `object` from another file, with copies of
+/// Defines `id` in the target as `body` from another file, with copies of
 /// everything that it refers to. `numbers` has the objects that are copied
 /// already, or have a counterpart.
 pub(crate) fn define_copy<T: Objects>(
     target: &mut T,
     id: ObjectId,
-    object: Object,
+    body: IndirectBody,
     numbers: &mut BTreeMap<ObjectId, ObjectId>,
     source: &dyn Fn(ObjectId) -> Result<Option<IndirectBody>>,
 ) -> Result<()> {
-    let mut ready = vec![(id, IndirectBody::Object(object))];
+    let mut ready = vec![(id, body)];
     while let Some((id, mut body)) = ready.pop() {
         let mut found = Vec::new();
         match &mut body {

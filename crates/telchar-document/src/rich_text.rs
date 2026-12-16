@@ -59,6 +59,94 @@ pub enum Script {
     Super,
 }
 
+/// How the text is aligned in the height of its area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerticalAlign {
+    /// At the top.
+    Top,
+    /// In the middle.
+    Middle,
+    /// At the bottom.
+    Bottom,
+}
+
+impl VerticalAlign {
+    const ALL: [(Self, &'static str); 3] = [(Self::Top, "top"), (Self::Middle, "middle"), (Self::Bottom, "bottom")];
+}
+
+/// What a tab stop does with the text that follows the tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabAlign {
+    /// It begins there.
+    Left,
+    /// Its middle is there.
+    Center,
+    /// It ends there.
+    Right,
+    /// The decimal sign of its number is there. Other text ends there.
+    Decimal,
+}
+
+impl TabAlign {
+    const ALL: [(Self, &'static str); 4] =
+        [(Self::Left, "left"), (Self::Center, "center"), (Self::Right, "right"), (Self::Decimal, "decimal")];
+}
+
+/// A tab stop of a paragraph.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TabStop {
+    /// What it does with the text.
+    pub align: TabAlign,
+    /// Its distance from the left margin of the paragraph, in points.
+    pub position: f64,
+}
+
+/// How wide the characters of a font are (`font-stretch`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FontStretch {
+    /// Half as wide as normal.
+    UltraCondensed,
+    /// 62.5 %
+    ExtraCondensed,
+    /// 75 %
+    Condensed,
+    /// 87.5 %
+    SemiCondensed,
+    /// 100 %
+    Normal,
+    /// 112.5 %
+    SemiExpanded,
+    /// 125 %
+    Expanded,
+    /// 150 %
+    ExtraExpanded,
+    /// Twice as wide as normal.
+    UltraExpanded,
+}
+
+impl FontStretch {
+    pub(crate) const ALL: [(Self, &'static str, f64); 9] = [
+        (Self::UltraCondensed, "ultra-condensed", 0.5),
+        (Self::ExtraCondensed, "extra-condensed", 0.625),
+        (Self::SemiCondensed, "semi-condensed", 0.875),
+        (Self::Condensed, "condensed", 0.75),
+        (Self::Normal, "normal", 1.0),
+        (Self::SemiExpanded, "semi-expanded", 1.125),
+        (Self::ExtraExpanded, "extra-expanded", 1.5),
+        (Self::UltraExpanded, "ultra-expanded", 2.0),
+        (Self::Expanded, "expanded", 1.25),
+    ];
+
+    fn name(self) -> &'static str {
+        Self::ALL.iter().find(|(stretch, ..)| *stretch == self).map_or("normal", |(_, name, _)| name)
+    }
+
+    /// The width compared to the normal one.
+    pub(crate) fn factor(self) -> f64 {
+        Self::ALL.iter().find(|(stretch, ..)| *stretch == self).map_or(1.0, |(.., factor)| *factor)
+    }
+}
+
 /// How characters look. What is `None` comes from the style of the field or
 /// annotation.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -71,6 +159,9 @@ pub struct TextFormat {
     pub bold: Option<bool>,
     /// `font-style`
     pub italic: Option<bool>,
+    /// `font-stretch`. Without a font of this width, the characters of
+    /// another one are scaled.
+    pub stretch: Option<FontStretch>,
     /// `color`: the sRGB components.
     pub color: Option<[u8; 3]>,
     /// `text-decoration`: lines below the text.
@@ -118,6 +209,13 @@ impl TextFormat {
         self
     }
 
+    /// Makes the characters narrower or wider.
+    #[must_use]
+    pub fn stretched(mut self, stretch: FontStretch) -> Self {
+        self.stretch = Some(stretch);
+        self
+    }
+
     /// Sets the sRGB colour.
     #[must_use]
     pub fn color(mut self, red: u8, green: u8, blue: u8) -> Self {
@@ -160,6 +258,7 @@ impl TextFormat {
         out.size = self.size.or(default.size);
         out.bold = self.bold.or(default.bold);
         out.italic = self.italic.or(default.italic);
+        out.stretch = self.stretch.or(default.stretch);
         out.color = self.color.or(default.color);
         out
     }
@@ -188,6 +287,9 @@ impl TextFormat {
         }
         if let Some(italic) = self.italic {
             css.push(format!("font-style:{}", if italic { "italic" } else { "normal" }));
+        }
+        if let Some(stretch) = self.stretch {
+            css.push(format!("font-stretch:{}", stretch.name()));
         }
         if let Some([r, g, b]) = self.color {
             css.push(format!("color:#{r:02X}{g:02X}{b:02X}"));
@@ -236,6 +338,9 @@ pub struct Paragraph {
     pub runs: Vec<TextRun>,
     /// `text-align`; `None` is the alignment of the field or annotation.
     pub align: Option<ParagraphAlign>,
+    /// `text-valign`: where the text is in the height of the area. The first
+    /// paragraph that has it decides for the whole text.
+    pub vertical: Option<VerticalAlign>,
     /// `margin-left`
     pub left: f64,
     /// `margin-right`
@@ -249,7 +354,10 @@ pub struct Paragraph {
     /// `line-height`: the distance of the baselines; `None` depends on the
     /// tallest character of each line.
     pub line_height: Option<f64>,
-    /// `tab-interval`: the distance of the tab stops; `None` is half an inch.
+    /// `tab-stops`: where tabs go to.
+    pub tab_stops: Vec<TabStop>,
+    /// `tab-interval`: the distance of the tab stops behind the last one of
+    /// `tab_stops`; `None` is half an inch.
     pub tab_interval: Option<f64>,
 }
 
@@ -280,6 +388,20 @@ impl Paragraph {
         self
     }
 
+    /// Sets the alignment in the height of the area.
+    #[must_use]
+    pub fn vertically(mut self, vertical: VerticalAlign) -> Self {
+        self.vertical = Some(vertical);
+        self
+    }
+
+    /// Adds a tab stop at this distance from the left margin.
+    #[must_use]
+    pub fn tab_stop(mut self, align: TabAlign, position: f64) -> Self {
+        self.tab_stops.push(TabStop { align, position });
+        self
+    }
+
     fn push(&mut self, c: char, format: &TextFormat) {
         match self.runs.last_mut() {
             Some(run) if run.format == *format => run.text.push(c),
@@ -291,6 +413,9 @@ impl Paragraph {
         let mut css = Vec::new();
         if let Some(align) = self.align {
             css.push(format!("text-align:{}", align_name(align)));
+        }
+        if let Some(vertical) = self.vertical {
+            css.push(format!("text-valign:{}", name_in(&VerticalAlign::ALL, vertical)));
         }
         for (key, value) in [
             ("margin-left", self.left),
@@ -314,8 +439,23 @@ impl Paragraph {
                 css.push(format!("{key}:{}", points(value)));
             }
         }
+        if !self.tab_stops.is_empty() {
+            if self.tab_stops.iter().any(|stop| !(stop.position.is_finite() && stop.position >= 0.0)) {
+                return Err(err("the positions of tab stops shall not be negative"));
+            }
+            let stop = |stop: &TabStop| format!("{} {}", name_in(&TabAlign::ALL, stop.align), points(stop.position));
+            css.push(format!("tab-stops:{}", self.tab_stops.iter().map(stop).collect::<Vec<_>>().join(" ")));
+        }
         Ok(css.join(";"))
     }
+}
+
+fn name_in<T: PartialEq>(names: &[(T, &'static str)], value: T) -> &'static str {
+    names.iter().find(|(other, _)| *other == value).map_or("", |(_, name)| name)
+}
+
+fn from_name<T: Copy>(names: &[(T, &'static str)], name: &str) -> Option<T> {
+    names.iter().find(|(_, other)| *other == name).map(|(value, _)| *value)
 }
 
 fn align_name(align: ParagraphAlign) -> &'static str {
@@ -727,7 +867,9 @@ fn apply_property(key: &str, value: &str, scope: &mut Scope) -> Option<()> {
                 _ => return None,
             });
         }
-        "font-stretch" if lower == "normal" => {}
+        "font-stretch" => {
+            text.stretch = Some(FontStretch::ALL.iter().find(|(_, name, _)| *name == lower)?.0);
+        }
         "font" => {
             // Some programs write the size after the name of the font.
             let mut names = Vec::new();
@@ -786,6 +928,19 @@ fn apply_property(key: &str, value: &str, scope: &mut Scope) -> Option<()> {
             ];
             paragraph.align = Some(all.into_iter().find(|&align| align_name(align) == lower)?);
         }
+        "text-valign" => paragraph.vertical = Some(from_name(&VerticalAlign::ALL, &lower)?),
+        "tab-stops" => {
+            let words: Vec<&str> = lower.split_whitespace().collect();
+            let (pairs, rest) = words.as_chunks::<2>();
+            if pairs.is_empty() || !rest.is_empty() {
+                return None;
+            }
+            let stop = |[align, position]: &[&str; 2]| {
+                let position = length(position).filter(|&p| p >= 0.0)?;
+                Some(TabStop { align: from_name(&TabAlign::ALL, align)?, position })
+            };
+            paragraph.tab_stops = pairs.iter().map(stop).collect::<Option<_>>()?;
+        }
         "margin-left" => paragraph.left = length(value)?,
         "margin-right" => paragraph.right = length(value)?,
         "margin-top" => paragraph.above = length(value)?,
@@ -818,6 +973,7 @@ pub(crate) struct DefaultStyle {
     pub(crate) text: TextFormat,
     pub(crate) align: Option<ParagraphAlign>,
     pub(crate) line_height: Option<f64>,
+    pub(crate) vertical: Option<VerticalAlign>,
 }
 
 impl DefaultStyle {
@@ -825,8 +981,8 @@ impl DefaultStyle {
     pub(crate) fn parse(css: &str) -> (Self, Vec<String>) {
         let (mut scope, mut ignored) = (Scope::default(), Vec::new());
         apply_css(css, &mut scope, &mut ignored);
-        let Paragraph { align, line_height, .. } = scope.paragraph;
-        (Self { text: scope.text, align, line_height }, ignored)
+        let Paragraph { align, line_height, vertical, .. } = scope.paragraph;
+        (Self { text: scope.text, align, line_height, vertical }, ignored)
     }
 
     pub(crate) fn to_css(&self) -> Result<String> {

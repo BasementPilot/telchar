@@ -14,7 +14,7 @@ use telchar::document::metadata::{WTPDF_ACCESSIBILITY, WTPDF_REUSE};
 use telchar::document::{
     Action, Alignment, BorderStyle, ChoiceField, ChoiceKind, ChoiceOption, DeviceColor, Document, DocumentBuilder,
     ElementId, Field, FieldId, FieldSelection, FontId, Mark, Metadata, PageBuilder, Rect, StandardType as T,
-    SubmitFormat, TextField, TextStyle, Widget, WtpdfLevel,
+    SubmitFormat, SubmitOptions, TextField, TextStyle, Widget, WtpdfLevel,
 };
 
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../");
@@ -129,7 +129,7 @@ fn build(declare: bool) -> telchar::Result<Vec<u8>> {
         url: "https://example.com/register".into(),
         fields: FieldSelection::All,
         format: SubmitFormat::Fdf,
-        include_empty: false,
+        options: SubmitOptions::default(),
     };
     let buttons = [("submit", "Send", submit, FIELDS), ("reset", "Clear", Action::Reset(FieldSelection::All), 290.0)];
     for (name, caption, action, x) in buttons {

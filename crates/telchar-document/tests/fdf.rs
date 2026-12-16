@@ -2,12 +2,13 @@
 //! Form data and annotations in FDF files (ISO 32000-2 12.7.8).
 
 use telchar_document::{
-    Annotation, AnnotationKind, AttachedFile, ChoiceField, ChoiceKind, ChoiceOption, DeviceColor, Document,
-    DocumentBuilder, Encryption, EncryptionAlgorithm, Fdf, FdfValue, Field, FieldSelection, FieldValue, FileAttachment,
-    Layer, NoteIcon, PageBuilder, Permissions, Rect, TextField, TextStyle, Widget,
+    Annotation, AnnotationKind, AttachedFile, CaptionPosition, ChoiceField, ChoiceKind, ChoiceOption, DeviceColor,
+    Document, DocumentBuilder, Encryption, EncryptionAlgorithm, Fdf, FdfAppearance, FdfField, FdfPage, FdfTemplate,
+    FdfValue, Field, FieldKind, FieldSelection, FieldType, FieldValue, FileAttachment, FillRule, FormBuilder, IconFit,
+    Layer, NoteIcon, PageBuilder, Permissions, PushButton, Rect, TextField, TextStyle, Visibility, Widget,
 };
 use telchar_file::{IncrementalUpdate, PdfFile, Version};
-use telchar_syntax::{ErrorKind, Object, PdfString};
+use telchar_syntax::{Dictionary, ErrorKind, IndirectBody, Object, PdfString};
 
 const INTER: &[u8] = include_bytes!("../../../tests/fixtures/fonts/Inter-Regular.ttf");
 
@@ -130,22 +131,44 @@ fn what_is_exported() {
     assert!(fields.field("news").is_none());
     let select = patch(&bytes, "person.name", "Ff", 1 << 20);
     let error = Document::open(&select).unwrap().export_fields(&FieldSelection::All).unwrap_err();
-    assert_eq!(error.kind, ErrorKind::Unsupported("12.7.6.2"));
+    assert_eq!(error.kind, ErrorKind::Unsupported("12.7.5.3"));
+    // The caller decides about the file.
+    let doc = Document::open(&select).unwrap();
+    let mut asked = Vec::new();
+    let data = doc.export_fields_with(&FieldSelection::All, &mut |name| {
+        asked.push(name.to_owned());
+        Ok(Some(b"contents".to_vec()))
+    });
+    assert_eq!(asked, ["Jörg Müller"]);
+    let data = Fdf::parse(&data.unwrap().write().unwrap()).unwrap();
+    let file = FdfValue::File { name: "Jörg Müller".into(), data: Some(b"contents".to_vec()) };
+    assert_eq!(data.field("person.name").unwrap().value, Some(file));
+    // Importing sets the name only.
+    let cleared = patch(&select, "person.name", "V", Object::Null);
+    let doc = Document::open(&cleared).unwrap();
+    let mut form = doc.fill_form().unwrap();
+    form.import(&data).unwrap();
+    let form = form.finish().unwrap();
+    assert!(values(&form).contains(&("person.name".into(), FieldValue::Text("Jörg Müller".into()))));
 }
 
 #[test]
 fn files_of_other_programs() {
-    let read = fdf("/F(form.pdf)/Status(Thank you)/Target(main)/JavaScript<<>>/ID[<01><02>]/Encoding/utf_8
+    let read = fdf("/F(form.pdf)/Status(Thank you)/Target(main)/JavaScript<</Before(b)/After 9 0 R/Doc[(n)(f)]>>/ID[<01><02>]/Encoding/utf_8
         /Fields[<</T(person)/Kids[<</T(name)/V(J\\303\\266rg)>><</T(address)/Kids[<</T(city)/V()>>]>>]>>
         <</T(list)/V[(one)(two)]>><</T(send)/A<<>>/V<</F(x)>>>><</T(news)/SetFf 1/ClrF 2/F 4>><</T(empty)>>]");
     assert_eq!(read.source.as_deref(), Some("form.pdf"));
     assert_eq!((read.status.as_deref(), read.target.as_deref()), (Some("Thank you"), Some("main")));
-    assert_eq!(read.ignored, ["JavaScript"]);
+    assert_eq!(read.scripts.before.as_deref(), Some("b"));
+    assert_eq!(read.scripts.document, [("n".to_owned(), "f".to_owned())]);
+    assert_eq!(read.scripts.after, None);
     assert_eq!(read.source_id, Some((vec![1], vec![2])));
     assert_eq!(read.field("person.name").unwrap().value, Some("Jörg".into()));
     assert_eq!(read.field("person.address.city").unwrap().value, Some("".into()));
     assert_eq!(read.field("list").unwrap().value, Some(FdfValue::Selected(vec!["one".into(), "two".into()])));
-    assert_eq!(read.field("send").unwrap().ignored, ["V", "A"]);
+    let send = read.field("send").unwrap();
+    assert_eq!(send.ignored, ["A"]);
+    assert_eq!(send.value, Some(FdfValue::File { name: "x".into(), data: None }));
     let news = read.field("news").unwrap();
     assert_eq!((news.flags.apply(2), news.widget_flags.apply(2)), (3, 4));
     // Fields without data are not kept.
@@ -172,8 +195,14 @@ fn encodings() {
     assert_eq!(value("utf_8", "<FEFF00E4>").unwrap(), "ä".into());
     assert!(value("utf_8", "<E4>").is_err());
     assert_eq!(value("Shift_JIS", "(abc)").unwrap(), "abc".into());
-    assert_eq!(value("Shift_JIS", "<83E5>").unwrap_err().kind, ErrorKind::Unsupported("12.7.8.3"));
-    assert_eq!(value("Shift_JIS", "<5C>").unwrap_err().kind, ErrorKind::Unsupported("12.7.8.3"));
+    assert_eq!(value("Shift_JIS", "<93FA967B>").unwrap(), "日本".into());
+    assert_eq!(value("Shift_JIS", "<FEFF65E5>").unwrap(), "日".into());
+    assert!(value("Shift_JIS", "<93>").is_err());
+    assert_eq!(value("BigFive", "<A4A4>").unwrap(), "中".into());
+    assert_eq!(value("GBK", "<D6D0>").unwrap(), "中".into());
+    assert_eq!(value("UHC", "<C7D1>").unwrap(), "한".into());
+    assert_eq!(value("EUC", "(abc)").unwrap(), "abc".into());
+    assert_eq!(value("EUC", "<A4A4>").unwrap_err().kind, ErrorKind::Unsupported("12.7.8.3"));
     let utf_16 = try_fdf("/Encoding/utf_16/Fields[<</T<0061>/V<D83DDE00>>>]").unwrap();
     assert_eq!(utf_16.field("a").unwrap().value, Some("😀".into()));
     assert!(try_fdf("/Encoding/utf_16/Fields[<</T<61>>>]").is_err());
@@ -397,18 +426,250 @@ fn annotations_of_other_programs() {
     assert_eq!(import("<</Subtype/Text/Page 1/Rect[0 0 9 9]>>").unwrap_err().kind, ErrorKind::InvalidDocument);
 }
 
-#[test]
-fn annotations_in_layers_are_not_exported() {
+/// A document with a layer and, if `noted`, an annotation in it.
+fn layered(name: &str, noted: bool) -> Vec<u8> {
     let mut doc = DocumentBuilder::new();
-    let layer = doc.add_layer(Layer::new("Layer")).unwrap();
+    let layer = doc.add_layer(Layer::new(name)).unwrap();
     let mut page = PageBuilder::new(Rect::from_size(100.0, 100.0));
-    let mut note = Annotation::note(50.0, 50.0, NoteIcon::Comment);
-    note.visibility = Some(layer.into());
-    page.add_annotation(&mut doc, note).unwrap();
+    if noted {
+        for membership in [false, true] {
+            let mut note = Annotation::note(50.0, 50.0, NoteIcon::Comment);
+            note.visibility = Some(match membership {
+                false => layer.into(),
+                true => doc.add_visibility(&Visibility::Any(vec![Visibility::Layer(layer)])).unwrap(),
+            });
+            page.add_annotation(&mut doc, note).unwrap();
+        }
+    }
     doc.add_page(page).unwrap();
-    let bytes = doc.finish().unwrap();
-    let error = Document::open(&bytes).unwrap().export_annotations(&mut Fdf::new(), |_, _| true).unwrap_err();
-    assert_eq!(error.kind, ErrorKind::Unsupported("8.11"));
+    doc.finish().unwrap()
+}
+
+#[test]
+fn annotations_in_layers() {
+    let data = export(&layered("Comments", true));
+    assert_eq!(data.annotations().len(), 2);
+    for (name, is_known) in [("Comments", true), ("Other", false)] {
+        let bytes = layered(name, false);
+        let doc = Document::open(&bytes).unwrap();
+        let layer = doc.layers().unwrap().unwrap().groups()[0].id;
+        let mut annotator = doc.annotate().unwrap();
+        let report = annotator.import(&data).unwrap();
+        assert_eq!(report.unknown_layers, if is_known { vec![] } else { vec!["Comments".to_owned()] });
+        let result = annotator.finish().unwrap();
+        let result = Document::open(&result).unwrap();
+        assert_eq!(result.check(), vec![]);
+        let notes = result.annotations(&result.pages().unwrap()[0]).unwrap();
+        assert_eq!(notes[0].dict.get_reference("OC"), is_known.then_some(layer));
+        assert_eq!(notes[1].dict.contains_key("OC"), is_known);
+        if is_known {
+            let groups = result.file().resolve(notes[1].dict.get("OC").unwrap()).unwrap();
+            let groups = groups.as_dictionary().unwrap().get("OCGs").unwrap().clone();
+            let only = groups.as_array().and_then(<[Object]>::first).unwrap_or(&groups).clone();
+            assert_eq!(only.as_reference(), Some(layer));
+        }
+    }
+}
+
+/// A form with a push-button that has an icon if `with_icon`, a choice field,
+/// and a page with the name `Logo`.
+fn with_button(with_icon: bool) -> Vec<u8> {
+    let mut doc = DocumentBuilder::new();
+    let font = doc.add_font(INTER).unwrap();
+    let style = TextStyle::new(doc.add_field_font(font).unwrap(), 11.0);
+    let mut page = PageBuilder::new(Rect::from_size(400.0, 400.0));
+    let mut button = PushButton::new(style, "Go", None).with_down_caption("Gone");
+    if with_icon {
+        let mut icon = FormBuilder::new(Rect::from_size(10.0, 10.0));
+        icon.content().fill_rgb(1.0, 0.0, 0.0).rect(0.0, 0.0, 10.0, 10.0).fill(FillRule::NonZero);
+        let icon = doc.add_form(icon).unwrap();
+        button = button.with_icon(icon, CaptionPosition::Left);
+    }
+    let button = doc.add_field(Field::new("go", FieldKind::Button(button))).unwrap();
+    page.add_widget(&mut doc, button, Widget::new(Rect::new(20.0, 20.0, 120.0, 60.0))).unwrap();
+    let mut city = ChoiceField::combo_box(style, ["Wien", "Graz"].map(ChoiceOption::new).to_vec());
+    city.selected = vec!["Graz".into()];
+    let city = doc.add_field(Field::choice("city", city)).unwrap();
+    page.add_widget(&mut doc, city, Widget::new(Rect::new(20.0, 120.0, 120.0, 140.0))).unwrap();
+    doc.add_page(page).unwrap();
+    let mut logo = PageBuilder::new(Rect::from_size(50.0, 30.0));
+    logo.content().fill_rgb(0.0, 0.0, 1.0).rect(0.0, 0.0, 50.0, 30.0).fill(FillRule::NonZero);
+    logo.set_rotate(90);
+    doc.add_page(logo).unwrap();
+    doc.name_page("Logo", 1).unwrap();
+    doc.finish().unwrap()
+}
+
+/// The dictionary and content of the appearances of the button.
+fn faces(doc: &Document<'_>) -> Vec<(String, Dictionary, String)> {
+    let widget = doc.form().unwrap().unwrap().field("go").unwrap().widgets[0];
+    let widget = doc.file().get_dictionary(widget).unwrap();
+    let ap = widget.get_dictionary("AP").unwrap();
+    let face = |(key, value): (&telchar_syntax::Name, &Object)| {
+        let Some(IndirectBody::Stream(s)) = doc.file().get(value.as_reference().unwrap()).unwrap() else { panic!() };
+        let data = telchar_filters::decode_stream(&s, &Default::default()).unwrap();
+        (String::from_utf8_lossy(key.as_bytes()).into_owned(), s.dict, String::from_utf8_lossy(&data).into_owned())
+    };
+    ap.iter().map(face).collect()
+}
+
+fn import_fields(bytes: &[u8], data: &Fdf) -> (Vec<u8>, telchar_document::FdfReport) {
+    let doc = Document::open(bytes).unwrap();
+    let mut form = doc.fill_form().unwrap();
+    let report = form.import(data).unwrap();
+    let out = form.finish().unwrap();
+    assert_eq!(Document::open(&out).unwrap().check(), vec![]);
+    (out, report)
+}
+
+#[test]
+fn appearances_of_buttons() {
+    let source = with_button(true);
+    let doc = Document::open(&source).unwrap();
+    assert!(doc.export_fields(&FieldSelection::All).unwrap().field("go").is_none());
+    let mut data = doc.export_fields(&FieldSelection::Only(vec!["go".into()])).unwrap();
+    assert_eq!(data.fields.len(), 1);
+    data = Fdf::parse(&data.write().unwrap()).unwrap();
+    // Reading and writing again keeps the streams.
+    data = Fdf::parse(&data.write().unwrap()).unwrap();
+    assert_eq!(data.field("go").unwrap().appearance.as_ref().unwrap().pages(), [None; 3]);
+
+    let target = with_button(false);
+    let (result, report) = import_fields(&target, &data);
+    assert_eq!(report, Default::default());
+    let result = Document::open(&result).unwrap();
+    let (old, new) = (faces(&doc), faces(&result));
+    assert_eq!(new.len(), 2);
+    for ((key, _, old), (other, _, new)) in old.iter().zip(&new) {
+        assert_eq!((key, old), (other, new));
+    }
+
+    // With IF, the streams are icons; the caption and the border remain.
+    data.fields[0].appearance.as_mut().unwrap().fit = Some(IconFit { position: (1.0, 0.5), ..IconFit::default() });
+    let (result, _) = import_fields(&target, &Fdf::parse(&data.write().unwrap()).unwrap());
+    let result = Document::open(&result).unwrap();
+    let widget = result.form().unwrap().unwrap().field("go").unwrap().widgets[0];
+    let look = result.button_look(widget).unwrap();
+    assert_eq!((look.position, look.fit.position), (CaptionPosition::Right, (1.0, 0.5)));
+    assert!(look.icon.is_some() && look.down.icon.is_some());
+    let shown = faces(&result);
+    assert!(shown[0].2.contains("/Icon Do") && shown[0].2.contains("(Go) Tj"), "{}", shown[0].2);
+    assert!(shown[1].2.contains("/Icon Do") && shown[1].2.contains("(Gone) Tj"), "{}", shown[1].2);
+}
+
+#[test]
+fn pages_as_appearances_of_buttons() {
+    let target = with_button(false);
+    let mut data = Fdf::new();
+    let appearance = FdfAppearance::of_page("Logo").with_down_page("Logo");
+    let field = |appearance| FdfField { name: "go".into(), appearance: Some(appearance), ..FdfField::default() };
+    data.fields.push(field(appearance.clone()));
+    let read = Fdf::parse(&data.write().unwrap()).unwrap();
+    assert_eq!(read.fields, data.fields);
+    let (result, _) = import_fields(&target, &read);
+    let shown = faces(&Document::open(&result).unwrap());
+    assert_eq!(shown.len(), 2);
+    assert!(shown[0].2.contains("0 0 1 rg"));
+    assert!(shown[0].1.contains_key("Matrix"));
+
+    data.fields[0] = field(appearance.as_icons(IconFit::default()));
+    let (result, _) = import_fields(&target, &Fdf::parse(&data.write().unwrap()).unwrap());
+    assert!(faces(&Document::open(&result).unwrap())[0].2.contains("/Icon Do"));
+
+    // Pages of other files are reported, missing ones are errors.
+    let other = fdf("/Fields[<</T(go)/APRef<</N<</Name(Logo)/F(other.pdf)>>>>>>]");
+    let (_, report) = import_fields(&target, &other);
+    assert_eq!(report.ignored, [("go".to_owned(), "APRef".to_owned())]);
+    let doc = Document::open(&target).unwrap();
+    let error = |body: &str| {
+        let data = try_fdf(&format!("/Fields[<</T(go){body}>>]"))?;
+        doc.fill_form()?.import(&data).map(drop)
+    };
+    assert!(error("/APRef<</N<</Name(None)>>>>").unwrap_err().to_string().contains("no page"));
+    assert!(error("/APRef<</N<<>>>>").unwrap_err().to_string().contains("Name"));
+    assert!(error("/AP<</N<<>>>>").unwrap_err().to_string().contains("streams"));
+    assert!(error("/AP 1").unwrap_err().to_string().contains("dictionary"));
+    assert!(error("/IF<</SW/X>>").unwrap_err().to_string().contains("SW"));
+    let (_, report) = import_fields(&target, &fdf("/Fields[<</T(city)/IF<<>>/APRef<</N<</Name(Logo)>>>>>>]"));
+    assert_eq!(report.ignored, [("city".to_owned(), "AP".to_owned())]);
+}
+
+#[test]
+fn options_of_choice_fields() {
+    let target = with_button(false);
+    let city = |data: &Fdf| {
+        let (bytes, report) = import_fields(&target, data);
+        let field = Document::open(&bytes).unwrap().form().unwrap().unwrap().field("city").unwrap().clone();
+        let FieldType::Choice { options, .. } = field.field_type else { panic!() };
+        (options.into_iter().map(|o| o.text).collect::<Vec<_>>(), field.value, report.ignored.len())
+    };
+    let graz = || FieldValue::Selected(vec!["Graz".into()]);
+    assert_eq!(city(&fdf("/Fields[<</T(city)/Opt[(Linz)(Graz)]>>]")), (vec!["Linz".into(), "Graz".into()], graz(), 0));
+    // The old selection is not offered anymore; the appearance of an option
+    // is reported.
+    let linz = fdf("/Fields[<</T(city)/Opt[[(Linz)(/Helv 0 Tf)]]>>]");
+    assert_eq!(city(&linz), (vec!["Linz".into()], FieldValue::None, 1));
+    let chosen = fdf("/Fields[<</T(city)/V(Linz)/Opt[(Linz)]>>]");
+    assert_eq!(Fdf::parse(&chosen.write().unwrap()).unwrap().fields, chosen.fields);
+    assert_eq!(city(&chosen).1, FieldValue::Selected(vec!["Linz".into()]));
+    assert!(try_fdf("/Fields[<</T(city)/Opt[1]>>]").is_err());
+}
+
+#[test]
+fn updates_and_files_within_form_data() {
+    let original = form(false);
+    let doc = Document::open(&original).unwrap();
+    let mut filler = doc.fill_form().unwrap();
+    filler.set_text("person.name", "Erika").unwrap();
+    let filled = filler.finish().unwrap();
+    let doc = Document::open(&filled).unwrap();
+    let mut data = doc.export_fields(&FieldSelection::All).unwrap().with_source("form.pdf");
+    data.differences = Some(doc.updates_since(&original).unwrap());
+    data.source_data = Some(original.clone());
+    data.embedded.push(("ü.fdf".into(), Fdf::new().with_field("a", "1").write().unwrap()));
+    data.scripts.after = Some("thanks();".into());
+    data.scripts.document.push(("f".into(), "function f() {}".into()));
+    let read = Fdf::parse(&data.write().unwrap()).unwrap();
+    assert_eq!(read.ignored, Vec::<String>::new());
+    assert_eq!((&read.embedded, &read.scripts, &read.differences), (&data.embedded, &data.scripts, &data.differences));
+    let received = read.source_data.as_ref().unwrap();
+    assert_eq!(*received, original);
+    assert_eq!(read.apply_updates(received).unwrap(), filled);
+    assert_eq!(Fdf::parse(&read.embedded[0].1).unwrap().fields.len(), 1);
+
+    assert!(doc.updates_since(b"%PDF").is_ok());
+    assert!(doc.updates_since(&form(true)).is_err() && doc.updates_since(b"").is_err());
+    assert!(Fdf::new().apply_updates(&original).unwrap_err().to_string().contains("no Differences"));
+    data.differences = Some(b"no update".to_vec());
+    assert!(data.apply_updates(&original).is_err());
+    data.source = None;
+    assert!(data.write().unwrap_err().to_string().contains("name"));
+    assert!(try_fdf("/Differences(x)").is_err());
+
+    // An encrypted file within the form data.
+    let bytes = b"%FDF-1.2\n1 0 obj<</FDF<</EmbeddedFDFs[<</F(a.fdf)/EF<</F 2 0 R>>>>]>>>>endobj
+2 0 obj<</EncryptionRevision 1/Length 1>>stream\nx\nendstream endobj trailer<</Root 1 0 R>>";
+    assert_eq!(Fdf::parse(bytes).unwrap().ignored, ["EmbeddedFDFs"]);
+}
+
+#[test]
+fn pages_from_templates() {
+    let mut data = Fdf::new();
+    let mut template = FdfTemplate::new("Row");
+    template.fields = Fdf::new().with_field("a.b", "1").with_field("a.c", "2").fields;
+    template.rename = false;
+    let other = FdfTemplate { source: Some("Vorlagen ä.pdf".into()), ..FdfTemplate::new("Größe") };
+    data.pages.push(FdfPage { templates: vec![template, other] });
+    let read = Fdf::parse(&data.write().unwrap()).unwrap();
+    assert_eq!(read.pages, data.pages);
+    data.status = Some("x".into());
+    assert!(data.write().unwrap_err().to_string().contains("neither"));
+    data.status = None;
+    data.pages.push(FdfPage::default());
+    assert!(data.write().unwrap_err().to_string().contains("shall have a template"));
+    for body in ["[1]", "[<</Templates[<<>>]>>]", "[<</Templates[<</TRef<</Name(a)>>/Rename 1>>]>>]"] {
+        assert!(try_fdf(&format!("/Pages{body}")).is_err(), "{body}");
+    }
 }
 
 #[test]

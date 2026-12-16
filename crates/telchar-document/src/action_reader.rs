@@ -1,6 +1,7 @@
 //! Finding and checking the actions of an existing document (ISO 32000-2
 //! 12.6). Nothing is ever executed.
 
+use crate::form::SubmitOptions;
 use crate::navigation::read_tree;
 use crate::reader::{Document, PageInfo};
 use crate::tags::Push;
@@ -275,6 +276,36 @@ impl Walker<'_, '_, '_> {
             }
             "URI" if !matches!(value("URI"), Object::String(s) if s.as_bytes().is_ascii()) => {
                 out.push("the URI shall be an ASCII string (Table 210)");
+            }
+            "Launch" => {
+                let windows = value("Win");
+                let has_file =
+                    |d: &Dictionary| matches!(d.get("F").map(|o| file.resolve(o)), Some(Ok(Object::String(_))));
+                if windows != Object::Null && !windows.as_dictionary().is_some_and(has_file) {
+                    out.push("Win shall be a dictionary with a string F (Table 208)");
+                }
+                if self.doc.version() >= Version::PDF_2_0
+                    && ["Win", "Mac", "Unix"].iter().any(|key| dict.contains_key(key))
+                {
+                    out.push("Win, Mac and Unix are deprecated in PDF 2.0 (Table 207)");
+                }
+            }
+            "SubmitForm" => {
+                let flags = value("Flags").as_integer().unwrap_or(0);
+                let has = |bit: u32| flags & (1 << (bit - 1)) != 0;
+                let (html, xfdf, pdf) = (has(3), has(6), has(9));
+                if flags < 0 || flags & !0x2FFF != 0 {
+                    out.push("the undefined flags of a SubmitForm action shall be 0 (12.7.6.2)");
+                }
+                if !pdf && !html && (has(4) || has(5)) {
+                    out.push("the flags GetMethod and SubmitCoordinates require ExportFormat (Table 240)");
+                }
+                if !pdf && (html || xfdf) && flags & SubmitOptions::FDF_ONLY != 0 {
+                    out.push("IncludeAppendSaves, IncludeAnnotations, ExclNonUserAnnots, ExclFKey and EmbedForm are for FDF only (Table 240)");
+                }
+                if has(11) && !has(8) {
+                    out.push("the flag ExclNonUserAnnots requires IncludeAnnotations (Table 240)");
+                }
             }
             "Named" if value("N").as_name().is_none() => out.push("N shall be a name (Table 216)"),
             "SetOCGState" => {

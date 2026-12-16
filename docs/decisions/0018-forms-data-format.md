@@ -12,9 +12,9 @@ before the first one changes. Fields that the form does not have are reported an
 since forms differ between versions. Fields whose value stays the same may be locked by a
 signature.
 
-**Actions never come from form data.** Scripts, actions, icons, options and pages from
-templates are not applied, but named in the result (`ignored`). Actions and layers of annotations are dropped.
-Otherwise a file with a few values could change what a trusted document does.
+**Actions never come from form data.** Scripts, actions and pages from
+templates are not applied. Actions of annotations are dropped. Otherwise a file with a few values could change what a
+trusted document does. Icons, options and layers: ADR 0028.
 
 **Flags are more than filling in.** An import changes them only if the document is not signed and
 modifying it is permitted. Flags cannot change the type of a field.
@@ -27,7 +27,7 @@ thus it is no error. The command line program mentions it.
 The import looks for export values first, then for texts. If two options have the same export value, the first
 one is selected.
 
-**Passwords are not exported**, and neither are the contents of files that a field names, because
+**Passwords are not exported**, and the contents of files that a field names only if the caller provides them, because
 the library never reads files by itself.
 
 **Replies need names.** `IRT` is the name of the other annotation in FDF files (Table 172).

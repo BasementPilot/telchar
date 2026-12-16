@@ -29,8 +29,7 @@ intervals, subscripts and superscripts, and lines below and through text. The au
 of `DA` only concerns text without a size of its own. This is only as much
 layout as fields need; other layout belongs to a layout library (ADR 0001).
 
-**Not supported:** tab stops at given positions, `font-stretch`, `text-valign`, lists and links. They are
-listed in `ignored`.
+**Not supported:** lists and links. They are listed in `ignored`. Tab stops, `font-stretch` and `text-valign`: ADR 0028.
 
 **Checked without Telchar.** `tools/verify_rich_text.py` reads the strings with Python's XML parser, compares them with
 the plain values, and checks the appearances with MuPDF and PDFium. It also fills in a form with a

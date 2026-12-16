@@ -9,8 +9,9 @@
 #![allow(clippy::unwrap_used, missing_docs)]
 
 use telchar::document::{
-    Alignment, Annotation, DeviceColor, Document, DocumentBuilder, Field, Metadata, NoteIcon, PageBuilder, Paragraph,
-    ParagraphAlign, Rect, RichText, TextField, TextFormat, TextStyle, Underline, Widget,
+    Alignment, Annotation, DeviceColor, Document, DocumentBuilder, Field, FontStretch, Metadata, NoteIcon, PageBuilder,
+    Paragraph, ParagraphAlign, Rect, RichText, TabAlign, TextField, TextFormat, TextStyle, Underline, VerticalAlign,
+    Widget,
 };
 
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../");
@@ -20,7 +21,8 @@ fn letter() -> RichText {
     let text = "Lines of a paragraph are broken between words, and this one is aligned on both sides of the field. \
                 Its last line is an exception.";
     let mut table = Paragraph::new().text("Item\tPieces\tPrice\nPaper\t500\t4.50\nInk\t2\t31.00");
-    (table.tab_interval, table.line_height, table.above) = (Some(80.0), Some(16.0), 6.0);
+    table = table.tab_stop(TabAlign::Right, 140.0).tab_stop(TabAlign::Decimal, 200.0);
+    (table.line_height, table.above) = (Some(16.0), 6.0);
     let mut note = Paragraph::new().styled("This paragraph has margins and a smaller font.", new().size(8.0));
     (note.left, note.right, note.above) = (40.0, 40.0, 8.0);
     RichText::new()
@@ -64,6 +66,13 @@ fn main() -> telchar::Result<()> {
     let text = TextField { rich: Some(status), ..TextField::new(style) };
     let field = doc.add_field(Field::text("status", text).with_description("Status"))?;
     page.add_widget(&mut doc, field, Widget::new(Rect::new(60.0, 430.0, 420.0, 455.0)))?;
+
+    let middle = Paragraph::new().vertically(VerticalAlign::Middle).text("In the middle, ");
+    let middle = middle.styled("condensed", TextFormat::new().stretched(FontStretch::Condensed)).text(" and ");
+    let middle = middle.styled("expanded", TextFormat::new().stretched(FontStretch::Expanded));
+    let text = TextField { multiline: true, rich: Some(RichText::new().with(middle)), ..TextField::new(style) };
+    let field = doc.add_field(Field::text("middle", text).with_description("Text in the middle"))?;
+    page.add_widget(&mut doc, field, Widget::new(Rect::new(60.0, 260.0, 420.0, 340.0)))?;
 
     let blue = TextStyle { color: DeviceColor::Rgb(0.0, 0.2, 0.6), alignment: Alignment::Right, ..style };
     let text = RichText::new()

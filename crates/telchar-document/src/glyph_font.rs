@@ -8,7 +8,7 @@ use crate::geometry::{Matrix, Rect};
 use crate::structure::err;
 use telchar_file::PdfFile;
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Item, Name, Object, Parser, ParserOptions, Result};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn value(bytes: &[u8]) -> u32 {
     bytes.iter().fold(0u32, |v, &b| v << 8 | u32::from(b))
@@ -16,7 +16,7 @@ fn value(bytes: &[u8]) -> u32 {
 
 /// How strings are split into codes, and the CIDs of the codes (9.7.5).
 #[derive(Debug, Clone, Default)]
-struct CidMap {
+pub(crate) struct CidMap {
     /// The length of codes, and the first and last one.
     spaces: Vec<(usize, u32, u32)>,
     /// First and last code of a length, and the CID of the first.
@@ -29,7 +29,7 @@ impl CidMap {
     }
 
     /// The length of the next code and its CID.
-    fn next(&self, string: &[u8]) -> (usize, i64) {
+    pub(crate) fn next(&self, string: &[u8]) -> (usize, i64) {
         // Every byte has to be within the range of its position.
         let fits = |bytes: &[u8], low: u32, high: u32| {
             let byte = |v: u32, i: usize| (v >> (8 * (bytes.len() - 1 - i))) as u8;
@@ -46,6 +46,44 @@ impl CidMap {
         // Invalid codes are as long as the shortest valid ones (9.7.6.3).
         let length = self.spaces.iter().map(|s| s.0).min().unwrap_or(1);
         (length.min(string.len()).max(1), 0)
+    }
+
+    /// All codes that have a CID, with it.
+    pub(crate) fn codes(&self) -> Vec<(Vec<u8>, i64)> {
+        const LIMIT: usize = 0x2_0000;
+        let all = self.ranges.iter().flat_map(|&(length, first, last, cid)| {
+            (first..=last).map(move |code| (code.to_be_bytes()[4 - length..].to_vec(), cid + i64::from(code - first)))
+        });
+        // Later ranges and the code spaces can overrule a range.
+        all.take(LIMIT).filter(|(code, cid)| self.next(code) == (code.len(), *cid)).collect()
+    }
+
+    /// The `Encoding` of a Type 0 font, and whether it is for vertical
+    /// writing.
+    pub(crate) fn read(reader: &FontReader<'_, '_>) -> Result<(Self, bool)> {
+        let named = |name: &Name| match name.as_bytes() {
+            b"Identity-H" => Ok((Self::identity(), false)),
+            b"Identity-V" => Ok((Self::identity(), true)),
+            other => Err(Error::unsupported(
+                "9.7.5.2",
+                format!("text with the predefined CMap {}", String::from_utf8_lossy(other)),
+            )),
+        };
+        let stream = match reader.get(reader.dict, "Encoding")? {
+            Object::Name(name) => return named(&name),
+            Object::Reference(id) => reader.file.get(id)?,
+            _ => None,
+        };
+        let Some(IndirectBody::Stream(stream)) = stream else {
+            return Err(err("a Type 0 font shall have an Encoding (Table 119)"));
+        };
+        let base = match reader.get(&stream.dict, "UseCMap")? {
+            Object::Null => None,
+            Object::Name(name) => Some(named(&name)?.0),
+            _ => return Err(Error::unsupported("9.7.5.3", "CMaps based on other embedded CMaps")),
+        };
+        let map = Self::parse(&decode_stream(&stream)?, base)?;
+        Ok((map, reader.get(&stream.dict, "WMode")? == Object::Integer(1)))
     }
 
     fn parse(data: &[u8], base: Option<Self>) -> Result<Self> {
@@ -124,6 +162,9 @@ enum Kind {
     },
 }
 
+/// A character, its code and its advance width.
+pub(crate) type Coded = (char, Vec<u8>, f64);
+
 /// A font of an existing file.
 #[derive(Debug, Clone)]
 pub(crate) struct GlyphFont {
@@ -179,7 +220,7 @@ impl GlyphFont {
             Some(b"Type0") => {
                 let cid_font = reader.cid_font()?;
                 let heights = reader.heights(&reader.dictionary(&cid_font, "FontDescriptor")?, (0.9, 0.25))?;
-                let (map, is_vertical) = Self::cid_map(&reader)?;
+                let (map, is_vertical) = CidMap::read(&reader)?;
                 let default = reader.get(&cid_font, "DW")?.as_number().unwrap_or(1000.0);
                 let vertical = is_vertical.then(|| vertical_metrics(&reader, &cid_font)).transpose()?;
                 let kind = Kind::Composite { map, widths: reader.cid_widths(&cid_font)?, default, vertical };
@@ -187,32 +228,6 @@ impl GlyphFont {
             }
             _ => Err(err("a font has no valid Subtype (Table 108)")),
         }
-    }
-
-    fn cid_map(reader: &FontReader<'_, '_>) -> Result<(CidMap, bool)> {
-        let named = |name: &Name| match name.as_bytes() {
-            b"Identity-H" => Ok((CidMap::identity(), false)),
-            b"Identity-V" => Ok((CidMap::identity(), true)),
-            other => Err(Error::unsupported(
-                "9.7.5.2",
-                format!("finding text with the predefined CMap {}", String::from_utf8_lossy(other)),
-            )),
-        };
-        let stream = match reader.get(reader.dict, "Encoding")? {
-            Object::Name(name) => return named(&name),
-            Object::Reference(id) => reader.file.get(id)?,
-            _ => None,
-        };
-        let Some(IndirectBody::Stream(stream)) = stream else {
-            return Err(err("a Type 0 font shall have an Encoding (Table 119)"));
-        };
-        let base = match reader.get(&stream.dict, "UseCMap")? {
-            Object::Null => None,
-            Object::Name(name) => Some(named(&name)?.0),
-            _ => return Err(Error::unsupported("9.7.5.3", "CMaps based on other embedded CMaps")),
-        };
-        let map = CidMap::parse(&decode_stream(&stream)?, base)?;
-        Ok((map, reader.get(&stream.dict, "WMode")? == Object::Integer(1)))
     }
 
     fn type3(reader: &FontReader<'_, '_>, mut unicode: BTreeMap<Vec<u8>, String>) -> Result<Self> {
@@ -231,6 +246,8 @@ impl GlyphFont {
         };
         let procedures = reader.dictionary(reader.dict, "CharProcs")?;
         let mut boxes = BTreeMap::new();
+        // Codes without a description show nothing.
+        let mut shown = BTreeSet::new();
         let mut code = 0i64;
         let encoding = reader.dictionary(reader.dict, "Encoding")?;
         for item in reader.get(&encoding, "Differences")?.as_array().unwrap_or_default() {
@@ -244,6 +261,9 @@ impl GlyphFont {
                     }
                     let procedure = procedures.get_bytes(name.as_bytes()).and_then(Object::as_reference);
                     let procedure = procedure.map(|id| reader.file.get(id)).transpose()?.flatten();
+                    if procedure.is_some() {
+                        shown.insert(index);
+                    }
                     if let Some(area) = procedure.as_ref().and_then(stated_box).or(default) {
                         boxes.insert(index, area);
                     }
@@ -251,7 +271,25 @@ impl GlyphFont {
                 _ => {}
             }
         }
+        unicode.retain(|code, _| matches!(code[..], [code] if shown.contains(&code)));
         Ok(Self { kind: Kind::Simple(widths), matrix, heights: (1.0, 0.3), boxes, unicode })
+    }
+
+    /// The characters of a simple font with code and width in thousandths of
+    /// the font size, and the ascent and descent for font size 1.
+    pub(crate) fn characters(&self) -> Result<(Vec<Coded>, (f64, f64))> {
+        let mut out = Vec::new();
+        let (mut top, mut bottom) = (0.0f64, 0.0f64);
+        for (code, text) in &self.unicode {
+            let mut characters = text.chars();
+            if let (Some(c), None) = (characters.next(), characters.next()) {
+                let glyph = self.next(code)?;
+                top = top.max(glyph.area.ury);
+                bottom = bottom.min(glyph.area.lly);
+                out.push((c, code.clone(), glyph.advance * 1000.0));
+            }
+        }
+        Ok((out, (top, -bottom)))
     }
 
     pub(crate) fn is_vertical(&self) -> bool {

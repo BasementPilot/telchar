@@ -29,6 +29,7 @@ pub mod attachment;
 mod attribute_rules;
 pub mod attributes;
 pub mod builder;
+pub mod button;
 pub mod calculator;
 mod catalog_check;
 pub mod collection;
@@ -37,6 +38,7 @@ pub mod color;
 pub mod color_reader;
 pub mod content;
 pub mod decode;
+mod east_asian;
 mod external;
 pub mod fdf;
 pub mod fdf_exchange;
@@ -107,8 +109,8 @@ mod xml;
 pub mod xmp;
 
 pub use action::{
-    Action, DocumentEvent, EmbeddedStep, FieldEvent, HideTarget, LayerChange, NamedAction, PageEvent, RemoteArticle,
-    RemoteDestination, WidgetEvent,
+    Action, DocumentEvent, EcmaScript, EmbeddedStep, FieldEvent, HideTarget, LayerChange, NamedAction, PageEvent,
+    RemoteArticle, RemoteDestination, ScriptId, WidgetEvent,
 };
 pub use action_reader::{ActionInfo, ActionPlace};
 pub use annotation::{
@@ -126,6 +128,7 @@ pub use attributes::{
     TextAlign, TextDecoration, TextPosition, UserProperty, WritingMode,
 };
 pub use builder::{DocumentBuilder, PAGE_TREE_FANOUT, PageBuilder, ResourceKind, Resources};
+pub use button::{ButtonFace, ButtonLook, CaptionPosition, IconFit, IconScaling, WidgetLook};
 pub use calculator::Calculator;
 pub use collection::{
     Collection, CollectionColors, CollectionField, CollectionFieldKind, CollectionItem, CollectionLayout,
@@ -143,13 +146,13 @@ pub use telchar_file::{
 };
 pub use telchar_filters::{CcittParams, Jbig2Image, JpxChannel, JpxChannelKind, JpxColorSpace, JpxImage};
 pub use telchar_images::StencilMask;
-pub use fdf::{Fdf, FdfAnnotation, FdfField, FdfValue, FlagChange};
+pub use fdf::{Fdf, FdfAnnotation, FdfAppearance, FdfField, FdfPage, FdfScripts, FdfTemplate, FdfValue, FlagChange};
 pub use fdf_exchange::{FdfReport, ImportedAnnotations};
 pub use field_font::FieldFont;
 pub use fields::{FormField, LockedFields};
 pub use form::{
     Alignment, CheckBox, ChoiceField, ChoiceKind, ChoiceOption, Field, FieldId, FieldKind, FieldSelection, Highlight,
-    PushButton, RadioButtons, SubmitFormat, TextField, TextStyle, Widget,
+    PushButton, RadioButtons, SubmitCharset, SubmitFormat, SubmitOptions, TextField, TextStyle, Widget,
 };
 pub use form_reader::{FieldInfo, FieldType, FieldValue, Form, FormFiller};
 pub use function::{Function, Sampled};
@@ -189,7 +192,10 @@ pub use reader::{Document, LinkEntry, OutlineEntry, PageInfo};
 pub use redaction::{Redacted, RedactedPage, RedactionOptions, RedactionReport, RedactionTrace};
 pub use reference::{ImportedPage, PageReference, PageReferenceInfo, TargetMatch};
 pub use requirement::{Requirement, RequirementInfo, RequirementKind};
-pub use rich_text::{Paragraph, ParagraphAlign, RichText, Script, TextFormat, TextRun, Underline};
+pub use rich_text::{
+    FontStretch, Paragraph, ParagraphAlign, RichText, Script, TabAlign, TabStop, TextFormat, TextRun, Underline,
+    VerticalAlign,
+};
 pub use shading::{ColorFunction, Geometry, MeshEdge, MeshVertex, Patch, Shading};
 pub use signature::{AllowedChanges, FieldLock, SignatureFormat, SignatureOptions};
 pub use standard::StandardType;

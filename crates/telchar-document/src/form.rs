@@ -12,15 +12,16 @@
 //! [`Document::form`](crate::Document::form) and
 //! [`Document::fill_form`](crate::Document::fill_form).
 
-use crate::action::{Action, FieldEvent, WidgetEvent};
+use crate::action::{Action, EcmaScript, FieldEvent, WidgetEvent};
 use crate::appearance::{BorderStyle, DeviceColor, Mark};
+use crate::button::{ButtonFace, CaptionPosition, IconFit, WidgetLook};
 use crate::field_font::FieldFont;
 use crate::fields::LockedFields;
 use crate::geometry::Rect;
 use crate::optional::OptionalContent;
 use crate::rich_text::RichText;
 use crate::structure::err;
-use telchar_syntax::{Object, Result, encode_text_string};
+use telchar_syntax::{Object, ObjectId, Result, encode_text_string};
 
 /// Flags of fields (Tables 227, 229, 231 and 233).
 pub(crate) mod flags {
@@ -323,6 +324,105 @@ pub enum SubmitFormat {
     Pdf,
 }
 
+/// The encoding of submitted data (`CharSet`, Table 239).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubmitCharset {
+    /// UTF-8.
+    Utf8,
+    /// UTF-16.
+    Utf16,
+    /// Shift JIS, for Japanese.
+    ShiftJis,
+    /// Big Five, for traditional Chinese.
+    BigFive,
+    /// GBK, for simplified Chinese.
+    Gbk,
+    /// Unified Hangul Code, for Korean.
+    Uhc,
+}
+
+impl SubmitCharset {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Utf8 => "utf-8",
+            Self::Utf16 => "utf-16",
+            Self::ShiftJis => "Shift-JIS",
+            Self::BigFive => "BigFive",
+            Self::Gbk => "GBK",
+            Self::Uhc => "UHC",
+        }
+    }
+}
+
+/// What else is submitted, and how (Table 240).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SubmitOptions {
+    /// Whether names of fields without value are sent as well.
+    pub include_empty: bool,
+    /// Whether the position of the mouse in the button is sent. For HTML.
+    pub coordinates: bool,
+    /// Whether dates get the standard format of 7.9.4.
+    pub canonical_dates: bool,
+    /// Whether the markup annotations are sent. For FDF.
+    pub annotations: bool,
+    /// Whether these are only the annotations of the user. Requires
+    /// `annotations`.
+    pub own_annotations_only: bool,
+    /// Whether all incremental updates of the document are sent, and thus
+    /// its signatures. For FDF.
+    pub updates: bool,
+    /// Whether the name of the document is left out (`ExclFKey`). For FDF.
+    pub without_source: bool,
+    /// Whether the document itself is sent within the data. For FDF.
+    pub embed_document: bool,
+    /// The encoding (PDF 2.0).
+    pub charset: Option<SubmitCharset>,
+}
+
+impl SubmitOptions {
+    /// The flags of Table 240 that belong to FDF only.
+    pub(crate) const FDF_ONLY: i64 = (1 << 6) | (1 << 7) | (1 << 10) | (1 << 11) | (1 << 13);
+
+    /// The flags and the encoding, without the selection of the fields.
+    pub(crate) fn write(&self, format: SubmitFormat, is_pdf_2: bool) -> Result<(i64, Option<&'static str>)> {
+        let mut flags = match format {
+            SubmitFormat::Fdf => 0,
+            SubmitFormat::Html => 1 << 2,
+            SubmitFormat::HtmlGet => (1 << 2) | (1 << 3),
+            SubmitFormat::Xfdf => 1 << 5,
+            SubmitFormat::Pdf => 1 << 8,
+        };
+        for (set, bit) in [
+            (self.include_empty, 1),
+            (self.coordinates, 4),
+            (self.updates, 6),
+            (self.annotations, 7),
+            (self.canonical_dates, 9),
+            (self.own_annotations_only, 10),
+            (self.without_source, 11),
+            (self.embed_document, 13),
+        ] {
+            flags |= i64::from(set) << bit;
+        }
+        if self.coordinates && !matches!(format, SubmitFormat::Html | SubmitFormat::HtmlGet) {
+            return Err(err("coordinates can only be submitted like an HTML form (Table 240)"));
+        }
+        if flags & Self::FDF_ONLY != 0 && format != SubmitFormat::Fdf {
+            return Err(err("annotations, updates and the document can only be submitted as FDF (Table 240)"));
+        }
+        if self.own_annotations_only && !self.annotations {
+            return Err(err("a submission with the annotations of the user shall include annotations (Table 240)"));
+        }
+        if self.without_source && self.embed_document {
+            return Err(err("a submission cannot embed the document and leave it out (Table 240)"));
+        }
+        if self.charset.is_some() && !is_pdf_2 {
+            return Err(err("the encoding of submitted data requires PDF 2.0 (Table 239)"));
+        }
+        Ok((flags, self.charset.map(SubmitCharset::name)))
+    }
+}
+
 /// A push-button (12.7.5.2.2).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PushButton {
@@ -332,6 +432,16 @@ pub struct PushButton {
     pub caption: String,
     /// What the button does.
     pub action: Option<Action>,
+    /// The icon (`I`), a form XObject.
+    pub icon: Option<ObjectId>,
+    /// What it shows while the cursor is over it (`RC`, `RI`).
+    pub rollover: ButtonFace,
+    /// What it shows while it is pressed (`AC`, `IX`).
+    pub down: ButtonFace,
+    /// Where the caption is (`TP`).
+    pub position: CaptionPosition,
+    /// How the icons fill their space (`IF`).
+    pub fit: IconFit,
 }
 
 /// The type of a field with its value.
@@ -369,7 +479,7 @@ pub struct Field {
     pub no_export: bool,
     /// ECMAScript programs that run at events (Table 199). Not for buttons,
     /// check boxes and radio buttons.
-    pub scripts: Vec<(FieldEvent, String)>,
+    pub scripts: Vec<(FieldEvent, EcmaScript)>,
 }
 
 impl Field {
@@ -416,12 +526,12 @@ impl Field {
     /// A push-button.
     #[must_use]
     pub fn button(name: impl Into<String>, style: TextStyle, caption: &str, action: Option<Action>) -> Self {
-        Self::new(name, FieldKind::Button(PushButton { style, caption: caption.to_owned(), action }))
+        Self::new(name, FieldKind::Button(PushButton::new(style, caption, action)))
     }
 
     /// Sets the ECMAScript program that runs at an event.
     #[must_use]
-    pub fn with_script(mut self, event: FieldEvent, script: impl Into<String>) -> Self {
+    pub fn with_script(mut self, event: FieldEvent, script: impl Into<EcmaScript>) -> Self {
         self.scripts.push((event, script.into()));
         self
     }
@@ -494,6 +604,11 @@ pub struct Widget {
     pub visibility: Option<OptionalContent>,
     /// What happens at events (Table 197).
     pub events: Vec<(WidgetEvent, Action)>,
+    /// The colours while the cursor is over the widget. Not for fields with
+    /// text, whose other appearances would show an old value.
+    pub rollover: Option<WidgetLook>,
+    /// The colours while the widget is pressed.
+    pub down: Option<WidgetLook>,
 }
 
 impl Widget {
@@ -516,7 +631,23 @@ impl Widget {
             hidden: false,
             visibility: None,
             events: Vec::new(),
+            rollover: None,
+            down: None,
         }
+    }
+
+    /// Sets the colours while the cursor is over the widget.
+    #[must_use]
+    pub fn with_rollover(mut self, look: WidgetLook) -> Self {
+        self.rollover = Some(look);
+        self
+    }
+
+    /// Sets the colours while the widget is pressed.
+    #[must_use]
+    pub fn with_down(mut self, look: WidgetLook) -> Self {
+        self.down = Some(look);
+        self
     }
 
     /// Sets what happens at an event.

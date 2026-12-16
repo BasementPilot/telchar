@@ -5,8 +5,8 @@
 use telchar_document::{
     Access, Action, Alignment, BorderStyle, CheckBox, ChoiceField, ChoiceKind, ChoiceOption, Destination, DeviceColor,
     Document, DocumentBuilder, Encryption, EncryptionAlgorithm, Field, FieldFont, FieldKind, FieldSelection, FieldType,
-    FieldValue, FontId, Mark, PageBuilder, Permissions, RadioButtons, Rect, SubmitFormat, Target, TextField, TextStyle,
-    Widget,
+    FieldValue, FontId, Mark, PageBuilder, Permissions, RadioButtons, Rect, SubmitFormat, SubmitOptions, Target,
+    TextField, TextStyle, Widget,
 };
 use telchar_file::{IncrementalUpdate, PdfFile};
 use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, PdfString};
@@ -528,7 +528,7 @@ fn button_actions() {
         url: "https://example.com/ä".into(),
         fields: FieldSelection::Only(vec!["a".into()]),
         format,
-        include_empty: true,
+        options: SubmitOptions { include_empty: true, ..SubmitOptions::default() },
     };
     let actions = [
         submit(SubmitFormat::Fdf),

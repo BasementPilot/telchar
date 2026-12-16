@@ -5,7 +5,10 @@ use crate::appearance::DeviceColor;
 use crate::content::{ContentBuilder, FillRule};
 use crate::field_font::TextFont;
 use crate::geometry::{Matrix, Rect};
-use crate::rich_text::{DefaultStyle, Paragraph, ParagraphAlign, RichText, Script, TextFormat, Underline};
+use crate::rich_text::{
+    DefaultStyle, FontStretch, Paragraph, ParagraphAlign, RichText, Script, TabAlign, TextFormat, Underline,
+    VerticalAlign,
+};
 use telchar_syntax::{Name, Object, Result};
 
 /// The distance of tab stops, if the text does not say it.
@@ -24,6 +27,7 @@ pub(crate) struct Face {
     family: String,
     bold: bool,
     italic: bool,
+    stretch: FontStretch,
 }
 
 impl Face {
@@ -34,7 +38,19 @@ impl Face {
             Some((tag, name)) if is_tag(tag) => name,
             _ => name,
         };
-        let name: String = name.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
+        let mut name: String = name.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect();
+        let mut stretch = FontStretch::Normal;
+        for (value, word, _) in FontStretch::ALL {
+            let word = word.replace('-', "");
+            if value != FontStretch::Normal && name.contains(&word) {
+                stretch = value;
+                name = name.replace(&word, "");
+            }
+        }
+        if name.contains("narrow") {
+            stretch = FontStretch::Condensed;
+            name = name.replace("narrow", "");
+        }
         let has = |words: &[&str]| words.iter().any(|word| name.contains(word));
         let (bold, italic) = (has(&["bold", "black", "heavy"]), has(&["italic", "oblique"]));
         let mut family = name.split(['-', ',']).next().unwrap_or_default();
@@ -47,7 +63,7 @@ impl Face {
             "couriernew" => "courier",
             other => other,
         };
-        Self { family: family.to_owned(), bold, italic }
+        Self { family: family.to_owned(), bold, italic, stretch }
     }
 
     /// Chooses the font for a format among those that `usable` permits. The
@@ -60,9 +76,10 @@ impl Face {
         usable: &dyn Fn(usize) -> bool,
     ) -> Option<usize> {
         let wanted = (format.bold == Some(true), format.italic == Some(true));
-        let families = format.families.iter().map(|name| Self::new(name).family);
-        let own = default.and_then(|i| faces.get(i)).map(|face| face.family.clone());
-        for family in families.chain(own) {
+        let families = format.families.iter().map(|name| Self::new(name));
+        let own = default.and_then(|i| faces.get(i)).cloned();
+        for Self { family, stretch, .. } in families.chain(own) {
+            let stretch = format.stretch.unwrap_or(stretch);
             let candidates = faces.iter().enumerate().filter(|(i, face)| face.family == family && usable(*i));
             // Styles can be added to a font, but not removed from it.
             let penalty = |face: &Face| {
@@ -71,7 +88,8 @@ impl Face {
                     (false, true) => 1,
                     _ => 0,
                 };
-                cost(face.bold, wanted.0) + cost(face.italic, wanted.1)
+                let width = (face.stretch.factor() - stretch.factor()).abs();
+                (cost(face.bold, wanted.0) + cost(face.italic, wanted.1), (width * 1000.0) as u32)
             };
             if let Some((index, _)) = candidates.min_by_key(|(i, face)| (penalty(face), default != Some(*i), *i)) {
                 return Some(index);
@@ -98,6 +116,8 @@ struct RunStyle {
     color: DeviceColor,
     bold: bool,
     italic: bool,
+    /// How much wider the characters are than in the font.
+    stretch: f64,
     underline: Option<Underline>,
     line_through: bool,
     rise: f64,
@@ -171,6 +191,7 @@ impl<'t> RichLayout<'t> {
                 color: color.map_or(self.color, |[r, g, b]| DeviceColor::Rgb(r, g, b)),
                 bold: format.bold == Some(true) && !face.bold,
                 italic: format.italic == Some(true) && !face.italic,
+                stretch: format.stretch.map_or(1.0, |stretch| stretch.factor() / face.stretch.factor()),
                 underline: format.underline,
                 line_through: format.line_through,
                 rise: format.rise,
@@ -230,7 +251,8 @@ impl<'t> RichLayout<'t> {
         let width_of = |cell: &Cell| {
             let style = &styles[cell.style];
             let c = if cell.c.is_control() { ' ' } else { cell.c };
-            self.fonts[style.font].font.width(c.encode_utf8(&mut [0; 4])) * Self::size_of(style, default)
+            let width = self.fonts[style.font].font.width(c.encode_utf8(&mut [0; 4]));
+            width * Self::size_of(style, default) * style.stretch
         };
         let mut fits = true;
         let mut out = Vec::with_capacity(blocks.len());
@@ -238,13 +260,13 @@ impl<'t> RichLayout<'t> {
         let mut baseline = None;
         for block in blocks {
             let p = block.paragraph;
-            let tab = p.tab_interval.unwrap_or(TAB_INTERVAL);
             let mut lines = Vec::new();
             let mut gap = p.above;
             let mut start = 0;
             let mut first = true;
             loop {
-                let left = inner.llx + p.left + if first { p.indent } else { 0.0 };
+                let indent = if first { p.indent } else { 0.0 };
+                let left = inner.llx + p.left + indent;
                 let available = inner.urx - p.right - left;
                 let mut x = vec![0.0];
                 let mut at = 0.0;
@@ -256,7 +278,11 @@ impl<'t> RichLayout<'t> {
                     if cell.c == '\n' {
                         break;
                     }
-                    let width = if cell.c == '\t' { tab - at % tab } else { width_of(cell) };
+                    let width = if cell.c == '\t' {
+                        tab_width(p, indent + at, &block.cells[end + 1..], &width_of)
+                    } else {
+                        width_of(cell)
+                    };
                     if self.multiline && cell.c != ' ' && at + width > available + slack && end > start {
                         end = possible.unwrap_or(end);
                         last = false;
@@ -287,10 +313,12 @@ impl<'t> RichLayout<'t> {
                     ParagraphAlign::JustifyAll => true,
                     _ => false,
                 };
-                let spaces = (start..trimmed).filter(|&i| block.cells[i].c == ' ').count();
+                // Text keeps its place at tab stops.
+                let free_from = (start..trimmed).rev().find(|&i| block.cells[i].c == '\t').unwrap_or(start);
+                let spaces = (free_from..trimmed).filter(|&i| block.cells[i].c == ' ').count();
                 if is_justified && spaces > 0 && free > 0.0 {
                     let mut seen = 0;
-                    for i in start..trimmed {
+                    for i in free_from..trimmed {
                         x[i - start] += seen as f64 * free / spaces as f64;
                         seen += usize::from(block.cells[i].c == ' ');
                     }
@@ -331,8 +359,16 @@ impl<'t> RichLayout<'t> {
         if !self.multiline {
             // Like the single line of other fields, with some tolerance.
             fits &= free >= -2.0 - slack;
-            out.iter_mut().flatten().for_each(|line| line.baseline -= free / 2.0);
         }
+        let vertical = blocks.iter().find_map(|block| block.paragraph.vertical).or(self.style.vertical);
+        let down = match vertical {
+            None if !self.multiline => free / 2.0,
+            Some(VerticalAlign::Middle) => free.max(if self.multiline { 0.0 } else { free }) / 2.0,
+            // Text that is too long shows its beginning.
+            Some(VerticalAlign::Bottom) => free.max(0.0),
+            None | Some(VerticalAlign::Top) => 0.0,
+        };
+        out.iter_mut().flatten().for_each(|line| line.baseline -= down);
         (out, fits && (free >= -slack || !self.multiline))
     }
 
@@ -414,7 +450,7 @@ impl<'t> RichLayout<'t> {
                         current = Some(style);
                     }
                     let slant = if style.italic { ITALIC_SLANT } else { 0.0 };
-                    content.text_matrix(Matrix { c: slant, ..Matrix::translate(x, y) });
+                    content.text_matrix(Matrix { a: style.stretch, c: slant, ..Matrix::translate(x, y) });
                     content.object(&Object::String(self.fonts[style.font].font.encode(&shown)?));
                     content.raw(b" Tj\n");
                 }
@@ -431,6 +467,39 @@ impl<'t> RichLayout<'t> {
         content.end_marked_content();
         Ok(fits)
     }
+}
+
+/// How far a tab goes from a position that is measured from the margin.
+/// `rest` is what follows it in the paragraph.
+fn tab_width(p: &Paragraph, at: f64, rest: &[Cell], width_of: &dyn Fn(&Cell) -> f64) -> f64 {
+    // Otherwise a tab that ends at a stop would not move at all.
+    let beyond = at + 1e-6;
+    let next =
+        p.tab_stops.iter().filter(|stop| stop.position > beyond).min_by(|a, b| a.position.total_cmp(&b.position));
+    let Some(stop) = next else {
+        let interval = p.tab_interval.unwrap_or(TAB_INTERVAL);
+        return (((beyond / interval).floor() + 1.0) * interval - at).max(0.0);
+    };
+    let end = rest.iter().position(|cell| matches!(cell.c, '\t' | '\n')).unwrap_or(rest.len());
+    let end = rest[..end].iter().rposition(|cell| cell.c != ' ').map_or(0, |i| i + 1);
+    let width = |end: usize| rest[..end].iter().map(width_of).sum::<f64>();
+    let before = match stop.align {
+        TabAlign::Left => 0.0,
+        TabAlign::Center => width(end) / 2.0,
+        TabAlign::Right => width(end),
+        TabAlign::Decimal => width(decimal_sign(&rest[..end]).unwrap_or(end)),
+    };
+    (stop.position - at - before).max(0.0)
+}
+
+/// The place of the decimal sign of the first number: the last point or comma
+/// in it, so that those between thousands do not count.
+fn decimal_sign(cells: &[Cell]) -> Option<usize> {
+    let is_digit = |i: usize| cells.get(i).is_some_and(|cell| cell.c.is_ascii_digit());
+    let is_sign = |i: usize| cells.get(i).is_some_and(|cell| matches!(cell.c, '.' | ','));
+    let start = (0..cells.len()).find(|&i| is_digit(i) || is_sign(i) && is_digit(i + 1))?;
+    let number = (start..cells.len()).take_while(|&i| is_digit(i) || is_sign(i) && is_digit(i + 1));
+    number.filter(|&i| is_sign(i)).last()
 }
 
 /// Adds the lines below and through a piece of text.
@@ -479,7 +548,7 @@ mod tests {
     #[test]
     fn names_of_fonts() {
         let face = |name| {
-            let Face { family, bold, italic } = Face::new(name);
+            let Face { family, bold, italic, .. } = Face::new(name);
             (family, bold, italic)
         };
         assert_eq!(face("ABCDEF+Inter-Regular"), ("inter".into(), false, false));
@@ -489,6 +558,45 @@ mod tests {
         assert_eq!(face("TimesNewRomanPS-ItalicMT"), ("times".into(), false, true));
         assert_eq!(face("Times New Roman"), ("times".into(), false, false));
         assert_eq!(face("Helvetica-Oblique"), ("helvetica".into(), false, true));
+        assert_eq!(face("ArialNarrow-Bold"), ("helvetica".into(), true, false));
+        let stretch = |name| Face::new(name).stretch;
+        assert_eq!(stretch("ArialNarrow"), FontStretch::Condensed);
+        assert_eq!(stretch("Roboto-SemiCondensedBold"), FontStretch::SemiCondensed);
+        assert_eq!(stretch("Inter Extra Expanded"), FontStretch::ExtraExpanded);
+        assert_eq!(stretch("Inter"), FontStretch::Normal);
+    }
+
+    #[test]
+    fn stretched_fonts() {
+        let faces = ["Inter", "Inter-Condensed", "Inter-Bold"].map(Face::new);
+        let choose = |format: TextFormat| Face::choose(&faces, Some(0), &format, &|_| true);
+        assert_eq!(choose(TextFormat::new().stretched(FontStretch::ExtraCondensed)), Some(1));
+        assert_eq!(choose(TextFormat::new().stretched(FontStretch::Expanded)), Some(0));
+        assert_eq!(choose(TextFormat::new().bold().stretched(FontStretch::Condensed)), Some(2));
+        assert_eq!(choose(TextFormat::new().family("Inter Condensed")), Some(1));
+    }
+
+    #[test]
+    fn tabs() {
+        let width = |stops: Paragraph, at: f64, text: &str| {
+            let cells: Vec<Cell> = text.chars().map(|c| Cell { c, style: 0 }).collect();
+            tab_width(&stops, at, &cells, &|_| 5.0)
+        };
+        let p = || Paragraph::new().tab_stop(TabAlign::Left, 50.0);
+        assert_eq!(width(p(), 10.0, "abc"), 40.0);
+        // Beyond the stops, the interval counts from the margin.
+        assert_eq!(width(p(), 50.0, "abc"), 22.0);
+        assert_eq!(width(Paragraph::new(), -36.0, "abc"), 36.0);
+        let at = |align, text| width(Paragraph::new().tab_stop(align, 100.0), 0.0, text);
+        assert_eq!(at(TabAlign::Right, "abcd  \tef"), 80.0);
+        assert_eq!(at(TabAlign::Center, "abcd\nef"), 90.0);
+        for (text, before) in
+            [("1.2345", 1), ("99", 2), ("-.033", 1), ("$ 17.60 plus", 4), ("1,234.50", 5), ("7, or 8.", 8), ("a", 1)]
+        {
+            assert_eq!(at(TabAlign::Decimal, text), 100.0 - 5.0 * f64::from(before), "{text}");
+        }
+        // There is no room in front of the tab stop.
+        assert_eq!(at(TabAlign::Right, &"x".repeat(30)), 0.0);
     }
 
     #[test]

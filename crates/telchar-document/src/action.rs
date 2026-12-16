@@ -20,7 +20,7 @@
 use crate::annotation::AnnotationId;
 use crate::attachment::FileId;
 use crate::fields::LockedFields as FieldSelection;
-use crate::form::SubmitFormat;
+use crate::form::{SubmitFormat, SubmitOptions};
 use crate::navigation::{Destination, Target, Targets, target_entry, uri_ascii};
 use crate::optional::LayerId;
 use crate::part::PartId;
@@ -108,7 +108,7 @@ pub enum Action {
     /// transition (12.6.4.15).
     Transition(Transition),
     /// Runs an ECMAScript program (12.6.4.17).
-    Script(String),
+    Script(EcmaScript),
     /// Sets fields to their default values (12.7.6.3).
     Reset(FieldSelection),
     /// Sends the values of fields to a server (12.7.6.2).
@@ -119,14 +119,46 @@ pub enum Action {
         fields: FieldSelection,
         /// The format of the data.
         format: SubmitFormat,
-        /// Whether names of fields without value are sent as well.
-        include_empty: bool,
+        /// What else is sent, and how.
+        options: SubmitOptions,
     },
     /// Reads values of form fields from an FDF or XFDF file (12.7.6.4).
     ImportData(FileId),
     /// Several actions, one after the other (`Next`, 12.6.2).
     Sequence(Vec<Action>),
 }
+
+/// An ECMAScript program (Table 221).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EcmaScript {
+    /// The program itself.
+    Text(String),
+    /// A program in a stream of its own, which several actions can share.
+    Stream(ScriptId),
+}
+
+impl From<&str> for EcmaScript {
+    fn from(text: &str) -> Self {
+        Self::Text(text.to_owned())
+    }
+}
+
+impl From<String> for EcmaScript {
+    fn from(text: String) -> Self {
+        Self::Text(text)
+    }
+}
+
+impl From<ScriptId> for EcmaScript {
+    fn from(id: ScriptId) -> Self {
+        Self::Stream(id)
+    }
+}
+
+/// An ECMAScript program in a stream, see
+/// [`DocumentBuilder::add_script_stream`](crate::DocumentBuilder::add_script_stream).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ScriptId(pub(crate) ObjectId);
 
 /// A place in another PDF file.
 #[derive(Debug, Clone, PartialEq)]
@@ -344,6 +376,9 @@ pub(crate) struct Known {
     pub(crate) articles: Vec<(ObjectId, Vec<ObjectId>)>,
     /// The document parts, and whether they have pages.
     pub(crate) parts: BTreeMap<PartId, bool>,
+    pub(crate) scripts: BTreeSet<ScriptId>,
+    /// Whether the document has the version 2.0.
+    pub(crate) is_pdf_2: bool,
 }
 
 impl Known {
@@ -373,8 +408,12 @@ fn action(s: &'static str) -> Dictionary {
 }
 
 /// An ECMAScript action (Table 221).
-pub(crate) fn script_action(script: &str) -> Dictionary {
-    action("JavaScript").with("JS", encode_text_string(script))
+pub(crate) fn script_action(script: &EcmaScript, known: &BTreeSet<ScriptId>) -> Result<Dictionary> {
+    Ok(match script {
+        EcmaScript::Text(text) => action("JavaScript").with("JS", encode_text_string(text)),
+        EcmaScript::Stream(id) if known.contains(id) => action("JavaScript").with("JS", id.0),
+        EcmaScript::Stream(_) => return Err(err("the script was not added to this document")),
+    })
 }
 
 /// `Fields` and the flag Include/Exclude (Tables 239 to 242).
@@ -572,25 +611,22 @@ impl Action {
                 d
             }
             Self::Transition(transition) => action("Trans").with("Trans", transition.to_dictionary()?),
-            Self::Script(script) => script_action(script),
+            Self::Script(script) => script_action(script, &known.scripts)?,
             Self::Reset(selection) => {
                 let (d, flags) = select(action("ResetForm"), selection, known)?;
                 d.with("Flags", flags)
             }
-            Self::Submit { url, fields, format, include_empty } => {
+            Self::Submit { url, fields, format, options } => {
                 let file = Dictionary::new()
                     .with("Type", Object::name("Filespec"))
                     .with("FS", Object::name("URL"))
                     .with("F", PdfString::literal(uri_ascii(url)));
-                let format = match format {
-                    SubmitFormat::Fdf => 0,
-                    SubmitFormat::Html => 1 << 2,
-                    SubmitFormat::HtmlGet => (1 << 2) | (1 << 3),
-                    SubmitFormat::Xfdf => 1 << 5,
-                    SubmitFormat::Pdf => 1 << 8,
-                };
-                let (d, flags) = select(action("SubmitForm").with("F", file), fields, known)?;
-                d.with("Flags", flags | format | if *include_empty { 1 << 1 } else { 0 })
+                let (format, charset) = options.write(*format, known.is_pdf_2)?;
+                let (mut d, flags) = select(action("SubmitForm").with("F", file), fields, known)?;
+                if let Some(charset) = charset {
+                    d.set("CharSet", PdfString::literal(charset.as_bytes().to_vec()));
+                }
+                d.with("Flags", flags | format)
             }
             Self::ImportData(file) => action("ImportData").with("F", known.file(*file, true)?),
             Self::Sequence(_) => return Err(err("nested sequences are written as one")),

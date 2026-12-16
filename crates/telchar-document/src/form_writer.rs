@@ -6,6 +6,7 @@ use crate::appearance::{
     DefaultAppearance, DeviceColor, Frame, Mark, Shown, VariableText, characteristics, draw_mark, rotated,
 };
 use crate::builder::{DocumentBuilder, ResourceKind};
+use crate::button::{self, ButtonFace, CaptionPosition, WidgetLook};
 use crate::field_font::FieldFontEntry;
 use crate::form::{
     Alignment, CheckBox, ChoiceKind, ChoiceOption, Field, FieldId, FieldKind, Highlight, PushButton, RadioButtons,
@@ -28,7 +29,7 @@ enum Kind {
     Text { style: TextStyle, shown: Shown, no_scroll: bool },
     CheckBox(CheckBox),
     Radio(RadioButtons),
-    Button(PushButton),
+    Button(Box<PushButton>),
     Signature,
 }
 
@@ -43,6 +44,8 @@ struct PlacedWidget {
     normal: Option<ObjectId>,
     /// The appearance of a button that is on.
     on: Option<ObjectId>,
+    /// Other appearances (`R` and `D`) like `normal` and `on`.
+    others: Vec<(&'static str, ObjectId, Option<ObjectId>)>,
     events: Vec<(WidgetEvent, Action)>,
     written: bool,
 }
@@ -156,7 +159,7 @@ impl DocumentBuilder {
             Alignment::Center => ParagraphAlign::Center,
             Alignment::Right => ParagraphAlign::Right,
         };
-        let style = DefaultStyle { text: format, align: Some(align), line_height: None };
+        let style = DefaultStyle { text: format, align: Some(align), ..DefaultStyle::default() };
         dict.set("DS", encode_text_string(&style.to_css()?));
         dict.set(key, encode_text_string(&text.to_xml()?));
         Ok(())
@@ -336,7 +339,7 @@ impl DocumentBuilder {
                 ff.set(true, flags::PUSH_BUTTON);
                 dict.set("FT", Object::name("Btn"));
                 self.style_entries(&mut dict, &button.style)?;
-                Kind::Button(button)
+                Kind::Button(Box::new(button))
             }
         };
         if ff.0 != 0 {
@@ -355,7 +358,7 @@ impl DocumentBuilder {
             if scripts.contains_key(event.key()) {
                 return Err(err(format!("the field {} has two scripts for an event", field.name)));
             }
-            scripts.set(event.key(), script_action(script));
+            scripts.set(event.key(), script_action(script, &self.view.script_streams)?);
         }
         let calculated = scripts.contains_key(FieldEvent::Calculate.key());
         if !scripts.is_empty() {
@@ -440,13 +443,26 @@ impl DocumentBuilder {
         if let Some(visibility) = widget.visibility {
             dict.set("OC", visibility.0);
         }
-        let highlight = widget.highlight.or(matches!(kind, Kind::Button(_)).then_some(Highlight::Push));
+        let button = if let Kind::Button(button) = &kind { Some(button) } else { None };
+        let has_down = widget.down.is_some() || button.is_some_and(|b| b.down != ButtonFace::default());
+        if has_down && widget.highlight.is_some_and(|h| h != Highlight::Push) {
+            return Err(err("the down appearance of a widget is only shown with Highlight::Push (Table 191)"));
+        }
+        let highlight = widget.highlight.or((button.is_some() || has_down).then_some(Highlight::Push));
         if let Some(highlight) = highlight {
             dict.set("H", Object::name(highlight.name()));
         }
         let events = widget.events.clone();
-        let mut placed =
-            PlacedWidget { id: self.reserve(), dict, option: None, normal: None, on: None, events, written: false };
+        let mut placed = PlacedWidget {
+            id: self.reserve(),
+            dict,
+            option: None,
+            normal: None,
+            on: None,
+            others: Vec::new(),
+            events,
+            written: false,
+        };
         if signature {
             // Nothing is visible before signing, but there shall be an
             // appearance unless the rectangle is empty (Table 166).
@@ -482,23 +498,46 @@ impl DocumentBuilder {
             corners: (0.0, 0.0),
         };
         let (mut mk, bs) = characteristics(&frame, widget.rotation)?;
-        let mut form = FormBuilder::new(area);
-        if let Some(matrix) = matrix {
-            form.set_matrix(matrix);
-        }
-        frame.draw(form.content());
+        let empty = |frame: &Frame| {
+            let mut form = FormBuilder::new(area);
+            if let Some(matrix) = matrix {
+                form.set_matrix(matrix);
+            }
+            frame.draw(form.content());
+            form
+        };
+        let mut form = empty(&frame);
+        let looks = [("R", widget.rollover), ("D", widget.down)];
+        let recolored = |look: Option<WidgetLook>| -> Result<(Frame, WidgetLook)> {
+            let look = look.unwrap_or_default();
+            [look.background, look.border, look.text].into_iter().flatten().try_for_each(DeviceColor::check)?;
+            let border = frame.border.map(|border| look.border.unwrap_or(border));
+            Ok((Frame { background: look.background.or(frame.background), border, ..frame.clone() }, look))
+        };
         match kind {
             Kind::Signature => {}
             Kind::Text { style, shown, no_scroll } => {
+                if looks.iter().any(|(_, look)| look.is_some()) {
+                    return Err(err(format!(
+                        "the field {name} has a variable text, so it cannot have other appearances (12.7.4.3)"
+                    )));
+                }
                 let fits = self.draw_field_text(&mut form, &frame, style, shown, true)?;
                 if *no_scroll && !fits {
                     return Err(err(format!("the text of the field {name} does not fit (DoNotScroll, Table 231)")));
                 }
             }
             Kind::Button(button) => {
-                let style = TextStyle { alignment: Alignment::Center, ..button.style };
-                self.draw_field_text(&mut form, &frame, &style, &Shown::Line(button.caption.clone()), false)?;
-                mk.set("CA", encode_text_string(&button.caption));
+                self.button_entries(button, &mut mk)?;
+                self.draw_button(&mut form, &frame, button, &ButtonFace::default(), None)?;
+                for ((key, look), face) in looks.into_iter().zip([&button.rollover, &button.down]) {
+                    if look.is_some() || *face != ButtonFace::default() {
+                        let (frame, look) = recolored(look)?;
+                        let mut form = empty(&frame);
+                        self.draw_button(&mut form, &frame, button, face, look.text)?;
+                        placed.others.push((key, form.write(self)?, None));
+                    }
+                }
             }
             Kind::CheckBox(check_box) => placed.option = Some(check_box.export.clone()),
             Kind::Radio(radio) => {
@@ -517,12 +556,99 @@ impl DocumentBuilder {
             let mut marked = form.clone();
             draw_mark(marked.content(), mark, inner, widget.mark_color);
             placed.on = Some(marked.write(self)?);
+            for (key, look) in looks {
+                if look.is_some() {
+                    let (frame, look) = recolored(look)?;
+                    let off = empty(&frame);
+                    let mut on = off.clone();
+                    draw_mark(on.content(), mark, inner, look.text.unwrap_or(widget.mark_color));
+                    let on = on.write(self)?;
+                    placed.others.push((key, off.write(self)?, Some(on)));
+                }
+            }
         }
         placed.dict.set("BS", bs);
         if !mk.is_empty() {
             placed.dict.set("MK", mk);
         }
         placed.normal = Some(form.write(self)?);
+        Ok(())
+    }
+
+    /// The captions and icons in `MK` (Table 192).
+    fn button_entries(&self, button: &PushButton, mk: &mut Dictionary) -> Result<()> {
+        button.fit.check()?;
+        let (normal, position) = (button.icon, button.position);
+        let all = [&button.rollover, &button.down];
+        if position == CaptionPosition::NoIcon {
+            if normal.is_some() || all.iter().any(|f| f.icon.is_some()) {
+                return Err(err("the position of the caption says that the button has no icon (TP, Table 192)"));
+            }
+        } else if normal.is_none() {
+            return Err(err("the position of the caption requires an icon of the button (TP, Table 192)"));
+        }
+        mk.set("CA", encode_text_string(&button.caption));
+        for (key, face) in [("RC", all[0]), ("AC", all[1])] {
+            if let Some(caption) = &face.caption {
+                mk.set(key, encode_text_string(caption));
+            }
+        }
+        for (key, icon) in [("I", normal), ("RI", all[0].icon), ("IX", all[1].icon)] {
+            if let Some(icon) = icon {
+                self.form_box(icon)?;
+                mk.set(key, icon);
+            }
+        }
+        if position != CaptionPosition::NoIcon {
+            mk.set("TP", position as i64);
+            let fit = button.fit.to_dictionary();
+            if !fit.is_empty() {
+                mk.set("IF", fit);
+            }
+        }
+        Ok(())
+    }
+
+    /// Draws the icon and the caption of a push-button.
+    fn draw_button(
+        &self,
+        form: &mut FormBuilder,
+        frame: &Frame,
+        button: &PushButton,
+        face: &ButtonFace,
+        color: Option<DeviceColor>,
+    ) -> Result<()> {
+        let caption = face.caption.as_ref().unwrap_or(&button.caption);
+        let mut style = TextStyle { alignment: Alignment::Center, ..button.style };
+        style.color = color.unwrap_or(style.color);
+        let mut room = (0.0, 0.0);
+        if !matches!(button.position, CaptionPosition::NoIcon | CaptionPosition::NoCaption | CaptionPosition::Overlaid)
+        {
+            let font = self.field_font(&style)?;
+            let appearance = DefaultAppearance::to_bytes(&font.name, style.size, style.color)?;
+            let text = VariableText {
+                appearance: &DefaultAppearance::parse(&appearance)?,
+                font: &font.text,
+                resource: &font.name,
+                area: frame.area,
+                margin: frame.margin(),
+                alignment: style.alignment as i64,
+            };
+            (style.size, room) = text.caption_room(caption, button.position);
+        }
+        let (for_caption, for_icon) = button::spaces(frame, button.position, &button.fit, room);
+        if let (Some(icon), Some(space)) = (face.icon.or(button.icon), for_icon) {
+            if space.width() <= 0.0 || space.height() <= 0.0 {
+                return Err(err("the push-button has no space for its icon next to the caption"));
+            }
+            let name = form.resources().add(ResourceKind::XObject, icon);
+            button::draw_icon(form.content(), &name, self.form_box(icon)?, space, &button.fit);
+        }
+        if let Some(area) = for_caption {
+            // The border is around the whole button, not the caption.
+            let frame = if area == frame.area { frame } else { &Frame { area, border: None, ..frame.clone() } };
+            self.draw_field_text(form, frame, &style, &Shown::Line(caption.clone()), false)?;
+        }
         Ok(())
     }
 
@@ -583,10 +709,18 @@ impl DocumentBuilder {
         if let (Some(normal), Some(on)) = (widget.normal, widget.on) {
             let (states, _) = button_states(&entry.options())?;
             let state = states[placed.widget].clone();
-            let mut appearances = Dictionary::new();
-            appearances.insert(state.clone(), on);
-            appearances.set("Off", normal);
-            dict.set("AP", Dictionary::new().with("N", appearances));
+            let both = |off: ObjectId, on: ObjectId| {
+                let mut appearances = Dictionary::new();
+                appearances.insert(state.clone(), on);
+                appearances.with("Off", off)
+            };
+            let mut ap = Dictionary::new().with("N", both(normal, on));
+            for &(key, off, on) in &widget.others {
+                if let Some(on) = on {
+                    ap.set(key, both(off, on));
+                }
+            }
+            dict.set("AP", ap);
             let is_on = match &entry.kind {
                 Kind::CheckBox(check_box) => check_box.checked,
                 Kind::Radio(radio) => radio.value == widget.option,
@@ -594,9 +728,13 @@ impl DocumentBuilder {
             };
             dict.set("AS", if is_on { state.into() } else { Object::name("Off") });
         } else if let Some(normal) = widget.normal {
-            dict.set("AP", Dictionary::new().with("N", normal));
+            let mut ap = Dictionary::new().with("N", normal);
+            widget.others.iter().for_each(|&(key, form, _)| ap.set(key, form));
+            dict.set("AP", ap);
         }
-        if let Kind::Button(PushButton { action: Some(action), .. }) = &entry.kind {
+        if let Kind::Button(button) = &entry.kind
+            && let Some(action) = &button.action
+        {
             dict.set("A", action.write(targets)?);
         }
         let events = widget.events.iter().map(|(event, action)| (event.key(), action));

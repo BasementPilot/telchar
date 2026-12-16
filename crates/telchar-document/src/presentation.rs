@@ -2,7 +2,7 @@
 //! page layout and mode (Table 29), page boundaries (14.11.2), user units,
 //! thumbnails (12.3.4), articles (12.4.3) and presentations (12.4.4).
 
-use crate::action::{Action, DocumentEvent, PageEvent, additional_actions, script_action};
+use crate::action::{Action, DocumentEvent, EcmaScript, PageEvent, ScriptId, additional_actions, script_action};
 use crate::builder::{DocumentBuilder, PageBuilder};
 use crate::geometry::{Rect, number, numbers};
 use crate::measure::Viewport;
@@ -12,7 +12,7 @@ use telchar_file::Version;
 use telchar_syntax::{
     Dictionary, IndirectBody, Object, ObjectId, PdfDate, PdfString, Result, Stream, encode_text_string,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// How pages are arranged when the document is opened (`PageLayout`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -494,8 +494,9 @@ pub(crate) struct DocumentView {
     layout: Option<PageLayout>,
     preferences: ViewerPreferences,
     open: Option<Target>,
-    events: Vec<(DocumentEvent, String)>,
-    pub(crate) scripts: BTreeMap<Vec<u8>, String>,
+    events: Vec<(DocumentEvent, EcmaScript)>,
+    pub(crate) scripts: BTreeMap<Vec<u8>, EcmaScript>,
+    pub(crate) script_streams: BTreeSet<ScriptId>,
     base_uri: Option<String>,
     threads: Vec<Thread>,
 }
@@ -630,7 +631,7 @@ impl DocumentBuilder {
     }
 
     /// Sets the ECMAScript program that runs at an event (Table 200).
-    pub fn set_event_script(&mut self, event: DocumentEvent, script: impl Into<String>) {
+    pub fn set_event_script(&mut self, event: DocumentEvent, script: impl Into<EcmaScript>) {
         self.view.events.retain(|(e, _)| *e != event);
         self.view.events.push((event, script.into()));
     }
@@ -638,13 +639,22 @@ impl DocumentBuilder {
     /// Adds an ECMAScript program that runs when the document is opened, for
     /// example to define functions (12.6.4.17). Programs run in the order of
     /// their names, which have no other meaning.
-    pub fn add_script(&mut self, name: &str, script: impl Into<String>) -> Result<()> {
+    pub fn add_script(&mut self, name: &str, script: impl Into<EcmaScript>) -> Result<()> {
         let key = encode_text_string(name).as_bytes().to_vec();
         if self.view.scripts.contains_key(&key) {
             return Err(err(format!("there are two scripts with the name {name:?} (7.9.6)")));
         }
         self.view.scripts.insert(key, script.into());
         Ok(())
+    }
+
+    /// Adds an ECMAScript program as a stream, for long programs and for those
+    /// that several actions share. It does not run by itself, see
+    /// [`EcmaScript::Stream`].
+    pub fn add_script_stream(&mut self, script: &str) -> ScriptId {
+        let id = ScriptId(self.add_stream(Dictionary::new(), encode_text_string(script).as_bytes()));
+        self.view.script_streams.insert(id);
+        id
     }
 
     /// Sets the address that relative URIs of the document refer to
@@ -811,7 +821,7 @@ impl DocumentBuilder {
         if !view.events.is_empty() {
             let mut d = Dictionary::new();
             for (event, script) in &view.events {
-                d.set(event.key(), script_action(script));
+                d.set(event.key(), script_action(script, &targets.known.scripts)?);
             }
             set_once(catalog, "AA", d)?;
         }

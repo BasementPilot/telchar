@@ -82,6 +82,37 @@ def check_files():
             assert green == (status == "done"), engine
 
 
+def check_layout():
+    """Tab stops, the place in the field and the width of fonts."""
+    page = fitz.open(OUT / "rich-text.pdf")[0]
+    shown = {w.field_name: w.rect for w in page.widgets()}
+    left = shown["letter"].x0
+    words = {w[4]: w for w in page.get_text("words", clip=shown["letter"])}
+    ends = [words[w][2] for w in ("Pieces", "500", "2")]
+    assert max(ends) - min(ends) < 0.2 and 140 < ends[0] - left < 146, ends
+    # The decimal signs are below each other, and a word ends there.
+    chars = [c for b in page.get_text("rawdict", clip=shown["letter"])["blocks"] for line in b.get("lines", [])
+             for s in line["spans"] for c in s["chars"]]
+    points = [c["bbox"][0] for c in chars if c["c"] == "." and 190 < c["bbox"][0] - left < 210]
+    points = [x for x in points if abs(x - points[-1]) < 0.2]
+    assert len(points) == 2, points
+    assert abs(words["Price"][2] - points[0]) < 0.6, (words["Price"], points)
+
+    middle = shown["middle"]
+    spans = [s for b in page.get_text("dict", clip=middle)["blocks"] for line in b["lines"] for s in line["spans"]]
+    box = [s["bbox"] for s in spans]
+    assert abs((box[0][1] + box[0][3] - middle.y0 - middle.y1) / 2) < 2.5, (box, middle)
+    words = {w[4]: w for w in page.get_text("words", clip=middle)}
+    natural = fitz.Font(fontfile="tests/fixtures/fonts/Inter-Regular.ttf")
+    for word, scale in (("condensed", 0.75), ("expanded", 1.25)):
+        width = words[word][2] - words[word][0]
+        assert abs(width / natural.text_length(word, 11) - scale) < 0.02, (word, width)
+    reader = fields(PdfReader(OUT / "rich-text.pdf"))
+    styles = [p.get("style", "") for name in ("letter", "middle") for p in ElementTree.fromstring(reader[name]["/RV"])]
+    assert sum("tab-stops:right" in s and "decimal" in s for s in styles) == 1, styles
+    assert sum("text-valign:middle" in s for s in styles) == 1, styles
+
+
 def check_foreign_file(folder):
     """A form in the style of other programs: standard fonts, and the size
     after the name of the font."""
@@ -125,6 +156,7 @@ def plain_value(field):
 
 
 check_files()
+check_layout()
 with tempfile.TemporaryDirectory() as folder:
     check_foreign_file(pathlib.Path(folder))
 print("rich text: ok")

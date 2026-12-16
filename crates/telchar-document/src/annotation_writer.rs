@@ -512,7 +512,7 @@ impl DocumentBuilder {
     }
 
     /// The transformed bounding box of a form XObject (12.5.5).
-    fn form_box(&self, id: ObjectId) -> Result<Rect> {
+    pub(crate) fn form_box(&self, id: ObjectId) -> Result<Rect> {
         let Some(IndirectBody::Stream(stream)) = self.object(id) else {
             return Err(err("the appearance of an annotation shall be a form XObject (12.5.5)"));
         };

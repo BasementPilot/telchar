@@ -3,7 +3,9 @@
 - pypdf and MuPDF read the fields and values of the forms example;
 - MuPDF shows the values at the right places, and differently after filling;
 - MuPDF and pypdf fill in a form that Telchar created, and Telchar reads it;
-- Telchar fills in a form that MuPDF created, and both read it.
+- Telchar fills in a form that MuPDF created, and both read it;
+- it fills in fields with Symbol, ZapfDingbats, a Type 3 font and Type 0 fonts
+  whose characters only the font program or an embedded CMap tells.
 
 usage: python -I tools/verify_forms.py   (after `cargo build -p telchar-cli`)
 """
@@ -14,6 +16,7 @@ import tempfile
 
 import fitz
 import pypdf
+import pypdf.generic as G
 
 EMPTY, FILLED = "examples/output/form.pdf", "examples/output/form-filled.pdf"
 CLI = os.path.abspath("target/debug/telchar" + (".exe" if os.name == "nt" else ""))
@@ -127,11 +130,104 @@ def forms_of_others(folder):
     telchar("fill", path, "text=x", "--output", output, ok=(2,))
 
 
+def special_fonts(folder):
+    """pypdf gives the fields other fonts, MuPDF reads the text of the result."""
+    path, output = os.path.join(folder, "fonts.pdf"), os.path.join(folder, "fonts-filled.pdf")
+    writer = pypdf.PdfWriter(clone_from=EMPTY)
+    form = writer.root_object["/AcroForm"]
+    fonts = form["/DR"]["/Font"]
+    name, array, number = G.NameObject, G.ArrayObject, G.NumberObject
+
+    def dictionary(**entries):
+        return G.DictionaryObject({name("/" + key): value for key, value in entries.items()})
+
+    def stream(data):
+        out = G.StreamObject()
+        out.set_data(data)
+        return writer._add_object(out)
+
+    def simple(subtype, **entries):
+        return dictionary(Type=name("/Font"), Subtype=name("/" + subtype), **entries)
+
+    with open("tests/fixtures/fonts/Inter-Regular.ttf", "rb") as file:
+        program = stream(file.read())
+    descriptor = dictionary(Type=name("/FontDescriptor"), FontName=name("/Inter"), Flags=number(4), FontFile2=program)
+    descendant = simple(
+        "CIDFontType2", BaseFont=name("/Inter"), FontDescriptor=writer._add_object(descriptor), DW=number(600),
+        CIDToGIDMap=name("/Identity"), CIDSystemInfo=dictionary(
+            Registry=G.TextStringObject("Adobe"), Ordering=G.TextStringObject("Identity"), Supplement=number(0)),
+    )
+    silent = simple("Type0", BaseFont=name("/Inter"), Encoding=name("/Identity-H"),
+                    DescendantFonts=array([writer._add_object(descendant)]))
+    # One byte for each letter, and other codes than those of the characters.
+    inter = fitz.Font(fontfile="tests/fixtures/fonts/Inter-Regular.ttf")
+    cids = "".join(f"<{0x61 + i:02X}> {inter.has_glyph(0x41 + i)}\n" for i in range(26))
+    cmap = "/CIDInit /ProcSet findresource begin begincmap /CMapType 1 def 1 begincodespacerange <00> <FF> "
+    cmap += f"endcodespacerange 26 begincidchar\n{cids}endcidchar endcmap end"
+    unicode = "/CIDInit /ProcSet findresource begin begincmap 1 begincodespacerange <00> <FF> endcodespacerange "
+    unicode += "1 beginbfrange <61> <7A> <0041> endbfrange endcmap end"
+    mapped = G.DictionaryObject(silent)
+    mapped[name("/Encoding")] = stream(cmap.encode())
+    mapped[name("/Encoding")].get_object()[name("/Type")] = name("/CMap")
+    mapped[name("/ToUnicode")] = stream(unicode.encode())
+    glyph = stream(b"600 0 0 0 500 700 d1 0 0 500 700 re f")
+    encoding = dictionary(Type=name("/Encoding"), Differences=array([number(1), name("/A"), name("/Euro")]))
+    type3 = simple(
+        "Type3", FontBBox=array(map(number, (0, 0, 500, 700))), Encoding=encoding, Resources=dictionary(),
+        FontMatrix=array([G.FloatObject(0.001), number(0), number(0), G.FloatObject(0.001), number(0), number(0)]),
+        CharProcs=dictionary(A=glyph, Euro=glyph), FirstChar=number(1), LastChar=number(2),
+        Widths=array([number(600), number(600)]),
+    )
+    cases = {
+        "person.name": ("Sy", simple("Type1", BaseFont=name("/Symbol")), "αβΓ≤∞"),
+        "person.address.city": ("Za", simple("Type1", BaseFont=name("/ZapfDingbats")), "✔✖➜"),
+        "person.address.postcode": ("T3", type3, "A€A"),
+        "notes": ("Silent", silent, "Größe"),
+        "amount": ("Mapped", mapped, "HALLO"),
+    }
+    for annotation in writer.pages[0]["/Annots"]:
+        widget, full = annotation.get_object(), ""
+        node = widget
+        while node is not None:
+            full = ".".join(filter(None, [node.get("/T"), full]))
+            node = node["/Parent"].get_object() if "/Parent" in node else None
+        if full in cases:
+            key, font, _ = cases[full]
+            fonts[name("/" + key)] = writer._add_object(font)
+            widget[name("/DA")] = G.TextStringObject(f"0 g /{key} 12 Tf")
+            for old in ("/AP", "/MaxLen"):
+                widget.pop(old, None)
+            if "/Ff" in widget:
+                widget[name("/Ff")] = number(widget["/Ff"] & 1 << 12)
+    writer.write(path)
+    telchar("fill", path, *(f"{field}={text}" for field, (_, _, text) in cases.items()), "--output", output)
+    rects = {w.field_name: w.rect for w in fitz.open(output)[0].widgets()}
+    # Without ToUnicode, MuPDF does not tell the characters; the codes count.
+    # Those of ZapfDingbats are in the order of Unicode (Annex D.6): 21 is
+    # U+2701, and D8 is U+2798.
+    codes = {
+        "Za": lambda c: bytes([ord(c) - 0x2701 + 0x21 if ord(c) < 0x2760 else ord(c) - 0x2798 + 0xD8]),
+        "Silent": lambda c: inter.has_glyph(ord(c)).to_bytes(2, "big"),
+    }
+    contents = [a.get_object()["/AP"]["/N"].get_object() for a in pypdf.PdfReader(output).pages[0]["/Annots"]]
+    for field, (key, _, text) in cases.items():
+        if key not in codes:
+            assert words(output, rects[field]) == text, (field, text, words(output, rects[field]))
+            continue
+        content, = [s for s in contents if hasattr(s, "get_data") and f"/{key} ".encode() in s.get_data()]
+        shown = [o for o, operator in G.ContentStream(content, None).operations if operator == b"Tj"]
+        assert shown[0][0].original_bytes == b"".join(map(codes[key], text)), (field, shown)
+    # Characters that a font lacks are not left out silently.
+    message = subprocess.run([CLI, "fill", path, "amount=a", "--output", output + "2"], capture_output=True, text=True)
+    assert message.returncode != 0 and not os.path.exists(output + "2")
+
+
 def main():
     read()
     with tempfile.TemporaryDirectory() as folder:
         filled_by_others(folder)
         forms_of_others(folder)
+        special_fonts(folder)
     print("ok   forms")
 
 

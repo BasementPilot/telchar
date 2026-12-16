@@ -1367,6 +1367,8 @@ impl DocumentBuilder {
             layers: self.layers.ids().collect(),
             articles: self.view.articles(),
             parts: self.parts.known(),
+            scripts: self.view.script_streams.clone(),
+            is_pdf_2: self.version() >= Version::PDF_2_0,
         };
         let targets = Targets { pages: &page_ids, structure: &resolved, known: &known };
         self.number_fields();
@@ -1695,13 +1697,11 @@ impl DocumentBuilder {
             trees.push(("EmbeddedFiles", self.writer.add(tree)));
         }
         if !self.view.scripts.is_empty() {
-            let script = |(name, script): (&Vec<u8>, &String)| {
-                (
-                    Object::String(telchar_syntax::PdfString::literal(name.clone())),
-                    crate::action::script_action(script).into(),
-                )
+            let script = |(name, script): (&Vec<u8>, &crate::action::EcmaScript)| {
+                let action = crate::action::script_action(script, &self.view.script_streams)?;
+                Ok((Object::String(telchar_syntax::PdfString::literal(name.clone())), action.into()))
             };
-            let entries = self.view.scripts.iter().map(script).collect();
+            let entries = self.view.scripts.iter().map(script).collect::<Result<_>>()?;
             let writer = &mut self.writer;
             let tree = crate::navigation::build_tree(entries, false, &mut |d| writer.add(d));
             trees.push(("JavaScript", self.writer.add(tree)));

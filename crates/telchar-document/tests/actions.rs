@@ -257,7 +257,7 @@ fn events_and_scripts() {
     // Two actions for one event.
     let mut doc = DocumentBuilder::new();
     let mut twice = page();
-    twice.on(PageEvent::Open, Action::Script(String::new())).on(PageEvent::Open, Action::Script(String::new()));
+    twice.on(PageEvent::Open, Action::Script("".into())).on(PageEvent::Open, Action::Script("".into()));
     doc.add_page(twice).unwrap();
     assert!(doc.finish().is_err());
 }

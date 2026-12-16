@@ -1,12 +1,15 @@
 """Generates crates/telchar-document/src/standard_fonts.rs (development only).
 
 Encodings of ISO 32000-2 Annex D, the glyph names of the standard Latin
-character set, and the advance widths of the standard 14 text fonts. Older
+character set, and the advance widths of the standard 14 fonts. Older
 forms use these fonts without giving their widths, so that filling in such
 forms needs them. Needs fontTools and PyMuPDF.
 """
+import io
+
 import fitz
 from fontTools import agl
+from fontTools.cffLib import CFFFontSet
 from fontTools.encodings.StandardEncoding import StandardEncoding
 
 FONTS = [("Helvetica", "helv"), ("Helvetica-Bold", "hebo"), ("Times-Roman", "tiro"), ("Times-Bold", "tibo"),
@@ -63,5 +66,33 @@ for name, short in FONTS:
     rows = [f"({esc(c)}, {round(font.glyph_advance(ord(c)) * 1000)})" for c in latin if font.has_glyph(ord(c))]
     const = name.upper().replace("-", "_")
     parts.append(table(const, f"Widths of {name} in thousandths of the font size.", "char, u16", rows))
+# The symbol fonts have encodings of their own. Those of MuPDF are the URW
+# fonts, which have the metrics of the standard ones.
+SYMBOL_CHARS = {
+    "Delta": 0x394, "Omega": 0x3A9, "mu": 0x3BC, "registerserif": 0xAE, "copyrightserif": 0xA9,
+    "trademarkserif": 0x2122, "radicalex": 0x203E, "arrowvertex": 0x23D0, "arrowhorizex": 0x23AF,
+    "parenlefttp": 0x239B, "parenleftex": 0x239C, "parenleftbt": 0x239D, "parenrighttp": 0x239E,
+    "parenrightex": 0x239F, "parenrightbt": 0x23A0, "bracketlefttp": 0x23A1, "bracketleftex": 0x23A2,
+    "bracketleftbt": 0x23A3, "bracketrighttp": 0x23A4, "bracketrightex": 0x23A5, "bracketrightbt": 0x23A6,
+    "bracelefttp": 0x23A7, "braceleftmid": 0x23A8, "braceleftbt": 0x23A9, "braceex": 0x23AA,
+    "bracerighttp": 0x23AB, "bracerightmid": 0x23AC, "bracerightbt": 0x23AD, "integralex": 0x23AE,
+    "integraltp": 0x2320, "integralbt": 0x2321, "registersans": 0xAE, "copyrightsans": 0xA9,
+    "trademarksans": 0x2122}
+for const, short, doc in (("SYMBOL", "symb", "Symbol (D.5)"), ("ZAPF_DINGBATS", "zadb", "ZapfDingbats (D.6)")):
+    font = fitz.Font(short)
+    cff = CFFFontSet()
+    cff.decompile(io.BytesIO(font.buffer), None)
+    glyphs = cff.topDictIndex[0].Encoding
+    rows = []
+    for code, name in enumerate(glyphs):
+        if name in (".notdef", "apple", "carriagereturn"):
+            continue
+        text = chr(SYMBOL_CHARS[name]) if name in SYMBOL_CHARS else agl.toUnicode(name, short == "zadb")
+        assert len(text) == 1 and not 0xE000 <= ord(text) < 0xF900, name
+        glyph = cff.topDictIndex[0].CharStrings[name]
+        glyph.draw(type("Pen", (), {m: lambda *a: None for m in
+                                    ("moveTo", "lineTo", "curveTo", "closePath", "endPath", "addComponent")})())
+        rows.append(f'({code}, "{name}", {esc(text)}, {round(glyph.width)})')
+    parts.append(table(const, f"Codes, names, characters and widths of {doc}.", "u8, &str, char, u16", rows))
 with open("crates/telchar-document/src/standard_fonts.rs", "w", encoding="utf-8", newline="\n") as f:
     f.write("\n".join(parts))

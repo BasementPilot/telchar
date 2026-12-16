@@ -24,7 +24,7 @@ becomes a GoTo action (Table 29 permits no names or strings).
 
 **Deprecated and multimedia actions are not written:** sound, movie, rendition, 3D and
 rich media. They are recognized when reading. The platform-specific entries of launch
-actions (`Win`, `Mac`, `Unix`) are not written either.
+actions (`Win`, `Mac`, `Unix`) are not written either (ADR 0028).
 
 **Transitions have only the directions of Table 164.** A combination that the table does
 not list is an error.

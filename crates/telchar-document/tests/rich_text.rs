@@ -3,8 +3,8 @@
 
 use telchar_document::{
     Alignment, Annotation, AnnotationKind, DeviceColor, Document, DocumentBuilder, Fdf, Field, FieldFont, FieldValue,
-    NoteIcon, PageBuilder, Paragraph, ParagraphAlign, Rect, RichText, Script, TextField, TextFormat, TextStyle,
-    Underline, Widget,
+    FontStretch, NoteIcon, PageBuilder, Paragraph, ParagraphAlign, Rect, RichText, Script, TabAlign, TextField,
+    TextFormat, TextStyle, Underline, VerticalAlign, Widget,
 };
 use telchar_file::{IncrementalUpdate, PdfFile, Version};
 use telchar_syntax::{Dictionary, ErrorKind, IndirectBody, Object, Stream, encode_text_string};
@@ -144,9 +144,9 @@ fn white_space() {
 
 #[test]
 fn unknown_markup_is_listed() {
-    let text = parse("<p style=\"font-size:7furlongs;color:red;tab-stops:left 1in\">a<u>b<b>c</b></u><u/>d</p>");
+    let text = parse("<p style=\"font-size:7furlongs;color:red;tab-stops:left\">a<u>b<b>c</b></u><u/>d</p>");
     assert_eq!(text.plain_text(), "ad");
-    assert_eq!(text.ignored, ["font-size:7furlongs", "color:red", "tab-stops:left 1in", "u"]);
+    assert_eq!(text.ignored, ["font-size:7furlongs", "color:red", "tab-stops:left", "u"]);
 }
 
 #[test]
@@ -276,6 +276,62 @@ fn alignment_and_tabs() {
     let tabs: Vec<f64> = places[10..13].iter().map(|p| p.0).collect();
     assert!(same(tabs[0], 3.0) && same(tabs[1], 39.0) && same(tabs[2], 111.0), "{tabs:?}");
     assert!(same(places[13].0, 18.0) && same(places[14].0, 13.0));
+}
+
+/// The place of the piece after a tab, for a paragraph with these stops.
+fn after_tab(change: impl FnOnce(Paragraph) -> Paragraph, text: &str) -> f64 {
+    let bytes = field(RichText::new().with(change(Paragraph::new().text("a\t").text(text))));
+    no_problems(&bytes);
+    positions(&appearance(&bytes).1).last().unwrap().0
+}
+
+#[test]
+fn tab_stops() {
+    // The field has 200 points and a margin.
+    let start = after_tab(|p| p.tab_stop(TabAlign::Left, 0.1).tab_stop(TabAlign::Left, 50.0), "12.5") - 50.0;
+    let width = start + 100.0 - after_tab(|p| p.tab_stop(TabAlign::Right, 100.0), "12.5");
+    assert!(width > 15.0 && width < 30.0, "{width}");
+    let center = after_tab(|p| p.tab_stop(TabAlign::Center, 100.0), "12.5");
+    assert!(same(center, start + 100.0 - width / 2.0));
+    let before = start + 100.0 - after_tab(|p| p.tab_stop(TabAlign::Right, 100.0), "12");
+    let decimal = after_tab(|p| p.tab_stop(TabAlign::Decimal, 100.0), "12.5");
+    assert!(same(decimal, start + 100.0 - before));
+    // Without a sign, the text ends there.
+    assert!(same(after_tab(|p| p.tab_stop(TabAlign::Decimal, 100.0), "12"), decimal));
+    // After the last stop, the interval counts.
+    let next = |mut p: Paragraph| {
+        p.tab_interval = Some(40.0);
+        p.tab_stop(TabAlign::Left, 3.0)
+    };
+    assert!(same(after_tab(next, "b"), start + 40.0));
+}
+
+#[test]
+fn stretched_and_vertically_aligned_text() {
+    let y = |vertical: Option<VerticalAlign>| {
+        let mut paragraph = Paragraph::new().text("one");
+        paragraph.vertical = vertical;
+        let bytes = field(RichText::new().with(paragraph).with(Paragraph::new().text("two")));
+        no_problems(&bytes);
+        positions(&appearance(&bytes).1).iter().map(|p| p.1).collect::<Vec<_>>()
+    };
+    let [top, middle, bottom] = [None, Some(VerticalAlign::Middle), Some(VerticalAlign::Bottom)].map(&y);
+    assert_eq!(top, y(Some(VerticalAlign::Top)));
+    assert!(same(top[0] - middle[0], middle[0] - bottom[0]) && middle[0] < top[0] - 20.0);
+    assert!(same(top[0] - top[1], bottom[0] - bottom[1]));
+
+    let mut paragraph = Paragraph::new().styled("wide", format().stretched(FontStretch::Expanded));
+    paragraph = paragraph.text("next");
+    let bytes = field(RichText::new().with(paragraph.vertically(VerticalAlign::Middle)));
+    let (_, content) = appearance(&bytes);
+    let first = content.lines().find(|l| l.ends_with(" Tm")).unwrap();
+    assert!(first.starts_with("1.25 0 0 1 "), "{first}");
+    // The value survives.
+    let doc = Document::open(&bytes).unwrap();
+    let rich = doc.form().unwrap().unwrap().field("notes").unwrap().rich.clone().unwrap();
+    assert_eq!(rich.ignored, Vec::<String>::new());
+    assert_eq!(rich.paragraphs[0].vertical, Some(VerticalAlign::Middle));
+    assert_eq!(rich.paragraphs[0].runs[0].format.stretch, Some(FontStretch::Expanded));
 }
 
 #[test]

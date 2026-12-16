@@ -141,6 +141,11 @@ impl FdfFile {
         self.objects.get(&id.number).filter(|_| id.generation == 0)
     }
 
+    /// All objects.
+    pub fn iter(&self) -> impl Iterator<Item = (ObjectId, &IndirectBody)> {
+        self.objects.iter().map(|(&number, body)| (ObjectId { number, generation: 0 }, body))
+    }
+
     /// Follows references like [`PdfFile::resolve`](crate::PdfFile::resolve):
     /// missing objects are null, references to streams are returned.
     pub fn resolve(&self, object: &Object) -> Result<Object> {

@@ -10,6 +10,7 @@
 use crate::builder::DocumentBuilder;
 use crate::decode::decode_stream;
 use crate::geometry::number;
+use crate::glyph_font::{CidMap, GlyphFont};
 use crate::standard_fonts as tables;
 use crate::structure::err;
 use crate::text::{EmbeddedFont, FontId, base_font_name, descriptor, round3, subset_tag};
@@ -44,6 +45,10 @@ impl TextFont {
         let like = match c {
             '\u{A0}' => ' ',
             '\u{AD}' => '-',
+            // Units have characters of their own besides the Greek letters.
+            '\u{B5}' => 'μ',
+            '\u{2126}' => 'Ω',
+            '\u{2206}' => 'Δ',
             _ => c,
         };
         self.codes.get(&c).or_else(|| self.codes.get(&like))
@@ -211,10 +216,29 @@ fn standard_font(name: &str) -> Option<(Option<Widths>, f64, f64)> {
     }
 }
 
-/// The character for a glyph name, as far as Latin text needs it.
+/// Codes, names, characters and widths of the glyphs of a symbol font.
+type Symbols = &'static [(u8, &'static str, char, u16)];
+
+/// The standard 14 fonts with an encoding of their own (Annex D.5, D.6).
+fn symbol_font(name: &str) -> Option<Symbols> {
+    let is = |other: &str| name.strip_prefix(other).is_some_and(|rest| rest.is_empty() || rest.starts_with([',', '-']));
+    if is("Symbol") || is("SymbolMT") {
+        Some(tables::SYMBOL)
+    } else if is("ZapfDingbats") {
+        Some(tables::ZAPF_DINGBATS)
+    } else {
+        None
+    }
+}
+
+/// The character for a glyph name, as far as Latin text and the font Symbol
+/// need it.
 pub(crate) fn glyph_character(name: &[u8]) -> Option<char> {
     let name = std::str::from_utf8(name).ok()?;
     if let Some(&(_, c)) = tables::GLYPH_NAMES.iter().find(|(n, _)| *n == name) {
+        return Some(c);
+    }
+    if let Some(&(.., c, _)) = tables::SYMBOL.iter().find(|(_, n, ..)| *n == name) {
         return Some(c);
     }
     // The Adobe Glyph List also defines names made of code points.
@@ -250,8 +274,26 @@ impl FontReader<'_, '_> {
         Ok(if (0.3..2.0).contains(&heights.0) && heights.1 < 1.0 { heights } else { default })
     }
 
+    /// The name of the font without a subset tag, and whether it had one.
+    fn base_name(&self) -> Result<(String, bool)> {
+        let base = self.get(self.dict, "BaseFont")?;
+        let base = base.as_name().map(|n| String::from_utf8_lossy(n.as_bytes()).into_owned()).unwrap_or_default();
+        let is_tag = |t: &str| t.len() == 6 && t.bytes().all(|b| b.is_ascii_uppercase());
+        Ok(match base.split_once('+') {
+            Some((tag, name)) if is_tag(tag) => (name.to_owned(), true),
+            _ => (base, false),
+        })
+    }
+
     /// The characters of the codes of a simple font (9.6.5).
     pub(crate) fn encoding(&self) -> Result<BTreeMap<u8, char>> {
+        let symbols = symbol_font(&self.base_name()?.0);
+        // Encodings for Latin text do not make sense for symbol fonts.
+        let built_in = || symbols.map(|s| s.iter().map(|&(code, _, c, _)| (code, c)).collect::<BTreeMap<_, _>>());
+        let character = |name: &Name| {
+            let symbol = symbols.and_then(|s| s.iter().find(|(_, n, ..)| n.as_bytes() == name.as_bytes()));
+            symbol.map(|&(.., c, _)| c).or_else(|| glyph_character(name.as_bytes()))
+        };
         let table = |name: Option<&Name>| match name.map(Name::as_bytes) {
             Some(b"WinAnsiEncoding") => tables::WIN_ANSI,
             Some(b"MacRomanEncoding") => tables::MAC_ROMAN,
@@ -259,8 +301,10 @@ impl FontReader<'_, '_> {
         };
         match self.get(self.dict, "Encoding")? {
             Object::Dictionary(d) => {
-                let mut map: BTreeMap<u8, char> =
-                    table(self.get(&d, "BaseEncoding")?.as_name()).iter().copied().collect();
+                let mut map = match built_in() {
+                    Some(map) => map,
+                    None => table(self.get(&d, "BaseEncoding")?.as_name()).iter().copied().collect(),
+                };
                 let mut code = 0u8;
                 for item in self.get(&d, "Differences")?.as_array().unwrap_or_default() {
                     match self.file.resolve(item)? {
@@ -269,7 +313,7 @@ impl FontReader<'_, '_> {
                                 u8::try_from(i).map_err(|_| err("codes in Differences shall be 0 to 255 (9.6.5.1)"))?;
                         }
                         Object::Name(name) => {
-                            match glyph_character(name.as_bytes()) {
+                            match character(&name) {
                                 Some(c) => map.insert(code, c),
                                 None => map.remove(&code),
                             };
@@ -280,7 +324,7 @@ impl FontReader<'_, '_> {
                 }
                 Ok(map)
             }
-            other => Ok(table(other.as_name()).iter().copied().collect()),
+            other => Ok(built_in().unwrap_or_else(|| table(other.as_name()).iter().copied().collect())),
         }
     }
 
@@ -289,10 +333,8 @@ impl FontReader<'_, '_> {
     /// descent for font size 1.
     pub(crate) fn code_widths(&self) -> Result<CodeWidths> {
         let descriptor = self.dictionary(self.dict, "FontDescriptor")?;
-        let base = self.get(self.dict, "BaseFont")?;
-        let base = base.as_name().map(|n| String::from_utf8_lossy(n.as_bytes()).into_owned()).unwrap_or_default();
-        let base = base.split_once('+').map_or(base.as_str(), |(_, name)| name);
-        let standard = standard_font(base);
+        let base = self.base_name()?.0;
+        let standard = standard_font(&base);
         let heights = self.heights(&descriptor, standard.map_or((0.9, 0.25), |(_, up, down)| (up, down)))?;
         if let Object::Array(list) = self.get(self.dict, "Widths")? {
             let first = self.get(self.dict, "FirstChar")?.as_integer().unwrap_or(0);
@@ -314,23 +356,20 @@ impl FontReader<'_, '_> {
                 };
                 (0..=255).map(width).collect()
             }
-            None if base.starts_with("ZapfDingbats") || base.starts_with("Symbol") => vec![None; 256],
-            None => return Err(err(format!("the font {base} has no Widths (Table 109)"))),
+            None => match symbol_font(&base) {
+                Some(symbols) => {
+                    let encoding = self.encoding()?;
+                    (0..=255).map(|code| symbol_width(symbols, *encoding.get(&code)?)).collect()
+                }
+                None => return Err(err(format!("the font {base} has no Widths (Table 109)"))),
+            },
         };
         Ok((widths, heights))
     }
 
     fn simple(&self) -> Result<TextFont> {
-        let base = self.get(self.dict, "BaseFont")?;
-        let base = base.as_name().map(|n| String::from_utf8_lossy(n.as_bytes()).into_owned()).unwrap_or_default();
-        let is_tag = |t: &str| t.len() == 6 && t.bytes().all(|b| b.is_ascii_uppercase());
-        let (subset, base) = match base.split_once('+') {
-            Some((tag, name)) if is_tag(tag) => (true, name.to_owned()),
-            _ => (false, base),
-        };
-        if base.starts_with("ZapfDingbats") || base.starts_with("Symbol") {
-            return Err(Error::unsupported("9.6.2.2", "text in the fonts Symbol and ZapfDingbats"));
-        }
+        let (base, subset) = self.base_name()?;
+        let symbols = symbol_font(&base);
         let descriptor = self.dictionary(self.dict, "FontDescriptor")?;
         let standard = standard_font(&base);
         let first = self.get(self.dict, "FirstChar")?.as_integer().unwrap_or(0);
@@ -351,7 +390,10 @@ impl FontReader<'_, '_> {
                         table.iter().find(|(other, _)| *other == c).map_or(0.0, |&(_, w)| f64::from(w))
                     }
                     Some((None, ..)) => 600.0,
-                    None => return Err(err(format!("the font {base} has no Widths (Table 109)"))),
+                    None => match symbols {
+                        Some(symbols) => symbol_width(symbols, c).unwrap_or(0.0),
+                        None => return Err(err(format!("the font {base} has no Widths (Table 109)"))),
+                    },
                 },
             };
             // Subsets lack characters; those have no width.
@@ -359,7 +401,12 @@ impl FontReader<'_, '_> {
                 codes.entry(c).or_insert((vec![code], width));
             }
         }
-        let default = standard.map_or((0.75, 0.25), |(_, ascent, descent)| (ascent, descent));
+        let default = match (standard, symbols) {
+            (Some((_, ascent, descent)), _) => (ascent, descent),
+            // The boxes of the fonts, for letters with accents and signs.
+            (None, Some(_)) => (0.82, 0.2),
+            (None, None) => (0.75, 0.25),
+        };
         let (ascent, descent) = self.heights(&descriptor, default)?;
         Ok(TextFont { codes, ascent, descent })
     }
@@ -397,21 +444,23 @@ impl FontReader<'_, '_> {
     }
 
     fn composite(&self) -> Result<TextFont> {
-        if self.get(self.dict, "Encoding")?.as_name().is_none_or(|n| *n != "Identity-H") {
-            return Err(Error::unsupported("9.7.5", "form fields with Type 0 fonts that do not use Identity-H"));
+        let (map, is_vertical) = CidMap::read(self)?;
+        if is_vertical {
+            return Err(Error::unsupported("9.7.4.3", "form fields with vertical writing"));
         }
         let cid_font = self.cid_font()?;
         let to_unicode = self.dict.get_reference("ToUnicode").map(|id| self.file.get(id)).transpose()?.flatten();
-        let Some(IndirectBody::Stream(to_unicode)) = to_unicode else {
-            return Err(Error::unsupported("9.10.2", "form fields with Type 0 fonts without ToUnicode"));
+        let characters = match to_unicode {
+            Some(IndirectBody::Stream(to_unicode)) => read_to_unicode(&decode_stream(&to_unicode)?)?,
+            _ => self.characters_of_program(&cid_font, &map)?,
         };
         let widths = self.cid_widths(&cid_font)?;
         let default = self.get(&cid_font, "DW")?.as_number().unwrap_or(1000.0);
         let mut codes = BTreeMap::new();
-        for (code, c) in read_to_unicode(&decode_stream(&to_unicode)?)? {
-            if let [a, b] = code[..] {
-                let width = widths.get(&i64::from(u16::from_be_bytes([a, b]))).copied().unwrap_or(default);
-                codes.entry(c).or_insert((code, width));
+        for (code, c) in characters {
+            let (length, cid) = map.next(&code);
+            if length == code.len() && !code.is_empty() {
+                codes.entry(c).or_insert((code, widths.get(&cid).copied().unwrap_or(default)));
             }
         }
         let descriptor = self.dictionary(&cid_font, "FontDescriptor")?;
@@ -420,13 +469,63 @@ impl FontReader<'_, '_> {
     }
 }
 
+impl FontReader<'_, '_> {
+    /// The codes of the characters in the `cmap` table of an embedded
+    /// TrueType font, for fonts without `ToUnicode`.
+    fn characters_of_program(&self, cid_font: &Dictionary, map: &CidMap) -> Result<Vec<(Vec<u8>, char)>> {
+        let missing = || Error::unsupported("9.10.2", "form fields with fonts that do not tell their characters");
+        let descriptor = self.dictionary(cid_font, "FontDescriptor")?;
+        let stream = |dict: &Dictionary, key: &str| -> Result<Option<Vec<u8>>> {
+            match dict.get_reference(key).map(|id| self.file.get(id)).transpose()?.flatten() {
+                Some(IndirectBody::Stream(stream)) => decode_stream(&stream).map(Some),
+                _ => Ok(None),
+            }
+        };
+        let program = stream(&descriptor, "FontFile2")?.ok_or_else(missing)?;
+        let font = Font::parse(program).map_err(|_| missing())?;
+        let glyphs = stream(cid_font, "CIDToGIDMap")?;
+        let mut by_glyph: BTreeMap<u16, Vec<char>> = BTreeMap::new();
+        for c in (' '..=char::MAX).filter(|c| !c.is_control()) {
+            if let Some(glyph) = font.glyph_index(c).filter(|&glyph| glyph != 0) {
+                by_glyph.entry(glyph).or_default().push(c);
+            }
+        }
+        let mut out = Vec::new();
+        for (code, cid) in map.codes() {
+            let Ok(cid) = u16::try_from(cid) else { continue };
+            let glyph = match &glyphs {
+                None => Some(cid),
+                Some(table) => table.as_chunks::<2>().0.get(usize::from(cid)).map(|&b| u16::from_be_bytes(b)),
+            };
+            let characters = glyph.and_then(|glyph| by_glyph.get(&glyph));
+            out.extend(characters.into_iter().flatten().map(|&c| (code.clone(), c)));
+        }
+        if out.is_empty() { Err(missing()) } else { Ok(out) }
+    }
+
+    /// The characters of a Type 3 font (9.6.4).
+    fn type3(&self) -> Result<TextFont> {
+        let font = GlyphFont::read(self.file, self.dict)?;
+        let (codes, (ascent, descent)) = font.characters()?;
+        let mut map = BTreeMap::new();
+        for (c, code, width) in codes {
+            map.entry(c).or_insert((code, width));
+        }
+        Ok(TextFont { codes: map, ascent, descent })
+    }
+}
+
+fn symbol_width(symbols: Symbols, c: char) -> Option<f64> {
+    symbols.iter().find(|(.., other, _)| *other == c).map(|&(.., width)| f64::from(width))
+}
+
 /// Reads how to show text with a font of an existing file.
 pub(crate) fn read_font(file: &PdfFile<'_>, dict: &Dictionary) -> Result<TextFont> {
     let reader = FontReader { file, dict };
     match dict.get_name("Subtype").map(Name::as_bytes) {
         Some(b"Type1" | b"MMType1" | b"TrueType") => reader.simple(),
         Some(b"Type0") => reader.composite(),
-        Some(b"Type3") => Err(Error::unsupported("9.6.4", "form fields with Type 3 fonts")),
+        Some(b"Type3") => reader.type3(),
         _ => Err(err("a font has no valid Subtype (Table 108)")),
     }
 }
@@ -503,6 +602,7 @@ mod tests {
         assert_eq!(glyph_character(b"u1F600"), Some('😀'));
         assert_eq!(glyph_character(b"uni12"), None);
         assert_eq!(glyph_character(b"a20"), None);
+        assert_eq!((glyph_character(b"alpha"), glyph_character(b"Omega")), (Some('α'), Some('Ω')));
     }
 
     #[test]
@@ -517,6 +617,21 @@ mod tests {
         assert_eq!((width("Times-Roman", 'm'), width("Times-BoldItalic", 'W')), (778, 889));
         assert!(standard_font("Courier-Bold").unwrap().0.is_none());
         assert!(standard_font("Inter").is_none());
+    }
+
+    #[test]
+    fn symbol_fonts() {
+        let find = |font: &str, c: char| {
+            let &(code, _, _, width) = symbol_font(font).unwrap().iter().find(|(.., other, _)| *other == c).unwrap();
+            (code, width)
+        };
+        // Annex D.5 and D.6, and Adobe's font metric files.
+        assert_eq!(find("Symbol", 'α'), (0o141, 631));
+        assert_eq!(find("Symbol,Bold", '∑'), (0o345, 713));
+        assert_eq!(find("SymbolMT", '€'), (0o240, 750));
+        assert_eq!(find("ZapfDingbats", '✔'), (0o64, 846));
+        assert_eq!(find("ZapfDingbats", '①'), (0o254, 788));
+        assert!(symbol_font("SymbolNeu").is_none() && symbol_font("Helvetica").is_none());
     }
 
     #[test]

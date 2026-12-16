@@ -20,6 +20,7 @@ from pypdf import PdfReader
 
 OUT = pathlib.Path("examples/output")
 TOOL = pathlib.Path("target/debug/telchar")
+FONT = "tests/fixtures/fonts/Inter-Regular.ttf"
 VALUES = {
     "customer.name": "Zoë Müller",
     "customer.city": "Köln",
@@ -160,8 +161,23 @@ def check_other_file(folder):
     check_structure(exported.read_bytes())
 
 
+def check_encodings(folder):
+    """Values that Python encodes, among them letters of the example's font."""
+    cases = {"Shift_JIS": ("cp932", "Привет"), "BigFive": ("cp950", "αβγ"), "GBK": ("gbk", "Мüé"), "UHC": ("cp949", "Ωß")}
+    for name, (codec, value) in cases.items():
+        data, output = folder / f"{name}.fdf", folder / f"{name}.pdf"
+        encoded = value.encode(codec).hex().encode()
+        data.write_bytes(
+            b"%%FDF-1.2\n1 0 obj<</FDF<</Encoding/%s/Fields[<</T(notes)/V<%s>>>]>>>>endobj\ntrailer<</Root 1 0 R>>\n%%%%EOF"
+            % (name.encode(), encoded)
+        )
+        run("import", OUT / "fdf.pdf", data, "--output", output, "--font", FONT)
+        assert PdfReader(output).get_fields()["notes"]["/V"] == value, name
+
+
 check_fdf((OUT / "fdf-data.fdf").read_bytes())
 check_imported()
 with tempfile.TemporaryDirectory() as folder:
     check_other_file(pathlib.Path(folder))
+    check_encodings(pathlib.Path(folder))
 print("the FDF file and the documents agree")

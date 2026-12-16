@@ -10,3 +10,4 @@
 *.p7s binary
 *.tsq binary
 *.tsr binary
+*.bin binary

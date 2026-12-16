@@ -5,6 +5,7 @@
 
 use crate::appearance::{DefaultAppearance, Shown, VariableText, read_frame, rotated};
 use crate::builder::DocumentBuilder;
+use crate::button::NewButton;
 use crate::content::{ContentBuilder, Operation, parse_content};
 use crate::decode::decode_stream;
 use crate::field_font::{TextFont, read_font};
@@ -429,6 +430,7 @@ impl Document<'_> {
             fallback: None,
             remove_xfa: false,
             random: None,
+            buttons: Vec::new(),
         })
     }
 }
@@ -463,6 +465,8 @@ pub struct FormFiller<'d, 'a> {
     fallback: Option<Font>,
     remove_xfa: bool,
     random: Option<Random>,
+    /// New appearances of push-buttons.
+    buttons: Vec<NewButton>,
 }
 
 impl std::fmt::Debug for FormFiller<'_, '_> {
@@ -599,7 +603,7 @@ impl<'d, 'a> FormFiller<'d, 'a> {
             .ok_or_else(|| err(format!("the form has no field {name}")))
     }
 
-    fn check_permitted(&self, name: &str) -> Result<()> {
+    pub(crate) fn check_permitted(&self, name: &str) -> Result<()> {
         if self.form.contains_key("XFA") && !self.remove_xfa {
             return Err(Error::unsupported("Annex K", "filling in forms that are also defined with XFA"));
         }
@@ -957,6 +961,41 @@ impl<'d, 'a> FormFiller<'d, 'a> {
         Err(problem.unwrap_or_else(|| err(format!("DA names the font {:?}, which is not in DR (12.7.4.3)", da.font))))
     }
 
+    /// The font of a caption: `DA`, the font, its name in the resources, and
+    /// its object.
+    pub(crate) fn caption_font(
+        &self,
+        widget: &Dictionary,
+        caption: &str,
+    ) -> Result<(DefaultAppearance, TextFont, Name, Object)> {
+        let appearance = self.default_appearance(widget)?;
+        let resources = self.resources(self.existing(widget)?.as_ref())?;
+        let text = shown_text(&Shown::Line(caption.to_owned()));
+        let chosen = self.choose_font(&appearance, &resources, &text)?;
+        let chosen =
+            chosen.ok_or_else(|| err("the font of a push-button does not have the characters of its caption"))?;
+        let object = match chosen.add {
+            Some(object) => object,
+            None => resources
+                .get_dictionary("Font")
+                .and_then(|fonts| fonts.get_bytes(chosen.name.as_bytes()).cloned())
+                .ok_or_else(|| err("the font of a push-button is missing"))?,
+        };
+        Ok((appearance, chosen.text, chosen.name, object))
+    }
+
+    /// Takes over the new appearances of push-buttons.
+    pub(crate) fn add_buttons(&mut self, buttons: Vec<NewButton>) -> Result<()> {
+        for button in buttons {
+            // The widgets change, even if nothing else does.
+            for widget in self.fields[button.index()].widgets.clone() {
+                self.object(widget)?;
+            }
+            self.buttons.push(button);
+        }
+        Ok(())
+    }
+
     /// Writes the changed fields and returns the new file.
     ///
     /// Fails if a text does not fit into a field that does not scroll
@@ -979,6 +1018,9 @@ impl<'d, 'a> FormFiller<'d, 'a> {
                 let stream = update.add(appearance);
                 self.object(widget)?.set("AP", Dictionary::new().with("N", stream));
             }
+        }
+        for button in std::mem::take(&mut self.buttons) {
+            self.write_button(button, &mut update)?;
         }
         if self.remove_xfa && self.form.contains_key("XFA") {
             let mut form = self.form.clone();
