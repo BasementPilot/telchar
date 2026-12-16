@@ -58,68 +58,38 @@ A milestone can be split into several commits.
 All milestones up to M39 are done, and M40 as far as the sources allow. What Acrobat Reader confirmed, what it does differently and what could not be tested is in
 [viewers.md](viewers.md).
 
-### Next: M41 to M49, previews and editing in place (ADR 0034, proposed)
+### Next: M41 to M45, images of pages (ADR 0034, proposed)
 
-Goal: images of pages in any resolution, and on the same basis editing of text, images and drawings in the preview. Each
-milestone is useful alone and ends with a commit, examples and independent checks. ADR 0034 explains the architecture.
+Data in, image out: Telchar gets a page, from a file or from a `PageBuilder`, and returns its picture in any resolution.
+The main use is an editor in a browser. A layout engine places the text and knows where each character is, so clicks,
+carets, selection and line breaks are not the work of Telchar. When the document is saved, the same page becomes the PDF.
 
-What exists and is used again: content parser, colour spaces, functions, shadings, all image decoders, glyph outlines of
-all font formats (`Font::outline`, `Cff::outline`), the selection of glyphs (`font_program`), positions and characters of glyphs
-(`glyph_font`), visibility of layers (`Layers::visible_operations`), writing changed content (`redact_content`), incremental
-updates, checks of signatures and permissions. New are the scene, scan conversion, compositing, conversion with ICC
-profiles and a PNG encoder. All crates compile for `wasm32-unknown-unknown` (checked with `cargo check`), which allows an
-editor in a browser; this has to stay so.
+What exists and is used again: content parser, colour spaces, functions, shadings, image decoders, glyph outlines of all
+font formats, the selection and positions of glyphs, visibility of layers. New are scan conversion, compositing,
+conversion with ICC profiles and a PNG encoder.
 
 | | Content | Done when |
 |---|---|---|
-| M41 | **Scene.** Module `scene`: `Document::scene(page)` with items for text, paths, images, shadings and forms; geometry, clipping, graphics state, and the origin of each item down to the bytes of a glyph. Also directly from a `PageBuilder`, without writing and reading a file, with source identifiers that the caller gives to content. `Send` and `Sync`, limits, warnings. CLI `scene` | Positions and characters of all examples agree with MuPDF and PDFium; each origin leads back to the operation that painted the item; a scene from the builder equals that of the written file; damaged files give warnings, no panics |
-| M42 | **First previews.** Crate `telchar-render`: scan conversion with anti-aliasing (10.7), fills, all strokes and dashes, clipping paths, glyph outlines, images with masks and smooth reduction, device colours. Size by dpi, by scale or to fit a frame; page box, rotation, background. PNG encoder in `telchar-images`. CLI `render <file> [--dpi N \| --fit WxH] [--page N] [--box trim]` | Simple examples (text, vector graphics, images) are as near to MuPDF and PDFium as these are to each other; same pixels on every run; thumbnails of 150 pixels are legible as a layout |
-| M43 | **Changes, fast.** `Scene::changes(&other)`: what differs between the page before and after a change, and which areas have to be painted again; areas and tiles; caches for glyphs and images that survive the change; coarse picture first; cancelling. A benchmark that runs natively and as WebAssembly | Painting only the changed areas gives the same pixels as painting the whole page; random changes find no area that was missed. Measured and documented times, target in a browser on one thread for an A4 page of text at 96 dpi: 100 ms for the first picture, 16 ms from the new content of a page to the new pixels after one changed paragraph |
-| M44 | **Selecting.** Hit testing, also through groups and forms and in rotated text; lines and words, carets, selection rectangles, extraction in reading order (with the structure tree if there is one, otherwise by geometry); edges for guides; the source identifier and the position in its text for a click, and back: the caret for a position in the source | Carets and selected text agree with PDFium; vertical and right-to-left text; a click on overlapping items gives all of them, the topmost first |
-| M45 | **Correct colours.** Conversion with ICC profiles (matrix and curves, `mft1`, `mft2`, `mAB`, `mBA`), intents, black point compensation, output intent as the meaning of DeviceCMYK; CalRGB, Lab, Separation, DeviceN, Indexed; conversions of 10.4 without a profile | Compared with LittleCMS for the profiles in `spec/print/icc` and the generated one; mean difference below 1, with the largest one documented |
-| M46 | **Everything that is painted.** All types of shadings, tiling patterns, Type 3 glyphs; groups, isolated and knockout, all blend modes, soft masks (11.3 to 11.6) | All examples; the patches of the Ghent suite and the Altona pages for transparency (local tests) |
-| M47 | **Complete pages and proofs.** Annotations, form fields, layers with their intents; for screen or for printing; overprinting, separations as single plates, total ink coverage, view of bleed and trim | Plates agree with those of MuPDF for `print-control.pdf`, `production.pdf` and `pdfx4.pdf`; the overprinting patches of the Ghent suite show no fault |
-| M48 | **Editing objects.** `EditSession`: move, scale, rotate, delete, duplicate, change the order, change colours, replace images, add text, images and paths; undo and redo; damaged area; saving as an incremental update or as a new file; rules for signatures, permissions, shared forms and tagged content | After each command, the scene of the session equals the scene of the saved and opened file; undo restores the operations exactly; everything outside of the damaged area keeps its pixels, also in MuPDF and PDFium |
-| M49 | **Editing text in place.** Insert, delete and replace characters in a line; size, font, colour; what follows moves along; subset of the embedded font, or a font of the caller; replacing an area by lines of a layout engine | Edited text can be extracted by all readers; a missing character is an error with its name; an example that changes the text of an invoice from another program |
+| M41 | **First previews.** Crate `telchar-render`: fills, strokes, dashes, clipping, text, images with masks, device colours, anti-aliasing (10.7). Size by dpi, by scale or to fit a frame; page box, rotation, background. PNG encoder. CLI `render` | Text, vector graphics and image examples pass the comparison below; a page from a `PageBuilder` gives the same pixels as the written file; damaged files give warnings, no panics |
+| M42 | **Speed while typing.** `render_changes`: finds what differs between the old and the new page and paints only that; caches for glyphs and images; benchmark, natively and as WebAssembly | Same pixels as painting the whole page, also after random changes. Times are measured and documented. Target in a browser on one thread for an A4 page of text at 96 dpi: 100 ms for the first picture, 16 ms after one changed paragraph |
+| M43 | **Correct colours.** Conversion with ICC profiles, intents, black point compensation; the output intent as the meaning of DeviceCMYK; CalRGB, Lab, spot colours | Compared with LittleCMS for the profiles in `spec/print/icc` and the generated one: mean difference below 1, the largest one documented |
+| M44 | **Everything that is painted.** Shadings, patterns, Type 3 glyphs, transparency groups, blend modes, soft masks (11.3 to 11.6) | All examples; the transparency patches of the Ghent and Altona files (local tests) |
+| M45 | **Proofs.** Annotations, form fields, layers; for screen or for printing; overprinting, single plates, view of bleed and trim | Plates agree with those of MuPDF for `print-control.pdf`, `production.pdf` and `pdfx4.pdf` |
 
-**The main use** is an editor in a browser for documents that a layout engine makes from a source. The division of work
-for each key that is pressed:
-
-| Step | Who |
-|---|---|
-| 1. Which place in the source belongs to the click or the caret? | Telchar: hit testing with source identifiers (M44) |
-| 2. Change the source, break the lines again, build the pages that change | application and layout engine |
-| 3. What differs from the page before? | Telchar: `Scene::changes` (M43) |
-| 4. Paint these areas and show the caret at its new place | Telchar: pixels and geometry; the application shows them |
-| 5. Write the file when the person saves or prints | Telchar: `DocumentBuilder::finish`, also PDF/X-4 |
-
-No PDF file is written or read between the keys. The time that the layout engine needs is not part of the targets. It
-should say which pages it built again, so that the others are not compared.
-
-**Order.** After M42 there are previews for simple files, after M44 everything that the editor needs from Telchar for
-documents with text, drawings, images and plain colours. M45 to M47 make the picture exact and can change places. M48 and
-M49 change PDF files that have no source. The main use does not need them, so they come last.
-
-**WebAssembly.** `cargo check --target wasm32-unknown-unknown` becomes part of the checks with M41, and the tests of the
-scene and the renderer run there with M43. Functions that JavaScript can call need `#[unsafe(no_mangle)]` or a third-party
-crate such as `wasm-bindgen`. Both are excluded in Telchar (rules 1 and 2), so this thin layer belongs to the application.
+After M42 there is everything that the editor needs for text, drawings, images and plain colours. M43 to M45 make the
+picture exact and can change places. The targets do not include the time of the layout engine, which says which pages it
+built again.
 
 **How pixels are judged.** No two renderers agree exactly. For each page the difference between MuPDF and PDFium is the
 measure: Telchar shall not be further from the nearer of them than they are from each other, plus a small fixed margin
-for edges. The Windows PDF engine decides in cases of doubt. Exact values are tested with drawings whose result can be
-calculated. The files in `spec/print` are used locally and never committed, nor are pictures of them.
+for edges. Exact values are tested with drawings whose result can be calculated. The files in `spec/print` are used
+locally and never committed, nor are pictures of them.
 
-**Risks.**
+**WebAssembly.** All crates compile for `wasm32-unknown-unknown` (checked with `cargo check`, not yet run there). This
+check becomes part of the others with M41.
 
-- *Subsets:* most PDF files contain only the glyphs that they use. Typing a new character often needs the complete font,
-  which the application has to supply. This cannot be solved by a library.
-- *Paragraphs:* a PDF has none. Editing beyond one line needs a layout engine, or the source of the document.
-- *Text from other programs* can be in pieces of single letters, or as outlines. Pieces are joined to lines by
-  geometry, which is a guess; outlines stay drawings.
-- *Speed* of large transparent groups and of large scans. Measured from M42 on, improved in M43 and M46.
-
-**Not planned:** a user interface, rendering with a GPU, text recognition in scans, hinting of glyphs, playing media and 3D
-models, running scripts, fonts of the system without being asked.
+**Not planned:** everything of the editor itself, changing the content of PDF files from other programs, rendering with a
+GPU, hinting of glyphs, playing media and 3D models, fonts of the system without being asked.
 
 ### Waiting: compare PDF/X-4 with ISO 15930-7 (M40)
 
