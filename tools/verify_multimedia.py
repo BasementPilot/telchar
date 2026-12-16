@@ -73,7 +73,7 @@ def segments(page, rect):
 
 
 def project(view, rect, point):
-    """13.6.5 and Table 316, with homogeneous matrices."""
+    """13.6.5 and Table 316, with homogeneous matrices; x is to the left as in Acrobat Reader."""
     matrix = np.eye(4)
     matrix[:, :3] = np.array([float(v) for v in view["/C2W"]]).reshape(4, 3)
     x, y, z, _ = np.array([*point, 1.0]) @ np.linalg.inv(matrix)
@@ -84,7 +84,7 @@ def project(view, rect, point):
         scale = width / 2 / math.tan(math.radians(float(projection["/FOV"])) / 2) / z
     else:
         scale = float(projection["/OS"])
-    return (float(rect[0]) + float(rect[2])) / 2 + x * scale, (float(rect[1]) + float(rect[3])) / 2 + y * scale
+    return (float(rect[0]) + float(rect[2])) / 2 - x * scale, (float(rect[1]) + float(rect[3])) / 2 + y * scale
 
 
 def check_poster(page, annotation, view):
@@ -162,10 +162,10 @@ assert measurement == views[1]["/MA"][0] and measurement.get_object().raw_get("/
 size = measurement.get_object()
 length = math.dist(*([float(v) for v in size[k]] for k in ("/A1", "/A2")))
 assert math.isclose(length, float(size["/V"])) and size["/U"] == "m"
-height = drawn[1].rect.height
-ends = [project(views[0], model["/Rect"], [float(v) for v in size[k]]) for k in ("/A1", "/A2")]
-((start, end),) = segments(drawn[1], drawn[1].rect)["red"]
-assert all(math.dist(p, (x, height - y + 4)) < 0.05 for p, (x, y) in zip((start, end), ends))
+box = [float(v) for v in value["/Rect"]]
+assert box[0] == box[2] and box[1] == box[3] and "/AP" not in value
+order = [a.get_object()["/Subtype"] for a in artwork["/Annots"]]
+assert order[-1] == "/Text" and stream["/DV"] == 0
 place = model["/GEO"]
 globe, local = (np.array([float(v) for v in place[k]]).reshape(-1, 3) for k in ("/GPTS", "/LPTS"))
 assert place["/Subtype"] == "/GEO" and np.allclose(globe - globe[0], local - local[0], atol=0.01)

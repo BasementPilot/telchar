@@ -60,8 +60,10 @@ impl Matrix3D {
     /// The matrix `C2W` of a camera at `eye` that looks at `target`. `up` is
     /// a direction that is upwards in the picture.
     ///
-    /// The camera looks along its z axis, with x to the right and y upwards
-    /// (13.6.5). `None` if the directions are parallel or not finite.
+    /// The camera looks along its z axis, with y upwards. The matrix is a
+    /// rotation, so that x is to the left of the viewer: viewers show models
+    /// with it as they are, not mirrored (see [`View3D::project`]). `None` if
+    /// the directions are parallel or not finite.
     ///
     /// ```
     /// use telchar_document::Matrix3D;
@@ -255,7 +257,8 @@ impl Projection3D {
     }
 
     /// Where a point in the coordinates of the camera is in a view box of
-    /// this width and height, relative to its centre.
+    /// this width and height, relative to its centre. Positive x is to the
+    /// left, see [`View3D::project`].
     ///
     /// `None` if it is outside the range of distances, or if the standard does
     /// not say how large the picture is (`OB` of orthographic projections).
@@ -283,7 +286,7 @@ impl Projection3D {
             Self::Orthographic { scale, fit: None, .. } => scale,
             Self::Orthographic { .. } => return None,
         };
-        let point = (x * scale, y * scale);
+        let point = (-x * scale, y * scale);
         (point.0.is_finite() && point.1.is_finite()).then_some(point)
     }
 
@@ -667,6 +670,11 @@ impl Node3D {
 }
 
 /// A named view of 3D artwork (Table 315).
+///
+/// What a view does not state stays as the view before it left it: cutting
+/// planes, the state of nodes and the background. Views that should always
+/// look the same need an empty or other list of `cross_sections`,
+/// `reset_nodes` and a `background`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct View3D {
     /// `XN`: the name for users.
@@ -827,17 +835,18 @@ impl View3D {
     /// this view box. `None` if it is not visible, or if the camera is not a
     /// matrix.
     ///
-    /// This follows 13.6.5: the z axis of the camera points away from the
-    /// viewer, x to the right and y upwards. These axes are left-handed, so
-    /// that a model in right-handed coordinates is mirrored. Viewers may
-    /// avoid this by showing x to the left.
+    /// The z axis of the camera points away from the viewer and y upwards, as
+    /// in 13.6.5. The standard also says that x is to the right, but these
+    /// axes would be left-handed, and all models in right-handed coordinates
+    /// would be mirrored. Acrobat Reader shows x to the left instead, and so
+    /// does this calculation.
     ///
     /// ```
     /// use telchar_document::{Matrix3D, Projection3D, Rect, View3D};
     ///
     /// let camera = Matrix3D::look_at([0.0, 0.0, -10.0], [0.0; 3], [0.0, 1.0, 0.0]).unwrap();
     /// let view = View3D::new("Front").with_camera(camera).with_projection(Projection3D::orthographic(20.0));
-    /// assert_eq!(view.project([1.0, 2.0, 0.0], Rect::from_size(100.0, 80.0)), Some((70.0, 80.0)));
+    /// assert_eq!(view.project([1.0, 2.0, 0.0], Rect::from_size(100.0, 80.0)), Some((30.0, 80.0)));
     /// ```
     #[must_use]
     pub fn project(&self, point: Point3D, view_box: Rect) -> Option<Point> {
@@ -992,7 +1001,7 @@ mod tests {
         let p = Projection3D::perspective(90.0);
         // At 45 degrees from the axis, a point is at the edge of the field.
         let (x, y) = p.project([3.0, 0.0, 3.0], size).unwrap();
-        assert!((x - 100.0).abs() < 1e-9 && y == 0.0);
+        assert!((x + 100.0).abs() < 1e-9 && y == 0.0);
         assert_eq!(p.project([0.0, 0.0, -1.0], size), None);
         let field = |diameter| Projection3D::Perspective {
             field_of_view: 90.0,
@@ -1006,11 +1015,11 @@ mod tests {
             (FieldDiameter::Length(30.0), 15.0),
         ] {
             let (x, _) = field(diameter).project([2.0, 0.0, 2.0], size).unwrap();
-            assert!((x - expected).abs() < 1e-9, "{diameter:?}");
+            assert!((x + expected).abs() < 1e-9, "{diameter:?}");
             assert_eq!(field(diameter).project([0.0, 0.0, 0.5], size), None);
             assert_eq!(field(diameter).project([0.0, 0.0, 5.5], size), None);
         }
-        assert_eq!(Projection3D::orthographic(2.0).project([1.0, 2.0, -9.0], size), Some((2.0, 4.0)));
+        assert_eq!(Projection3D::orthographic(2.0).project([1.0, 2.0, -9.0], size), Some((-2.0, 4.0)));
         let fitted =
             Projection3D::Orthographic { scale: 1.0, fit: Some(BoxSize::Width), clipping: Clipping::Automatic };
         assert_eq!(fitted.project([1.0, 2.0, 3.0], size), None);

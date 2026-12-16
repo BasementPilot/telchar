@@ -7,13 +7,13 @@
 #![allow(clippy::unwrap_used, missing_docs)]
 
 use telchar::document::{
-    Action, ActivePresentation, Animation, AnimationStyle, Annotation, AnnotationId, AnnotationKind, Artwork3D,
-    ArtworkActivation, ArtworkAnnotation, AttachedFile, CommandArgument, CoordinateSystem, CrossSection,
-    DocumentBuilder, FileId, FontId, FormBuilder, GeoMeasure3D, InstanceData, InstanceIndex, Lighting, Matrix3D,
-    Measurement3D, MeasurementKind, MediaClip, MediaCriteria, MediaOptions, MediaRange, MediaWindow, Metadata,
-    MultiLanguageText, Node3D, NoteIcon, PageBuilder, PlayOptions, Point3D, Projection3D, Rect, Rendition,
-    RenditionOperation, RichMedia, RichMediaAnnotation, RichMediaCommand, RichMediaConfiguration, RichMediaKind,
-    RichMediaSettings, ScreenAnnotation, ScreenOptions, UnitScale, Units3D, View3D, ViewTarget, WidgetEvent,
+    Action, ActivePresentation, Animation, AnimationStyle, Annotation, AnnotationId, Artwork3D, ArtworkActivation,
+    ArtworkAnnotation, AttachedFile, CommandArgument, CoordinateSystem, CrossSection, DocumentBuilder, FileId, FontId,
+    FormBuilder, GeoMeasure3D, InstanceData, InstanceIndex, Lighting, Matrix3D, Measurement3D, MeasurementKind,
+    MediaClip, MediaCriteria, MediaOptions, MediaRange, MediaWindow, Metadata, MultiLanguageText, Node3D, NoteIcon,
+    PageBuilder, PlayOptions, Point3D, Projection3D, Rect, Rendition, RenditionOperation, RichMedia,
+    RichMediaAnnotation, RichMediaCommand, RichMediaConfiguration, RichMediaKind, RichMediaSettings, ScreenAnnotation,
+    ScreenOptions, UnitScale, Units3D, View3D, ViewTarget, WidgetEvent,
 };
 use telchar::document::{Axis3D, MediaOffset, TemporaryFiles};
 
@@ -164,7 +164,6 @@ fn artwork(doc: &mut DocumentBuilder, font: FontId) -> telchar::Result<()> {
     let [corner, mut front, cut] = views();
     let rect = Rect::new(40.0, 260.0, 380.0, 500.0);
     let shown = poster(doc, rect, &corner);
-    let measured = [[0.0; 3], [BOX[0], 0.0, 0.0]].map(|p| corner.project(p, rect).unwrap());
     front.measurements = vec![length];
     let scene = Artwork3D::u3d(empty_scene()).with_view(corner).with_view(front).with_view(cut);
     let scene = doc.add_artwork(&scene.with_animation(Animation::new(AnimationStyle::Linear)))?;
@@ -184,14 +183,9 @@ fn artwork(doc: &mut DocumentBuilder, font: FontId) -> telchar::Result<()> {
     let annotation = page.add_annotation(doc, Annotation::artwork(annotation).with_contents("A box, 4 m wide"))?;
     let comment = Annotation::note(350.0, 490.0, NoteIcon::Comment).with_contents("Is this wall thick enough?");
     page.add_annotation(doc, comment.with_author("Reviewer").with_commented_view(annotation, 1))?;
-    // A line under the measured edge.
-    let area = Rect::new(rect.llx, rect.lly, rect.urx, rect.lly + 120.0);
-    let mut line = FormBuilder::new(area);
-    let content = line.content();
-    content.stroke_rgb(0.8, 0.1, 0.1).line_width(2.0);
-    content.move_to(measured[0].0, measured[0].1 - 4.0).line_to(measured[1].0, measured[1].1 - 4.0).stroke();
-    let form = Some(doc.add_form(line)?);
-    let value = Annotation::new(AnnotationKind::Projection { rect: area, form }).with_contents("4 m");
+    // The viewer draws the measurement. Its comment has no place on the page:
+    // Acrobat Reader hangs if such an annotation covers an active model.
+    let value = Annotation::projection(Rect::new(rect.llx, rect.lly, rect.llx, rect.lly)).with_contents("4 m");
     page.add_annotation(doc, value.with_measurement(length))?;
     for (i, (text, view)) in [
         ("Corner", ViewTarget::Name("corner".into())),

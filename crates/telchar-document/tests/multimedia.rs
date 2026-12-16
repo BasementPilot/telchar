@@ -263,14 +263,16 @@ fn artwork() {
     let comments = read.annotations(page).unwrap();
     // Relative to the centre of the annotation.
     assert_eq!(text(&entry(&read, &comments[0].dict, &["3DB"])), "[-90 -50 90 50]");
-    let data = entry(&read, &comments[2].dict, &["ExData"]);
+    // Comments on views are last, also if others are added later.
+    assert_eq!(comments.len(), 7);
+    let data = entry(&read, &comments[6].dict, &["ExData"]);
     let data = data.as_dictionary().unwrap();
     assert!(data.get_name("Subtype").is_some_and(|s| *s == "Markup3D"));
     assert_eq!(data.get_reference("3DV"), info.views[1].id);
     assert_eq!(data.get_bytes(b"MD5").unwrap(), &telchar_syntax::PdfString::hex(MD5_OF_U3D.to_vec()).into());
     // The measurement and its comment refer to each other.
-    let measurement = entry(&read, &comments[3].dict, &["ExData", "M3DREF"]);
-    assert_eq!(measurement.as_dictionary().unwrap().get_reference("S"), comments[3].id.map(|id| id.object()));
+    let measurement = entry(&read, &comments[2].dict, &["ExData", "M3DREF"]);
+    assert_eq!(measurement.as_dictionary().unwrap().get_reference("S"), comments[2].id.map(|id| id.object()));
 }
 
 /// Computed with Python: `hashlib.md5(b"U3D\0\x18" + bytes(7))`.
@@ -460,6 +462,7 @@ fn existing_documents() {
     assert!(message(annotator.add(0, comment(2))).contains("no view 2"));
     assert!(message(annotator.add(1, comment(1))).contains("same page"));
     annotator.add(0, comment(1)).unwrap();
+    annotator.add(0, Annotation::note(90.0, 60.0, NoteIcon::Note).with_contents("Other")).unwrap();
     // A screen annotation with an action.
     let file = sound(annotator.builder());
     let rendition = Rendition::media(MediaClip::file(file, "audio/wav"));
@@ -475,7 +478,15 @@ fn existing_documents() {
     let pages = read.pages().unwrap();
     let MultimediaKind::Screen(media) = &read.multimedia(&pages[1]).unwrap()[0].kind else { panic!() };
     assert_eq!(media[0].file.as_ref().unwrap().name, "tone.wav");
-    let note = &read.annotations(&pages[0]).unwrap()[1].dict;
+    // Comments on views come after all others, which Acrobat Reader needs.
+    let mut annotator = read.annotate().unwrap();
+    annotator.add(0, Annotation::note(120.0, 60.0, NoteIcon::Note).with_contents("Later")).unwrap();
+    let later = annotator.finish().unwrap();
+    let later = Document::open(&later).unwrap();
+    let list = later.annotations(&later.pages().unwrap()[0]).unwrap();
+    let texts: Vec<_> = list.iter().filter_map(|a| a.contents.as_deref()).collect();
+    assert_eq!(texts, ["A model", "Other", "Later", "Too thick"]);
+    let note = &read.annotations(&pages[0]).unwrap()[2].dict;
     let data = entry(&read, note, &["ExData"]);
     let MultimediaKind::Artwork(artwork) = &read.multimedia(&pages[0]).unwrap()[0].kind else { panic!() };
     assert_eq!(data.as_dictionary().unwrap().get_reference("3DV"), artwork.views[1].id);

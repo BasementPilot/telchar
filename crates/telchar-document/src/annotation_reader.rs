@@ -5,7 +5,7 @@ use crate::annotation::{Annotation, AnnotationBorder, AnnotationId, Point, Quad}
 use crate::annotation_path::CurvedPath;
 use crate::annotation_writer::check_reply;
 use crate::appearance::{BorderStyle, DeviceColor};
-use crate::artwork::{CommentedView, markup_data};
+use crate::artwork::{CommentedView, is_view_comment, markup_data};
 use crate::builder::DocumentBuilder;
 use crate::fields::form;
 use crate::form_reader::rich_text;
@@ -114,14 +114,15 @@ pub(crate) fn annotation_list(file: &PdfFile<'_>, page: &PageInfo) -> Result<Vec
     Ok(list.as_ref().and_then(Object::as_array).unwrap_or_default().to_vec())
 }
 
-/// Changes the list of annotations of a page in an update. `entries` are
-/// set in the page as well.
+/// Changes the list of annotations of a page in an update. `added` also says
+/// which annotations are comments on 3D views, which come last. `entries`
+/// are set in the page as well.
 pub(crate) fn update_annotations(
     file: &PdfFile<'_>,
     update: &mut IncrementalUpdate<'_, '_>,
     page: &PageInfo,
     removed: &BTreeSet<ObjectId>,
-    added: &[ObjectId],
+    added: &[(ObjectId, bool)],
     entries: Dictionary,
 ) -> Result<()> {
     let mut list = match page.dict.get("Annots").map(|o| file.resolve(o)).transpose()? {
@@ -130,7 +131,12 @@ pub(crate) fn update_annotations(
         Some(_) => return Err(err("Annots shall be an array (Table 31)")),
     };
     list.retain(|o| !o.as_reference().is_some_and(|id| removed.contains(&id)));
-    list.extend(added.iter().map(|&id| Object::from(id)));
+    let is_comment =
+        |o: &Object| file.resolve(o).is_ok_and(|o| o.as_dictionary().is_some_and(|d| is_view_comment(Some(file), d)));
+    let end = list.iter().position(is_comment).unwrap_or(list.len());
+    let of = |comments: bool| added.iter().filter(move |(_, c)| *c == comments).map(|(id, _)| Object::from(*id));
+    list.splice(end..end, of(false));
+    list.extend(of(true));
     let mut dict = page.dict.clone();
     match page.dict.get("Annots") {
         Some(Object::Reference(id)) => update.set(*id, Object::Array(list))?,
@@ -551,6 +557,10 @@ impl Annotator<'_, '_> {
             Vec::new()
         };
         roots.extend(fonts.iter().map(|(_, id)| *id));
+        let mut comments = Vec::with_capacity(self.added.len());
+        for (_, id) in &self.added {
+            comments.push(is_view_comment(None, self.builder.object_dictionary(*id)?));
+        }
         let builder = std::mem::take(&mut self.builder);
         let ids = builder.copy_all(&roots, &self.existing, &mut update)?;
         let (annotations, font_ids) = ids.split_at(self.added.len());
@@ -584,8 +594,8 @@ impl Annotator<'_, '_> {
         // signature covers the page.
         let tagged = self.document.is_tagged()? && self.document.signatures()?.is_empty();
         for (index, page) in self.pages.iter().enumerate() {
-            let on_page = self.added.iter().zip(annotations).filter(|((on, _), _)| *on == index);
-            let added: Vec<ObjectId> = on_page.map(|(_, id)| *id).collect();
+            let on_page = self.added.iter().zip(annotations.iter().zip(&comments)).filter(|((on, _), _)| *on == index);
+            let added: Vec<(ObjectId, bool)> = on_page.map(|(_, (id, comment))| (*id, *comment)).collect();
             let touched = annotation_list(file, page)?
                 .iter()
                 .any(|o| o.as_reference().is_some_and(|id| self.removed.contains(&id)));

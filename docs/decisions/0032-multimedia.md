@@ -22,9 +22,14 @@ the view of a comment is the view that the annotation shows, `TI` is in `Instanc
 **A comment on an existing model** (`Annotator::add`) needs a view that is an object of its own in the file. A direct view
 dictionary is an error; a copy would not be "the current view" of Table 324, so that viewers would never show the comment.
 
-**The camera follows 13.6.5 literally:** z points away from the viewer, x to the right, y upwards. That is a left-handed
-system. `Matrix3D::look_at` gives a rotation for it, and `View3D::project` calculates with it, for example for posters.
-Models in right-handed coordinates appear mirrored in this calculation. Whether viewers do the same is not tested.
+**The camera has x to the left.** 13.6.5 says that z points away from the viewer, x to the right and y upwards. That is a
+left-handed system, in which models in right-handed coordinates would be mirrored. Acrobat Reader does not do that: it
+takes the matrix as a rotation, with z away from the viewer and y upwards, so that x is to the left. Seven views of a
+real U3D model (level, from a corner, from above; perspective and orthographic) were where this predicts, to the pixel.
+`Matrix3D::look_at` gives such a rotation, and `View3D::project` (for example for posters) calculates in the same way.
+
+**`DV` is always written for artwork with views,** although the first view is the default: without it, Acrobat Reader
+shows the model with a camera of its own when it is activated.
 
 **Units follow the equation of 13.6.7.2,** not the sentence next to it, which contradicts it.
 

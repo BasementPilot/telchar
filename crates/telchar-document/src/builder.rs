@@ -1740,7 +1740,17 @@ impl DocumentBuilder {
                 }
                 links.push((self.writer.add(d), link_key));
             }
-            let annotations: Vec<Object> = links.iter().map(|(a, _)| (*a).into()).collect();
+            let mut annotations: Vec<ObjectId> = links.iter().map(|(a, _)| *a).collect();
+            let comments: std::collections::BTreeSet<ObjectId> = page
+                .links
+                .iter()
+                .filter_map(|(link, _)| match link {
+                    PageAnnotation::Ready(id, dict) if crate::artwork::is_view_comment(None, dict) => Some(*id),
+                    _ => None,
+                })
+                .collect();
+            annotations.sort_by_key(|id| comments.contains(id));
+            let annotations: Vec<Object> = annotations.into_iter().map(Object::from).collect();
             if !annotations.is_empty() {
                 page.dict.set("Annots", Object::Array(annotations));
                 // Structure order for keyboard navigation (Table 31).

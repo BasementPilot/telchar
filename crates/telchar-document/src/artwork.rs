@@ -752,7 +752,8 @@ pub struct Measurement3D {
     pub nodes: [Option<String>; 2],
     /// `TS`: the size of the text in points; 12 without one.
     pub text_size: Option<f64>,
-    /// `C`: the colour in `DeviceRGB`; white without one.
+    /// `C`: the colour in `DeviceRGB`; white without one. Acrobat Reader
+    /// always uses white, which needs a background that is not light.
     pub color: Option<[f64; 3]>,
     /// `P`: the number of decimals; 3 without one.
     pub decimals: Option<u32>,
@@ -906,6 +907,18 @@ pub struct CommentedView {
 }
 
 /// The external data of a comment on a view (Table 324).
+/// Whether an annotation is a comment on a 3D view (13.6.6).
+///
+/// Such comments are last in `Annots`: Acrobat Reader crashes when it opens
+/// a page on which another markup annotation comes after one of them.
+pub(crate) fn is_view_comment(file: Option<&telchar_file::PdfFile<'_>>, annotation: &Dictionary) -> bool {
+    let Some(mut data) = annotation.get("ExData").cloned() else { return false };
+    if let Some(file) = file {
+        data = file.resolve(&data).unwrap_or(Object::Null);
+    }
+    data.as_dictionary().and_then(|d| d.get_name("Subtype")).is_some_and(|s| *s == "Markup3D")
+}
+
 pub(crate) fn markup_data(annotation: ObjectId, view: ObjectId, checksum: [u8; 16]) -> Dictionary {
     typed("ExData")
         .with("Subtype", Object::name("Markup3D"))
@@ -922,6 +935,9 @@ impl Annotation {
     }
 
     /// States that this is a comment on a view of a model (PDF 1.7).
+    ///
+    /// Telchar writes such comments after all other annotations of the page,
+    /// because Acrobat Reader crashes if other markup follows them.
     #[must_use]
     pub fn with_commented_view(mut self, annotation: AnnotationId, view: usize) -> Self {
         self.commented_view = Some(CommentedView { annotation, view });
@@ -930,6 +946,9 @@ impl Annotation {
 
     /// States that a projection annotation is the comment of a measurement in
     /// space (13.6.7.4).
+    ///
+    /// Viewers draw the measurement itself. The rectangle of the annotation
+    /// should be empty: Acrobat Reader hangs if it covers the active model.
     #[must_use]
     pub fn with_measurement(mut self, measurement: MeasurementId) -> Self {
         self.measurement = Some(measurement);
@@ -956,7 +975,9 @@ impl DocumentBuilder {
         }
         let context = ViewContext { doc: self, instances: None, is_prc: format == ArtworkFormat::Prc };
         let views = artwork.views.iter().map(|v| v.to_dictionary(&context)).collect::<Result<Vec<_>>>()?;
-        if let Some(index) = artwork.default_view {
+        // The first view is the default, but Acrobat Reader only shows it
+        // when the model is activated if it is named.
+        if let Some(index) = artwork.default_view.or((!views.is_empty()).then_some(0)) {
             if index >= views.len() {
                 return Err(err(format!("the 3D artwork has no view {index} (DV, Table 311)")));
             }
