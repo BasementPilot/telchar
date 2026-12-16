@@ -1,7 +1,6 @@
 # Implementation plan
 
-Current state: M1–M24 done, with the limitations that CONFORMANCE.md lists. M25–M39
-below close them.
+Current state: M1–M39 done, with the limitations that CONFORMANCE.md lists.
 
 ## (done) M4 Filters (7.4) — crate `telchar-filters`
 - ASCIIHexDecode, ASCII85Decode (encode + decode), RunLengthDecode, LZWDecode
@@ -42,12 +41,13 @@ below close them.
 ## (done) M31 metadata and document data (ADR 0025).
 ## (done) M32 structure (ADR 0026)
 
-## (done) M33 annotations (ADR 0027). Follow-up: what only a viewer can show (with M39)
-## (done) M34 forms and actions (ADR 0028). Follow-up: what only a viewer can show (with M39)
-## (done) M35 security (ADR 0029). Follow-up: a check with Acrobat Reader (with M39)
-## (done) M36 changing existing files (ADR 0030). Follow-up: portfolios and hybrid files in Acrobat Reader (with M39)
+## (done) M33 annotations (ADR 0027)
+## (done) M34 forms and actions (ADR 0028)
+## (done) M35 security (ADR 0029)
+## (done) M36 changing existing files (ADR 0030)
 ## (done) M37 fonts (ADR 0031)
-## (done) M38 multimedia and 3D (ADR 0032). Follow-up: playing the media and showing a real model in a viewer (with M39)
+## (done) M38 multimedia and 3D (ADR 0032)
+## (done) M39 tests in Acrobat Reader (viewers.md). Follow-ups: pictures of videos and decrypting for recipients on another computer
 
 ## Next: closing the gaps in PDF 2.0
 
@@ -55,14 +55,10 @@ Every limitation in CONFORMANCE.md belongs to a milestone here or to "Left out o
 below. A milestone that closes a gap removes it from the matrix; one that finds a new gap adds it to both.
 A milestone can be split into several commits.
 
-| # | Milestone | Clauses | What is missing | Checked with, besides MuPDF and pypdf |
-|---|---|---|---|---|
-| M39 | Tests that no program here could do | 7.5.8.4, 12.2–12.10, 13, 14.12, ISO/TS 32003, 32004 | Certifications with pages from templates; AES-GCM and integrity protection in a second reader; encryption for recipients; video in renditions, 3D views, comments and measurements on them, the handedness of cameras and rich media, with a real U3D or PRC model; canonical equivalence of folder names | Acrobat Reader |
-
-M39 has begun: what Acrobat Reader confirmed, what it does differently and what is still open is in
+All milestones are done. What Acrobat Reader confirmed, what it does differently and what could not be tested is in
 [viewers.md](viewers.md).
 
-After that: PDF/A-4 and PDF/UA-2 identification schemas, checked with veraPDF.
+Next: PDF/X-4 with the test suites in `spec/print`, PDF/A-4 and PDF/UA-2 identification schemas, checked with veraPDF.
 
 ### Left out on purpose
 

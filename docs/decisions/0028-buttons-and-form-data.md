@@ -68,5 +68,5 @@ forms rarely have a condensed font. `text-valign` of the first paragraph counts 
 **Checked without Telchar.** `tools/verify_buttons.py` measures the icons of all arrangements in MuPDF, PDFium and the Windows
 PDF engine, and shows the other appearances by exchanging them with pypdf. MuPDF reads the text that Telchar filled in with
 Symbol, Type 3 and Type 0 fonts; for ZapfDingbats, and without `ToUnicode`, the codes are compared. 90,000 damaged forms and
-form data were imported, exported and filled in without a panic. Not tested: how a viewer exchanges the faces, sends form
-data or imports them, because no such viewer was available.
+form data were imported, exported and filled in without a panic. How Acrobat Reader exchanges the faces, sends form
+data and imports them was tested later (docs/viewers.md).

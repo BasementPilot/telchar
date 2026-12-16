@@ -61,6 +61,7 @@ Telchar = native font engine + graphics engine + image engine + PDF writer
   embedded attachments (extract with PyMuPDF to `spec/attachments/`).
 - `spec/itu/`: ITU-T T.4, T.6 (facsimile), T.88 (JBIG2, 08/2018, with conformance data in `t88soft/data`), T.800 (JPEG 2000, 06/2019).
   `t81/`: T.81 (JPEG, 09/1992), the copy on the W3C website.
+- `spec/models/` (U3D and PRC models), `spec/print/` (ICC profiles, Ghent and Altona test suites for PDF/X-4): for local tests only.
 - ISO/TS 32001 (hash algorithms), 32002 (digital signatures), 32003 (AES-GCM),
   32004 (integrity protection), 32005 (structure namespace), PDF Association
   application notes AN001–AN003, Well-Tagged PDF 1.0.
@@ -173,5 +174,5 @@ UTF-8 with `\n` line endings.
   `cargo run -p telchar --example tagged -- <declared.pdf>`, then
   `verapdf -f wt1a <declared.pdf>` and `-f wt1r`
 - Examples: `crates/telchar/examples/` -> `examples/output/`
-- Behaviour of viewers (Acrobat Reader), open tests: `docs/viewers.md`
+- Behaviour of viewers (Acrobat Reader), what could not be tested: `docs/viewers.md`
 - Next tasks: `docs/implementation-plan.md`

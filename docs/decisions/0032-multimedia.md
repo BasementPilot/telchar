@@ -46,5 +46,6 @@ that need more than one entry are code. Criteria are checked but never evaluated
 
 **What was tested.** pypdf reads everything that the example contains; the sound is decoded with Python's `wave`, the
 posters are compared with a projection calculated with NumPy, and veraPDF accepts tagged screen, 3D and rich media
-annotations. **What was not:** no program available for development plays renditions or shows 3D artwork. The 3D file of the
-example is only a header, an empty scene. M39 contains the test in Acrobat Reader with a real model.
+annotations. Acrobat Reader shows U3D and PRC models of other programs with views, sections, measurements and comments, and plays
+sound (docs/viewers.md). **What was not:** pictures of videos, render modes and most lighting schemes. The 3D file of the
+example is only a header, an empty scene.

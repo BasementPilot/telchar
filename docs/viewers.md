@@ -22,6 +22,14 @@ but files should also work there.
 - Links to pages and named destinations of other files, to embedded files and back to the file around them.
 - Sound in renditions, once the user trusts the document: playing, pause, continue, stop, a section of a clip and a
   selector that chooses it. Checked with the volume level of Acrobat, which follows the tones of the example.
+- 3D, once the user trusts the document, with models from other programs: U3D and PRC; cameras in perspective and
+  orthographic projection, exactly where `Projection3D::project` calculates the points; backgrounds, cross sections,
+  hidden nodes, comments that belong to a view; actions that choose views by name, number and order. A view keeps what
+  the one before it changed, unless it says otherwise (see `View3D`).
+- Linear measurements on 3D artwork: lines, arrows, text with its size and number of decimals.
+- Hybrid-reference files: pages and layers (`hybrid.pdf`).
+- Rich media with a 3D model: first view, background and toolbar.
+- Folders whose names differ only in composed and decomposed characters (`é`): shown as two folders, as here.
 - Measuring with the scale in the file, also free distances; positions on maps that are described with `WKT`.
 
 ## Differences, and what Telchar does
@@ -42,16 +50,22 @@ but files should also work there.
 | reports the same, for another font of the file, if a form font is a bare CFF program | form fonts with CFF outlines are OpenType programs; two files that showed the message were tested alternately: it came in all 8 runs with the bare program, in none with the other |
 | does not play media without permission for temporary files (`TF`) | note at `MediaClip::with_temporary_files`; the example permits them |
 | sends no values when submitting with `GET` | note at `SubmitFormat::HtmlGet` |
+| starts 3D artwork with a camera of its own if neither `DV` nor `3DV` is there, although Table 311 has a default | `DV` is always written if there are views |
+| crashes when it opens a page on which another markup annotation follows a comment on a 3D view in `Annots` | these comments are written last, also in existing files |
+| stops responding when artwork is activated whose area is covered by the rectangle of a measurement | note at `with_measurement`: the rectangle should be empty; the example does so |
+| shows all 3D measurements in white | note at `Measurement3D::color` |
+| shows signatures as invalid after a page was made from a template, also certifications with `P` 2 and 3, which 12.8.2.2 permits, and lists the page as "created from templates"; the position and the entries of the page make no difference | note at `Document::instantiate_template`; make such pages before signing |
+| opens files that were changed after the MAC was made (ISO/TS 32004) without a warning | none; `telchar check` reports the change |
 | does not know `GoToDp` | note at `Action::GoPart` |
 | warns about every entry of `Requirements` that it does not know, also with `Penalty` 0 | none |
 | stops responding in full-screen mode when pages have transitions (`Trans`), in both directions and at different pages; a file that MuPDF made does the same, and without transitions all steps work | none; a presentation for Acrobat should do without page transitions |
 | ignores `CharSet` and `SubmitCoordinates` when submitting | none |
 | shows no rollover and down appearances of markup annotations and links, and no rounded borders of links | none |
 
-## Open
+## Not testable here
 
-- A page from a template makes a certification with `P` 2 invalid in Acrobat (`signed-rules.pdf`), although
-  12.8.2.2 permits it and Acrobat itself lists "1 page created from templates". Copying the content stream or
-  other entries of the page made no difference.
-- Not tested yet: video; rich media and 3D, which the user has to switch on, with a real U3D or PRC model; whether
-  Acrobat checks the integrity protection of files that it opens; encryption for recipients; equivalent folder names.
+- Pictures of videos: Acrobat starts the player for renditions and rich media, then crashes in the Windows library
+  `D3D9.DLL`, always at the same address. A file that pypdf made, with another video format, does the same on the
+  computer used for the tests, so this says nothing about the files of Telchar.
+- Decrypting files for recipients: Acrobat recognizes the encryption and asks for the digital ID. The test keys were
+  not installed, because that would change its security settings. pyHanko and OpenSSL decrypt the file.

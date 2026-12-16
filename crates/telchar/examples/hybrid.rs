@@ -30,7 +30,7 @@ fn main() -> telchar::Result<()> {
         let mut page = PageBuilder::new(Rect::a5());
         page.content().begin_artifact(&Artifact::default());
         page.begin_layer(layer);
-        page.content().fill_rgb(0.9, 0.95, 1.0).rect(30.0, 400.0, 360.0, 150.0).fill(FillRule::NonZero);
+        page.content().fill_rgb(0.9, 0.95, 1.0).rect(30.0, 400.0, 360.0, 150.0).fill(FillRule::NonZero).fill_gray(0.0);
         page.end_layer();
         page.content().end_marked_content();
         for (role, size, y, text) in

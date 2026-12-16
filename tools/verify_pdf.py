@@ -10,6 +10,24 @@ exit code 0 when every file passes.
 import os
 import sys
 
+
+def invisible(fitz, page) -> list[str]:
+    """Text whose surroundings have about one colour, so that nobody sees it."""
+    scale = fitz.Matrix(100 / 72, 100 / 72)
+    pix = page.get_pixmap(matrix=scale)
+    found = []
+    for block in page.get_text("dict")["blocks"]:
+        for line in block.get("lines", []):
+            for span in line["spans"]:
+                box = fitz.IRect(fitz.Rect(span["bbox"]) * page.rotation_matrix * scale) & pix.irect
+                if box.is_empty or not span["text"].strip():
+                    continue
+                colors = [pix.pixel(x, y)[:3] for x in range(box.x0, box.x1) for y in range(box.y0, box.y1)]
+                if max(max(c) - min(c) for c in zip(*colors)) < 40:
+                    found.append(span["text"])
+    return found
+
+
 def main() -> int:
     import fitz  # PyMuPDF
     from pypdf import PdfReader
@@ -23,7 +41,9 @@ def main() -> int:
         if doc.is_repaired:
             problems.append("MuPDF had to repair the file")
         for i, page in enumerate(doc):
-            page.get_text()
+            hidden = invisible(fitz, page)
+            if hidden:
+                problems.append(f"page {i + 1}: text that cannot be seen: {hidden}")
             pix = page.get_pixmap(dpi=60)
             pix.save(os.path.join(out_dir, f"{os.path.basename(path)}-p{i + 1}.png"))
         warnings = fitz.TOOLS.mupdf_warnings()

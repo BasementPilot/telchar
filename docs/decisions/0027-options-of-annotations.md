@@ -35,6 +35,6 @@ and `Bl` outside of widgets (Table 197).
 
 **Tests.** pypdf and PDFium read the entries, borders, points and all three appearances; PDFium, MuPDF and the Windows engine
 draw the page, and the curves are compared with `Path`. veraPDF accepts the declared variant for both conformance levels.
-22,000 damaged files were read and edited without a panic. Not tested: how a viewer switches between the normal, rollover and
-down appearance, and `ListMode`, for which no viewer is available here. Layers that depend on zoom and language were tried with
+22,000 damaged files were read and edited without a panic. How Acrobat Reader switches between the normal, rollover and
+down appearance, and `ListMode`, was tested later (docs/viewers.md). Layers that depend on zoom and language were tried with
 the three engines; all of them ignore those categories.

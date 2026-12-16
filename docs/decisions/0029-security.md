@@ -80,6 +80,6 @@ pyHanko decrypts the files for recipients, and Telchar those of pyHanko in all f
 revocation lists and envelopes, and agrees on name and policy constraints. `tools/verify_signing_rules.py` lets pyHanko read
 the seed values of Telchar and judge the signature; pyHanko signs with and against seed values, and Telchar has to notice.
 4,500 damaged signed documents and 60,000 damaged CMS objects, lists and key files were read without a panic; a part of the documents
-was signed again. Not tested: Acrobat Reader, which was not available. No second program here compares `Legal` or `Changes` with the
+was signed again. Acrobat Reader was tested later (docs/viewers.md). No second program here compares `Legal` or `Changes` with the
 document, so their meaning rests on the text of the standard and Telchar's own tests. As in ADR 0006 and 0007, the
 cryptographic code is tested, not audited.
