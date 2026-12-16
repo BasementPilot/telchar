@@ -116,7 +116,7 @@ calculated. The files in `spec/print` are used locally and never committed, nor 
 - *Paragraphs:* a PDF has none. Editing beyond one line needs a layout engine, or the source of the document.
 - *Text from other programs* can be in pieces of single letters, or as outlines. Pieces are joined to lines by
   geometry, which is a guess; outlines stay drawings.
-- *Speed* of large transparent groups and of large scans. Measured from M42 on, improved in M46.
+- *Speed* of large transparent groups and of large scans. Measured from M42 on, improved in M43 and M46.
 
 **Not planned:** a user interface, rendering with a GPU, text recognition in scans, hinting of glyphs, playing media and 3D
 models, running scripts, fonts of the system without being asked.
