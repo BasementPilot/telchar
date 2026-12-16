@@ -1,26 +1,30 @@
 //! Fonts in WTPDF (8.4.5): which codes the content shows with which font, and
-//! what the font dictionaries need for that.
+//! what the font dictionaries and programs need for that.
 //!
-//! Not checked here: whether widths agree with the font program, and glyph
-//! names that are not in the list of `field_font`.
+//! Font programs that cannot be read are no reason for a message.
 
+use crate::cmap::to_unicode;
 use crate::content::{Operation, parse_content};
-use crate::field_font::FontReader;
-use crate::glyph_font::{GlyphFont, read_unicode};
+use crate::field_font::{FontReader, differences, is_symbol};
+use crate::font_program::{FontProgram, Selected};
+use crate::glyph_font::GlyphFont;
 use crate::reader::{Document, PageInfo};
 use crate::tags::Push;
+use telchar_fonts::glyph_name::is_listed;
 use telchar_syntax::{Dictionary, IndirectBody, Item, Name, Object, ObjectId, Parser, ParserOptions, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What the content does with a font.
 #[derive(Default)]
 struct Use {
+    /// `None` for a direct object in the resources.
+    id: Option<ObjectId>,
     dict: Dictionary,
     /// Whether a glyph is visible or clips, that is, not only text rendering
     /// mode 3 is used (9.3.6).
     rendered: bool,
-    /// The strings, up to a limit.
-    strings: BTreeSet<Vec<u8>>,
+    /// The strings, up to a limit, and whether they are visible or clip.
+    strings: BTreeMap<Vec<u8>, bool>,
 }
 
 /// Upper bound on the different strings kept for each font.
@@ -29,15 +33,16 @@ const MAX_STRINGS: usize = 100_000;
 /// The part of the graphics state that matters here.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Default)]
 struct State {
-    font: Option<ObjectId>,
+    /// The index in the list of fonts.
+    font: Option<usize>,
     invisible: bool,
 }
 
 impl Document<'_> {
     /// The fonts that pages, their form XObjects and the appearances of
     /// their annotations show text with.
-    fn used_fonts(&self, pages: &[PageInfo]) -> BTreeMap<ObjectId, Use> {
-        let mut uses = BTreeMap::new();
+    fn used_fonts(&self, pages: &[PageInfo]) -> Vec<Use> {
+        let mut uses = Vec::new();
         let mut seen = BTreeSet::new();
         for page in pages {
             let mut pending: Vec<(ObjectId, State)> = Vec::new();
@@ -86,7 +91,7 @@ impl Document<'_> {
         data: &[u8],
         resources: &Dictionary,
         mut state: State,
-        uses: &mut BTreeMap<ObjectId, Use>,
+        uses: &mut Vec<Use>,
         pending: &mut Vec<(ObjectId, State)>,
     ) {
         let Ok(operations) = parse_content(data) else { return };
@@ -95,6 +100,18 @@ impl Document<'_> {
             let list = self.resolved_dictionary(resources, category).ok()??;
             list.get_bytes(name.as_bytes()).cloned()
         };
+        // The same font can be in the resources of many pages and forms.
+        let mut font = |object: &Object| {
+            let id = object.as_reference();
+            let direct = object.as_dictionary();
+            let known = |u: &Use| if id.is_some() { u.id == id } else { u.id.is_none() && Some(&u.dict) == direct };
+            uses.iter().position(known).unwrap_or_else(|| {
+                let dict = id.map(|id| self.file().get_dictionary(id).unwrap_or_default()).or(direct.cloned());
+                uses.push(Use { id, dict: dict.unwrap_or_default(), ..Use::default() });
+                uses.len() - 1
+            })
+        };
+        let mut shown: BTreeMap<(usize, bool), Vec<&Object>> = BTreeMap::new();
         let mut stack = Vec::new();
         for operation in &operations {
             let first = operation.operands.first();
@@ -102,12 +119,12 @@ impl Document<'_> {
                 b"q" => stack.push(state.clone()),
                 b"Q" => state = stack.pop().unwrap_or_default(),
                 b"Tr" => state.invisible = first.and_then(Object::as_integer) == Some(3),
-                b"Tf" => state.font = resource("Font", operation).and_then(|o| o.as_reference()),
+                b"Tf" => state.font = resource("Font", operation).as_ref().map(&mut font),
                 b"gs" => {
                     let parameters = resource("ExtGState", operation).and_then(|o| self.file().resolve(&o).ok());
-                    let font = parameters.as_ref().and_then(Object::as_dictionary).and_then(|d| d.get_array("Font"));
-                    if let Some(font) = font {
-                        state.font = font.first().and_then(Object::as_reference);
+                    let entry = parameters.as_ref().and_then(Object::as_dictionary).and_then(|d| d.get_array("Font"));
+                    if let Some(entry) = entry {
+                        state.font = entry.first().filter(|o| o.as_reference().is_some()).map(&mut font);
                     }
                 }
                 b"Do" => {
@@ -120,39 +137,43 @@ impl Document<'_> {
                 }
                 b"Tj" | b"'" | b"\"" | b"TJ" => {
                     let Some(font) = state.font else { continue };
-                    let entry = uses.entry(font).or_insert_with(|| Use {
-                        dict: self.file().get_dictionary(font).unwrap_or_default(),
-                        ..Use::default()
-                    });
-                    entry.rendered |= !state.invisible;
-                    let shown = operation.operands.last().map(std::slice::from_ref).unwrap_or_default();
-                    let shown = shown.first().and_then(Object::as_array).unwrap_or(shown);
-                    for string in shown {
-                        if let Object::String(s) = string
-                            && entry.strings.len() < MAX_STRINGS
-                        {
-                            entry.strings.insert(s.as_bytes().to_vec());
-                        }
-                    }
+                    let strings = operation.operands.last().map(std::slice::from_ref).unwrap_or_default();
+                    let strings = strings.first().and_then(Object::as_array).unwrap_or(strings);
+                    shown.entry((font, !state.invisible)).or_default().extend(strings);
                 }
                 _ => {}
+            }
+        }
+        for ((font, rendered), strings) in shown {
+            let entry = &mut uses[font];
+            entry.rendered |= rendered;
+            for string in strings {
+                if let Object::String(s) = string
+                    && entry.strings.len() < MAX_STRINGS
+                {
+                    *entry.strings.entry(s.as_bytes().to_vec()).or_default() |= rendered;
+                }
             }
         }
     }
 
     pub(crate) fn wtpdf_fonts(&self, pages: &[PageInfo], push: &mut Push<'_>) -> Result<()> {
-        for (id, used) in self.used_fonts(pages) {
+        for used in self.used_fonts(pages) {
+            if used.strings.is_empty() {
+                continue;
+            }
             let reader = FontReader { file: self.file(), dict: &used.dict };
             let name = reader.get(&used.dict, "BaseFont")?;
             let name =
                 name.as_name().map(|n| format!(" {}", String::from_utf8_lossy(n.as_bytes()))).unwrap_or_default();
+            let id = used.id.map_or_else(|| "a direct object".to_owned(), |id| id.to_string());
             let label = format!("the font{name} ({id})");
             match used.dict.get_name("Subtype").map(Name::as_bytes) {
                 Some(b"Type0") => self.composite_font(&reader, &used, &label, push)?,
                 Some(b"TrueType" | b"Type1" | b"MMType1") => simple_font(self, &reader, &used, &label, push)?,
                 _ => {}
             }
-            self.unicode_maps(&reader, &used, &label, push)?;
+            self.shown_codes(&reader, &used, &label, push)?;
         }
         Ok(())
     }
@@ -204,12 +225,12 @@ impl Document<'_> {
         Ok(())
     }
 
-    /// 8.4.5.8, 8.4.5.9: every code that is shown has a glyph and stands for
-    /// characters.
-    fn unicode_maps(&self, reader: &FontReader<'_, '_>, used: &Use, label: &str, push: &mut Push<'_>) -> Result<()> {
+    /// 8.4.5.6, 8.4.5.8, 8.4.5.9: every code that is shown has a glyph, the
+    /// width of this glyph, and stands for characters.
+    fn shown_codes(&self, reader: &FontReader<'_, '_>, used: &Use, label: &str, push: &mut Push<'_>) -> Result<()> {
         let map =
             match reader.get(reader.dict, "ToUnicode")?.as_reference().map(|id| self.file().get(id)).transpose()? {
-                Some(Some(IndirectBody::Stream(stream))) => Some(read_unicode(&self.stream_data(&stream)?)?),
+                Some(Some(IndirectBody::Stream(_))) => Some(to_unicode(self.file(), reader.dict)?),
                 _ => None,
             };
         if let Some(map) = &map
@@ -217,47 +238,77 @@ impl Document<'_> {
         {
             push("WTPDF 8.4.5.8", format!("the ToUnicode CMap of {label} shall not map to U+0000, U+FEFF or U+FFFE"));
         }
-        let composite = reader.dict.get_name("Subtype").is_some_and(|s| *s == "Type0");
-        // Other CMaps cannot be read yet, and the widths of standard fonts
-        // are not all known; neither says anything about the document.
+        // Damaged CMaps and lists of widths have messages of their own.
         let Ok(font) = GlyphFont::read(self.file(), reader.dict) else { return Ok(()) };
+        let kind = reader.dict.get_name("Subtype").map(Name::as_bytes);
+        let composite = kind == Some(b"Type0");
+        let has_program = matches!(kind, Some(b"Type0" | b"Type1" | b"MMType1" | b"TrueType"));
+        let program = has_program.then(|| FontProgram::read(self, reader)).transpose()?;
         let notdef = if composite { BTreeSet::new() } else { codes_of_notdef(reader)? };
-        let glyphs = if composite { glyph_map(self, reader)? } else { None };
-        let mut unmapped = BTreeSet::new();
-        let mut missing = BTreeSet::new();
-        for string in &used.strings {
+        // The codes with their CIDs, and whether they are visible.
+        let mut codes: BTreeMap<&[u8], (Option<i64>, bool)> = BTreeMap::new();
+        for (string, &rendered) in &used.strings {
             let mut rest = string.as_slice();
             while !rest.is_empty() {
-                let Ok(glyph) = font.next(rest) else {
-                    rest = &rest[1..];
-                    continue;
-                };
-                let (code, after) = rest.split_at(glyph.length.min(rest.len()));
+                let (length, cid) =
+                    if composite { font.next(rest).map_or((1, None), |g| (g.length, g.cid)) } else { (1, None) };
+                let (code, after) = rest.split_at(length.clamp(1, rest.len()));
                 rest = after;
-                let gid = match (&glyphs, glyph.cid) {
-                    (Some(map), Some(cid)) => {
-                        let at = usize::try_from(cid).unwrap_or(usize::MAX).saturating_mul(2);
-                        map.get(at..at.saturating_add(2)).map_or(0, |b| i64::from(u16::from_be_bytes([b[0], b[1]])))
-                    }
-                    (_, cid) => cid.unwrap_or(1),
-                };
-                if gid == 0 || glyph.cid == Some(0) || code.first().is_some_and(|c| notdef.contains(c)) {
-                    missing.insert(code.to_vec());
-                }
-                if map.as_ref().is_some_and(|m| !m.contains_key(code)) {
-                    unmapped.insert(code.to_vec());
-                }
+                codes.entry(code).or_insert((cid, false)).1 |= rendered;
             }
         }
-        if !missing.is_empty() {
-            push("WTPDF 8.4.5.9", format!("{} codes shown with {label} have no glyph (.notdef)", missing.len()));
+        let (mut missing, mut different, mut vertical) = (0, Vec::new(), 0);
+        for (&code, &(cid, rendered)) in &codes {
+            let selected = program.as_ref().map_or(Selected::Unknown, |p| p.select(code, cid));
+            if selected == Selected::Missing || code.first().is_some_and(|c| notdef.contains(c)) {
+                missing += 1;
+            }
+            let (Selected::Glyph(glyph), Some(program), true) =
+                (selected, program.as_ref().and_then(|p| p.program.as_ref()), rendered)
+            else {
+                continue;
+            };
+            let metrics = cid.and_then(|cid| font.cid_metrics(cid));
+            let width = metrics.map(|(width, _)| width).or_else(|| Some(font.next(code).ok()?.advance * 1000.0));
+            // A thousandth of the font size, and what rounding adds.
+            let differs = |a: f64, b: f64| (a - b).abs() > 1.001;
+            if let (Some(stated), Some(actual)) = (width, program.width(glyph))
+                && differs(stated, actual)
+            {
+                different.push((code, stated, actual));
+            }
+            if let (Some((_, Some([down, origin]))), Some((advance, top))) = (metrics, program.vertical(glyph))
+                && (differs(-down, advance) || top.is_some_and(|top| differs(origin, top)))
+            {
+                vertical += 1;
+            }
         }
-        if map.is_none() && !used.strings.is_empty() && needs_unicode(reader, composite)? {
-            push("WTPDF 8.4.5.8", format!("{label} shall have a ToUnicode CMap"));
+        if let Some((code, stated, actual)) = different.first() {
+            let code: String = code.iter().map(|b| format!("{b:02X}")).collect();
+            let more = if different.len() > 1 { format!(", and {} more", different.len() - 1) } else { String::new() };
+            let what = format!(
+                "{label} has other widths than its program: {stated:.0} instead of {actual:.0} for {code}{more}"
+            );
+            push("WTPDF 8.4.5.6", what);
         }
-        if !unmapped.is_empty() && needs_unicode(reader, composite)? {
-            let what = format!("the ToUnicode CMap of {label} lacks {} codes that are shown", unmapped.len());
-            push("WTPDF 8.4.5.8", what);
+        if vertical > 0 {
+            push("WTPDF 8.4.5.6", format!("W2 or DW2 of {label} differ from its program for {vertical} glyphs"));
+        }
+        if missing > 0 {
+            push("WTPDF 8.4.5.9", format!("{missing} codes shown with {label} have no glyph (.notdef)"));
+        }
+        let names = program.as_ref().and_then(|p| p.names.as_ref());
+        if needs_unicode(reader, &codes, names)? {
+            match &map {
+                None => push("WTPDF 8.4.5.8", format!("{label} shall have a ToUnicode CMap")),
+                Some(map) => {
+                    let unmapped = codes.keys().filter(|&&code| !map.contains_key(code)).count();
+                    if unmapped > 0 {
+                        let what = format!("the ToUnicode CMap of {label} lacks {unmapped} codes that are shown");
+                        push("WTPDF 8.4.5.8", what);
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -293,11 +344,25 @@ fn simple_font(
             push("WTPDF 8.4.5.7", format!("{label} {what}"));
         } else if used.rendered && !has_subtable(doc, &descriptor, &[(3, 1), (1, 0)]) {
             push("WTPDF 8.4.5.7", format!("the program of {label} shall have a cmap subtable (3, 1) or (1, 0)"));
-        } else if reader.get(&reader.dictionary(reader.dict, "Encoding")?, "Differences")? != Object::Null
-            && !has_subtable(doc, &descriptor, &[(3, 1)])
-        {
-            let what = "has Differences, so its program shall have a cmap subtable (3, 1)";
-            push("WTPDF 8.4.5.7", format!("{label} {what}"));
+        }
+        let differences = reader.get(&reader.dictionary(reader.dict, "Encoding")?, "Differences")?;
+        if !is_symbolic(reader)? && differences != Object::Null {
+            if !has_subtable(doc, &descriptor, &[(3, 1)]) {
+                let what = "has Differences, so its program shall have a cmap subtable (3, 1)";
+                push("WTPDF 8.4.5.7", format!("{label} {what}"));
+            }
+            for item in differences.as_array().unwrap_or_default() {
+                if let Object::Name(name) = reader.file.resolve(item)?
+                    && !std::str::from_utf8(name.as_bytes()).is_ok_and(is_listed)
+                    && name != ".notdef"
+                {
+                    let name = String::from_utf8_lossy(name.as_bytes()).into_owned();
+                    let what =
+                        format!("{label} has the name {name} in Differences, which is not in the Adobe Glyph List");
+                    push("WTPDF 8.4.5.7", what);
+                    break;
+                }
+            }
         }
     }
     Ok(())
@@ -400,50 +465,44 @@ fn is_latin(reader: &FontReader<'_, '_>, encoding: &Object) -> Result<bool> {
     Ok(base.as_name().is_some_and(|n| *n == "MacRomanEncoding" || *n == "WinAnsiEncoding"))
 }
 
-/// Whether the characters cannot be found without a ToUnicode CMap. Type 1
-/// and Type 3 fonts depend on the names of their glyphs, which are not
-/// examined.
-fn needs_unicode(reader: &FontReader<'_, '_>, composite: bool) -> Result<bool> {
-    if composite {
+/// Whether the characters of the codes cannot be found without a ToUnicode
+/// CMap.
+fn needs_unicode(
+    reader: &FontReader<'_, '_>,
+    codes: &BTreeMap<&[u8], (Option<i64>, bool)>,
+    names: Option<&BTreeMap<u8, String>>,
+) -> Result<bool> {
+    let kind = reader.dict.get_name("Subtype").map(Name::as_bytes);
+    if kind == Some(b"Type0") {
         let info = reader.dictionary(&reader.cid_font()?, "CIDSystemInfo")?;
         let Object::String(ordering) = reader.get(&info, "Ordering")? else { return Ok(true) };
         return Ok(![&b"GB1"[..], b"CNS1", b"Japan1", b"KR"].contains(&ordering.as_bytes()));
     }
     let encoding = reader.get(reader.dict, "Encoding")?;
-    let predefined = encoding
-        .as_name()
-        .is_some_and(|n| *n == "MacRomanEncoding" || *n == "MacExpertEncoding" || *n == "WinAnsiEncoding");
-    let true_type = reader.dict.get_name("Subtype").is_some_and(|s| *s == "TrueType");
-    Ok(true_type && !predefined && is_symbolic(reader)?)
+    if matches!(
+        encoding.as_name().map(Name::as_bytes),
+        Some(b"MacRomanEncoding" | b"MacExpertEncoding" | b"WinAnsiEncoding")
+    ) {
+        return Ok(false);
+    }
+    if kind == Some(b"TrueType") {
+        return is_symbolic(reader);
+    }
+    let of_type3;
+    let names = if kind == Some(b"Type3") {
+        of_type3 = differences(reader)?;
+        Some(&of_type3)
+    } else {
+        names
+    };
+    // Codes without a glyph have a message already.
+    let known = |name: &String| is_listed(name) || is_symbol(name) || name == ".notdef";
+    Ok(names.is_some_and(|names| codes.keys().any(|code| names.get(&code[0]).is_some_and(|name| !known(name)))))
 }
 
 /// The codes for which `Differences` names the glyph `.notdef`.
 fn codes_of_notdef(reader: &FontReader<'_, '_>) -> Result<BTreeSet<u8>> {
-    let mut out = BTreeSet::new();
-    let encoding = reader.dictionary(reader.dict, "Encoding")?;
-    let mut code = 0i64;
-    for item in reader.get(&encoding, "Differences")?.as_array().unwrap_or_default() {
-        match reader.file.resolve(item)? {
-            Object::Integer(i) => code = i,
-            Object::Name(name) => {
-                if name == ".notdef" {
-                    out.extend(u8::try_from(code));
-                }
-                code = code.saturating_add(1);
-            }
-            _ => {}
-        }
-    }
-    Ok(out)
-}
-
-/// The glyph of each CID, if a stream says so (Table 115).
-fn glyph_map(doc: &Document<'_>, reader: &FontReader<'_, '_>) -> Result<Option<Vec<u8>>> {
-    let map = reader.get(&reader.cid_font()?, "CIDToGIDMap")?;
-    match map.as_reference().map(|id| reader.file.get(id)).transpose()?.flatten() {
-        Some(IndirectBody::Stream(stream)) => Ok(Some(doc.stream_data(&stream)?)),
-        _ => Ok(None),
-    }
+    Ok(differences(reader)?.into_iter().filter(|(_, name)| name == ".notdef").map(|(code, _)| code).collect())
 }
 
 #[cfg(test)]

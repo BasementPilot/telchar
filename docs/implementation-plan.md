@@ -26,7 +26,7 @@ below close them.
 ## (done) M15 interactive forms (ADR 0009). Follow-ups: button icons, rich text
 ## (done) M16 annotations (ADR 0010). Follow-ups: curved paths, screen, 3D and rich media annotations, tagging annotations in existing files
 ## (done) M17 image gaps (ADR 0011). Follow-ups: `Interpolate`, colour chunks of PNG without a profile
-## (done) M18 font gaps (ADR 0012). Follow-ups: CFF2, vertical kerning, CFF in simple fonts
+## (done) M18 font gaps (ADR 0012)
 ## (done) M19 actions and presentations (ADR 0013). Follow-ups: events of annotations other than widgets, scripts in streams
 ## (done) M20 Type 3 fonts (ADR 0014)
 ## (done) M21 document parts and requirements (ADR 0015). Follow-ups: changing the parts of existing files, requirements with `Encrypt` and `DigSig`
@@ -34,28 +34,28 @@ below close them.
 ## (done) M23 measures and maps (ADR 0017). Follow-ups: changing the viewports of existing files
 ## (done) M24 forms data format (ADR 0018). Follow-ups: pages from templates, icons, East Asian encodings
 ## (done) M25 rich text (ADR 0019). Follow-ups: tab stops at given positions
-## (done) M26 applying redactions (ADR 0020). Follow-ups: text with other CMaps (M37)
+## (done) M26 applying redactions (ADR 0020)
 ## (done) M27 images (ADR 0021). Follow-ups: printing of alternate images in a viewer (M39)
 ## (done) M28 image filters (ADR 0022). Follow-ups: JPEG 2000 samples with 32 to 38 bits, and the colour spaces of ITU-T T.801 (not in `spec/`)
 ## (done) M29 content and graphics (ADR 0023). Follow-up: halftones in a program that applies them (Ghostscript)
 ## (done) M30 colour and print production (ADR 0024). Follow-up: spectral data with ISO 17972-4 and real CxF/X-4 files
 ## (done) M31 metadata and document data (ADR 0025).
-## (done) M32 structure (ADR 0026). Follow-up: WTPDF rules on widths and glyph names (with M37)
+## (done) M32 structure (ADR 0026)
 
 ## (done) M33 annotations (ADR 0027). Follow-ups: additional actions of screen annotations and `ExData` of projections (with M38), what only a viewer can show (with M39)
-## (done) M34 forms and actions (ADR 0028). Follow-ups: predefined CMaps in fields (with M37), what only a viewer can show (with M39)
+## (done) M34 forms and actions (ADR 0028). Follow-up: what only a viewer can show (with M39)
 ## (done) M35 security (ADR 0029). Follow-up: a check with Acrobat Reader (with M39)
 ## (done) M36 changing existing files (ADR 0030). Follow-up: portfolios and hybrid files in Acrobat Reader (with M39)
+## (done) M37 fonts (ADR 0031)
 
 ## Next: closing the gaps in PDF 2.0
 
 Every limitation in CONFORMANCE.md belongs to a milestone here or to "Left out on purpose"
 below. A milestone that closes a gap removes it from the matrix; one that finds a new gap adds it to both.
-M37 to M39 come in this order, unless something else is needed first. A milestone can be split into several commits.
+M38 to M39 come in this order, unless something else is needed first. A milestone can be split into several commits.
 
 | # | Milestone | Clauses | What is missing | Checked with, besides MuPDF and pypdf |
 |---|---|---|---|---|
-| M37 | Fonts | 9.2–9.10 | CFF2; Type 1 charstrings; CFF and Type 1 in simple fonts; variable fonts at a chosen instance; embedded CMap files and the other predefined CMaps, also for redactions; several characters per code; `StemV`; vertical kerning; GSUB ligatures and contextual forms; diagnostics of Type 3 bounding boxes and direct font objects; WTPDF rules on widths and glyph names | fontTools, PDFium |
 | M38 | Multimedia and 3D | 13, 12.5.6.18, 12.5.6.24, 12.5.6.25, 12.6.4.14, 12.6.4.16, 12.6.4.18, 12.10 | Screen annotations with renditions and additional actions, 3D annotations with views, rich media, their actions, geospatial data of 3D, `ExData` of 3D markup. The media are embedded, not interpreted | Acrobat Reader |
 | M39 | Tests that no program here could do | 7.5.8.4, 12.2–12.10, 14.12, ISO/TS 32003, 32004 | Layers by zoom and language, `ListMode`, `BM`, rollover and down appearances, also of buttons; sending and importing form data; portfolios, presentation steps, remote targets, measures, maps and printing of watermarks in a viewer; AES-GCM and integrity protection in a second reader; editing rich text; alternate images when printing; canonical equivalence of folder names | Acrobat Reader |
 
@@ -71,6 +71,9 @@ After that: PDF/A-4 and PDF/UA-2 identification schemas, checked with veraPDF.
   presentations; evaluating requirements; converting colours between devices and coordinates between map projections.
 - Scripts and actions from form data: an import never adds them to a document (ADR 0018).
 - Work of a layout library: line breaking, bidirectional text, rotating Latin text in vertical lines.
+- Shaping beyond what PDF itself defines: positions of combining marks
+  (GPOS), and scripts whose syllables are reordered, which are an error (ADR 0031). So are `avar` version 2 and fonts
+  with the expert encoding of CFF.
 - Limits that protect against malicious files, and choices of the writer that the standard permits, such as encodings.
 - Opening other files that a document or form data name, such as appearances in them; lists and links in rich text, whose
   format is not part of PDF.

@@ -49,6 +49,45 @@ impl Coverage {
     }
 }
 
+/// The classes of glyphs.
+#[derive(Debug, Clone)]
+pub(crate) enum ClassDef {
+    Array { start: u16, classes: Vec<u16> },
+    Ranges(Vec<(u16, u16, u16)>),
+}
+
+impl ClassDef {
+    /// All glyphs belong to the class 0.
+    pub(crate) fn none() -> Self {
+        Self::Ranges(Vec::new())
+    }
+
+    pub(crate) fn parse(data: &[u8], at: usize) -> Result<Self> {
+        let mut r = Reader::at(data, at);
+        match r.u16()? {
+            1 => {
+                let start = r.u16()?;
+                let n = r.u16()?;
+                Ok(Self::Array { start, classes: (0..n).map(|_| r.u16()).collect::<Result<_>>()? })
+            }
+            2 => {
+                let n = r.u16()?;
+                Ok(Self::Ranges((0..n).map(|_| Ok((r.u16()?, r.u16()?, r.u16()?))).collect::<Result<_>>()?))
+            }
+            _ => Ok(Self::Ranges(Vec::new())),
+        }
+    }
+
+    pub(crate) fn class(&self, glyph: u16) -> u16 {
+        match self {
+            Self::Array { start, classes } => {
+                glyph.checked_sub(*start).and_then(|i| classes.get(usize::from(i))).copied().unwrap_or(0)
+            }
+            Self::Ranges(r) => r.iter().find(|(s, e, _)| (*s..=*e).contains(&glyph)).map_or(0, |(_, _, c)| *c),
+        }
+    }
+}
+
 /// The subtables of every lookup that a feature named `tag` refers to, in
 /// lookup order, with their types. `extension` is the lookup type for
 /// subtables that are elsewhere.

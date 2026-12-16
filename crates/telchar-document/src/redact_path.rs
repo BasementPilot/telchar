@@ -2,7 +2,10 @@
 //! of filled and stroked paths, so that nothing of them remains in the file.
 
 use crate::annotation::Point;
+use crate::content::Operation;
 use crate::geometry::{Matrix, Rect};
+use crate::structure::err;
+use telchar_syntax::Result;
 
 /// Upper bound on the lines that stand for one curve.
 const MAX_STEPS: f64 = 64.0;
@@ -217,7 +220,7 @@ impl Subpath {
         bounds(std::iter::once(self.start).chain(self.segments.iter().flat_map(Segment::controls)))
     }
 
-    fn flattened(&self, tolerance: f64) -> Vec<Point> {
+    pub(crate) fn flattened(&self, tolerance: f64) -> Vec<Point> {
         let mut out = vec![self.start];
         for segment in &self.segments {
             let from = out.last().copied().unwrap_or(self.start);
@@ -225,6 +228,64 @@ impl Subpath {
         }
         out
     }
+}
+
+/// The operands, which shall be numbers.
+pub(crate) fn values<const N: usize>(op: &Operation) -> Result<[f64; N]> {
+    let mut out = [0.0; N];
+    for (value, o) in out.iter_mut().zip(&op.operands) {
+        *value = o.as_number().ok_or_else(|| err(format!("{} needs numbers (Annex A)", op.operator_str())))?;
+    }
+    Ok(out)
+}
+
+/// Carries out a path construction operator (Table 58), with the current
+/// point.
+pub(crate) fn construct(op: &Operation, path: &mut Vec<Subpath>, at: &mut Point) -> Result<()> {
+    let mut add = |segment: Segment, from: Point| {
+        // After `h`, a new subpath begins at the same point.
+        if path.last().is_none_or(|s| s.closed) {
+            path.push(Subpath { start: from, segments: Vec::new(), closed: false, offset: 0.0 });
+        }
+        if let Some(subpath) = path.last_mut() {
+            subpath.segments.push(segment);
+        }
+    };
+    match op.operator.as_slice() {
+        b"m" => {
+            let [x, y] = values(op)?;
+            *at = (x, y);
+            path.push(Subpath { start: *at, segments: Vec::new(), closed: false, offset: 0.0 });
+        }
+        b"re" => {
+            let [x, y, w, h] = values(op)?;
+            *at = (x, y);
+            path.push(Subpath::polygon(&[(x, y), (x + w, y), (x + w, y + h), (x, y + h)]));
+        }
+        b"h" => {
+            if let Some(last) = path.last_mut() {
+                last.closed = true;
+                *at = last.start;
+            }
+        }
+        b"l" => {
+            let [x, y] = values(op)?;
+            add(Segment::Line((x, y)), *at);
+            *at = (x, y);
+        }
+        kind => {
+            let segment = if kind == b"c" {
+                let [a, b, c, d, e, f] = values(op)?;
+                Segment::Curve((a, b), (c, d), (e, f))
+            } else {
+                let [a, b, c, d] = values(op)?;
+                if kind == b"v" { Segment::Curve(*at, (a, b), (c, d)) } else { Segment::Curve((a, b), (c, d), (c, d)) }
+            };
+            add(segment, *at);
+            *at = segment.end();
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn path_bounds(path: &[Subpath]) -> Option<Rect> {

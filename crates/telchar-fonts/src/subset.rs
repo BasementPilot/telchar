@@ -9,7 +9,7 @@
 use crate::font::Font;
 use crate::reader::font_error;
 use telchar_syntax::{Error, Result};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Tables copied into a subset, in tag order (as the directory requires).
 const KEPT_TABLES: [&[u8; 4]; 9] = [b"cvt ", b"fpgm", b"glyf", b"head", b"hhea", b"hmtx", b"loca", b"maxp", b"prep"];
@@ -54,11 +54,18 @@ pub fn subset_with_cmap(font: &Font, characters: &BTreeSet<char>) -> Result<Vec<
         };
         map.push((code, glyph));
     }
-    build(font, &map.iter().map(|&(_, g)| g).collect(), Some(cmap(&map)?))
+    build(font, &map.iter().map(|&(_, g)| g).collect(), Some(cmap(&map, 1)?))
+}
+
+/// Like [`subset`], for a symbolic simple TrueType font: a (3, 0) subtable
+/// maps the character codes to glyphs without any encoding (9.6.5.4).
+pub fn subset_with_codes(font: &Font, codes: &BTreeMap<u8, u16>) -> Result<Vec<u8>> {
+    let map: Vec<(u16, u16)> = codes.iter().map(|(&code, &glyph)| (0xF000 + u16::from(code), glyph)).collect();
+    build(font, &codes.values().copied().collect(), Some(cmap(&map, 0)?))
 }
 
 /// A `cmap` table with one subtable of format 4 for ascending codes.
-fn cmap(map: &[(u16, u16)]) -> Result<Vec<u8>> {
+fn cmap(map: &[(u16, u16)], encoding: u16) -> Result<Vec<u8>> {
     // Runs of codes with the same distance to their glyphs.
     let mut segments: Vec<(u16, u16, u16)> = Vec::new();
     for &(code, glyph) in map {
@@ -73,7 +80,7 @@ fn cmap(map: &[(u16, u16)]) -> Result<Vec<u8>> {
     let count = count.ok_or_else(|| font_error("too many characters for a simple font"))?;
     let entry_selector = 15 - count.leading_zeros() as u16;
     let search_range = 2u16 << entry_selector;
-    let mut words = vec![0, 1, 3, 1, 0, 12, 4, 16 + 8 * count, 0, count * 2];
+    let mut words = vec![0, 1, 3, encoding, 0, 12, 4, 16 + 8 * count, 0, count * 2];
     words.extend([search_range, entry_selector, count * 2 - search_range]);
     words.extend(segments.iter().map(|s| s.1));
     words.push(0);
@@ -167,7 +174,8 @@ pub(crate) fn assemble(tables: &[([u8; 4], Vec<u8>)]) -> Vec<u8> {
     }
     let search_range = (1u16 << entry_selector) * 16;
     let mut out = Vec::new();
-    out.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+    let is_cff = tables.iter().any(|(tag, _)| tag == b"CFF ");
+    out.extend_from_slice(if is_cff { b"OTTO" } else { &[0, 1, 0, 0] });
     out.extend_from_slice(&n.to_be_bytes());
     out.extend_from_slice(&search_range.to_be_bytes());
     out.extend_from_slice(&entry_selector.to_be_bytes());

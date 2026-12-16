@@ -1,6 +1,8 @@
-//! Type 2 charstrings (Adobe Technical Note #5177): the programs that draw
-//! the glyphs of CFF fonts.
+//! Type 2 charstrings (Adobe Technical Note #5177), also with the changes for
+//! CFF2 (ISO/IEC 14496-22): the programs that draw the glyphs of CFF fonts.
 
+use crate::cff::blend;
+use crate::outline::{Outline, Segment};
 use crate::reader::font_error;
 use telchar_syntax::Result;
 use std::collections::BTreeSet;
@@ -31,20 +33,12 @@ pub(crate) fn bias(count: usize) -> i64 {
     }
 }
 
-/// A part of an outline, with absolute coordinates.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Segment {
-    Move([f64; 2]),
-    Line([f64; 2]),
-    Curve([f64; 6]),
-}
-
 /// The result of a charstring.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Glyph {
     /// The difference to `nominalWidthX`, if given.
-    width: Option<f64>,
-    segments: Vec<Segment>,
+    pub(crate) width: Option<f64>,
+    pub(crate) outline: Outline,
     /// The subroutines that were called.
     pub(crate) global: BTreeSet<usize>,
     pub(crate) local: BTreeSet<usize>,
@@ -56,43 +50,7 @@ pub(crate) struct Glyph {
 impl Glyph {
     /// Adds the outline of another glyph, moved by (dx, dy).
     pub(crate) fn add(&mut self, other: &Self, dx: f64, dy: f64) {
-        self.segments.extend(other.segments.iter().map(|s| match *s {
-            Segment::Move([x, y]) => Segment::Move([x + dx, y + dy]),
-            Segment::Line([x, y]) => Segment::Line([x + dx, y + dy]),
-            Segment::Curve([a, b, c, d, e, f]) => Segment::Curve([a + dx, b + dy, c + dx, d + dy, e + dx, f + dy]),
-        }));
-    }
-
-    /// The exact bounding box; `None` without an outline.
-    pub(crate) fn bbox(&self) -> Option<[f64; 4]> {
-        let mut bbox: Option<[f64; 4]> = None;
-        let mut include = |[x, y]: [f64; 2]| {
-            let [left, bottom, right, top] = bbox.unwrap_or([x, y, x, y]);
-            bbox = Some([left.min(x), bottom.min(y), right.max(x), top.max(y)]);
-        };
-        let mut from = [0.0, 0.0];
-        // The start of a contour counts when something is drawn from there.
-        let mut start = None;
-        for segment in &self.segments {
-            match *segment {
-                Segment::Move(p) => {
-                    start = Some(p);
-                    from = p;
-                }
-                Segment::Line(p) => {
-                    start.take().into_iter().chain([p]).for_each(&mut include);
-                    from = p;
-                }
-                Segment::Curve([a, b, c, d, e, f]) => {
-                    start.take().into_iter().chain([[e, f]]).for_each(&mut include);
-                    for t in extrema([from[0], a, c, e]).into_iter().chain(extrema([from[1], b, d, f])).flatten() {
-                        include([bezier([from[0], a, c, e], t), bezier([from[1], b, d, f], t)]);
-                    }
-                    from = [e, f];
-                }
-            }
-        }
-        bbox
+        self.outline.add(&other.outline, [1.0, 0.0, 0.0, 1.0, dx, dy]);
     }
 
     /// The outline as a charstring without subroutines and hints.
@@ -102,7 +60,7 @@ impl Glyph {
             number(&mut out, width);
         }
         let mut at = [0.0, 0.0];
-        for segment in &self.segments {
+        for segment in &self.outline.segments {
             let (points, operator): (&[f64], u8) = match segment {
                 Segment::Move(p) => (p, 21),
                 Segment::Line(p) => (p, 5),
@@ -120,25 +78,49 @@ impl Glyph {
     }
 }
 
-/// Where a coordinate of a curve has its extrema, between its ends.
-fn extrema([p0, p1, p2, p3]: [f64; 4]) -> [Option<f64>; 2] {
-    // The derivative is proportional to a t² + b t + c.
-    let (a, b, c) = (p3 - 3.0 * p2 + 3.0 * p1 - p0, 2.0 * (p2 - 2.0 * p1 + p0), p1 - p0);
-    let inside = |t: f64| (t > 0.0 && t < 1.0).then_some(t);
-    if a.abs() < 1e-9 {
-        return [inside(-c / b), None];
+/// Writes an operator with its operands, divided into several ones if Type 2
+/// charstrings do not permit so many operands.
+pub(crate) fn write_operator(out: &mut Vec<u8>, args: &[f64], operator: u8) -> Result<()> {
+    const LIMIT: usize = 48;
+    let mut write = |args: &[f64], operator: u8| {
+        args.iter().for_each(|&v| number(out, v));
+        out.push(operator);
+    };
+    if args.len() <= LIMIT {
+        write(args, operator);
+        return Ok(());
     }
-    let root = (b * b - 4.0 * a * c).sqrt();
-    [inside((-b + root) / (2.0 * a)), inside((-b - root) / (2.0 * a))]
-}
-
-fn bezier([p0, p1, p2, p3]: [f64; 4], t: f64) -> f64 {
-    let u = 1.0 - t;
-    u * u * u * p0 + 3.0 * u * u * t * p1 + 3.0 * u * t * t * p2 + t * t * t * p3
+    let mut rest = args;
+    match operator {
+        5..=8 => args.chunks(LIMIT).for_each(|chunk| write(chunk, operator)),
+        24 | 25 => {
+            let (first, second) = args.split_at(args.len() - if operator == 24 { 2 } else { 6 });
+            let (one, other) = if operator == 24 { (8, 5) } else { (5, 8) };
+            first.chunks(LIMIT).for_each(|chunk| write(chunk, one));
+            write(second, other);
+        }
+        // An even number of curves keeps the direction of the next one; an
+        // additional operand belongs to the first or the last curve.
+        26 | 27 | 30 | 31 => {
+            if operator < 30 && args.len() % 4 == 1 {
+                let (first, others) = args.split_at(41);
+                write(first, operator);
+                rest = others;
+            }
+            while rest.len() > LIMIT {
+                let (first, others) = rest.split_at(40);
+                write(first, operator);
+                rest = others;
+            }
+            write(rest, operator);
+        }
+        _ => return Err(font_error("too many operands for a Type 2 charstring")),
+    }
+    Ok(())
 }
 
 /// Writes a number: an integer if possible, otherwise 16.16 fixed.
-fn number(out: &mut Vec<u8>, value: f64) {
+pub(crate) fn number(out: &mut Vec<u8>, value: f64) {
     let fixed = (value * 65536.0).round().clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32;
     if fixed & 0xFFFF != 0 {
         out.push(255);
@@ -154,9 +136,21 @@ fn number(out: &mut Vec<u8>, value: f64) {
     }
 }
 
+/// What a charstring of a CFF2 font needs besides its subroutines.
+#[derive(Clone, Copy)]
+pub(crate) struct Variation<'a> {
+    /// The factors of the regions for each set of them.
+    pub(crate) scalars: &'a [Vec<f64>],
+    /// The set that the charstring starts with.
+    pub(crate) index: usize,
+}
+
 #[derive(Default)]
-struct State {
+struct State<'a> {
     glyph: Glyph,
+    variation: Option<Variation<'a>>,
+    /// The same program without variations and subroutines.
+    program: Option<Vec<u8>>,
     stack: Vec<f64>,
     at: [f64; 2],
     stems: usize,
@@ -164,7 +158,26 @@ struct State {
     storage: Vec<f64>,
 }
 
-impl State {
+impl State<'_> {
+    /// Adds an operator with the operands on the stack to the new program.
+    fn record(&mut self, operator: &[u8]) -> Result<()> {
+        let Some(program) = &mut self.program else { return Ok(()) };
+        match *operator {
+            [operator] => write_operator(program, &self.stack, operator)?,
+            _ => {
+                self.stack.iter().for_each(|&v| number(program, v));
+                program.extend(operator);
+            }
+        }
+        Ok(())
+    }
+
+    /// `blend` of CFF2: adds the differences of the regions to values.
+    fn blend(&mut self) -> Result<()> {
+        let factors = self.variation.and_then(|v| v.scalars.get(v.index));
+        blend(&mut self.stack, factors.ok_or_else(|| font_error("vsindex out of range"))?)
+    }
+
     fn pop(&mut self) -> Result<f64> {
         self.stack.pop().ok_or_else(|| font_error("charstring operator without operands"))
     }
@@ -191,13 +204,13 @@ impl State {
 
     fn move_by(&mut self, dx: f64, dy: f64) {
         let p = self.step(dx, dy);
-        self.glyph.segments.push(Segment::Move(p));
+        self.glyph.outline.segments.push(Segment::Move(p));
         self.stack.clear();
     }
 
     fn line(&mut self, dx: f64, dy: f64) {
         let p = self.step(dx, dy);
-        self.glyph.segments.push(Segment::Line(p));
+        self.glyph.outline.segments.push(Segment::Line(p));
     }
 
     fn lines(&mut self, args: &[f64]) {
@@ -208,7 +221,7 @@ impl State {
         let [a, b] = self.step(d[0], d[1]);
         let [c, e] = self.step(d[2], d[3]);
         let [f, g] = self.step(d[4], d[5]);
-        self.glyph.segments.push(Segment::Curve([a, b, c, e, f, g]));
+        self.glyph.outline.segments.push(Segment::Curve([a, b, c, e, f, g]));
     }
 
     fn curves(&mut self, args: &[f64]) {
@@ -373,15 +386,44 @@ impl State {
 
 /// Runs a charstring.
 pub(crate) fn run(program: &[u8], subrs: &Subroutines<'_>) -> Result<Glyph> {
-    let mut state = State::default();
+    execute(program, subrs, State::default()).map(|(glyph, _)| glyph)
+}
+
+/// Runs a charstring and also returns one that draws the same without
+/// subroutines and, for CFF2 fonts, without variations. Programs of CFF2
+/// fonts get the width `width` (as a difference to `nominalWidthX`).
+pub(crate) fn resolve(
+    program: &[u8],
+    subrs: &Subroutines<'_>,
+    variation: Option<(Variation<'_>, f64)>,
+) -> Result<(Glyph, Vec<u8>)> {
+    let mut start = Vec::new();
+    if let Some((_, width)) = variation {
+        number(&mut start, width);
+    }
+    let state = State {
+        has_width: variation.is_some(),
+        variation: variation.map(|(v, _)| v),
+        program: Some(start),
+        ..State::default()
+    };
+    execute(program, subrs, state)
+}
+
+fn execute<'a>(program: &'a [u8], subrs: &Subroutines<'a>, mut state: State<'_>) -> Result<(Glyph, Vec<u8>)> {
     let mut calls: Vec<&[u8]> = Vec::new();
+    let is_cff2 = state.variation.is_some();
     let mut code = program;
     for _ in 0..MAX_STEPS {
         let Some((&b0, rest)) = code.split_first() else {
             // A subroutine without `return` ends as well.
             match calls.pop() {
                 Some(caller) => code = caller,
-                None => return Ok(state.glyph),
+                None => {
+                    let mut program = state.program.unwrap_or_default();
+                    program.push(ENDCHAR);
+                    return Ok((state.glyph, program));
+                }
             }
             continue;
         };
@@ -413,22 +455,34 @@ pub(crate) fn run(program: &[u8], subrs: &Subroutines<'_>) -> Result<Glyph> {
             continue;
         }
         match b0 {
-            1 | 3 | 18 | 23 => state.hints(),
-            19 | 20 => {
+            1 | 3 | 18 | 23 => {
+                state.record(&[b0])?;
                 state.hints();
-                take(state.stems.div_ceil(8))?;
+            }
+            19 | 20 => {
+                state.record(&[b0])?;
+                state.hints();
+                let mask = take(state.stems.div_ceil(8))?;
+                if let Some(program) = &mut state.program {
+                    program.extend(mask);
+                }
             }
             21 => {
+                state.record(&[b0])?;
                 state.width(state.stack.len() > 2);
                 let (dy, dx) = (state.pop()?, state.pop()?);
                 state.move_by(dx, dy);
             }
             22 | 4 => {
+                state.record(&[b0])?;
                 state.width(state.stack.len() > 1);
                 let d = state.pop()?;
                 if b0 == 22 { state.move_by(d, 0.0) } else { state.move_by(0.0, d) }
             }
-            5..=8 | 24..=27 | 30 | 31 => state.draw(b0),
+            5..=8 | 24..=27 | 30 | 31 => {
+                state.record(&[b0])?;
+                state.draw(b0);
+            }
             10 | 29 => {
                 let number = state.pop()? as i64;
                 let (list, used) = if b0 == 10 {
@@ -450,15 +504,26 @@ pub(crate) fn run(program: &[u8], subrs: &Subroutines<'_>) -> Result<Glyph> {
                 Some(caller) => code = caller,
                 None => return Err(font_error("return outside of a subroutine")),
             },
-            ENDCHAR => {
+            15 if is_cff2 => {
+                let index = state.pop()?;
+                if let Some(variation) = &mut state.variation {
+                    variation.index = index.max(0.0) as usize;
+                }
+            }
+            16 if is_cff2 => state.blend()?,
+            ENDCHAR if !is_cff2 => {
+                state.record(&[b0])?;
                 state.width(matches!(state.stack.len(), 1 | 5));
                 if let &[dx, dy, base, accent] = state.stack.as_slice() {
                     state.glyph.parts = Some((dx, dy, base as u8, accent as u8));
                 }
-                return Ok(state.glyph);
+                return Ok((state.glyph, state.program.unwrap_or_default()));
             }
             12 => match take(1)?[0] {
-                operator @ 34..=37 => state.flex(operator)?,
+                operator @ 34..=37 => {
+                    state.record(&[b0, operator])?;
+                    state.flex(operator)?;
+                }
                 operator => state.arithmetic(operator)?,
             },
             _ => return Err(font_error(format!("unknown charstring operator {b0}"))),
@@ -488,9 +553,9 @@ mod tests {
         // Width, stems and a mask, whose byte is not an operator.
         let g = glyph(&[7, 10, 20, 30, 40, 1018, 1, 2, 1019, 1014, 5, 6, 1021, 10, 20, 1006, 1, 2, 1005, 1014]);
         assert_eq!(g.width, Some(7.0));
-        assert_eq!(g.segments, [Move([5.0, 6.0]), Line([15.0, 6.0]), Line([15.0, 26.0]), Line([16.0, 28.0])]);
-        assert_eq!(g.bbox(), Some([5.0, 6.0, 16.0, 28.0]));
-        let curves = |items: &[i32]| glyph(&[&[0, 1022], items, &[1014]].concat()).segments[1..].to_vec();
+        assert_eq!(g.outline.segments, [Move([5.0, 6.0]), Line([15.0, 6.0]), Line([15.0, 26.0]), Line([16.0, 28.0])]);
+        assert_eq!(g.outline.bbox(), Some([5.0, 6.0, 16.0, 28.0]));
+        let curves = |items: &[i32]| glyph(&[&[0, 1022], items, &[1014]].concat()).outline.segments[1..].to_vec();
         assert_eq!(curves(&[1, 2, 3, 4, 5, 6, 1008]), [Curve([1.0, 2.0, 4.0, 6.0, 9.0, 12.0])]);
         assert_eq!(curves(&[1, 2, 3, 4, 5, 6, 7, 8, 1024])[1], Line([16.0, 20.0]));
         assert_eq!(curves(&[7, 8, 1, 2, 3, 4, 5, 6, 1025])[1], Curve([8.0, 10.0, 11.0, 14.0, 16.0, 20.0]));
@@ -519,9 +584,9 @@ mod tests {
     fn bounding_boxes_are_exact() {
         // A curve reaches three quarters of the height of its controls.
         let g = glyph(&[0, 0, 1021, 0, 100, 60, 0, 0, -100, 1008, 1014]);
-        assert_eq!(g.bbox(), Some([0.0, 0.0, 60.0, 75.0]));
-        assert_eq!(glyph(&[1014]).bbox(), None);
-        assert_eq!(glyph(&[50, 50, 1021, 1014]).bbox(), None);
+        assert_eq!(g.outline.bbox(), Some([0.0, 0.0, 60.0, 75.0]));
+        assert_eq!(glyph(&[1014]).outline.bbox(), None);
+        assert_eq!(glyph(&[50, 50, 1021, 1014]).outline.bbox(), None);
     }
 
     #[test]
@@ -541,7 +606,7 @@ mod tests {
         ] {
             let mut items = items.to_vec();
             items.extend([1021, 1014]);
-            assert_eq!(glyph(&items).segments, [Segment::Move(expected)], "{items:?}");
+            assert_eq!(glyph(&items).outline.segments, [Segment::Move(expected)], "{items:?}");
         }
     }
 
@@ -551,8 +616,8 @@ mod tests {
             glyph(&[9, 1, 2, 1021, 107, 107, 107, 107, 1005, 1, 2, 3, 4, 5, 6, 1008, 1, 3, 1012, 1012, 0, 1005, 1014]);
         let again = run(&g.to_charstring(), &NONE).unwrap();
         assert_eq!(again.width, Some(9.0));
-        assert_eq!(again.segments.len(), g.segments.len());
-        let (a, b) = (g.bbox().unwrap(), again.bbox().unwrap());
+        assert_eq!(again.outline.segments.len(), g.outline.segments.len());
+        let (a, b) = (g.outline.bbox().unwrap(), again.outline.bbox().unwrap());
         assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-4), "{a:?} {b:?}");
     }
 
@@ -582,5 +647,65 @@ mod tests {
         let subrs = Subroutines { data: &body, global: &[], local: std::slice::from_ref(&range) };
         assert!(run(&body, &subrs).is_err());
         assert!(run(&program(&[1, 1012, 1023]).repeat(600), &NONE).is_err(), "the stack overflows");
+    }
+
+    #[test]
+    fn programs_without_subroutines() {
+        let body = program(&[3, 4, 1005, 1011]);
+        let range = 0..body.len();
+        let subrs = Subroutines { data: &body, global: &[], local: std::slice::from_ref(&range) };
+        let code = [program(&[7, 1, 2, 1018, 1019]), vec![0x80], program(&[5, 6, 1021, -107, 1010, 1014])].concat();
+        let (glyph, resolved) = resolve(&code, &subrs, None).unwrap();
+        let expected = [program(&[7, 1, 2, 1018, 1019]), vec![0x80], program(&[5, 6, 1021, 3, 4, 1005, 1014])].concat();
+        assert_eq!(resolved, expected);
+        assert_eq!(run(&resolved, &NONE).unwrap().outline, glyph.outline);
+    }
+
+    #[test]
+    fn variations() {
+        let scalars = [vec![], vec![0.5, 1.0]];
+        let variation = Variation { scalars: &scalars, index: 0 };
+        // The set 1 has two regions: 10 + 4/2 + 1 and 20 + 6/2 - 1.
+        let code = program(&[1, 1015, 10, 20, 4, 1, 6, -1, 2, 1016, 1021, 1, 2, 1005]);
+        let (glyph, resolved) = resolve(&code, &NONE, Some((variation, 99.0))).unwrap();
+        assert_eq!(glyph.outline.segments, [Segment::Move([13.0, 22.0]), Segment::Line([14.0, 24.0])]);
+        assert_eq!(resolved, program(&[99, 13, 22, 1021, 1, 2, 1005, 1014]));
+        for wrong in [&[1, 2, 1016][..], &[9, 1015, 0, 1016], &[1, 1015, 1, 2, 1, 1016], &[1014], &[1011]] {
+            assert!(resolve(&program(wrong), &NONE, Some((variation, 0.0))).is_err(), "{wrong:?}");
+        }
+        assert!(run(&program(&[0, 1016]), &NONE).is_err());
+    }
+
+    #[test]
+    fn long_operators_are_divided() {
+        for (operator, counts) in [
+            (5, vec![50, 200]),
+            (6, vec![49, 100]),
+            (7, vec![97]),
+            (8, vec![54, 150]),
+            (24, vec![50, 98]),
+            (25, vec![50, 106]),
+            (26, vec![52, 53, 101]),
+            (27, vec![52, 53, 161]),
+            (30, vec![52, 53, 56, 97]),
+            (31, vec![52, 53, 56, 97, 100]),
+        ] {
+            for count in counts {
+                let args: Vec<f64> = (0..count).map(|i| f64::from(i % 7 - 2)).collect();
+                let draw = |written: bool| {
+                    let mut code = program(&[0, 0, 1021]);
+                    if written {
+                        write_operator(&mut code, &args, operator).unwrap();
+                    } else {
+                        args.iter().for_each(|&v| number(&mut code, v));
+                        code.push(operator);
+                    }
+                    code.push(ENDCHAR);
+                    run(&code, &NONE).unwrap().outline
+                };
+                assert_eq!(draw(false), draw(true), "{operator} {count}");
+            }
+        }
+        assert!(write_operator(&mut Vec::new(), &[0.0; 50], 1).is_err());
     }
 }

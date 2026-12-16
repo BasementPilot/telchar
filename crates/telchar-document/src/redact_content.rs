@@ -10,7 +10,8 @@ use crate::geometry::{Matrix, Rect};
 use crate::glyph_font::{Glyph, GlyphFont};
 use crate::redact_image::{CleanImage, clean_image, plain_stream};
 use crate::redact_path::{
-    Region, Segment, Subpath, bounds, crosses, cut_fill, cut_stroke, intersection, path_bounds, rects_touch,
+    Region, Segment, Subpath, bounds, construct, crosses, cut_fill, cut_stroke, intersection, path_bounds, rects_touch,
+    values,
 };
 use crate::rewrite::Rewrite;
 use crate::structure::err;
@@ -183,6 +184,8 @@ struct Mark {
     /// The position of its operator in the new content.
     at: usize,
     changed: bool,
+    /// Strings have their characters in reverse order (14.8.2.5.3).
+    reversed: bool,
 }
 
 /// The interpretation of one content stream.
@@ -247,14 +250,6 @@ fn number(v: f64) -> Object {
 
 fn numbers(v: &[f64]) -> Vec<Object> {
     v.iter().copied().map(number).collect()
-}
-
-fn values<const N: usize>(op: &Operation) -> Result<[f64; N]> {
-    let mut out = [0.0; N];
-    for (value, o) in out.iter_mut().zip(&op.operands) {
-        *value = o.as_number().ok_or_else(|| err(format!("{} needs numbers (Annex A)", op.operator_str())))?;
-    }
-    Ok(out)
 }
 
 fn corners(r: &Rect, m: &Matrix) -> [Point; 4] {
@@ -562,7 +557,10 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
             }
             b"Tj" | b"TJ" | b"'" | b"\"" => return self.show(run, op),
 
-            b"BMC" | b"BDC" => run.marks.push(Mark { at: run.out.len(), changed: false }),
+            b"BMC" | b"BDC" => {
+                let reversed = op.operands.first().and_then(Object::as_name).is_some_and(|n| *n == "ReversedChars");
+                run.marks.push(Mark { at: run.out.len(), changed: false, reversed });
+            }
             b"EMC" => match run.marks.pop() {
                 Some(mark) if mark.changed => self.clean_properties(run, mark.at)?,
                 Some(_) => {}
@@ -685,8 +683,15 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
         self.flush_colors(run, [true, true]);
         let clips = run.state.text.mode >= 4;
         let is_hit = |p: &Piece| matches!(p, Piece::Glyph { hit: true, .. });
-        for piece in &pieces {
+        // The order of reading.
+        let reversed = run.marks.iter().any(|mark| mark.reversed);
+        let mut reading: Vec<&Piece> = pieces.iter().collect();
+        if reversed {
+            reading.split_mut(|p| matches!(p, Piece::End)).for_each(<[&Piece]>::reverse);
+        }
+        for piece in reading {
             if let Piece::Glyph { glyph, hit, from, to, size, .. } = piece {
+                let (from, to) = if reversed { (to, from) } else { (from, to) };
                 let text = glyph.text.as_deref();
                 if *hit {
                     self.found.unknown_glyphs += usize::from(text.is_none());
@@ -745,6 +750,7 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
                     }
                     string.extend(code);
                 }
+                Piece::End => {}
                 Piece::Adjustment(_) if run.text.moved => {}
                 Piece::Adjustment(value) => {
                     if !string.is_empty() {
@@ -809,6 +815,7 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
                     glyph: Box::new(glyph),
                 });
             }
+            out.push(Piece::End);
         }
         Ok(out)
     }
@@ -1182,6 +1189,8 @@ enum Piece {
         size: f64,
     },
     Adjustment(f64),
+    /// The end of a string.
+    End,
 }
 
 impl Run {
@@ -1237,53 +1246,7 @@ impl Run {
     }
 
     fn construct(&mut self, op: Operation) -> Result<()> {
-        let mut add = |segment: Segment, from: Point| {
-            // After `h`, a new subpath begins at the same point.
-            if self.path.last().is_none_or(|s| s.closed) {
-                self.path.push(Subpath { start: from, segments: Vec::new(), closed: false, offset: 0.0 });
-            }
-            if let Some(subpath) = self.path.last_mut() {
-                subpath.segments.push(segment);
-            }
-        };
-        match op.operator.as_slice() {
-            b"m" => {
-                let [x, y] = values(&op)?;
-                self.at = (x, y);
-                self.path.push(Subpath { start: self.at, segments: Vec::new(), closed: false, offset: 0.0 });
-            }
-            b"re" => {
-                let [x, y, w, h] = values(&op)?;
-                self.at = (x, y);
-                self.path.push(Subpath::polygon(&[(x, y), (x + w, y), (x + w, y + h), (x, y + h)]));
-            }
-            b"h" => {
-                if let Some(last) = self.path.last_mut() {
-                    last.closed = true;
-                    self.at = last.start;
-                }
-            }
-            b"l" => {
-                let [x, y] = values(&op)?;
-                add(Segment::Line((x, y)), self.at);
-                self.at = (x, y);
-            }
-            kind => {
-                let segment = if kind == b"c" {
-                    let [a, b, c, d, e, f] = values(&op)?;
-                    Segment::Curve((a, b), (c, d), (e, f))
-                } else {
-                    let [a, b, c, d] = values(&op)?;
-                    if kind == b"v" {
-                        Segment::Curve(self.at, (a, b), (c, d))
-                    } else {
-                        Segment::Curve((a, b), (c, d), (c, d))
-                    }
-                };
-                add(segment, self.at);
-                self.at = segment.end();
-            }
-        }
+        construct(&op, &mut self.path, &mut self.at)?;
         self.path_ops.push(op);
         Ok(())
     }

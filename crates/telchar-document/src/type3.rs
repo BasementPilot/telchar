@@ -162,6 +162,8 @@ impl Type3Entry {
             kerning: vec![0.0; glyphs.len()],
             vertical: false,
             single_byte: true,
+            replacements: Vec::new(),
+            reversed_words: Vec::new(),
         })
     }
 
@@ -352,7 +354,8 @@ impl DocumentBuilder {
         let list = self.add_object(Object::Array(list));
         let encoding =
             Dictionary::new().with("Type", Object::name("Encoding")).with("Differences", Object::Array(differences));
-        let unicode = unicode_cmap(codes.iter().map(|(&code, &c)| (u16::from(code), c)), 1);
+        let texts: Vec<(u16, String)> = codes.iter().map(|(&code, &c)| (code.into(), c.into())).collect();
+        let unicode = unicode_cmap(texts.iter().map(|(code, text)| (*code, text.as_str())), 1);
         let unicode = self.add_stream(Dictionary::new(), unicode.as_bytes());
         let bounds = bounds.unwrap_or(Rect::from_size(0.0, 0.0)).to_object();
         let mut dict = Dictionary::new()

@@ -45,4 +45,5 @@ clause-level status.
 | M34 | Forms and actions: icons, captions and other looks of buttons, all submit options, more fonts in fields, tab stops and vertical alignment of rich text, all entries of form data, scripts in streams | 12.5.6.19, 12.6.4, 12.7 | Done |
 | M35 | Security: encryption for recipients, PKCS #12, seed values, legal attestations, all entries of signatures and validation data, delta and indirect revocation lists, name and policy constraints, templates and structure after signing | 7.6.5, 7.6.7, 12.7.5.5, 12.8 | Done |
 | M36 | Changing existing files: form fields on templates, pages made from templates, also those of form data; collections, attached files, viewports, document parts and requirements of existing files; hybrid-reference files; all hint tables of linearized files | 7.5.8.4, 12.3.5, 12.7.7, 12.7.8, 12.9, 12.11, 14.12, Annex F | Done |
-| M37–M39 | The remaining gaps, listed in docs/implementation-plan.md | 7–14 | Planned |
+| M37 | Fonts: Type 1, CFF and CFF2, instances of variable fonts, simple fonts, shaping with ligatures and Arabic forms, all predefined and embedded CMaps, diagnostics of Type 3 glyphs and of fonts in WTPDF | 9.2–9.10, 14.8.2.5.3 | Done |
+| M38–M39 | The remaining gaps, listed in docs/implementation-plan.md | 7–14 | Planned |

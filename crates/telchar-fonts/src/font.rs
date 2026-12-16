@@ -1,9 +1,16 @@
 //! TrueType / OpenType (glyf) font parsing: table directory and the tables
 //! PDF embedding needs (ISO 32000-2 9.6.3, 9.8, 9.9; ISO/IEC 14496-22).
 
-use crate::cff::Cff;
+use crate::cff::{self, Cff};
+use crate::cff2;
+use crate::glyf;
+use crate::glyph_name;
 use crate::kerning::Kerning;
+use crate::outline::Outline;
 use crate::reader::{Reader, font_error, u16_at};
+use crate::subset::assemble;
+use crate::type1;
+use crate::variation::{self, Axis, NamedInstance, Store, Tables};
 use crate::vertical::Vertical;
 use telchar_syntax::{Error, Result};
 use std::collections::BTreeMap;
@@ -65,8 +72,8 @@ impl Permissions {
 pub enum Outlines {
     /// TrueType outlines (`glyf`/`loca`); embedded as FontFile2 (Table 124).
     TrueType,
-    /// CFF outlines (`CFF ` table) in an OpenType wrapper; embedded as
-    /// FontFile3 (Table 124). The glyphs can have names or CIDs.
+    /// CFF outlines, also those converted from CFF2 and Type 1 programs;
+    /// embedded as FontFile3 (Table 124). The glyphs can have names or CIDs.
     Cff,
 }
 
@@ -99,7 +106,7 @@ pub struct FontMetrics {
     pub serif: Option<bool>,
 }
 
-/// A parsed TrueType or OpenType font.
+/// A parsed font.
 #[derive(Debug, Clone)]
 pub struct Font {
     data: Vec<u8>,
@@ -113,26 +120,243 @@ pub struct Font {
     family_name: Option<String>,
     permissions: Permissions,
     kerning: Kerning,
+    vertical_kerning: Kerning,
     outlines: Outlines,
     vertical: Vertical,
+    /// The encoding of a CFF or Type 1 program that is no OpenType font.
+    encoding: BTreeMap<u8, u16>,
+    axes: Vec<Axis>,
+    instances: Vec<NamedInstance>,
+    /// Where an instance of a variable font is, from -1 to 1 for each axis.
+    /// Empty for the default instance.
+    coordinates: Vec<f64>,
+}
+
+/// Tables that only variable fonts have, or that no longer apply.
+const VARIATION_TABLES: [&[u8; 4]; 10] =
+    [b"CFF2", b"DSIG", b"HVAR", b"MVAR", b"STAT", b"VVAR", b"avar", b"cvar", b"fvar", b"gvar"];
+
+impl FontMetrics {
+    fn unknown() -> Self {
+        Self {
+            units_per_em: 1000,
+            bbox: [0; 4],
+            ascent: 0,
+            descent: 0,
+            line_gap: 0,
+            cap_height: 0,
+            x_height: 0,
+            italic_angle: 0.0,
+            fixed_pitch: false,
+            weight: 400,
+            italic: false,
+            serif: None,
+        }
+    }
 }
 
 impl Font {
-    /// Parses a TrueType or OpenType font program (sfnt version 0x00010000,
-    /// 'true' or 'OTTO').
+    /// Parses a font program: TrueType or OpenType (sfnt version 0x00010000,
+    /// 'true' or 'OTTO'), CFF, or Type 1 (PFB or PFA).
     ///
-    /// OpenType fonts with CFF2 outlines are unsupported.
+    /// Variable fonts have the default values of their axes; see
+    /// [`Font::instance`] for others.
     /// Font collections ('ttcf') need an index via [`Font::from_collection`].
     pub fn parse(data: impl Into<Vec<u8>>) -> Result<Self> {
         let data = data.into();
+        if type1::is_type1(&data) {
+            let converted = type1::convert(&data)?;
+            return Self::from_cff(converted.cff, Some(converted.encoding));
+        }
+        // Version 1 of the Compact Font Format.
+        if data.starts_with(&[1, 0]) {
+            return Self::from_cff(data, None);
+        }
         let mut r = Reader::new(&data);
         let version = r.u32()?;
         match version {
             0x0001_0000 | 0x7472_7565 | 0x4F54_544F => {}
             0x7474_6366 => return Err(font_error("font collection: use Font::from_collection")),
-            _ => return Err(font_error("not a TrueType font")),
+            _ => return Err(font_error("not a font in a known format")),
         }
         Self::parse_at(data, 0)
+    }
+
+    /// A CFF program without the tables of an OpenType font.
+    fn from_cff(data: Vec<u8>, encoding: Option<BTreeMap<u8, u16>>) -> Result<Self> {
+        let cff = Cff::parse(&data)?;
+        let facts = cff.facts()?;
+        let scale = facts.matrix.map_or(0.001, |m| m[0]);
+        let units = (1.0 / scale).round();
+        if !(16.0..=16384.0).contains(&units) {
+            return Err(font_error("the FontMatrix shall correspond to 16 to 16384 units per em"));
+        }
+        let num_glyphs = cff.num_glyphs();
+        let advances = (0..num_glyphs)
+            .map(|g| cff.width(g).map(|w| w.round().clamp(0.0, 65535.0) as u16))
+            .collect::<Result<Vec<u16>>>()?;
+        let mut cmap = BTreeMap::new();
+        for (glyph, name) in (0u16..).zip(cff.glyph_names()?.unwrap_or_default()) {
+            // Names with a full stop are for variants.
+            if glyph != 0
+                && !name.contains('.')
+                && let Some(c) = glyph_name::character(&name)
+            {
+                cmap.entry(u32::from(c)).or_insert(glyph);
+            }
+        }
+        // Characters that look like the ones with the names.
+        for (from, to) in [(' ', 0xA0), ('-', 0xAD), ('\u{2206}', 0x394), ('\u{2126}', 0x3A9), ('\u{B5}', 0x3BC)] {
+            if let Some(&glyph) = cmap.get(&u32::from(from)) {
+                cmap.entry(to).or_insert(glyph);
+            }
+        }
+        let encoding = match encoding {
+            Some(encoding) => encoding,
+            None => cff.encoding()?,
+        };
+        let bbox = match facts.bbox.filter(|b| b[0] < b[2] && b[1] < b[3]) {
+            Some(bbox) => bbox,
+            None => {
+                let mut all: Option<[f64; 4]> = None;
+                for glyph in 0..num_glyphs {
+                    if let Some(b) = cff.glyph_bbox(glyph)? {
+                        let a = all.unwrap_or(b);
+                        all = Some([a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
+                    }
+                }
+                all.unwrap_or_default()
+            }
+        };
+        let weight = facts.weight.as_deref().unwrap_or_default().to_ascii_lowercase();
+        let weights = [("thin", 100), ("light", 300), ("medium", 500), ("semi", 600), ("demi", 600), ("bold", 700)];
+        let weight = weights.iter().find(|(name, _)| weight.contains(name)).map_or(400, |w| w.1);
+        let length = data.len();
+        let mut font = Self {
+            tables: BTreeMap::from([(*b"CFF ", TableRecord { tag: *b"CFF ", offset: 0, length })]),
+            num_glyphs,
+            advances,
+            cmap,
+            encoding,
+            postscript_name: Some(facts.name.clone()).filter(|n| !n.is_empty()),
+            family_name: facts.family.clone(),
+            metrics: FontMetrics {
+                units_per_em: units as u16,
+                bbox: [bbox[0].floor(), bbox[1].floor(), bbox[2].ceil(), bbox[3].ceil()].map(|v| v as i16),
+                italic_angle: facts.italic_angle,
+                italic: facts.italic_angle != 0.0,
+                fixed_pitch: facts.fixed_pitch,
+                weight,
+                ..FontMetrics::unknown()
+            },
+            ..Self::empty(Outlines::Cff)
+        };
+        font.data = data;
+        // Such fonts have no line metrics: letters with ascenders and
+        // descenders show them.
+        font.metrics.ascent = font.char_height('d')?.unwrap_or(font.metrics.bbox[3]);
+        font.metrics.descent = match font.glyph_index('p').map(|g| font.glyph_bbox(g)).transpose()?.flatten() {
+            Some(bbox) => bbox[1],
+            None => font.metrics.bbox[1].min(0),
+        };
+        font.metrics.cap_height = font.cap_height()?.unwrap_or(font.metrics.ascent);
+        font.metrics.x_height = font.char_height('x')?.unwrap_or(0);
+        Ok(font)
+    }
+
+    fn empty(outlines: Outlines) -> Self {
+        Self {
+            data: Vec::new(),
+            tables: BTreeMap::new(),
+            num_glyphs: 0,
+            long_loca: false,
+            advances: Vec::new(),
+            cmap: BTreeMap::new(),
+            metrics: FontMetrics::unknown(),
+            postscript_name: None,
+            family_name: None,
+            permissions: Permissions { fs_type: 0 },
+            kerning: Kerning::default(),
+            vertical_kerning: Kerning::default(),
+            outlines,
+            vertical: Vertical::default(),
+            encoding: BTreeMap::new(),
+            axes: Vec::new(),
+            instances: Vec::new(),
+            coordinates: Vec::new(),
+        }
+    }
+
+    /// The axes of a variable font; none for other fonts and for instances.
+    #[must_use]
+    pub fn axes(&self) -> &[Axis] {
+        &self.axes
+    }
+
+    /// The instances of a variable font that have names.
+    #[must_use]
+    pub fn named_instances(&self) -> &[NamedInstance] {
+        &self.instances
+    }
+
+    /// The font with fixed outlines and metrics that a variable font has for
+    /// the given values of axes, such as `(*b"wght", 650.0)`. Axes that are
+    /// not given have their default values. PDF does not know variable fonts
+    /// (9.9), so every instance is embedded as a font of its own.
+    ///
+    /// Unknown axes and values outside of the range of an axis are errors.
+    pub fn instance(&self, values: &[([u8; 4], f64)]) -> Result<Self> {
+        if self.axes.is_empty() {
+            return Err(font_error("the font is not variable"));
+        }
+        let mut chosen: Vec<f64> = self.axes.iter().map(|a| a.default).collect();
+        for (tag, value) in values {
+            let shown = String::from_utf8_lossy(tag);
+            let Some(i) = self.axes.iter().position(|a| a.tag == *tag) else {
+                return Err(font_error(format!("the font has no axis {shown}")));
+            };
+            let axis = &self.axes[i];
+            if !(axis.min..=axis.max).contains(value) {
+                let range = format!("{} to {}", axis.min, axis.max);
+                return Err(font_error(format!("the axis {shown} has values from {range}, not {value}")));
+            }
+            chosen[i] = *value;
+        }
+        let coordinates = variation::normalize(&self.axes, self.table(b"avar"), &chosen)?;
+        let mut tables = self.all_tables();
+        variation::apply(&mut tables, &self.axes, &chosen, &coordinates)?;
+        if let Some(data) = tables.get(b"CFF2") {
+            tables.insert(*b"CFF ", self.convert_cff2(&tables, data, &coordinates)?);
+        }
+        tables.retain(|tag, _| !VARIATION_TABLES.contains(&tag));
+        let mut font = Self::parse_with(assemble(&tables.into_iter().collect::<Vec<_>>()), 0, coordinates)?;
+        // The scheme of Adobe Technical Note #5902.
+        let mut name = self.variation_prefix();
+        for (axis, value) in self.axes.iter().zip(chosen).filter(|(axis, value)| axis.default != *value) {
+            let value = format!("{value:.3}");
+            let value = value.trim_end_matches('0').trim_end_matches('.');
+            name.push_str(&format!("_{value}{}", String::from_utf8_lossy(&axis.tag).trim_end()));
+        }
+        font.postscript_name = Some(name);
+        Ok(font)
+    }
+
+    fn variation_prefix(&self) -> String {
+        let names = self.names(&[25]);
+        let prefix =
+            names.get(&25).cloned().or_else(|| self.postscript_name.clone()).or_else(|| self.family_name.clone());
+        prefix.unwrap_or_else(|| "Font".to_owned()).chars().filter(char::is_ascii_alphanumeric).collect()
+    }
+
+    fn all_tables(&self) -> Tables {
+        self.tables.keys().filter_map(|tag| Some((*tag, self.table(tag)?.to_vec()))).collect()
+    }
+
+    fn convert_cff2(&self, tables: &Tables, data: &[u8], coordinates: &[f64]) -> Result<Vec<u8>> {
+        let advances = tables.get(b"hhea").zip(tables.get(b"hmtx"));
+        let advances = advances.ok_or_else(|| font_error("metrics are missing"))?;
+        let advances = variation::advances(advances.0, advances.1, self.num_glyphs)?;
+        cff2::convert(data, coordinates, "Instance", self.metrics.units_per_em, &advances)
     }
 
     /// Parses font `index` of a TrueType collection ('ttcf').
@@ -153,6 +377,11 @@ impl Font {
     }
 
     fn parse_at(data: Vec<u8>, start: usize) -> Result<Self> {
+        Self::parse_with(data, start, Vec::new())
+    }
+
+    /// `coordinates` are those of an instance.
+    fn parse_with(data: Vec<u8>, start: usize, coordinates: Vec<f64>) -> Result<Self> {
         let mut r = Reader::at(&data, start);
         let _version = r.u32()?;
         let num_tables = r.u16()?;
@@ -177,49 +406,55 @@ impl Font {
         let outlines = if tables.contains_key(b"glyf") && tables.contains_key(b"loca") {
             Outlines::TrueType
         } else if let Some(t) = tables.get(b"CFF ") {
-            crate::cff::inspect(&data[t.offset..t.offset + t.length])?;
+            cff::inspect(&data[t.offset..t.offset + t.length])?;
             Outlines::Cff
         } else if tables.contains_key(b"CFF2") {
-            return Err(Error::unsupported("9.9", "CFF2 outlines are not supported"));
+            // Continue with a font that also has the outlines of the default
+            // instance as a table that PDF knows.
+            let mut font = Self { data, tables, ..Self::empty(Outlines::Cff) };
+            font.read_head_maxp_hhea()?;
+            let axes = font.table(b"fvar").map(variation::axes).transpose()?.map_or(0, |a| a.0.len());
+            let mut all = font.all_tables();
+            let outlines = font.convert_cff2(&all, font.required(b"CFF2")?, &vec![0.0; axes])?;
+            all.insert(*b"CFF ", outlines);
+            return Self::parse_with(assemble(&all.into_iter().collect::<Vec<_>>()), 0, coordinates);
         } else {
             return Err(font_error("font has neither glyf/loca nor CFF outlines"));
         };
-        let mut font = Self {
-            data,
-            tables,
-            num_glyphs: 0,
-            long_loca: false,
-            advances: Vec::new(),
-            cmap: BTreeMap::new(),
-            metrics: FontMetrics {
-                units_per_em: 1000,
-                bbox: [0; 4],
-                ascent: 0,
-                descent: 0,
-                line_gap: 0,
-                cap_height: 0,
-                x_height: 0,
-                italic_angle: 0.0,
-                fixed_pitch: false,
-                weight: 400,
-                italic: false,
-                serif: None,
-            },
-            postscript_name: None,
-            family_name: None,
-            permissions: Permissions { fs_type: 0 },
-            kerning: Kerning::default(),
-            outlines,
-            vertical: Vertical::default(),
-        };
+        let mut font = Self { data, tables, coordinates, ..Self::empty(outlines) };
         font.read_head_maxp_hhea()?;
         font.read_hmtx()?;
         font.read_cmap()?;
         font.read_os2_post()?;
         font.read_name()?;
-        font.kerning = Kerning::load(font.table(b"GPOS"), font.table(b"kern"));
+        font.read_axes()?;
+        let store = font.layout_variations();
+        font.kerning = Kerning::load(font.table(b"GPOS"), font.table(b"kern"), &store);
+        font.vertical_kerning = Kerning::load_vertical(font.table(b"GPOS"), &store);
         font.vertical = Vertical::load(|tag| font.table(tag), font.num_glyphs);
         Ok(font)
+    }
+
+    fn read_axes(&mut self) -> Result<()> {
+        let Some(fvar) = self.table(b"fvar") else { return Ok(()) };
+        let (mut axes, mut instances) = variation::axes(fvar)?;
+        let ids: Vec<u16> = axes.iter().map(|a| a.name_id).chain(instances.iter().map(|i| i.name_id)).collect();
+        let names = self.names(&ids);
+        axes.iter_mut().for_each(|a| a.name = names.get(&a.name_id).cloned());
+        instances.iter_mut().for_each(|i| i.name = names.get(&i.name_id).cloned());
+        (self.axes, self.instances) = (axes, instances);
+        Ok(())
+    }
+
+    /// The variations of the layout tables for the coordinates of an
+    /// instance. Damaged ones are ignored like the tables themselves.
+    pub(crate) fn layout_variations(&self) -> Store {
+        let store = self.table(b"GDEF").filter(|_| !self.coordinates.is_empty()).and_then(|gdef| {
+            let mut r = Reader::new(gdef);
+            let at = if r.u32().ok()? < 0x0001_0003 { 0 } else { Reader::at(gdef, 14).u32().ok()? as usize };
+            (at != 0).then(|| Store::parse(gdef, at, &self.coordinates).ok()).flatten()
+        });
+        store.unwrap_or_default()
     }
 
     /// The raw table bytes for `tag`, if present.
@@ -385,12 +620,22 @@ impl Font {
             self.metrics.fixed_pitch = r.u32()? != 0;
         }
         if self.metrics.cap_height == 0 {
-            self.metrics.cap_height = self.char_height('H')?.unwrap_or(self.metrics.ascent);
+            self.metrics.cap_height = self.cap_height()?.unwrap_or(self.metrics.ascent);
         }
         if self.metrics.x_height == 0 {
             self.metrics.x_height = self.char_height('x')?.unwrap_or(0);
         }
         Ok(())
+    }
+
+    /// The height of a capital letter that is flat at the top.
+    fn cap_height(&self) -> Result<Option<i16>> {
+        for c in "HIEBXT".chars() {
+            if let Some(height) = self.char_height(c)? {
+                return Ok(Some(height));
+            }
+        }
+        Ok(None)
     }
 
     fn char_height(&self, c: char) -> Result<Option<i16>> {
@@ -399,28 +644,35 @@ impl Font {
     }
 
     fn read_name(&mut self) -> Result<()> {
-        let Some(name) = self.table(b"name").map(<[u8]>::to_vec) else { return Ok(()) };
-        let name = name.as_slice();
-        let mut r = Reader::new(name);
-        r.skip(2)?;
-        let count = r.u16()?;
-        let storage = usize::from(r.u16()?);
+        let names = self.names(&[1, 6, 16]);
+        self.postscript_name = names.get(&6).cloned();
+        self.family_name = names.get(&16).or_else(|| names.get(&1)).cloned();
+        Ok(())
+    }
+
+    /// The strings of the table `name` with the given identifiers. Damaged
+    /// tables have only those before the damage.
+    fn names(&self, ids: &[u16]) -> BTreeMap<u16, String> {
         let mut found: BTreeMap<u16, (u8, String)> = BTreeMap::new();
+        let name = self.table(b"name").unwrap_or_default();
+        let mut r = Reader::at(name, 2);
+        let (Ok(count), Ok(storage)) = (r.u16(), r.u16()) else { return BTreeMap::new() };
         for _ in 0..count {
-            let platform = r.u16()?;
-            let encoding = r.u16()?;
-            let _language = r.u16()?;
-            let name_id = r.u16()?;
-            let length = usize::from(r.u16()?);
-            let offset = usize::from(r.u16()?);
-            if !matches!(name_id, 1 | 6 | 16) {
+            let mut record = [0u16; 6];
+            if record.iter_mut().try_for_each(|field| r.u16().map(|v| *field = v)).is_err() {
+                break;
+            }
+            let [platform, encoding, language, name_id, length, offset] = record;
+            if !ids.contains(&name_id) {
                 continue;
             }
-            let Some(bytes) = name.get(storage + offset..storage + offset + length) else { continue };
+            let start = usize::from(storage) + usize::from(offset);
+            let Some(bytes) = name.get(start..start + usize::from(length)) else { continue };
             let (rank, text) = match (platform, encoding) {
                 (3, 1) | (3, 10) | (0, _) => {
                     let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes(*c)).collect();
-                    (2, String::from_utf16_lossy(&units))
+                    // English names are preferred, because they are ASCII.
+                    (2 + u8::from(language == 0x409), String::from_utf16_lossy(&units))
                 }
                 (1, 0) => (1, bytes.iter().map(|&b| char::from(b)).collect()),
                 _ => continue,
@@ -429,9 +681,7 @@ impl Font {
                 found.insert(name_id, (rank, text));
             }
         }
-        self.postscript_name = found.get(&6).map(|(_, s)| s.clone());
-        self.family_name = found.get(&16).or_else(|| found.get(&1)).map(|(_, s)| s.clone());
-        Ok(())
+        found.into_iter().map(|(id, (_, text))| (id, text)).collect()
     }
 
     /// Number of glyphs (`maxp.numGlyphs`).
@@ -536,6 +786,62 @@ impl Font {
         Ok(Some([r.i16()?, r.i16()?, r.i16()?, r.i16()?]))
     }
 
+    /// The outline of a glyph in font units.
+    pub fn outline(&self, glyph: u16) -> Result<Outline> {
+        match self.outlines {
+            Outlines::TrueType => glyf::outline(glyph, &|g| self.glyph_data(g)),
+            Outlines::Cff => Cff::parse(self.required(b"CFF ")?)?.outline(glyph),
+        }
+    }
+
+    /// The glyph that a CFF or Type 1 program has for a code of its own
+    /// encoding. OpenType fonts have none.
+    #[must_use]
+    pub fn encoded_glyph(&self, code: u8) -> Option<u16> {
+        self.encoding.get(&code).copied()
+    }
+
+    /// The glyph with a name, such as `A.sc`. Only CFF and Type 1 outlines
+    /// have such names.
+    pub fn glyph_named(&self, name: &str) -> Result<Option<u16>> {
+        if self.outlines != Outlines::Cff {
+            return Ok(None);
+        }
+        let names = Cff::parse(self.required(b"CFF ")?)?.glyph_names()?.unwrap_or_default();
+        Ok(names.iter().position(|n| n == name).map(|g| g as u16))
+    }
+
+    /// Adds the kerning pairs of a file with Adobe Font Metrics (AFM), which
+    /// Type 1 fonts have instead of tables. Returns how many apply.
+    pub fn add_afm_kerning(&mut self, afm: &str) -> Result<usize> {
+        let names = match self.outlines {
+            Outlines::Cff => Cff::parse(self.required(b"CFF ")?)?.glyph_names()?,
+            Outlines::TrueType => None,
+        };
+        let names = names.ok_or_else(|| font_error("the glyphs of the font have no names"))?;
+        let glyphs: BTreeMap<&str, u16> = names.iter().map(String::as_str).zip(0u16..).collect();
+        let pairs: Vec<((u16, u16), i16)> = afm
+            .lines()
+            .filter_map(|line| {
+                let mut words = line.split_ascii_whitespace();
+                let vertical = match words.next()? {
+                    "KPX" => false,
+                    "KP" => true,
+                    _ => return None,
+                };
+                let pair = (*glyphs.get(words.next()?)?, *glyphs.get(words.next()?)?);
+                let value: f64 = words.next()?.parse().ok()?;
+                // `KP` also has a vertical movement, which is always 0 for
+                // horizontal writing.
+                let value = value * f64::from(self.metrics.units_per_em) / 1000.0;
+                (!vertical || words.next().is_some()).then_some((pair, value.round() as i16))
+            })
+            .collect();
+        let count = pairs.len();
+        self.kerning.add_pairs(pairs);
+        Ok(count)
+    }
+
     /// Components referenced by a composite glyph (empty for simple glyphs).
     pub fn glyph_components(&self, glyph: u16) -> Result<Vec<u16>> {
         if self.outlines != Outlines::TrueType {
@@ -585,6 +891,39 @@ impl Font {
     #[must_use]
     pub fn kerning(&self, left: u16, right: u16) -> i16 {
         self.kerning.pair(left, right)
+    }
+
+    /// Pair kerning adjustment for vertical writing, from the GPOS feature
+    /// `vkrn`: how much further (or less, if negative) the second glyph is
+    /// below the first; 0 when none.
+    #[must_use]
+    pub fn vertical_kerning(&self, above: u16, below: u16) -> i16 {
+        self.vertical_kerning.pair(above, below)
+    }
+
+    /// Where an instance of a variable font is on its axes, from -1 to 1.
+    pub(crate) fn coordinates(&self) -> &[f64] {
+        &self.coordinates
+    }
+
+    /// The width of vertical stems in font units: what a CFF or Type 1
+    /// program states, otherwise measured at a letter with a straight stem.
+    /// `None` if the font has no such letter.
+    #[must_use]
+    pub fn stem_width(&self) -> Option<f64> {
+        let cff = self.table(b"CFF ").and_then(|t| Cff::parse(t).ok());
+        if let Some(width) = cff.and_then(|cff| cff.stem_width()) {
+            return Some(width);
+        }
+        "lI1|HTıiדاㅣ丨".chars().find_map(|c| {
+            let outline = self.outline(self.glyph_index(c)?).ok()?;
+            let [_, bottom, _, top] = outline.bbox()?;
+            let spans = outline.spans(bottom + (top - bottom) * 0.45);
+            let width = spans.iter().map(|(a, b)| b - a).fold(f64::INFINITY, f64::min);
+            // Perpendicular to the stem of an italic letter.
+            let width = width * self.metrics.italic_angle.to_radians().cos();
+            (width.is_finite() && width > 0.0).then_some(width)
+        })
     }
 
     /// Whether the font has pair kerning data.
@@ -639,7 +978,7 @@ impl Font {
 }
 
 /// Parses a cmap subtable of format 0, 4, 6 or 12.
-fn parse_cmap_subtable(sub: &[u8], valid: &mut impl FnMut(u16) -> bool) -> Result<BTreeMap<u32, u16>> {
+pub(crate) fn parse_cmap_subtable(sub: &[u8], valid: &mut impl FnMut(u16) -> bool) -> Result<BTreeMap<u32, u16>> {
     let mut map = BTreeMap::new();
     let mut r = Reader::new(sub);
     let format = r.u16()?;

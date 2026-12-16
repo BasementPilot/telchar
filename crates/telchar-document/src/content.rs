@@ -329,7 +329,9 @@ pub struct ContentBuilder {
     pub(crate) in_text: bool,
     pub(crate) marks: Vec<Mark>,
     pub(crate) spaces: PaintSpaces,
-    space_stack: Vec<PaintSpaces>,
+    /// Whether character and word spacing are not 0.
+    pub(crate) spacing: [bool; 2],
+    space_stack: Vec<(PaintSpaces, [bool; 2])>,
     uncolored: bool,
 }
 
@@ -428,7 +430,7 @@ impl ContentBuilder {
     pub fn save(&mut self) -> &mut Self {
         if self.graphics_state_op("q") {
             self.q_depth += 1;
-            self.space_stack.push(self.spaces.clone());
+            self.space_stack.push((self.spaces.clone(), self.spacing));
             self.op(&[], "q");
         }
         self
@@ -445,7 +447,7 @@ impl ContentBuilder {
             self.fail("marked-content sequences and q/Q shall be properly nested (14.6.1, with errata)");
         } else {
             self.q_depth -= 1;
-            self.spaces = self.space_stack.pop().unwrap_or_default();
+            (self.spaces, self.spacing) = self.space_stack.pop().unwrap_or_default();
             self.op(&[], "Q");
         }
         self

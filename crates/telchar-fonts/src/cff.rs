@@ -2,10 +2,13 @@
 //! table of OpenType fonts, bounding boxes, and subsets for embedding.
 
 use crate::charstring::{self, Glyph, Subroutines, bias};
+use crate::outline::Outline;
 use crate::reader::{Reader, font_error};
+use crate::type1;
 use telchar_syntax::{Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
+use std::sync::OnceLock;
 
 /// Facts about a CFF table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,11 +20,20 @@ pub struct CffInfo {
 }
 
 /// Reads an INDEX at `pos`; returns the object ranges (absolute) and the end offset.
-fn index(data: &[u8], pos: usize) -> Result<(Vec<std::ops::Range<usize>>, usize)> {
+fn index(data: &[u8], pos: usize) -> Result<(Vec<Range<usize>>, usize)> {
+    index_with(data, pos, 2)
+}
+
+/// Reads an INDEX whose count has `size` bytes: 2, or 4 in CFF2 fonts.
+pub(crate) fn index_with(data: &[u8], pos: usize, size: usize) -> Result<(Vec<Range<usize>>, usize)> {
     let mut r = Reader::at(data, pos);
-    let count = usize::from(r.u16()?);
+    let count = if size == 2 { usize::from(r.u16()?) } else { r.u32()? as usize };
     if count == 0 {
-        return Ok((Vec::new(), pos + 2));
+        return Ok((Vec::new(), pos + size));
+    }
+    // Every object has an offset.
+    if count > data.len() {
+        return Err(font_error("CFF INDEX is truncated"));
     }
     let off_size = usize::from(r.bytes(1)?[0]);
     if !(1..=4).contains(&off_size) {
@@ -30,7 +42,7 @@ fn index(data: &[u8], pos: usize) -> Result<(Vec<std::ops::Range<usize>>, usize)
     let offsets: Vec<usize> = (0..=count)
         .map(|_| r.bytes(off_size).map(|b| b.iter().fold(0usize, |acc, &x| (acc << 8) | usize::from(x))))
         .collect::<Result<_>>()?;
-    let base = pos + 3 + (count + 1) * off_size - 1; // offsets are 1-based
+    let base = pos + size + 1 + (count + 1) * off_size - 1; // offsets are 1-based
     let mut ranges = Vec::with_capacity(count);
     for w in offsets.windows(2) {
         let (s, e) = (base + w[0], base + w[1]);
@@ -45,15 +57,21 @@ fn index(data: &[u8], pos: usize) -> Result<(Vec<std::ops::Range<usize>>, usize)
 
 /// An entry of a DICT. Operators 12 x are 1200 + x.
 #[derive(Debug, Clone, PartialEq)]
-struct Entry<'a> {
-    operator: u16,
-    /// Real numbers are 0 here; only `raw` has their value.
-    operands: Vec<f64>,
+pub(crate) struct Entry<'a> {
+    pub(crate) operator: u16,
+    pub(crate) operands: Vec<f64>,
     raw: &'a [u8],
 }
 
 /// Parses a DICT.
 fn dict(data: &[u8]) -> Result<Vec<Entry<'_>>> {
+    dict_with(data, None)
+}
+
+/// Parses a DICT. For CFF2 fonts, `scalars` are the factors of each set of
+/// regions, with which the values are blended.
+pub(crate) fn dict_with<'a>(data: &'a [u8], scalars: Option<&[Vec<f64>]>) -> Result<Vec<Entry<'a>>> {
+    let mut set = 0usize;
     let mut out = Vec::new();
     let mut operands = Vec::new();
     let mut start = 0usize;
@@ -62,8 +80,16 @@ fn dict(data: &[u8]) -> Result<Vec<Entry<'_>>> {
     while i < data.len() {
         let b0 = data[i];
         match b0 {
-            0..=11 | 13..=21 => {
+            23 if scalars.is_some() => {
+                let factors = scalars.and_then(|s| s.get(set)).map(Vec::as_slice).unwrap_or_default();
+                blend(&mut operands, factors)?;
+                i += 1;
+            }
+            0..=11 | 13..=21 | 22 | 24 if b0 < 22 || scalars.is_some() => {
                 let operator = u16::from(b0);
+                if b0 == 22 {
+                    set = operands.last().map_or(0, |v: &f64| v.max(0.0) as usize);
+                }
                 out.push(Entry { operator, operands: std::mem::take(&mut operands), raw: &data[start..i] });
                 i += 1;
                 start = i;
@@ -83,16 +109,9 @@ fn dict(data: &[u8]) -> Result<Vec<Entry<'_>>> {
                 i += 5;
             }
             30 => {
-                // Real number: nibbles until 0xF; the value itself is not needed.
-                i += 1;
-                loop {
-                    let b = byte(i)?;
-                    i += 1;
-                    if b & 0x0F == 0x0F || b >> 4 == 0x0F {
-                        break;
-                    }
-                }
-                operands.push(0.0);
+                let (value, length) = parse_real(&data[i + 1..])?;
+                operands.push(value);
+                i += 1 + length;
             }
             32..=246 => {
                 operands.push(f64::from(i16::from(b0) - 139));
@@ -112,6 +131,43 @@ fn dict(data: &[u8]) -> Result<Vec<Entry<'_>>> {
     Ok(out)
 }
 
+/// Adds the differences of regions to values: n values, the differences for
+/// each of them, and n.
+pub(crate) fn blend(stack: &mut Vec<f64>, factors: &[f64]) -> Result<()> {
+    let bad = || font_error("blend without its operands");
+    let count = stack.pop().filter(|n| (0.0..=65535.0).contains(n)).ok_or_else(bad)? as usize;
+    let start = stack.len().checked_sub(count * (factors.len() + 1)).ok_or_else(bad)?;
+    let operands = stack.split_off(start);
+    let (values, deltas) = operands.split_at(count);
+    stack.extend(values.iter().enumerate().map(|(i, value)| {
+        let deltas = deltas.iter().skip(i * factors.len()).zip(factors);
+        value + deltas.map(|(delta, factor)| delta * factor).sum::<f64>()
+    }));
+    Ok(())
+}
+
+/// A real number: nibbles until 0xF. Returns it with its length in bytes.
+fn parse_real(data: &[u8]) -> Result<(f64, usize)> {
+    let mut text = String::new();
+    for (i, b) in data.iter().enumerate() {
+        for nibble in [b >> 4, b & 0x0F] {
+            match nibble {
+                0..=9 => text.push(char::from(b'0' + nibble)),
+                0xA => text.push('.'),
+                0xB => text.push('E'),
+                0xC => text.push_str("E-"),
+                0xE => text.push('-'),
+                0xF => {
+                    let value = text.parse::<f64>().ok().filter(|v| v.is_finite());
+                    return Ok((value.ok_or_else(|| font_error("invalid number in a CFF DICT"))?, i + 1));
+                }
+                _ => return Err(font_error("reserved nibble in a CFF DICT")),
+            }
+        }
+    }
+    Err(font_error("truncated CFF DICT"))
+}
+
 /// Reads the CFF header, Name INDEX and first Top DICT.
 pub fn inspect(cff: &[u8]) -> Result<CffInfo> {
     let (top, _) = top_dict(cff)?;
@@ -123,9 +179,13 @@ pub fn inspect(cff: &[u8]) -> Result<CffInfo> {
 }
 
 const CHARSET: u16 = 15;
+const ENCODING: u16 = 16;
 const CHAR_STRINGS: u16 = 17;
 const PRIVATE: u16 = 18;
 const SUBRS: u16 = 19;
+const DEFAULT_WIDTH: u16 = 20;
+const NOMINAL_WIDTH: u16 = 21;
+const STD_VW: u16 = 11;
 const CHARSTRING_TYPE: u16 = 1206;
 const FONT_MATRIX: u16 = 1207;
 const ROS: u16 = 1230;
@@ -146,6 +206,75 @@ const KEPT_FONT: [u16; 3] = [1207, 1205, 1208];
 /// The number of standard strings (Appendix A).
 const STANDARD_STRINGS: u16 = 391;
 
+/// The standard strings, generated by `tools/make_glyph_names.py`.
+fn standard_strings() -> &'static [&'static str] {
+    static STRINGS: OnceLock<Vec<&'static str>> = OnceLock::new();
+    STRINGS.get_or_init(|| include_str!("cff_strings.txt").lines().collect())
+}
+
+/// The string identifier for a code of the standard encoding, 0 if it has
+/// none.
+fn standard_code(code: u8) -> u16 {
+    match code {
+        32..=126 => u16::from(code) - 31,
+        161..=251 => u16::from(STANDARD_ENCODING[usize::from(code) - 161]),
+        _ => 0,
+    }
+}
+
+/// The name of the glyph for a code of the standard encoding.
+pub(crate) fn standard_name(code: u8) -> Option<&'static str> {
+    let sid = standard_code(code);
+    standard_strings().get(usize::from(sid)).copied().filter(|_| sid != 0)
+}
+
+/// The predefined charsets Expert and ExpertSubset (Appendix C), as first and
+/// last string identifiers.
+const EXPERT: &[(u16, u16)] = &[
+    (1, 1),
+    (229, 238),
+    (13, 15),
+    (99, 99),
+    (239, 248),
+    (27, 28),
+    (249, 266),
+    (109, 110),
+    (267, 318),
+    (158, 158),
+    (155, 155),
+    (163, 163),
+    (319, 326),
+    (150, 150),
+    (164, 164),
+    (169, 169),
+    (327, 378),
+];
+const EXPERT_SUBSET: &[(u16, u16)] = &[
+    (1, 1),
+    (231, 232),
+    (235, 238),
+    (13, 15),
+    (99, 99),
+    (239, 248),
+    (27, 28),
+    (249, 251),
+    (253, 266),
+    (109, 110),
+    (267, 270),
+    (272, 272),
+    (300, 302),
+    (305, 305),
+    (314, 315),
+    (158, 158),
+    (155, 155),
+    (163, 163),
+    (320, 326),
+    (150, 150),
+    (164, 164),
+    (169, 169),
+    (327, 346),
+];
+
 /// The string identifiers of the standard encoding for codes from 161
 /// (Appendix B); codes 32 to 126 have 1 to 95.
 #[rustfmt::skip]
@@ -158,12 +287,12 @@ const STANDARD_ENCODING: [u8; 91] = [
     0, 144, 0, 0, 0, 145, 0, 0, 146, 147, 148, 149,
 ];
 
-fn find<'e, 'a>(dict: &'e [Entry<'a>], operator: u16) -> Option<&'e Entry<'a>> {
+pub(crate) fn find<'e, 'a>(dict: &'e [Entry<'a>], operator: u16) -> Option<&'e Entry<'a>> {
     dict.iter().find(|e| e.operator == operator)
 }
 
 /// The first operand of an entry, if it can be an offset or identifier.
-fn offset(dict: &[Entry<'_>], operator: u16) -> Option<usize> {
+pub(crate) fn offset(dict: &[Entry<'_>], operator: u16) -> Option<usize> {
     let value = *find(dict, operator)?.operands.first()?;
     (value >= 0.0 && value <= f64::from(u32::MAX)).then_some(value as usize)
 }
@@ -171,8 +300,7 @@ fn offset(dict: &[Entry<'_>], operator: u16) -> Option<usize> {
 /// The Top DICT and the position after its INDEX.
 fn top_dict(cff: &[u8]) -> Result<(Vec<Entry<'_>>, usize)> {
     let mut r = Reader::new(cff);
-    let major = r.bytes(1)?[0];
-    if major != 1 {
+    if r.bytes(1)?[0] != 1 {
         return Err(font_error("only CFF version 1 is supported"));
     }
     let _minor = r.bytes(1)?;
@@ -222,6 +350,8 @@ pub struct Cff<'a> {
     fonts: Vec<FontDict<'a>>,
     /// The first glyph of each range and its Font DICT.
     select: Vec<(u16, u8)>,
+    /// Whether the glyphs are Type 1 charstrings.
+    is_type1: bool,
 }
 
 impl<'a> Cff<'a> {
@@ -230,9 +360,11 @@ impl<'a> Cff<'a> {
         let (top, after_top) = top_dict(data)?;
         let (strings, after_strings) = index(data, after_top)?;
         let (subrs, _) = index(data, after_strings)?;
-        if find(&top, CHARSTRING_TYPE).is_some_and(|e| e.operands != [2.0]) {
-            return Err(Error::unsupported("9.9", "CFF fonts with Type 1 charstrings"));
-        }
+        let is_type1 = match find(&top, CHARSTRING_TYPE).map(|e| e.operands.as_slice()) {
+            None | Some(&[2.0]) => false,
+            Some(&[1.0]) => true,
+            _ => return Err(font_error("unknown CharstringType")),
+        };
         let at = offset(&top, CHAR_STRINGS).ok_or_else(|| font_error("CFF has no CharStrings"))?;
         let (glyphs, _) = index(data, at)?;
         let count = u16::try_from(glyphs.len()).ok().filter(|&n| n > 0);
@@ -249,7 +381,7 @@ impl<'a> Cff<'a> {
         if select.iter().any(|&(_, font)| usize::from(font) >= fonts.len()) {
             return Err(font_error("FDSelect names a missing Font DICT"));
         }
-        Ok(Self { data, top, strings, subrs, glyphs, fonts, select })
+        Ok(Self { data, top, strings, subrs, glyphs, fonts, select, is_type1 })
     }
 
     /// Whether glyphs are identified by CIDs instead of names.
@@ -289,50 +421,177 @@ impl<'a> Cff<'a> {
         let range = self.glyphs.get(usize::from(glyph));
         let range = range.ok_or_else(|| font_error(format!("glyph {glyph} does not exist")))?.clone();
         let local = &self.fonts[usize::from(self.font_of(glyph))].subrs;
+        if self.is_type1 {
+            let subrs: Vec<&[u8]> = local.iter().map(|range| &self.data[range.clone()]).collect();
+            return type1::run(&self.data[range], &subrs, &[]);
+        }
         charstring::run(&self.data[range], &Subroutines { data: self.data, global: &self.subrs, local })
     }
 
     /// The glyph of a code in the standard encoding.
     fn standard_glyph(&self, code: u8) -> Result<u16> {
-        let sid = match code {
-            32..=126 => u16::from(code) - 31,
-            161..=251 => u16::from(STANDARD_ENCODING[usize::from(code) - 161]),
-            _ => 0,
-        };
-        let missing = || font_error(format!("the part with code {code} of an accented character is missing"));
-        if sid == 0 || self.is_cid_keyed() {
-            return Err(missing());
-        }
-        let count = self.num_glyphs();
-        let mut r = match offset(&self.top, CHARSET).unwrap_or(0) {
+        let sid = standard_code(code);
+        let glyph = if sid == 0 || self.is_cid_keyed() { None } else { self.charset()?.iter().position(|&s| s == sid) };
+        glyph
+            .map(|g| g as u16)
+            .ok_or_else(|| font_error(format!("the part with code {code} of an accented character is missing")))
+    }
+
+    /// The identifier of each glyph: a CID, or a string with the name.
+    pub fn charset(&self) -> Result<Vec<u16>> {
+        let count = usize::from(self.num_glyphs());
+        let mut out = vec![0];
+        let mut predefined = |ranges: &[(u16, u16)]| out.extend(ranges.iter().flat_map(|&(a, b)| a..=b));
+        match offset(&self.top, CHARSET).unwrap_or(0) {
             // ISOAdobe: the glyphs are in the order of the strings.
-            0 => return if sid < count { Ok(sid) } else { Err(missing()) },
-            // The expert sets do not have letters.
-            1 | 2 => return Err(missing()),
-            at => Reader::at(self.data, at),
-        };
-        let format = r.bytes(1)?[0];
-        let mut glyph = 1u16;
-        while glyph < count {
-            let first = r.u16()?;
-            let left = match format {
-                0 => 0,
-                1 => u16::from(r.bytes(1)?[0]),
-                2 => r.u16()?,
-                _ => return Err(font_error("unknown charset format")),
-            };
-            if sid >= first && sid - first <= left {
-                return glyph.checked_add(sid - first).filter(|g| *g < count).ok_or_else(missing);
+            0 if !self.is_cid_keyed() => predefined(&[(1, 228)]),
+            0 => predefined(&[(1, u16::MAX)]),
+            1 => predefined(EXPERT),
+            2 => predefined(EXPERT_SUBSET),
+            at => {
+                let mut r = Reader::at(self.data, at);
+                let format = r.bytes(1)?[0];
+                while out.len() < count {
+                    let first = r.u16()?;
+                    let left = match format {
+                        0 => 0,
+                        1 => u16::from(r.bytes(1)?[0]),
+                        2 => r.u16()?,
+                        _ => return Err(font_error("unknown charset format")),
+                    };
+                    out.extend(first..=first.saturating_add(left));
+                }
             }
-            glyph = glyph.saturating_add(left).saturating_add(1);
         }
-        Err(missing())
+        out.truncate(count);
+        Ok(out)
+    }
+
+    /// The name of each glyph, `None` for CID-keyed fonts. Glyphs without a
+    /// valid name have an empty one.
+    pub fn glyph_names(&self) -> Result<Option<Vec<String>>> {
+        if self.is_cid_keyed() {
+            return Ok(None);
+        }
+        let name = |sid: u16| match sid.checked_sub(STANDARD_STRINGS) {
+            None => standard_strings().get(usize::from(sid)).map(|s| (*s).to_owned()),
+            Some(own) => {
+                let range = self.strings.get(usize::from(own))?.clone();
+                Some(String::from_utf8_lossy(&self.data[range]).into_owned())
+            }
+        };
+        let mut names: Vec<String> = self.charset()?.into_iter().map(|sid| name(sid).unwrap_or_default()).collect();
+        names.resize(usize::from(self.num_glyphs()), String::new());
+        Ok(Some(names))
+    }
+
+    /// The glyphs of the codes in the encoding of the font. CID-keyed fonts
+    /// have none.
+    pub fn encoding(&self) -> Result<BTreeMap<u8, u16>> {
+        let mut out = BTreeMap::new();
+        if self.is_cid_keyed() {
+            return Ok(out);
+        }
+        let charset = self.charset()?;
+        let find = |sid: u16| charset.iter().position(|&s| s == sid && sid != 0).map(|g| g as u16);
+        let at = match offset(&self.top, ENCODING).unwrap_or(0) {
+            0 => {
+                out.extend((0..=255).filter_map(|code| Some((code, find(standard_code(code))?))));
+                return Ok(out);
+            }
+            1 => return Err(Error::unsupported("9.6.5.2", "CFF fonts with the encoding Expert")),
+            at => at,
+        };
+        let mut r = Reader::at(self.data, at);
+        let format = r.bytes(1)?[0];
+        let count = r.bytes(1)?[0];
+        let mut glyph = 1u16;
+        for _ in 0..count {
+            let first = r.bytes(1)?[0];
+            let left = match format & 0x7F {
+                0 => 0,
+                1 => r.bytes(1)?[0],
+                _ => return Err(font_error("unknown encoding format")),
+            };
+            for code in first..=first.saturating_add(left) {
+                if glyph < self.num_glyphs() {
+                    out.insert(code, glyph);
+                }
+                glyph += 1;
+            }
+        }
+        if format & 0x80 != 0 {
+            for _ in 0..r.bytes(1)?[0] {
+                let code = r.bytes(1)?[0];
+                if let Some(glyph) = find(r.u16()?) {
+                    out.insert(code, glyph);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The outline of a glyph.
+    pub fn outline(&self, glyph: u16) -> Result<Outline> {
+        Ok(self.glyph(glyph)?.outline)
+    }
+
+    /// The advance width that the charstring of a glyph states, in font
+    /// units.
+    pub fn width(&self, glyph: u16) -> Result<f64> {
+        Ok(self.width_of(glyph, &self.glyph(glyph)?))
+    }
+
+    fn width_of(&self, glyph: u16, outline: &Glyph) -> f64 {
+        let private = &self.fonts[usize::from(self.font_of(glyph))].private;
+        let value = |key: u16| find(private, key).and_then(|e| e.operands.last()).copied().unwrap_or(0.0);
+        match outline.width {
+            Some(width) if self.is_type1 => width,
+            Some(width) => value(NOMINAL_WIDTH) + width,
+            None => value(DEFAULT_WIDTH),
+        }
+    }
+
+    /// The dominant width of vertical stems (`StdVW`), if the font states
+    /// it.
+    #[must_use]
+    pub fn stem_width(&self) -> Option<f64> {
+        self.fonts.iter().find_map(|f| find(&f.private, STD_VW)?.operands.first()).copied().filter(|&w| w > 0.0)
+    }
+
+    /// The name of the font, its `FontMatrix`, and the box of all glyphs, as
+    /// far as they are stated.
+    pub(crate) fn facts(&self) -> Result<Facts> {
+        let names = index(self.data, usize::from(self.data[2]))?.0;
+        let numbers = |dict: &[Entry<'_>], key: u16| find(dict, key).map(|e| e.operands.clone()).unwrap_or_default();
+        let string = |key: u16| {
+            let sid = find(&self.top, key)?.operands.first().copied()? as u16;
+            match sid.checked_sub(STANDARD_STRINGS) {
+                None => standard_strings().get(usize::from(sid)).map(|s| (*s).to_owned()),
+                Some(own) => {
+                    let range = self.strings.get(usize::from(own))?.clone();
+                    Some(self.data[range].iter().map(|&b| char::from(b)).collect())
+                }
+            }
+        };
+        Ok(Facts {
+            name: names
+                .first()
+                .map(|r| String::from_utf8_lossy(&self.data[r.clone()]).into_owned())
+                .unwrap_or_default(),
+            family: string(3),
+            weight: string(4),
+            matrix: numbers(&self.top, FONT_MATRIX).try_into().ok(),
+            bbox: numbers(&self.top, 5).try_into().ok(),
+            italic_angle: numbers(&self.top, 1202).first().copied().unwrap_or(0.0),
+            fixed_pitch: numbers(&self.top, 1201).first().is_some_and(|&v| v != 0.0),
+        })
     }
 
     /// The bounding box (xMin, yMin, xMax, yMax) of a glyph in font units,
     /// `None` if it is empty.
     pub fn glyph_bbox(&self, glyph: u16) -> Result<Option<[f64; 4]>> {
-        Ok(self.glyph(glyph)?.bbox())
+        Ok(self.glyph(glyph)?.outline.bbox())
     }
 
     /// A CID-keyed font (Table 124, `CIDFontType0C`) named `name` with the
@@ -350,137 +609,146 @@ impl<'a> Cff<'a> {
         if *cids.entry(0).or_insert(0) != 0 {
             return Err(font_error("CID 0 shall be the glyph .notdef"));
         }
-        let count = u16::try_from(cids.len()).map_err(|_| font_error("too many glyphs"))?;
 
         // The glyphs, and what they use.
         let mut char_strings: Vec<Vec<u8>> = Vec::with_capacity(cids.len());
         let mut global = BTreeSet::new();
         let mut fonts: BTreeMap<u8, BTreeSet<usize>> = BTreeMap::new();
         for &glyph in cids.values() {
-            let outline = self.glyph(glyph)?;
             let local = fonts.entry(self.font_of(glyph)).or_default();
-            if outline.parts.is_some() {
-                // The parts are named glyphs, which CID-keyed fonts lack.
-                char_strings.push(outline.to_charstring());
-            } else {
-                char_strings.push(self.data[self.glyphs[usize::from(glyph)].clone()].to_vec());
-                global.extend(&outline.global);
-                local.extend(&outline.local);
-            }
+            char_strings.push(self.copy_glyph(glyph, &mut global, local, None)?);
         }
 
         let mut strings = Strings(Vec::new());
-        let mut top = self.top_entries(&mut strings)?;
-        let has_matrix = |dict: &[Entry<'_>]| find(dict, FONT_MATRIX).is_some();
-        if units_per_em != 1000
-            && units_per_em != 0
-            && !has_matrix(&self.top)
-            && !self.fonts.iter().any(|f| has_matrix(&f.entries))
-        {
-            for value in [1, 0, 0, 1, 0, 0] {
-                if value == 0 { integer(&mut top, 0) } else { real(&mut top, 1.0 / f64::from(units_per_em)) }
-            }
-            operator(&mut top, FONT_MATRIX);
+        let mut top = self.top_entries(&mut strings, true)?;
+        if !self.has_matrix() {
+            font_matrix(&mut top, units_per_em);
         }
-        integer(&mut top, cids.keys().next_back().map_or(1, |&last| i32::from(last) + 1));
-        operator(&mut top, CID_COUNT);
-
-        // The Font DICTs without the position of their Private DICT, and
-        // the Private DICTs with their size and subroutines.
-        let mut font_dicts = Vec::new();
-        let mut privates = Vec::new();
+        let mut parts = Vec::with_capacity(fonts.len());
         for (&font, local) in &fonts {
             let font = &self.fonts[usize::from(font)];
-            font_dicts.push(self.font_entries(font, name, &mut strings)?);
-            let mut private = Vec::new();
-            for entry in font.private.iter().filter(|e| e.operator != SUBRS) {
+            parts.push(self.font_part(font, local, self.font_entries(font, name, &mut strings)?));
+        }
+        let select = cids.values().map(|&source| {
+            let source = self.font_of(source);
+            fonts.keys().position(|&f| f == source).unwrap_or(0) as u8
+        });
+        Program {
+            name,
+            top,
+            strings,
+            global: self.used_subroutines(&self.subrs, &global),
+            char_strings,
+            charset: cids.keys().copied().collect(),
+            fonts: parts,
+            select: Some(select.collect()),
+        }
+        .write()
+    }
+
+    /// A name-keyed font (Table 124, `Type1C`) named `name` for a simple font
+    /// dictionary. The glyph 0, `.notdef`, comes first, then `glyphs` with
+    /// their names, which shall differ.
+    pub fn subset_with_names(&self, name: &str, units_per_em: u16, glyphs: &[(String, u16)]) -> Result<Vec<u8>> {
+        if name.is_empty() || name.len() > 127 {
+            return Err(font_error("the name of a CFF font shall have 1 to 127 characters"));
+        }
+        let all: Vec<u16> = [0].into_iter().chain(glyphs.iter().map(|g| g.1)).collect();
+        // Such a font has one Private DICT. If glyphs of several ones are
+        // used, they get explicit widths and lose their hints.
+        let first = self.font_of(0);
+        let same = all.iter().all(|&g| self.font_of(g) == first);
+        let (mut global, mut local) = (BTreeSet::new(), BTreeSet::new());
+        let mut char_strings = Vec::with_capacity(all.len());
+        for glyph in all {
+            let width = if same { None } else { Some(self.width(glyph)?) };
+            char_strings.push(self.copy_glyph(glyph, &mut global, &mut local, width)?);
+        }
+        let mut strings = Strings(Vec::new());
+        let mut top = self.top_entries(&mut strings, false)?;
+        let font = &self.fonts[usize::from(first)];
+        match find(&font.entries, FONT_MATRIX) {
+            Some(matrix) if self.is_cid_keyed() => {
+                if find(&self.top, FONT_MATRIX).is_some() {
+                    return Err(Error::unsupported("9.6.2", "fonts with two matrices as simple fonts"));
+                }
+                top.extend_from_slice(matrix.raw);
+                operator(&mut top, FONT_MATRIX);
+            }
+            _ if !self.has_matrix() => font_matrix(&mut top, units_per_em),
+            _ => {}
+        }
+        let mut charset = vec![0];
+        for (glyph_name, _) in glyphs {
+            let sid = strings.add(glyph_name.as_bytes())?;
+            if charset.contains(&sid) || glyph_name.is_empty() {
+                return Err(font_error(format!("the glyph name {glyph_name:?} is not unique")));
+            }
+            charset.push(sid);
+        }
+        let part = if same { self.font_part(font, &local, Vec::new()) } else { FontPart::default() };
+        Program {
+            name,
+            top,
+            strings,
+            global: self.used_subroutines(&self.subrs, &global),
+            char_strings,
+            charset,
+            fonts: vec![part],
+            select: None,
+        }
+        .write()
+    }
+
+    fn has_matrix(&self) -> bool {
+        let has_matrix = |dict: &[Entry<'_>]| find(dict, FONT_MATRIX).is_some();
+        has_matrix(&self.top) || self.fonts.iter().any(|f| has_matrix(&f.entries))
+    }
+
+    /// The charstring of a glyph for a subset, and the subroutines that it
+    /// uses. If `width` is given, or the charstring cannot be copied, it is
+    /// replaced by the outline.
+    fn copy_glyph(
+        &self,
+        glyph: u16,
+        global: &mut BTreeSet<usize>,
+        local: &mut BTreeSet<usize>,
+        width: Option<f64>,
+    ) -> Result<Vec<u8>> {
+        let mut outline = self.glyph(glyph)?;
+        // The parts of an accented character are named glyphs, which the
+        // subset may lack.
+        if outline.parts.is_some() || width.is_some() || self.is_type1 {
+            outline.width = width.or(outline.width);
+            return Ok(outline.to_charstring());
+        }
+        global.extend(&outline.global);
+        local.extend(&outline.local);
+        Ok(self.data[self.glyphs[usize::from(glyph)].clone()].to_vec())
+    }
+
+    /// The Private DICT of a font with the used subroutines.
+    fn font_part(&self, font: &FontDict<'_>, local: &BTreeSet<usize>, dict: Vec<u8>) -> FontPart {
+        let mut private = Vec::new();
+        for entry in font.private.iter().filter(|e| e.operator != SUBRS) {
+            // The widths of Type 1 charstrings are complete.
+            if !(self.is_type1 && matches!(entry.operator, DEFAULT_WIDTH | NOMINAL_WIDTH)) {
                 private.extend_from_slice(entry.raw);
                 operator(&mut private, entry.operator);
             }
-            let subrs = self.used_subroutines(&font.subrs, local);
-            if !subrs.is_empty() {
-                // They follow this entry, which has 6 bytes.
-                let length = private.len() + 6;
-                long_integer(&mut private, length)?;
-                operator(&mut private, SUBRS);
-            }
-            let size = private.len();
-            if !subrs.is_empty() {
-                private.extend(write_index(&subrs)?);
-            }
-            privates.push((size, private));
         }
-
-        let mut charset = vec![2];
-        let mut rest = cids.keys().copied().skip(1).peekable();
-        while let Some(first) = rest.next() {
-            let mut last = first;
-            while let Some(next) = rest.next_if(|&next| next == last + 1) {
-                last = next;
-            }
-            charset.extend(first.to_be_bytes());
-            charset.extend((last - first).to_be_bytes());
-        }
-
-        let mut ranges: Vec<(u16, u8)> = Vec::new();
-        for (glyph, source) in (0u16..).zip(cids.values()) {
-            let source = self.font_of(*source);
-            let font = fonts.keys().position(|&f| f == source).unwrap_or(0) as u8;
-            if ranges.last().is_none_or(|&(_, last)| last != font) {
-                ranges.push((glyph, font));
-            }
-        }
-        let mut select = vec![3];
-        select.extend((ranges.len() as u16).to_be_bytes());
-        for (first, font) in ranges {
-            select.extend(first.to_be_bytes());
-            select.push(font);
-        }
-        select.extend(count.to_be_bytes());
-
-        // Offsets always take 5 bytes, so that the length of the Top DICT is
-        // known: 4 of them, with 2 operators of one and 2 of two bytes.
-        let names = write_index(&[name.as_bytes().to_vec()])?;
-        let strings = write_index(&strings.0)?;
-        let subrs = write_index(&self.used_subroutines(&self.subrs, &global))?;
-        let char_strings = write_index(&char_strings)?;
-        let top_size = write_index(&[vec![0; top.len() + 4 * 5 + 6]])?.len();
-        let mut position = 4 + names.len() + top_size + strings.len() + subrs.len();
-        for (key, data) in [(CHARSET, &charset), (FD_SELECT, &select), (CHAR_STRINGS, &char_strings)] {
-            long_integer(&mut top, position)?;
-            operator(&mut top, key);
-            position += data.len();
-        }
-        long_integer(&mut top, position)?;
-        operator(&mut top, FD_ARRAY);
-        let sized: Vec<Vec<u8>> = font_dicts.iter().map(|d| vec![0; d.len() + 2 * 5 + 1]).collect();
-        position += write_index(&sized)?.len();
-        for (dict, (size, data)) in font_dicts.iter_mut().zip(&privates) {
-            long_integer(dict, *size)?;
-            long_integer(dict, position)?;
-            operator(dict, PRIVATE);
-            position += data.len();
-        }
-
-        let mut out = vec![1, 0, 4, 4];
-        for part in [names, write_index(&[top])?, strings, subrs, charset, select, char_strings] {
-            out.extend(part);
-        }
-        out.extend(write_index(&font_dicts)?);
-        privates.iter().for_each(|(_, data)| out.extend(data));
-        Ok(out)
+        FontPart { dict, private, subrs: self.used_subroutines(&font.subrs, local) }
     }
 
     /// The Top DICT of a subset without counts and offsets. ROS comes first.
-    fn top_entries(&self, strings: &mut Strings) -> Result<Vec<u8>> {
+    fn top_entries(&self, strings: &mut Strings, cid_keyed: bool) -> Result<Vec<u8>> {
         let mut top = Vec::new();
-        for text in [&b"Adobe"[..], b"Identity"] {
-            integer(&mut top, i32::from(strings.add(text)?));
+        if cid_keyed {
+            registry(&mut top, strings)?;
         }
-        integer(&mut top, 0);
-        operator(&mut top, ROS);
         for entry in &self.top {
-            if KEPT.contains(&entry.operator) {
+            // The last three of these are only for CID-keyed fonts.
+            if KEPT.contains(&entry.operator) && (cid_keyed || entry.operator < ROS) {
                 top.extend_from_slice(entry.raw);
                 operator(&mut top, entry.operator);
             } else if KEPT_STRINGS.contains(&entry.operator)
@@ -531,13 +799,23 @@ impl<'a> Cff<'a> {
 }
 
 /// The Font DICT of each range of glyphs (FDSelect).
-fn font_select(data: &[u8], at: usize, count: u16) -> Result<Vec<(u16, u8)>> {
+pub(crate) fn font_select(data: &[u8], at: usize, count: u16) -> Result<Vec<(u16, u8)>> {
     let mut r = Reader::at(data, at);
     match r.bytes(1)?[0] {
         0 => Ok((0..).zip(r.bytes(usize::from(count))?.iter().copied()).collect()),
         3 => {
             let ranges = r.u16()?;
-            let ranges: Vec<(u16, u8)> = (0..ranges).map(|_| Ok((r.u16()?, r.bytes(1)?[0]))).collect::<Result<_>>()?;
+            let ranges = (0..ranges).map(|_| Ok((r.u16()?, r.bytes(1)?[0]))).collect::<Result<Vec<(u16, u8)>>>()?;
+            if ranges.first().is_none_or(|r| r.0 != 0) || !ranges.is_sorted_by(|a, b| a.0 < b.0) {
+                return Err(font_error("the ranges of FDSelect shall start at 0 and ascend"));
+            }
+            Ok(ranges)
+        }
+        // Only in CFF2 fonts.
+        4 => {
+            let ranges = r.u32()?.min(65536);
+            let range = |_| Ok((r.u32()? as u16, r.u16()? as u8));
+            let ranges = (0..ranges).map(range).collect::<Result<Vec<(u16, u8)>>>()?;
             if ranges.first().is_none_or(|r| r.0 != 0) || !ranges.is_sorted_by(|a, b| a.0 < b.0) {
                 return Err(font_error("the ranges of FDSelect shall start at 0 and ascend"));
             }
@@ -547,11 +825,183 @@ fn font_select(data: &[u8], at: usize, count: u16) -> Result<Vec<(u16, u8)>> {
     }
 }
 
+/// What a CFF font says about itself.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Facts {
+    pub(crate) name: String,
+    pub(crate) family: Option<String>,
+    pub(crate) weight: Option<String>,
+    pub(crate) matrix: Option<[f64; 6]>,
+    pub(crate) bbox: Option<[f64; 4]>,
+    pub(crate) italic_angle: f64,
+    pub(crate) fixed_pitch: bool,
+}
+
+/// A Font DICT of a new font, the Private DICT without `Subrs`, and the
+/// subroutines.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct FontPart {
+    pub(crate) dict: Vec<u8>,
+    pub(crate) private: Vec<u8>,
+    pub(crate) subrs: Vec<Vec<u8>>,
+}
+
+/// A new font.
+pub(crate) struct Program<'a> {
+    pub(crate) name: &'a str,
+    /// The Top DICT without counts and offsets.
+    pub(crate) top: Vec<u8>,
+    pub(crate) strings: Strings,
+    pub(crate) global: Vec<Vec<u8>>,
+    pub(crate) char_strings: Vec<Vec<u8>>,
+    /// The ascending CIDs, or the names of the glyphs; 0 for the first.
+    pub(crate) charset: Vec<u16>,
+    /// Name-keyed fonts have one part without a Font DICT.
+    pub(crate) fonts: Vec<FontPart>,
+    /// The part for each glyph of a CID-keyed font.
+    pub(crate) select: Option<Vec<u8>>,
+}
+
+impl Program<'_> {
+    pub(crate) fn write(mut self) -> Result<Vec<u8>> {
+        let count = u16::try_from(self.char_strings.len()).map_err(|_| font_error("too many glyphs"))?;
+        let mut privates = Vec::with_capacity(self.fonts.len());
+        for font in &self.fonts {
+            let mut private = font.private.clone();
+            if !font.subrs.is_empty() {
+                // They follow this entry, which has 6 bytes.
+                let length = private.len() + 6;
+                long_integer(&mut private, length)?;
+                operator(&mut private, SUBRS);
+            }
+            let size = private.len();
+            if !font.subrs.is_empty() {
+                private.extend(write_index(&font.subrs)?);
+            }
+            privates.push((size, private));
+        }
+
+        let mut charset = vec![2];
+        let mut rest = self.charset.iter().copied().skip(1).peekable();
+        while let Some(first) = rest.next() {
+            let mut last = first;
+            while let Some(next) = rest.next_if(|&next| last.checked_add(1) == Some(next)) {
+                last = next;
+            }
+            charset.extend(first.to_be_bytes());
+            charset.extend((last - first).to_be_bytes());
+        }
+        let select = self.select.map(|fonts| {
+            let mut ranges: Vec<(u16, u8)> = Vec::new();
+            for (glyph, font) in (0u16..).zip(fonts) {
+                if ranges.last().is_none_or(|&(_, last)| last != font) {
+                    ranges.push((glyph, font));
+                }
+            }
+            let mut select = vec![3];
+            select.extend((ranges.len() as u16).to_be_bytes());
+            for (first, font) in ranges {
+                select.extend(first.to_be_bytes());
+                select.push(font);
+            }
+            select.extend(count.to_be_bytes());
+            select
+        });
+        if select.is_some() {
+            integer(&mut self.top, self.charset.last().map_or(1, |&last| i32::from(last) + 1));
+            operator(&mut self.top, CID_COUNT);
+        }
+
+        // Offsets always take 5 bytes, so that the length of the Top DICT is
+        // known.
+        let top = &mut self.top;
+        let offsets = if select.is_some() { 4 * 5 + 6 } else { 4 * 5 + 3 };
+        let names = write_index(&[self.name.as_bytes().to_vec()])?;
+        let strings = write_index(&self.strings.0)?;
+        let subrs = write_index(&self.global)?;
+        let char_strings = write_index(&self.char_strings)?;
+        let top_size = write_index(&[vec![0; top.len() + offsets]])?.len();
+        let mut position = 4 + names.len() + top_size + strings.len() + subrs.len();
+        let mut parts = vec![(CHARSET, charset)];
+        parts.extend(select.map(|data| (FD_SELECT, data)));
+        let is_cid_keyed = parts.len() > 1;
+        parts.push((CHAR_STRINGS, char_strings));
+        for (key, data) in &parts {
+            long_integer(top, position)?;
+            operator(top, *key);
+            position += data.len();
+        }
+        let mut dicts = Vec::new();
+        if is_cid_keyed {
+            long_integer(top, position)?;
+            operator(top, FD_ARRAY);
+            let sized: Vec<Vec<u8>> = self.fonts.iter().map(|f| vec![0; f.dict.len() + 2 * 5 + 1]).collect();
+            position += write_index(&sized)?.len();
+            for (font, (size, data)) in self.fonts.iter().zip(&privates) {
+                let mut dict = font.dict.clone();
+                long_integer(&mut dict, *size)?;
+                long_integer(&mut dict, position)?;
+                operator(&mut dict, PRIVATE);
+                position += data.len();
+                dicts.push(dict);
+            }
+        } else if let Some((size, _)) = privates.first() {
+            long_integer(top, *size)?;
+            long_integer(top, position)?;
+            operator(top, PRIVATE);
+        }
+
+        let mut out = vec![1, 0, 4, 4];
+        for part in [names, write_index(std::slice::from_ref(top))?, strings, subrs] {
+            out.extend(part);
+        }
+        parts.iter().for_each(|(_, data)| out.extend(data));
+        if is_cid_keyed {
+            out.extend(write_index(&dicts)?);
+        }
+        privates.iter().for_each(|(_, data)| out.extend(data));
+        Ok(out)
+    }
+}
+
+/// `ROS` for the character collection Adobe-Identity-0.
+pub(crate) fn registry(top: &mut Vec<u8>, strings: &mut Strings) -> Result<()> {
+    for text in [&b"Adobe"[..], b"Identity"] {
+        integer(top, i32::from(strings.add(text)?));
+    }
+    integer(top, 0);
+    operator(top, ROS);
+    Ok(())
+}
+
+/// `FontMatrix` for fonts that do not have 1000 units per em.
+pub(crate) fn font_matrix(top: &mut Vec<u8>, units_per_em: u16) {
+    if units_per_em == 1000 || units_per_em == 0 {
+        return;
+    }
+    for value in [1, 0, 0, 1, 0, 0] {
+        if value == 0 { integer(top, 0) } else { real(top, 1.0 / f64::from(units_per_em)) }
+    }
+    operator(top, FONT_MATRIX);
+}
+
+/// An entry of a DICT with numbers.
+pub(crate) fn write_entry(out: &mut Vec<u8>, key: u16, values: &[f64]) {
+    for &value in values {
+        if value.fract() == 0.0 && value.abs() < 1e9 { integer(out, value as i32) } else { real(out, value) }
+    }
+    operator(out, key);
+}
+
 /// The strings of a new font.
-struct Strings(Vec<Vec<u8>>);
+#[derive(Default)]
+pub(crate) struct Strings(Vec<Vec<u8>>);
 
 impl Strings {
-    fn add(&mut self, text: &[u8]) -> Result<u16> {
+    pub(crate) fn add(&mut self, text: &[u8]) -> Result<u16> {
+        if let Some(sid) = standard_strings().iter().position(|s| s.as_bytes() == text) {
+            return Ok(sid as u16);
+        }
         let index = self.0.iter().position(|s| s == text).unwrap_or_else(|| {
             self.0.push(text.to_vec());
             self.0.len() - 1
@@ -582,11 +1032,19 @@ fn integer(out: &mut Vec<u8>, value: i32) {
     }
 }
 
-/// A positive real number: its digits as nibbles, with 10 for the point.
+/// A real number: its digits as nibbles, with 10 for the point and 14 for
+/// the minus sign.
 fn real(out: &mut Vec<u8>, value: f64) {
     out.push(30);
-    let digit = |b: u8| if b == b'.' { 10 } else { b.wrapping_sub(b'0') & 15 };
-    let mut nibbles: Vec<u8> = format!("{value:.15}").trim_start_matches('0').bytes().map(digit).collect();
+    let digit = |b: u8| match b {
+        b'.' => 10,
+        b'-' => 14,
+        _ => b.wrapping_sub(b'0') & 15,
+    };
+    let text = format!("{value:.15}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    let text = text.strip_prefix("0.").map_or_else(|| text.to_owned(), |rest| format!(".{rest}"));
+    let mut nibbles: Vec<u8> = text.bytes().map(digit).collect();
     nibbles.push(15);
     if nibbles.len() % 2 == 1 {
         nibbles.push(15);
@@ -649,7 +1107,7 @@ mod tests {
         let d = dict(&[139, 247, 0, 251, 0, 28, 0x01, 0x00, 29, 0, 0, 1, 0, 30, 0x1F, 5]).unwrap();
         assert_eq!(d.len(), 1);
         assert_eq!((d[0].operator, d[0].raw.len()), (5, 15));
-        assert_eq!(d[0].operands, [0.0, 108.0, -108.0, 256.0, 256.0, 0.0]);
+        assert_eq!(d[0].operands, [0.0, 108.0, -108.0, 256.0, 256.0, 1.0]);
         assert!(dict(&[255]).is_err());
         assert!(dict(&[28, 1]).is_err());
     }
@@ -664,7 +1122,16 @@ mod tests {
         }
         let mut out = Vec::new();
         real(&mut out, 1.0 / 2048.0);
-        assert_eq!(out, [30, 0xA0, 0x00, 0x48, 0x82, 0x81, 0x25, 0x00, 0x00, 0xFF]);
+        assert_eq!(out, [30, 0xA0, 0x00, 0x48, 0x82, 0x81, 0x25, 0xFF]);
+        for value in [0.5, -1.25, 12.75, 0.001, -0.039625] {
+            let mut out = Vec::new();
+            write_entry(&mut out, 5, &[value, 3.0]);
+            assert_eq!(dict(&out).unwrap()[0].operands, [value, 3.0]);
+        }
+        // Examples of the specification.
+        assert_eq!(parse_real(&[0xE2, 0xA2, 0x5F]).unwrap(), (-2.25, 3));
+        assert_eq!(parse_real(&[0x0A, 0x14, 0x05, 0x41, 0xC3, 0xFF]).unwrap(), (0.140541e-3, 6));
+        assert!(parse_real(&[0x12]).is_err() && parse_real(&[0xDF]).is_err() && parse_real(&[0xFF]).is_err());
     }
 
     #[test]

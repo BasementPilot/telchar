@@ -39,8 +39,7 @@ searched.
 ToUnicode CMap still list the characters of the removed text. The positions of neighbours show their
 sizes. Whoever needs more has to make the marks larger.
 
-**Not supported:** predefined CMaps other than Identity, CMaps based on other embedded CMaps, the standard fonts
-Symbol and ZapfDingbats without widths. Pattern cells that are also completely visible outside of a mark stay. Miter joins that
+**Not supported:** the standard fonts Symbol and ZapfDingbats without widths (other CMaps: ADR 0031). Pattern cells that are also completely visible outside of a mark stay. Miter joins that
 reach into a mark from outside are not considered. Paths that are filled and stroked are drawn in two steps after a cut, which is visible
 with transparency. Empty `Link` and `Form` elements may remain.
 

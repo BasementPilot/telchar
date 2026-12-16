@@ -36,7 +36,7 @@ use crate::xmp::Xmp;
 use telchar_file::{Encryption, FileWriter, IncrementalUpdate, TrailerInfo, Version, XrefMode};
 use telchar_filters::Jbig2Image;
 use telchar_filters::flate_stream;
-use telchar_fonts::Font;
+use telchar_fonts::{Font, Shaping};
 use telchar_images::StencilMask;
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, PdfDate, Result, Stream};
 
@@ -753,6 +753,33 @@ impl DocumentBuilder {
         Ok(self.embed_font(EmbeddedFont::new(font, id)?))
     }
 
+    /// Registers a font for embedding as a simple font (9.6), whose codes
+    /// have one byte: as a TrueType font, or as a Type 1 font with a CFF
+    /// program. Content streams are smaller than with
+    /// [`DocumentBuilder::add_font`], and word spacing
+    /// ([`ContentBuilder::word_spacing`]) applies to spaces, but the document
+    /// can use at most 255 of its glyphs, and only for horizontal writing.
+    ///
+    /// ```
+    /// use telchar_document::DocumentBuilder;
+    /// use telchar_fonts::Font;
+    ///
+    /// # fn main() -> telchar_syntax::Result<()> {
+    /// # let program = include_bytes!("../../../tests/fixtures/fonts/TelcharTestType1.pfb");
+    /// let mut doc = DocumentBuilder::new();
+    /// let font = doc.add_simple_font(Font::parse(&program[..])?)?;
+    /// let text = doc.shape(font, "IÉO")?;
+    /// assert_eq!(text.encoded().as_bytes(), b"I\xC9O");
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// [`ContentBuilder::word_spacing`]: crate::ContentBuilder::word_spacing
+    pub fn add_simple_font(&mut self, font: Font) -> Result<FontId> {
+        let id = self.writer.reserve();
+        Ok(self.embed_font(EmbeddedFont::simple(font, id)?))
+    }
+
     pub(crate) fn embed_font(&mut self, font: EmbeddedFont) -> FontId {
         self.fonts.push(FontEntry::Program(Box::new(font)));
         FontId(self.fonts.len() - 1)
@@ -777,7 +804,7 @@ impl DocumentBuilder {
     }
 
     /// The font dictionary to register in a page's resources: a Type 0 font,
-    /// or a Type 3 font.
+    /// a simple font or a Type 3 font.
     pub fn font_object(&self, font: FontId) -> Result<ObjectId> {
         Ok(match self.font_entry(font)? {
             FontEntry::Program(entry) => entry.id,
@@ -798,7 +825,10 @@ impl DocumentBuilder {
     pub fn vertical_font_object(&mut self, font: FontId) -> Result<ObjectId> {
         let writer = &mut self.writer;
         match self.fonts.get_mut(font.0).ok_or_else(|| unknown_font(font))? {
-            FontEntry::Program(entry) => Ok(entry.vertical_id(|| writer.reserve())),
+            FontEntry::Program(entry) => {
+                entry.require_vertical()?;
+                Ok(entry.vertical_id(|| writer.reserve()))
+            }
             FontEntry::Type3(_) => Err(type3_has_no("vertical writing mode")),
         }
     }
@@ -811,6 +841,9 @@ impl DocumentBuilder {
     /// Maps `text` to glyphs of `font` and marks them for embedding.
     /// Characters the font does not cover are an error. Pair kerning is
     /// applied unless disabled with [`DocumentBuilder::set_kerning`].
+    ///
+    /// Every character has its own glyph; for ligatures and others, use
+    /// [`DocumentBuilder::shape_with`].
     pub fn shape(&mut self, font: FontId, text: &str) -> Result<ShapedText> {
         let kern = self.kerning;
         match self.fonts.get_mut(font.0).ok_or_else(|| unknown_font(font))? {
@@ -819,12 +852,42 @@ impl DocumentBuilder {
         }
     }
 
+    /// Maps `text` to glyphs with the substitutions of the font, such as
+    /// ligatures, contextual alternates and the forms of Arabic letters, and
+    /// marks them for embedding. The text is a run with one direction. Text
+    /// from right to left is marked as `ReversedChars` (14.8.2.5.3).
+    ///
+    /// ```
+    /// use telchar_document::DocumentBuilder;
+    /// use telchar_fonts::Shaping;
+    ///
+    /// # fn main() -> telchar_syntax::Result<()> {
+    /// # let program = include_bytes!("../../../tests/fixtures/fonts/TelcharTestLayout.ttf");
+    /// let mut doc = DocumentBuilder::new();
+    /// let font = doc.add_font(&program[..])?;
+    /// // A ligature for three letters.
+    /// assert_eq!(doc.shape_with(font, "affix", &Shaping::default())?.glyphs.len(), 3);
+    /// // Letters of another form, if the font has them.
+    /// let small = Shaping::default().with_feature(b"smcp", 1).with_feature(b"liga", 0);
+    /// assert_eq!(doc.shape_with(font, "affix", &small)?.glyphs.len(), 5);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn shape_with(&mut self, font: FontId, text: &str, shaping: &Shaping) -> Result<ShapedText> {
+        let kern = self.kerning;
+        match self.fonts.get_mut(font.0).ok_or_else(|| unknown_font(font))? {
+            FontEntry::Program(entry) => entry.shape_with(text, shaping, kern),
+            FontEntry::Type3(_) => Err(type3_has_no("substitutions")),
+        }
+    }
+
     /// Maps `text` to glyphs for vertical writing: with the vertical forms of
     /// punctuation and others, if the font has them, and with vertical
     /// metrics. Show it with [`DocumentBuilder::vertical_font_object`].
     pub fn shape_vertical(&mut self, font: FontId, text: &str) -> Result<ShapedText> {
+        let kern = self.kerning;
         match self.fonts.get_mut(font.0).ok_or_else(|| unknown_font(font))? {
-            FontEntry::Program(entry) => entry.shape_vertical(text),
+            FontEntry::Program(entry) => entry.shape_vertical(text, kern),
             FontEntry::Type3(_) => Err(type3_has_no("vertical writing mode")),
         }
     }
@@ -833,7 +896,7 @@ impl DocumentBuilder {
     /// marking glyphs.
     pub fn measure_vertical(&self, font: FontId, text: &str, size: f64) -> Result<f64> {
         match self.font_entry(font)? {
-            FontEntry::Program(entry) => Ok(entry.measure_vertical(text)? * size / 1000.0),
+            FontEntry::Program(entry) => Ok(entry.measure_vertical(text, self.kerning)? * size / 1000.0),
             FontEntry::Type3(_) => Err(type3_has_no("vertical writing mode")),
         }
     }
@@ -1808,6 +1871,10 @@ impl DocumentBuilder {
                     continue;
                 }
             };
+            if let Some(simple) = f.as_simple() {
+                simple.write(self, f.id, &mut tags)?;
+                continue;
+            }
             let mut salt = 0u64;
             let mut tag = f.subset_tag(salt);
             // Different subsets in one file need different tags (9.9.2).

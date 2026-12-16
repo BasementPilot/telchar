@@ -388,6 +388,37 @@ fn diagnostics() {
         });
         assert!(found.len() == 1 && found[0].contains(expected), "{description}: {found:?}");
     }
+    // Marks outside of the box, as far as they are certain.
+    for (description, expected) in [
+        ("500 0 0 0 100 100 d1 0 0 120 90 re f", Some("bounding box (Table 111): they cover [0 0 120 90]")),
+        ("500 0 d0 0 0 450 400 re f", Some("FontBBox (Table 110): they cover [0 0 450 400]")),
+        ("500 0 0 0 100 100 d1 q 2 0 0 2 0 0 cm 0 0 60 50 re f Q", Some("cover [0 0 120 100]")),
+        ("500 0 0 0 100 100 d1 40 w 50 0 m 50 100 l S", None),
+        ("500 0 0 0 100 100 d1 44 w 10 0 m 10 100 l S", Some("cover [-12 0 32 100]")),
+        ("500 0 0 0 100 100 d1 0 0 m 0 200 100 200 100 0 c f", Some("cover [0 0 100 150]")),
+        ("500 0 0 0 100 100 d1 0 0 108 100 re f", None),
+        ("500 0 0 0 100 100 d1 0 0 900 900 re n", None),
+        ("500 0 0 0 100 100 d1 0 0 99 99 re W n 0 0 900 900 re f", None),
+        ("500 0 0 0 100 100 d1 [9 99] 0 d 40 w 10 0 m 10 100 l S", None),
+        ("500 0 0 0 0 0 d1 0 0 300 300 re f", None),
+    ] {
+        let found = problems(|file, font, _| {
+            let glyph = file.add(Stream::new(Dictionary::new(), description.as_bytes().to_vec()));
+            font.set("CharProcs", Dictionary::new().with("box", glyph));
+        });
+        match expected {
+            Some(text) => assert!(found.len() == 1 && found[0].contains(text), "{description}: {found:?}"),
+            None => assert!(found.is_empty(), "{description}: {found:?}"),
+        }
+    }
+    // A font that is a direct object somewhere in another one.
+    let found = problems(|file, font, _| {
+        let mut font = font.clone();
+        font.set("Widths", parse("[1]"));
+        file.add(Dictionary::new().with("Font", Dictionary::new().with("F", font)));
+    });
+    assert!(found.len() == 1 && found[0].contains("Type 3 font in the object"), "{found:?}");
+
     // Images are fine with d0.
     let mut content = ContentBuilder::new();
     let gray = ImageSource::from_bytes(include_bytes!("../../../tests/fixtures/images/gray1.png")).unwrap();

@@ -4,11 +4,14 @@
 //! (9.10.3) and the text operators (9.3, 9.4).
 
 use crate::content::ContentBuilder;
+use crate::marked::SpanProperties;
+use crate::simple_font::{SimpleFont, free_code};
 use telchar_filters::flate_stream;
-use telchar_fonts::{Cff, Font, Outlines, subset};
+use telchar_fonts::{Cff, Font, Outlines, Shaping, subset};
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, PdfString, Result, Stream};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use std::ops::Range;
 
 /// A font registered with a [`crate::DocumentBuilder`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -32,8 +35,18 @@ pub struct ShapedText {
     /// Whether this is for vertical writing. Such text needs the font
     /// resource from [`crate::DocumentBuilder::vertical_font_object`].
     pub vertical: bool,
-    /// Whether the codes have one byte instead of two, as in Type 3 fonts.
+    /// Whether the codes have one byte instead of two, as in simple fonts
+    /// and Type 3 fonts.
     pub single_byte: bool,
+    /// Groups of glyphs that show a text only together, as ranges of
+    /// `glyphs`, with that text. They are shown as marked content with
+    /// `ActualText` (14.9.4).
+    pub replacements: Vec<(Range<usize>, String)>,
+    /// For text from right to left: its words in the order of reading, as
+    /// ranges of `glyphs`, which begin at the left end. They are shown in
+    /// this order as marked content with the tag `ReversedChars`
+    /// (14.8.2.5.3).
+    pub reversed_words: Vec<Range<usize>>,
 }
 
 impl ShapedText {
@@ -86,10 +99,13 @@ pub(crate) struct EmbeddedFont {
     pub(crate) font: Font,
     /// The Type 0 font dictionary (reserved when the font is added).
     pub(crate) id: ObjectId,
-    /// Used character codes: glyph and the character it represents.
-    used: BTreeMap<u16, (u16, char)>,
-    /// Codes assigned to further characters of an already used glyph.
-    aliases: BTreeMap<(u16, char), u16>,
+    /// Whether this is a simple font (9.6), whose codes have one byte.
+    simple: bool,
+    /// Used character codes: glyph and the text it represents.
+    used: BTreeMap<u16, (u16, String)>,
+    /// Codes assigned to further texts of an already used glyph. In simple
+    /// fonts, all codes.
+    aliases: BTreeMap<(u16, String), u16>,
     /// The Type 0 font dictionary for vertical writing, if it is used.
     vertical_id: Option<ObjectId>,
     /// The codes used in vertical text.
@@ -109,12 +125,24 @@ impl EmbeddedFont {
         Ok(Self {
             font,
             id,
+            simple: false,
             used: BTreeMap::new(),
             aliases: BTreeMap::new(),
             vertical_id: None,
             vertical: BTreeSet::new(),
             metadata: None,
         })
+    }
+
+    /// A font with codes of one byte (see [`crate::simple_font`]).
+    pub(crate) fn simple(font: Font, id: ObjectId) -> Result<Self> {
+        Ok(Self { simple: true, ..Self::new(font, id)? })
+    }
+
+    /// What [`crate::simple_font`] needs, if this is a simple font.
+    pub(crate) fn as_simple(&self) -> Option<SimpleFont<'_>> {
+        let codes = self.used.iter().filter_map(|(&code, what)| Some((u8::try_from(code).ok()?, what.clone())));
+        self.simple.then(|| SimpleFont { font: &self.font, codes: codes.collect(), metadata: self.metadata })
     }
 
     fn scale(&self) -> f64 {
@@ -130,21 +158,34 @@ impl EmbeddedFont {
         *self.vertical_id.get_or_insert_with(reserve)
     }
 
-    /// The character code for glyph `g` standing for `c`. The glyph index is
+    /// The character code for glyph `g` standing for `text`. The glyph index is
     /// used unless it already represents another character (for example
     /// HYPHEN-MINUS and SOFT HYPHEN sharing a glyph, 14.8.2.3); then a code
     /// after the last glyph index is assigned.
-    fn code_for(&mut self, g: u16, c: char) -> Result<u16> {
+    fn code_for(&mut self, g: u16, text: &str) -> Result<u16> {
+        let what = (g, text.to_owned());
+        if let Some(&code) = self.aliases.get(&what) {
+            return Ok(code);
+        }
+        if self.simple {
+            let code = free_code(text, |code| self.used.contains_key(&code.into())).map(u16::from);
+            let code = code.ok_or_else(|| {
+                Error::new(
+                    ErrorKind::LimitExceeded,
+                    "a simple font has codes for at most 255 glyphs (9.6); use add_font",
+                )
+            })?;
+            self.aliases.insert(what.clone(), code);
+            self.used.insert(code, what);
+            return Ok(code);
+        }
         match self.used.get(&g) {
             None => {
-                self.used.insert(g, (g, c));
+                self.used.insert(g, what);
                 return Ok(g);
             }
-            Some(&existing) if existing == (g, c) => return Ok(g),
+            Some(existing) if *existing == what => return Ok(g),
             Some(_) => {}
-        }
-        if let Some(&code) = self.aliases.get(&(g, c)) {
-            return Ok(code);
         }
         // Large fonts have no codes after the last glyph. There, the last
         // unused code is taken, unless the whole font is embedded.
@@ -157,14 +198,14 @@ impl EmbeddedFont {
         };
         let code =
             code.ok_or_else(|| Error::new(ErrorKind::LimitExceeded, "no free character codes left in the font"))?;
-        self.aliases.insert((g, c), code);
-        self.used.insert(code, (g, c));
+        self.aliases.insert(what.clone(), code);
+        self.used.insert(code, what);
         Ok(code)
     }
 
     /// The used glyphs, without duplicates.
     fn glyphs(&self) -> BTreeSet<u16> {
-        self.used.values().map(|&(g, _)| g).collect()
+        self.used.values().map(|(g, _)| *g).collect()
     }
 
     /// Maps `text` to glyphs and records them. Characters the font does not
@@ -175,28 +216,137 @@ impl EmbeddedFont {
         let mut advances = Vec::with_capacity(text.len());
         for c in text.chars() {
             let g = self.glyph(c)?;
-            codes.push(self.code_for(g, c)?);
+            codes.push(self.code_for(g, c.encode_utf8(&mut [0; 4]))?);
             glyphs.push(g);
             advances.push(self.glyph_width(g));
         }
         let kerning = self.kerning_for(&glyphs, kern);
-        Ok(ShapedText { glyphs, codes, advances, kerning, vertical: false, single_byte: false })
+        Ok(ShapedText {
+            glyphs,
+            codes,
+            advances,
+            kerning,
+            vertical: false,
+            single_byte: self.simple,
+            replacements: Vec::new(),
+            reversed_words: Vec::new(),
+        })
     }
 
     /// The same for vertical writing, with the vertical forms of glyphs.
-    pub(crate) fn shape_vertical(&mut self, text: &str) -> Result<ShapedText> {
+    pub(crate) fn shape_vertical(&mut self, text: &str, kern: bool) -> Result<ShapedText> {
+        self.require_vertical()?;
         let mut glyphs = Vec::with_capacity(text.len());
         let mut codes = Vec::with_capacity(text.len());
         for c in text.chars() {
             let g = self.font.vertical_form(self.glyph(c)?);
-            let code = self.code_for(g, c)?;
+            let code = self.code_for(g, c.encode_utf8(&mut [0; 4]))?;
             self.vertical.insert(code);
             codes.push(code);
             glyphs.push(g);
         }
         let advances = glyphs.iter().map(|&g| self.glyph_height(g)).collect();
-        let kerning = vec![0.0; glyphs.len()];
-        Ok(ShapedText { glyphs, codes, advances, kerning, vertical: true, single_byte: false })
+        let kerning = self.vertical_kerning_for(&glyphs, kern);
+        Ok(ShapedText {
+            glyphs,
+            codes,
+            advances,
+            kerning,
+            vertical: true,
+            single_byte: false,
+            replacements: Vec::new(),
+            reversed_words: Vec::new(),
+        })
+    }
+
+    /// Simple fonts have only one writing mode (9.7.1).
+    pub(crate) fn require_vertical(&self) -> Result<()> {
+        if self.simple {
+            return Err(Error::new(ErrorKind::InvalidContent, "simple fonts have no vertical writing mode (9.7.1)"));
+        }
+        Ok(())
+    }
+
+    /// Maps `text` to glyphs with the substitutions of the font.
+    pub(crate) fn shape_with(&mut self, text: &str, shaping: &Shaping, kern: bool) -> Result<ShapedText> {
+        let vertical = shaping.vertical;
+        if vertical {
+            self.require_vertical()?;
+        }
+        let mut run = self.font.shape(text, shaping)?;
+        // Vertical text runs down in every script; other text is shown from
+        // left to right.
+        let backwards = run.right_to_left && !vertical;
+        if backwards {
+            run.clusters.reverse();
+        }
+        let (mut replacements, mut reversed_words) = (Vec::new(), Vec::new());
+        let mut word = 0;
+        let (mut glyphs, mut codes) = (Vec::new(), Vec::new());
+        for cluster in &run.clusters {
+            let part = text.get(cluster.text.clone()).unwrap_or_default();
+            let start = glyphs.len();
+            let mut add = |g: u16, part: &str| -> Result<()> {
+                let code = self.code_for(g, part)?;
+                if vertical {
+                    self.vertical.insert(code);
+                }
+                glyphs.push(g);
+                codes.push(code);
+                Ok(())
+            };
+            // Further glyphs of a cluster stand for nothing (WORD JOINER).
+            let parts = |i: usize| if i == 0 { part } else { "\u{2060}" };
+            if backwards {
+                cluster.glyphs.iter().enumerate().rev().try_for_each(|(i, &g)| add(g, parts(i)))?;
+            } else {
+                cluster.glyphs.iter().enumerate().try_for_each(|(i, &g)| add(g, parts(i)))?;
+            }
+            if cluster.glyphs.len() > 1 && !backwards {
+                replacements.push((start..glyphs.len(), part.to_owned()));
+            }
+            // White space is only at the ends of strings (14.8.2.5.3). At
+            // the right end, MuPDF finds it, too.
+            if backwards && part.chars().any(char::is_whitespace) {
+                reversed_words.push(word..glyphs.len());
+                word = glyphs.len();
+            }
+        }
+        if backwards {
+            reversed_words.push(word..glyphs.len());
+            reversed_words.retain(|w| !w.is_empty());
+            reversed_words.reverse();
+        }
+        let wants = |tag: &[u8; 4]| kern && !shaping.features.contains(&(*tag, 0));
+        let (advances, kerning) = if vertical {
+            let advances = glyphs.iter().map(|&g| self.glyph_height(g)).collect();
+            (advances, self.vertical_kerning_for(&glyphs, wants(b"vkrn")))
+        } else {
+            let advances = glyphs.iter().map(|&g| self.glyph_width(g)).collect();
+            // Pairs are in the order of the text.
+            let kerning = if backwards {
+                glyphs.reverse();
+                let mut kerning = self.kerning_for(&glyphs, wants(b"kern"));
+                glyphs.reverse();
+                // What follows a glyph in the text is now before it.
+                kerning.reverse();
+                kerning.rotate_left(1);
+                kerning
+            } else {
+                self.kerning_for(&glyphs, wants(b"kern"))
+            };
+            (advances, kerning)
+        };
+        Ok(ShapedText {
+            glyphs,
+            codes,
+            advances,
+            kerning,
+            vertical,
+            single_byte: self.simple,
+            replacements,
+            reversed_words,
+        })
     }
 
     /// The glyph of a character, or an error if the font does not have it.
@@ -210,13 +360,23 @@ impl EmbeddedFont {
     }
 
     /// The height of vertical text at size 1000, without recording glyphs.
-    pub(crate) fn measure_vertical(&self, text: &str) -> Result<f64> {
-        text.chars().map(|c| Ok(self.glyph_height(self.font.vertical_form(self.glyph(c)?)))).sum()
+    pub(crate) fn measure_vertical(&self, text: &str, kern: bool) -> Result<f64> {
+        self.require_vertical()?;
+        let glyphs = text.chars().map(|c| Ok(self.font.vertical_form(self.glyph(c)?))).collect::<Result<Vec<u16>>>()?;
+        let kerning: f64 = self.vertical_kerning_for(&glyphs, kern).iter().sum();
+        Ok(glyphs.iter().map(|&g| self.glyph_height(g)).sum::<f64>() + kerning)
     }
 
     /// How far vertical text moves down after a glyph.
     fn glyph_height(&self, glyph: u16) -> f64 {
         round3(f64::from(self.font.vertical_advance(glyph)) * self.scale())
+    }
+
+    fn vertical_kerning_for(&self, glyphs: &[u16], kern: bool) -> Vec<f64> {
+        let between = |pair: &[u16]| round3(f64::from(self.font.vertical_kerning(pair[0], pair[1])) * self.scale());
+        let mut kerning: Vec<f64> = glyphs.windows(2).map(|pair| if kern { between(pair) } else { 0.0 }).collect();
+        kerning.resize(glyphs.len(), 0.0);
+        kerning
     }
 
     pub(crate) fn kerning_for(&self, glyphs: &[u16], kern: bool) -> Vec<f64> {
@@ -260,7 +420,7 @@ impl EmbeddedFont {
         // Table 124 / 125: FontFile2 (with Length1) for TrueType outlines,
         // FontFile3 /CIDFontType0C for CFF outlines.
         let (file_key, mut file_dict, program) = if cff {
-            let mut cids: BTreeMap<u16, u16> = self.used.iter().map(|(&code, &(g, _))| (code, g)).collect();
+            let mut cids: BTreeMap<u16, u16> = self.used.iter().map(|(&code, (g, _))| (code, *g)).collect();
             if whole {
                 for g in 0..self.font.num_glyphs() {
                     cids.entry(g).or_insert(g);
@@ -278,7 +438,7 @@ impl EmbeddedFont {
         }
         let base_name = Name::new(base.clone().into_bytes())?;
         let font_file = add(stream(file_dict, &program));
-        let latin = self.used.values().all(|&(_, c)| is_standard_latin(c));
+        let latin = self.used.values().all(|(_, text)| text.chars().all(is_standard_latin));
         let descriptor_id = add(descriptor(&self.font, &base_name, latin).with(file_key, font_file).into());
 
         // 9.7.4.2: CIDs are character codes. The charset of the CFF program
@@ -304,7 +464,7 @@ impl EmbeddedFont {
         } else if !cff {
             let last = self.used.keys().next_back().copied().unwrap_or(0);
             let mut map = vec![0; (usize::from(last) + 1) * 2];
-            for (&code, &(g, _)) in &self.used {
+            for (&code, (g, _)) in &self.used {
                 let at = usize::from(code) * 2;
                 map[at..at + 2].copy_from_slice(&g.to_be_bytes());
             }
@@ -312,7 +472,7 @@ impl EmbeddedFont {
         }
         let cid_font_id = add(cid_font.into());
 
-        let characters = self.used.iter().map(|(&code, &(_, c))| (code, c));
+        let characters = self.used.iter().map(|(&code, (_, text))| (code, text.as_str()));
         let to_unicode = add(stream(Dictionary::new(), unicode_cmap(characters, 2).as_bytes()));
 
         // The identity, so that codes are CIDs. For Type 0 CIDFonts, the
@@ -340,8 +500,8 @@ impl EmbeddedFont {
         let mut metrics: BTreeMap<u16, (i16, u16)> = BTreeMap::new();
         let mut frequency: BTreeMap<(i16, u16), usize> = BTreeMap::new();
         for code in &self.vertical {
-            let Some(&(g, _)) = self.used.get(code) else { continue };
-            let value = (self.font.vertical_origin(g)?, self.font.vertical_advance(g));
+            let Some((g, _)) = self.used.get(code) else { continue };
+            let value = (self.font.vertical_origin(*g)?, self.font.vertical_advance(*g));
             metrics.insert(*code, value);
             *frequency.entry(value).or_default() += 1;
         }
@@ -369,14 +529,14 @@ impl EmbeddedFont {
 
     /// The `W` array (9.7.4.3).
     fn widths_array(&self) -> Object {
-        let widths = self.used.iter().map(|(&code, &(g, _))| (code, [crate::geometry::number(self.glyph_width(g))]));
+        let widths = self.used.iter().map(|(&code, (g, _))| (code, [crate::geometry::number(self.glyph_width(*g))]));
         Object::Array(runs(widths))
     }
 }
 
 /// A ToUnicode CMap (9.10.3) for codes of `bytes` bytes: UTF-16BE values, at
 /// most 100 mappings per `beginbfchar` block (Adobe TN #5014).
-pub(crate) fn unicode_cmap(entries: impl Iterator<Item = (u16, char)>, bytes: usize) -> String {
+pub(crate) fn unicode_cmap<'a>(entries: impl Iterator<Item = (u16, &'a str)>, bytes: usize) -> String {
     let digits = bytes * 2;
     let mut s = format!(
         "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
@@ -386,11 +546,11 @@ pub(crate) fn unicode_cmap(entries: impl Iterator<Item = (u16, char)>, bytes: us
         0,
         "F".repeat(digits)
     );
-    let entries: Vec<(u16, char)> = entries.collect();
+    let entries: Vec<(u16, &str)> = entries.collect();
     for chunk in entries.chunks(100) {
         let _ = writeln!(s, "{} beginbfchar", chunk.len());
-        for (code, c) in chunk {
-            let utf16: String = c.encode_utf16(&mut [0; 2]).iter().map(|u| format!("{u:04X}")).collect();
+        for (code, text) in chunk {
+            let utf16: String = text.encode_utf16().map(|u| format!("{u:04X}")).collect();
             let _ = writeln!(s, "<{code:0digits$X}> <{utf16}>");
         }
         s.push_str("endbfchar\n");
@@ -443,8 +603,8 @@ pub(crate) fn descriptor(font: &Font, name: &Name, latin: bool) -> Dictionary {
         .with("Descent", s(m.descent.min(0)))
         .with("CapHeight", s(m.cap_height))
         .with("XHeight", s(m.x_height))
-        // 0 = unknown stem thickness (Table 120); TrueType has no StemV.
-        .with("StemV", 0)
+        // 0 = unknown stem thickness (Table 120).
+        .with("StemV", crate::geometry::number((font.stem_width().unwrap_or(0.0) * scale).round()))
         .with("FontWeight", i64::from(nearest_weight(m.weight)))
 }
 
@@ -561,14 +721,18 @@ impl ContentBuilder {
 
     /// `Tc`: character spacing (9.3.2).
     pub fn character_spacing(&mut self, spacing: f64) -> &mut Self {
+        self.spacing[0] = spacing != 0.0;
         self.op(&[spacing], "Tc");
         self
     }
 
     /// `Tw`: word spacing (9.3.3). It applies only to the single-byte code
-    /// 32, so it has an effect with Type 3 fonts, but not with the 2-byte
-    /// encoding used for embedded fonts; there, use [`ContentBuilder::show_adjusted`] instead.
+    /// 32, so it has an effect with simple fonts
+    /// ([`crate::DocumentBuilder::add_simple_font`]) and Type 3 fonts, but not
+    /// with the 2-byte encoding of other embedded fonts; there, use
+    /// [`ContentBuilder::show_adjusted`] instead.
     pub fn word_spacing(&mut self, spacing: f64) -> &mut Self {
+        self.spacing[1] = spacing != 0.0;
         self.op(&[spacing], "Tw");
         self
     }
@@ -630,17 +794,12 @@ impl ContentBuilder {
     /// (a kerning value k becomes the TJ number -k). Vertical text needs a
     /// font for vertical writing.
     pub fn show(&mut self, text: &ShapedText) -> &mut Self {
-        if text.is_kerned() {
-            // The numbers are subtracted from the position, which moves
-            // down in vertical text.
-            let sign = if text.vertical { 1.0 } else { -1.0 };
-            let adjust: Vec<f64> = text.kerning.iter().map(|k| sign * k).collect();
-            return self.show_adjusted(text, &adjust);
-        }
-        self.require_text("Tj");
-        self.object(&Object::String(text.encoded()));
-        self.raw(b" Tj\n");
-        self
+        // The numbers are subtracted from the position, which moves down in
+        // vertical text.
+        let sign = if text.vertical { 1.0 } else { -1.0 };
+        let adjust: Vec<f64> =
+            if text.is_kerned() { text.kerning.iter().map(|k| sign * k).collect() } else { Vec::new() };
+        self.show_parts(text, &adjust)
     }
 
     /// `'`: moves to the next line using the leading, and shows text (9.4.3).
@@ -654,6 +813,7 @@ impl ContentBuilder {
     /// `"`: sets word and character spacing, which stay in effect, and does
     /// the same as [`ContentBuilder::show_next_line`] (9.4.3).
     pub fn show_next_line_spaced(&mut self, word: f64, character: f64, text: &ShapedText) -> &mut Self {
+        self.spacing = [character != 0.0, word != 0.0];
         for spacing in [word, character] {
             self.num(spacing);
             self.raw(b" ");
@@ -666,6 +826,9 @@ impl ContentBuilder {
         if text.is_kerned() {
             self.fail(format!("{operator} cannot show kerned text; use T* and TJ, or text without kerning (9.4.3)"));
         }
+        if !text.replacements.is_empty() || !text.reversed_words.is_empty() {
+            self.fail(format!("{operator} cannot show marked content; use T* and Tj for this text (14.6)"));
+        }
         self.object(&Object::String(text.encoded()));
         self.raw(b" ");
         self.op(&[], operator);
@@ -676,10 +839,114 @@ impl ContentBuilder {
     /// (in thousandths of a text space unit, subtracted from the position,
     /// 9.4.3) is applied after glyph `i`.
     pub fn show_adjusted(&mut self, text: &ShapedText, adjust: &[f64]) -> &mut Self {
+        self.show_parts(text, adjust)
+    }
+
+    /// Shows the parts of a text with and without replacement text.
+    fn show_parts(&mut self, text: &ShapedText, adjust: &[f64]) -> &mut Self {
+        if !text.reversed_words.is_empty() {
+            return self.show_reversed(text, adjust);
+        }
+        let mut at = 0;
+        for (range, replacement) in &text.replacements {
+            if range.start < at || range.end > text.codes.len() || range.is_empty() {
+                return self.fail_with("the replacements of shaped text shall be ascending ranges of its glyphs");
+            }
+            self.show_range(text, adjust, at..range.start);
+            self.begin_span(&SpanProperties { actual_text: Some(replacement.clone()), ..SpanProperties::default() });
+            self.show_range(text, adjust, range.clone());
+            self.end_marked_content();
+            at = range.end;
+        }
+        if at < text.codes.len() || text.codes.is_empty() {
+            self.show_range(text, adjust, at..text.codes.len());
+        }
+        self
+    }
+
+    /// Shows words from right to left in the order of reading, each from its
+    /// left end.
+    fn show_reversed(&mut self, text: &ShapedText, adjust: &[f64]) -> &mut Self {
+        let mut covered: Vec<&Range<usize>> = text.reversed_words.iter().collect();
+        covered.sort_unstable_by_key(|w| w.start);
+        let mut at = 0;
+        for word in covered {
+            if word.start != at || word.is_empty() {
+                break;
+            }
+            at = word.end;
+        }
+        if at != text.codes.len() || text.advances.len() != at || !text.replacements.is_empty() || text.vertical {
+            return self.fail_with("the words of reversed text shall be horizontal and cover all its glyphs");
+        }
+        // The words are placed by their widths, which spacing would change.
+        if self.spacing[0] || self.spacing[1] && text.single_byte {
+            return self
+                .fail_with("character and word spacing cannot apply to text from right to left; use show_adjusted");
+        }
+        self.require_text("TJ");
+        let adjust_after = |i: usize| adjust.get(i).copied().unwrap_or(0.0);
+        // The left ends of the glyphs, and the right end of the text.
+        let mut edges = vec![0.0];
+        for (i, advance) in text.advances.iter().enumerate() {
+            edges.push(edges[i] + advance - adjust_after(i));
+        }
+        self.begin_marked_content(&Name::from_static("ReversedChars"), None);
+        let mut pen = 0.0;
+        let move_to = |items: &mut Vec<Object>, pen: f64, to: f64| {
+            let distance = round3(pen - to);
+            if distance != 0.0 {
+                items.push(crate::geometry::number(distance));
+            }
+        };
+        // Only the characters within a string are reversed, so that the parts
+        // between adjustments begin with the right one, too. With an operator
+        // for each string, PDFium keeps their order.
+        for word in &text.reversed_words {
+            let mut end = word.end;
+            while end > word.start {
+                let start = (word.start..end - 1).rev().find(|&i| adjust_after(i) != 0.0).map_or(word.start, |i| i + 1);
+                let mut items: Vec<Object> = Vec::new();
+                move_to(&mut items, pen, edges[start]);
+                items.push(Object::String(text.string(&text.codes[start..end])));
+                self.object(&Object::Array(items));
+                self.raw(b" TJ\n");
+                pen = edges[end - 1] + text.advances[end - 1];
+                end = start;
+            }
+        }
+        let mut items = Vec::new();
+        move_to(&mut items, pen, edges[text.codes.len()]);
+        if !items.is_empty() {
+            self.object(&Object::Array(items));
+            self.raw(b" TJ\n");
+        }
+        self.end_marked_content()
+    }
+
+    fn fail_with(&mut self, message: &str) -> &mut Self {
+        self.fail(message);
+        self
+    }
+
+    /// `Tj`, or `TJ` if there are adjustments.
+    fn show_range(&mut self, text: &ShapedText, adjust: &[f64], range: Range<usize>) {
+        if range.is_empty() && !text.codes.is_empty() {
+            return;
+        }
+        let codes = text.codes.get(range.clone()).unwrap_or_default();
+        let adjust = adjust.get(range.start..).unwrap_or_default();
+        let adjust = adjust.get(..codes.len()).unwrap_or(adjust);
+        if adjust.is_empty() {
+            self.require_text("Tj");
+            self.object(&Object::String(text.string(codes)));
+            self.raw(b" Tj\n");
+            return;
+        }
         self.require_text("TJ");
         let mut items = Vec::new();
         let mut run: Vec<u16> = Vec::new();
-        for (i, g) in text.codes.iter().enumerate() {
+        for (i, g) in codes.iter().enumerate() {
             run.push(*g);
             let a = adjust.get(i).copied().unwrap_or(0.0);
             if a != 0.0 {
@@ -692,7 +959,6 @@ impl ContentBuilder {
         }
         self.object(&Object::Array(items));
         self.raw(b" TJ\n");
-        self
     }
 
     /// Whether a text object is open.
@@ -747,6 +1013,8 @@ mod tests {
             kerning: vec![0.0; 3],
             vertical: false,
             single_byte: false,
+            replacements: Vec::new(),
+            reversed_words: Vec::new(),
         };
         let mut c = ContentBuilder::new();
         c.begin_text().show_adjusted(&t, &[0.0, -120.0]).end_text();

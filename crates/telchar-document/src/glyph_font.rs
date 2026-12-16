@@ -1,150 +1,15 @@
 //! Where the glyphs of text in existing files are (ISO 32000-2 9.4.4), and
 //! which characters they stand for.
 
+use crate::cmap::{CMap, to_unicode};
 use crate::content::parse_content;
 use crate::decode::decode_stream;
 use crate::field_font::{FontReader, glyph_character};
 use crate::geometry::{Matrix, Rect};
 use crate::structure::err;
 use telchar_file::PdfFile;
-use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Item, Name, Object, Parser, ParserOptions, Result};
+use telchar_syntax::{Dictionary, Error, IndirectBody, Name, Object, Result};
 use std::collections::{BTreeMap, BTreeSet};
-
-fn value(bytes: &[u8]) -> u32 {
-    bytes.iter().fold(0u32, |v, &b| v << 8 | u32::from(b))
-}
-
-/// How strings are split into codes, and the CIDs of the codes (9.7.5).
-#[derive(Debug, Clone, Default)]
-pub(crate) struct CidMap {
-    /// The length of codes, and the first and last one.
-    spaces: Vec<(usize, u32, u32)>,
-    /// First and last code of a length, and the CID of the first.
-    ranges: Vec<(usize, u32, u32, i64)>,
-}
-
-impl CidMap {
-    fn identity() -> Self {
-        Self { spaces: vec![(2, 0, 0xFFFF)], ranges: vec![(2, 0, 0xFFFF, 0)] }
-    }
-
-    /// The length of the next code and its CID.
-    pub(crate) fn next(&self, string: &[u8]) -> (usize, i64) {
-        // Every byte has to be within the range of its position.
-        let fits = |bytes: &[u8], low: u32, high: u32| {
-            let byte = |v: u32, i: usize| (v >> (8 * (bytes.len() - 1 - i))) as u8;
-            bytes.iter().enumerate().all(|(i, &b)| (byte(low, i)..=byte(high, i)).contains(&b))
-        };
-        for length in 1..=string.len().min(4) {
-            let code = &string[..length];
-            if self.spaces.iter().any(|&(n, low, high)| n == length && fits(code, low, high)) {
-                let code = value(code);
-                let range = self.ranges.iter().rev().find(|r| r.0 == length && (r.1..=r.2).contains(&code));
-                return (length, range.map_or(0, |r| r.3 + i64::from(code - r.1)));
-            }
-        }
-        // Invalid codes are as long as the shortest valid ones (9.7.6.3).
-        let length = self.spaces.iter().map(|s| s.0).min().unwrap_or(1);
-        (length.min(string.len()).max(1), 0)
-    }
-
-    /// All codes that have a CID, with it.
-    pub(crate) fn codes(&self) -> Vec<(Vec<u8>, i64)> {
-        const LIMIT: usize = 0x2_0000;
-        let all = self.ranges.iter().flat_map(|&(length, first, last, cid)| {
-            (first..=last).map(move |code| (code.to_be_bytes()[4 - length..].to_vec(), cid + i64::from(code - first)))
-        });
-        // Later ranges and the code spaces can overrule a range.
-        all.take(LIMIT).filter(|(code, cid)| self.next(code) == (code.len(), *cid)).collect()
-    }
-
-    /// The `Encoding` of a Type 0 font, and whether it is for vertical
-    /// writing.
-    pub(crate) fn read(reader: &FontReader<'_, '_>) -> Result<(Self, bool)> {
-        let named = |name: &Name| match name.as_bytes() {
-            b"Identity-H" => Ok((Self::identity(), false)),
-            b"Identity-V" => Ok((Self::identity(), true)),
-            other => Err(Error::unsupported(
-                "9.7.5.2",
-                format!("text with the predefined CMap {}", String::from_utf8_lossy(other)),
-            )),
-        };
-        let stream = match reader.get(reader.dict, "Encoding")? {
-            Object::Name(name) => return named(&name),
-            Object::Reference(id) => reader.file.get(id)?,
-            _ => None,
-        };
-        let Some(IndirectBody::Stream(stream)) = stream else {
-            return Err(err("a Type 0 font shall have an Encoding (Table 119)"));
-        };
-        let base = match reader.get(&stream.dict, "UseCMap")? {
-            Object::Null => None,
-            Object::Name(name) => Some(named(&name)?.0),
-            _ => return Err(Error::unsupported("9.7.5.3", "CMaps based on other embedded CMaps")),
-        };
-        let map = Self::parse(&decode_stream(&stream)?, base)?;
-        Ok((map, reader.get(&stream.dict, "WMode")? == Object::Integer(1)))
-    }
-
-    fn parse(data: &[u8], base: Option<Self>) -> Result<Self> {
-        let mut map = base.unwrap_or_default();
-        let mut parser = Parser::with_options(data, ParserOptions { max_depth: 16, allow_references: false });
-        let mut operands: Vec<Object> = Vec::new();
-        let code = |o: &Object| match o {
-            Object::String(s) if (1..=4).contains(&s.as_bytes().len()) => {
-                Some((s.as_bytes().len(), value(s.as_bytes())))
-            }
-            _ => None,
-        };
-        while let Some(item) = parser.parse_item()? {
-            let keyword = match item {
-                Item::Object(object) => {
-                    operands.push(object);
-                    continue;
-                }
-                Item::Keyword(keyword, _) => keyword,
-            };
-            match keyword {
-                b"endcodespacerange" => {
-                    for [low, high] in operands.as_chunks::<2>().0 {
-                        if let (Some((n, low)), Some((_, high))) = (code(low), code(high)) {
-                            map.spaces.push((n, low, high));
-                        }
-                    }
-                }
-                b"endcidrange" => {
-                    for [low, high, cid] in operands.as_chunks::<3>().0 {
-                        if let (Some((n, low)), Some((_, high)), Some(cid)) = (code(low), code(high), cid.as_integer())
-                        {
-                            map.ranges.push((n, low, high, cid));
-                        }
-                    }
-                }
-                b"endcidchar" => {
-                    for [c, cid] in operands.as_chunks::<2>().0 {
-                        if let (Some((n, c)), Some(cid)) = (code(c), cid.as_integer()) {
-                            map.ranges.push((n, c, c, cid));
-                        }
-                    }
-                }
-                b"usecmap" => match operands.last().and_then(Object::as_name) {
-                    Some(name) if *name == "Identity-H" || *name == "Identity-V" => {
-                        let identity = Self::identity();
-                        map.spaces.extend(identity.spaces);
-                        map.ranges.splice(0..0, identity.ranges);
-                    }
-                    _ => return Err(Error::unsupported("9.7.5.2", "CMaps based on other predefined CMaps")),
-                },
-                _ => {}
-            }
-            operands.clear();
-        }
-        if map.spaces.is_empty() {
-            return Err(err("a CMap has no code space (9.7.5.4)"));
-        }
-        Ok(map)
-    }
-}
 
 /// Displacement and position vector of CIDs in vertical writing (`W2`), and
 /// the defaults (`DW2`).
@@ -155,7 +20,9 @@ enum Kind {
     /// The width of every code; `None` if it is not known.
     Simple(Vec<Option<f64>>),
     Composite {
-        map: CidMap,
+        map: CMap,
+        /// The characters of the CIDs.
+        texts: BTreeMap<u16, String>,
         widths: BTreeMap<i64, f64>,
         default: f64,
         vertical: Option<Vertical>,
@@ -200,12 +67,7 @@ pub(crate) struct Glyph {
 impl GlyphFont {
     pub(crate) fn read(file: &PdfFile<'_>, dict: &Dictionary) -> Result<Self> {
         let reader = FontReader { file, dict };
-        let mut unicode = BTreeMap::new();
-        if let Some(Some(IndirectBody::Stream(map))) =
-            dict.get_reference("ToUnicode").map(|id| file.get(id)).transpose()?
-        {
-            unicode = decode_stream(&map).and_then(|data| read_unicode(&data)).unwrap_or_default();
-        }
+        let mut unicode = to_unicode(file, dict).unwrap_or_default();
         let per_thousand = Matrix::scale(0.001, 0.001);
         match dict.get_name("Subtype").map(Name::as_bytes) {
             Some(b"Type1" | b"MMType1" | b"TrueType") => {
@@ -220,10 +82,12 @@ impl GlyphFont {
             Some(b"Type0") => {
                 let cid_font = reader.cid_font()?;
                 let heights = reader.heights(&reader.dictionary(&cid_font, "FontDescriptor")?, (0.9, 0.25))?;
-                let (map, is_vertical) = CidMap::read(&reader)?;
+                let map = CMap::read(&reader)?;
+                let is_vertical = map.is_vertical;
                 let default = reader.get(&cid_font, "DW")?.as_number().unwrap_or(1000.0);
                 let vertical = is_vertical.then(|| vertical_metrics(&reader, &cid_font)).transpose()?;
-                let kind = Kind::Composite { map, widths: reader.cid_widths(&cid_font)?, default, vertical };
+                let texts = map.texts(&reader, &cid_font)?;
+                let kind = Kind::Composite { map, texts, widths: reader.cid_widths(&cid_font)?, default, vertical };
                 Ok(Self { kind, matrix: per_thousand, heights, boxes: BTreeMap::new(), unicode })
             }
             _ => Err(err("a font has no valid Subtype (Table 108)")),
@@ -292,6 +156,16 @@ impl GlyphFont {
         Ok((out, (top, -bottom)))
     }
 
+    /// The width of a CID, and in vertical writing its displacement and the
+    /// vertical part of its position vector, in thousandths of the font size.
+    pub(crate) fn cid_metrics(&self, cid: i64) -> Option<(f64, Option<[f64; 2]>)> {
+        let Kind::Composite { widths, default, vertical, .. } = &self.kind else { return None };
+        let vertical = vertical
+            .as_ref()
+            .map(|(metrics, [origin, down])| metrics.get(&cid).map_or([*down, *origin], |&[down, _, y]| [down, y]));
+        Some((widths.get(&cid).copied().unwrap_or(*default), vertical))
+    }
+
     pub(crate) fn is_vertical(&self) -> bool {
         matches!(self.kind, Kind::Composite { vertical: Some(_), .. })
     }
@@ -328,7 +202,7 @@ impl GlyphFont {
                     cid: None,
                 })
             }
-            Kind::Composite { map, widths, default, vertical } => {
+            Kind::Composite { map, texts, widths, default, vertical } => {
                 let (length, cid) = map.next(string);
                 let code = &string[..length];
                 let width = widths.get(&cid).copied().unwrap_or(*default) / 1000.0;
@@ -348,7 +222,8 @@ impl GlyphFont {
                         (down, area)
                     }
                 };
-                let text = self.unicode.get(code).cloned();
+                let of_cid = || texts.get(&u16::try_from(cid).ok()?);
+                let text = self.unicode.get(code).or_else(of_cid).cloned();
                 Ok(Glyph { length, advance, area, is_exact: false, is_space: code == b" ", text, cid: Some(cid) })
             }
         }
@@ -394,90 +269,4 @@ fn vertical_metrics(reader: &FontReader<'_, '_>, cid_font: &Dictionary) -> Resul
         }
     }
     Ok((out, default))
-}
-
-/// The texts of the codes of a ToUnicode CMap (9.10.3).
-pub(crate) fn read_unicode(data: &[u8]) -> Result<BTreeMap<Vec<u8>, String>> {
-    const LIMIT: usize = 0x2_0000;
-    let string = |o: &Object| if let Object::String(s) = o { Some(s.as_bytes().to_vec()) } else { None };
-    let units = |bytes: &[u8]| bytes.as_chunks().0.iter().map(|&b| u16::from_be_bytes(b)).collect::<Vec<u16>>();
-    let mut parser = Parser::with_options(data, ParserOptions { max_depth: 16, allow_references: false });
-    let mut operands: Vec<Object> = Vec::new();
-    let mut out = BTreeMap::new();
-    while let Some(item) = parser.parse_item()? {
-        let keyword = match item {
-            Item::Object(object) => {
-                operands.push(object);
-                continue;
-            }
-            Item::Keyword(keyword, _) => keyword,
-        };
-        if keyword == b"endbfchar" {
-            for [code, text] in operands.as_chunks::<2>().0 {
-                if let (Some(code), Some(text)) = (string(code), string(text)) {
-                    out.insert(code, String::from_utf16_lossy(&units(&text)));
-                }
-            }
-        } else if keyword == b"endbfrange" {
-            for [first, last, target] in operands.as_chunks::<3>().0 {
-                let (Some(first), Some(last)) = (string(first), string(last)) else { continue };
-                if first.is_empty() || first.len() != last.len() || first.len() > 4 || value(&last) < value(&first) {
-                    continue;
-                }
-                for offset in 0..=(value(&last) - value(&first)).min(0xFFFF) {
-                    let code = (value(&first) + offset).to_be_bytes()[4 - first.len()..].to_vec();
-                    let text = match target {
-                        Object::Array(list) => list.get(offset as usize).and_then(string).map(|t| units(&t)),
-                        // The last unit counts up.
-                        other => string(other).map(|t| {
-                            let mut units = units(&t);
-                            if let Some(unit) = units.last_mut() {
-                                *unit = unit.wrapping_add(offset as u16);
-                            }
-                            units
-                        }),
-                    };
-                    if let Some(text) = text {
-                        out.insert(code, String::from_utf16_lossy(&text));
-                    }
-                    if out.len() > LIMIT {
-                        return Err(Error::new(ErrorKind::LimitExceeded, "a ToUnicode CMap has too many entries"));
-                    }
-                }
-            }
-        }
-        operands.clear();
-    }
-    Ok(out)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn codes_of_embedded_cmaps() {
-        let data = b"begincmap 2 begincodespacerange <00> <80> <8140> <9FFC> endcodespacerange\n\
-            1 begincidrange <20> <7E> 1 endcidrange 1 begincidchar <8145> 700 endcidchar endcmap";
-        let map = CidMap::parse(data, None).unwrap();
-        assert_eq!(map.next(b"A!"), (1, 34));
-        assert_eq!(map.next(&[0x81, 0x45, 0x20]), (2, 700));
-        assert_eq!(map.next(&[0x81, 0x46]), (2, 0));
-        // The second byte is outside of its range.
-        assert_eq!(map.next(&[0x81, 0x20]), (1, 0));
-        assert_eq!(map.next(&[0xFF]), (1, 0));
-        assert!(CidMap::parse(b"begincmap endcmap", None).is_err());
-        assert!(CidMap::parse(b"/UniGB-UCS2-H usecmap", None).is_err());
-        assert_eq!(CidMap::parse(b"/Identity-H usecmap", None).unwrap().next(&[1, 2]), (2, 258));
-    }
-
-    #[test]
-    fn texts_of_codes() {
-        let map = read_unicode(
-            b"1 beginbfchar <01> <00660069> endbfchar 2 beginbfrange <10> <12> <0061> <20> <21> [<0041> <D83DDE00>] endbfrange",
-        )
-        .unwrap();
-        assert_eq!(map[&vec![1]], "fi");
-        assert_eq!((map[&vec![0x12]].as_str(), map[&vec![0x21]].as_str()), ("c", "😀"));
-    }
 }

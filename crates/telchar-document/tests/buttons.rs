@@ -558,7 +558,10 @@ fn other_type_0_fonts_in_fields() {
     let vertical =
         with_font(|update| composite(update, None, Some(unicode)).with("Encoding", Object::name("Identity-V")));
     assert_eq!(fill(&vertical, "a").unwrap_err().kind, ErrorKind::Unsupported("9.7.4.3"));
-    let japanese =
-        with_font(|update| composite(update, None, Some(unicode)).with("Encoding", Object::name("90ms-RKSJ-H")));
-    assert_eq!(fill(&japanese, "a").unwrap_err().kind, ErrorKind::Unsupported("9.7.5.2"));
+    // The collection of the CMap tells the characters (9.10.2).
+    let japanese = with_font(|update| composite(update, None, None).with("Encoding", Object::name("90ms-RKSJ-H")));
+    let shown = fill(&japanese, "A日").unwrap();
+    assert!(shown.contains("(A\\223\\372) Tj") || shown.contains("<4193FA> Tj"), "{shown}");
+    let unknown = with_font(|update| composite(update, None, None).with("Encoding", Object::name("My-H")));
+    assert!(fill(&unknown, "A").unwrap_err().to_string().contains("Table 116"));
 }

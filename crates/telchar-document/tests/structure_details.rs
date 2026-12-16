@@ -623,6 +623,7 @@ fn fonts() {
         ("/ToUnicode", "/ToUnicodX", "shall have a ToUnicode CMap"),
         ("/Identity-H", "/Identitx-H", "not predefined"),
         ("<0041>", "<FEFF>", "U+FEFF"),
+        ("/W [", "/X [", "has other widths than its program: 656 instead of 690"),
     ] {
         assert_found(&wtpdf(&changed(&bytes, from, to), level), expected);
     }
@@ -631,7 +632,19 @@ fn fonts() {
 /// Simple fonts, which Telchar does not write itself for text.
 #[test]
 fn simple_fonts() {
-    let make = |subtype: &'static str, flags: i64, encoding: Option<Object>, program: Option<&[u8]>, mode: i64| {
+    let units = telchar_fonts::Font::parse(INTER).unwrap();
+    let width = |c| {
+        let advance = units.advance(units.glyph_index(c).unwrap());
+        Object::Real(f64::from(advance) * 1000.0 / f64::from(units.metrics().units_per_em))
+    };
+    let widths = || vec![width('A'), width('B')];
+    let with_widths = |subtype: &'static str,
+                       flags: i64,
+                       encoding: Option<Object>,
+                       program: Option<&[u8]>,
+                       mode: i64,
+                       widths: Vec<Object>,
+                       direct: bool| {
         findings(WtpdfLevel::Reuse, |doc, root, p| {
             let e = doc.add_element(Some(root), T::P).unwrap();
             let mut descriptor = Dictionary::new()
@@ -639,7 +652,8 @@ fn simple_fonts() {
                 .with("FontName", Object::name("Inter"))
                 .with("Flags", flags);
             if let Some(program) = program {
-                descriptor.set("FontFile2", doc.add_stream(Dictionary::new(), program));
+                let key = if subtype == "Type1" { "FontFile" } else { "FontFile2" };
+                descriptor.set(key, doc.add_stream(Dictionary::new(), program));
             }
             let descriptor = doc.add_object(descriptor);
             let mut font = Dictionary::new()
@@ -648,12 +662,12 @@ fn simple_fonts() {
                 .with("BaseFont", Object::name("Inter"))
                 .with("FirstChar", 65)
                 .with("LastChar", 66)
-                .with("Widths", vec![Object::Integer(700), Object::Integer(650)])
+                .with("Widths", widths)
                 .with("FontDescriptor", descriptor);
             if let Some(encoding) = encoding {
                 font.set("Encoding", encoding);
             }
-            let font = doc.add_object(font);
+            let font = if direct { Object::from(font) } else { doc.add_object(font).into() };
             // In a form XObject, painted by the content item.
             let resources = Dictionary::new().with("Font", Dictionary::new().with("F", font));
             let form = Dictionary::new()
@@ -667,6 +681,8 @@ fn simple_fonts() {
             p.end_tag();
         })
     };
+    let make =
+        |subtype, flags, encoding, program, mode| with_widths(subtype, flags, encoding, program, mode, widths(), false);
     let latin = || Some(Object::name("WinAnsiEncoding"));
     assert_eq!(make("TrueType", 32, latin(), Some(INTER), 0), Vec::<String>::new());
     assert_found(&make("TrueType", 32, latin(), None, 0), "shall be embedded");
@@ -680,4 +696,73 @@ fn simple_fonts() {
         .with("Differences", vec![Object::Integer(66), Object::name(".notdef")]);
     let found = make("TrueType", 32, Some(differences.into()), Some(INTER), 0);
     assert_found(&found, "1 codes shown with");
+
+    let differences = |name: &'static str| {
+        let list = vec![Object::Integer(66), Object::name(name)];
+        let dict = Dictionary::new().with("BaseEncoding", Object::name("WinAnsiEncoding")).with("Differences", list);
+        Some(Object::from(dict))
+    };
+    let found = make("TrueType", 32, differences("Bee"), Some(INTER), 0);
+    assert_found(&found, "has the name Bee in Differences, which is not in the Adobe Glyph List");
+    assert_found(&found, "1 codes shown with");
+    let found = make("TrueType", 32, differences("W"), Some(INTER), 0);
+    assert!(found.len() == 1 && found[0].starts_with("WTPDF 8.4.5.6") && found[0].ends_with("for 42"), "{found:?}");
+    // Only what is visible needs the right widths, up to a thousandth.
+    let wrong = || vec![width('A'), Object::Integer(1)];
+    assert_found(&with_widths("TrueType", 32, latin(), Some(INTER), 0, wrong(), false), "has other widths");
+    assert_eq!(with_widths("TrueType", 32, latin(), Some(INTER), 3, wrong(), false), Vec::<String>::new());
+    let near = widths().iter().map(|w| Object::Real(w.as_number().unwrap() + 0.9)).collect();
+    assert_eq!(with_widths("TrueType", 32, latin(), Some(INTER), 0, near, false), Vec::<String>::new());
+    let found = with_widths("TrueType", 32, latin(), Some(INTER), 0, wrong(), true);
+    assert_found(&found, "the font Inter (a direct object) has other widths");
+}
+
+/// Type 1 fonts, whose glyphs have names.
+#[test]
+fn type1_fonts() {
+    let program = include_bytes!("../../../tests/fixtures/fonts/TelcharTestType1.pfb");
+    let parsed = telchar_fonts::EmbeddedProgram::parse(program).unwrap();
+    let make = |differences: &str, change: f64| {
+        findings(WtpdfLevel::Reuse, |doc, root, p| {
+            let e = doc.add_element(Some(root), T::P).unwrap();
+            let program = doc.add_stream(Dictionary::new(), program);
+            let descriptor = doc.add_object(
+                Dictionary::new()
+                    .with("Type", Object::name("FontDescriptor"))
+                    .with("FontName", Object::name("Test"))
+                    .with("Flags", 4)
+                    .with("FontFile", program),
+            );
+            let width = parsed.width(parsed.glyph_named("E").unwrap()).unwrap() + change;
+            let encoding = format!("<</Type/Encoding/Differences[{differences}]>>");
+            let font = Dictionary::new()
+                .with("Type", Object::name("Font"))
+                .with("Subtype", Object::name("Type1"))
+                .with("BaseFont", Object::name("Test"))
+                .with("FirstChar", 69)
+                .with("LastChar", 69)
+                .with("Widths", vec![Object::Real(width)])
+                .with("Encoding", telchar_syntax::parse_object(encoding.as_bytes()).unwrap())
+                .with("FontDescriptor", descriptor);
+            let font = doc.add_object(font);
+            let resources = Dictionary::new().with("Font", Dictionary::new().with("F", font));
+            let form = Dictionary::new()
+                .with("Type", Object::name("XObject"))
+                .with("Subtype", Object::name("Form"))
+                .with("BBox", Rect::a5().to_object())
+                .with("Resources", resources);
+            let form = doc.add_stream(form, b"BT /F 10 Tf (E) Tj ET");
+            p.begin_tag(doc, e).unwrap();
+            draw(p, form);
+            p.end_tag();
+        })
+    };
+    // With the encoding in the program, and with names.
+    assert_eq!(make("", 0.0), Vec::<String>::new());
+    assert_eq!(make("69/E", 0.0), Vec::<String>::new());
+    assert_found(&make("", 5.0), "has other widths");
+    let found = make("69/sign.one", 0.0);
+    assert_found(&found, "800 for 45");
+    assert_found(&found, "shall have a ToUnicode CMap");
+    assert_found(&make("69/Alpha", 0.0), "1 codes shown with");
 }

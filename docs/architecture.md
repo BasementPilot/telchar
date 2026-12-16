@@ -33,7 +33,7 @@ telchar-file        7.5, 7.6,  header, xref table, trailer, PdfFile reader,
                                 check_file
 telchar-filters     7.4        ASCIIHex, ASCII85, LZW, Flate, RunLength,
       ^                         predictors, pipelines, DecodeLimits
-telchar-fonts       9          TrueType parsing, cmap, metrics, kerning,
+telchar-fonts       9          TrueType, CFF and Type 1 fonts, metrics, shaping,
       ^                         permissions, subsetting
 telchar-images      8.9        PNG decoding, JPEG inspection, image samples
       ^

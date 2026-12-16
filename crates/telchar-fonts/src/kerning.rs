@@ -1,8 +1,10 @@
 //! Pair kerning from the OpenType GPOS table (lookup type 2, `kern` feature)
 //! and the legacy `kern` table (format 0), per ISO/IEC 14496-22.
 
-use crate::layout::{Coverage, feature_subtables};
+use crate::glyf::round;
+use crate::layout::{ClassDef, Coverage, feature_subtables};
 use crate::reader::{Reader, u16_at};
+use crate::variation::Store;
 use telchar_syntax::Result;
 use std::collections::BTreeMap;
 
@@ -26,52 +28,28 @@ struct ClassPairs {
     values: Vec<i16>,
 }
 
-#[derive(Debug, Clone)]
-enum ClassDef {
-    Array { start: u16, classes: Vec<u16> },
-    Ranges(Vec<(u16, u16, u16)>),
-}
-
-impl ClassDef {
-    fn parse(data: &[u8], at: usize) -> Result<Self> {
-        let mut r = Reader::at(data, at);
-        match r.u16()? {
-            1 => {
-                let start = r.u16()?;
-                let n = r.u16()?;
-                Ok(Self::Array { start, classes: (0..n).map(|_| r.u16()).collect::<Result<_>>()? })
-            }
-            2 => {
-                let n = r.u16()?;
-                Ok(Self::Ranges((0..n).map(|_| Ok((r.u16()?, r.u16()?, r.u16()?))).collect::<Result<_>>()?))
-            }
-            _ => Ok(Self::Ranges(Vec::new())),
-        }
-    }
-
-    fn class(&self, glyph: u16) -> u16 {
-        match self {
-            Self::Array { start, classes } => {
-                glyph.checked_sub(*start).and_then(|i| classes.get(usize::from(i))).copied().unwrap_or(0)
-            }
-            Self::Ranges(r) => r.iter().find(|(s, e, _)| (*s..=*e).contains(&glyph)).map_or(0, |(_, _, c)| *c),
-        }
-    }
-}
-
 /// Size in bytes of a ValueRecord with `format`.
-fn value_record_size(format: u16) -> usize {
+pub(crate) fn value_record_size(format: u16) -> usize {
     (format & 0xFF).count_ones() as usize * 2
 }
 
-/// Reads the XAdvance field (format bit 0x0004) of a ValueRecord at `pos`.
-fn x_advance(data: &[u8], pos: usize, format: u16) -> Result<i16> {
-    if format & 0x0004 == 0 {
+/// Reads a field of a ValueRecord at `pos`, such as XAdvance (bit 0x0004) or
+/// YAdvance (bit 0x0008), with its variation. `parent` is where the table
+/// begins that contains the record.
+pub(crate) fn value(data: &[u8], parent: usize, pos: usize, format: u16, bit: u16, store: &Store) -> Result<i16> {
+    if format & bit == 0 {
         return Ok(0);
     }
-    // XPlacement and YPlacement precede XAdvance when present.
-    let skip = usize::from(format & 0x0001 != 0) * 2 + usize::from(format & 0x0002 != 0) * 2;
-    Ok(u16_at(data, pos + skip)? as i16)
+    // The fields have the order of the bits.
+    let field = |bit: u16| u16_at(data, pos + value_record_size(format & (bit - 1)));
+    let value = f64::from(field(bit)? as i16);
+    let device = if format & bit << 4 == 0 { 0 } else { usize::from(field(bit << 4)?) };
+    // Tables with other formats are for certain resolutions.
+    if device == 0 || u16_at(data, parent + device + 4)? != 0x8000 {
+        return Ok(value as i16);
+    }
+    let item = (u16_at(data, parent + device)?, u16_at(data, parent + device + 2)?);
+    Ok(round(value + store.delta(item)).clamp(-32768, 32767) as i16)
 }
 
 impl Kerning {
@@ -101,13 +79,18 @@ impl Kerning {
         self.pairs.is_empty() && self.class_tables.is_empty()
     }
 
+    /// Adds pairs whose glyphs are known.
+    pub(crate) fn add_pairs(&mut self, pairs: impl IntoIterator<Item = ((u16, u16), i16)>) {
+        self.pairs.extend(pairs);
+    }
+
     /// Reads kerning from GPOS (preferred) or the legacy `kern` table.
-    pub(crate) fn load(gpos: Option<&[u8]>, kern: Option<&[u8]>) -> Self {
+    pub(crate) fn load(gpos: Option<&[u8]>, kern: Option<&[u8]>, store: &Store) -> Self {
         let mut k = Self::default();
         if let Some(g) = gpos {
             // Malformed GPOS data is ignored rather than failing the font:
             // kerning is an optional refinement.
-            if k.load_gpos(g).is_err() {
+            if k.load_gpos(g, store).is_err() {
                 k = Self::default();
             }
         }
@@ -120,16 +103,30 @@ impl Kerning {
         k
     }
 
-    fn load_gpos(&mut self, gpos: &[u8]) -> Result<()> {
-        for (kind, subtable) in feature_subtables(gpos, b"kern", 9)? {
+    /// The feature `vkrn`: adjustments of the advances of vertical text.
+    pub(crate) fn load_vertical(gpos: Option<&[u8]>, store: &Store) -> Self {
+        let mut k = Self::default();
+        if gpos.is_some_and(|g| k.load_feature(g, b"vkrn", 0x0008, store).is_err()) {
+            k = Self::default();
+        }
+        k
+    }
+
+    fn load_gpos(&mut self, gpos: &[u8], store: &Store) -> Result<()> {
+        self.load_feature(gpos, b"kern", 0x0004, store)
+    }
+
+    /// `field` is the bit of the value that applies.
+    fn load_feature(&mut self, gpos: &[u8], tag: &[u8; 4], field: u16, store: &Store) -> Result<()> {
+        for (kind, subtable) in feature_subtables(gpos, tag, 9)? {
             if kind == 2 {
-                self.load_pair_pos(gpos, subtable)?;
+                self.load_pair_pos(gpos, subtable, field, store)?;
             }
         }
         Ok(())
     }
 
-    fn load_pair_pos(&mut self, d: &[u8], sub: usize) -> Result<()> {
+    fn load_pair_pos(&mut self, d: &[u8], sub: usize, field: u16, store: &Store) -> Result<()> {
         let format = u16_at(d, sub)?;
         let coverage = Coverage::parse(d, sub + usize::from(u16_at(d, sub + 2)?))?;
         let vf1 = u16_at(d, sub + 4)?;
@@ -143,7 +140,7 @@ impl Kerning {
                     for k in 0..usize::from(n) {
                         let rec = set + 2 + k * (2 + s1 + s2);
                         let second = u16_at(d, rec)?;
-                        let v = x_advance(d, rec + 2, vf1)?;
+                        let v = value(d, set, rec + 2, vf1, field, store)?;
                         // Earlier lookups and subtables take precedence; an
                         // explicit zero also blocks later class kerning.
                         self.pairs.entry((first, second)).or_insert(v);
@@ -159,7 +156,7 @@ impl Kerning {
                 for i in 0..usize::from(c1n) {
                     for j in 0..usize::from(c2n) {
                         let rec = sub + 16 + (i * usize::from(c2n) + j) * (s1 + s2);
-                        values.push(x_advance(d, rec, vf1)?);
+                        values.push(value(d, sub, rec, vf1, field, store)?);
                     }
                 }
                 self.class_tables.push(ClassPairs { coverage, class1, class2, class2_count: c2n, values });

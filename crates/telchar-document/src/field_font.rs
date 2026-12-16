@@ -8,17 +8,16 @@
 //! every program can type with; other scripts need a Type 0 font.
 
 use crate::builder::DocumentBuilder;
+use crate::cmap::{CMap, to_unicode};
 use crate::decode::decode_stream;
-use crate::geometry::number;
-use crate::glyph_font::{CidMap, GlyphFont};
+use crate::glyph_font::GlyphFont;
+use crate::simple_font::SimpleFont;
 use crate::standard_fonts as tables;
 use crate::structure::err;
-use crate::text::{EmbeddedFont, FontId, base_font_name, descriptor, round3, subset_tag};
+use crate::text::{EmbeddedFont, FontId, base_font_name, round3};
 use telchar_file::PdfFile;
-use telchar_fonts::{Font, Outlines, subset_with_cmap};
-use telchar_syntax::{
-    Dictionary, Error, ErrorKind, IndirectBody, Item, Name, Object, ObjectId, Parser, ParserOptions, PdfString, Result,
-};
+use telchar_fonts::Font;
+use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, PdfString, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A font for the text of form fields, see
@@ -113,30 +112,9 @@ impl FieldFontEntry {
     /// Writes a simple font (Table 109) and its subset.
     pub(crate) fn write(&self, doc: &mut DocumentBuilder, tags: &mut Vec<String>) -> Result<()> {
         let Some((font, characters)) = &self.simple else { return Ok(()) };
-        let program = subset_with_cmap(font, characters)?;
-        let mut base = base_font_name(font);
-        if !font.permissions().no_subsetting() {
-            let glyphs = characters.iter().filter_map(|&c| font.glyph_index(c)).collect();
-            let tag = (0..).map(|salt| subset_tag(font, &glyphs, salt)).find(|t| !tags.contains(t)).unwrap_or_default();
-            base = format!("{tag}+{base}");
-            tags.push(tag);
-        }
-        let name = Name::new(base.into_bytes())?;
-        let file = doc.add_stream(Dictionary::new().with("Length1", program.len()), &program);
-        let descriptor = doc.add_object(descriptor(font, &name, true).with("FontFile2", file));
-        let encoding: BTreeMap<u8, char> = tables::WIN_ANSI.iter().copied().collect();
-        // 0 marks characters that the font does not have.
-        let width = |code| encoding.get(&code).and_then(|&c| glyph_width(font, c)).unwrap_or(0.0);
-        let dict = Dictionary::new()
-            .with("Type", Object::name("Font"))
-            .with("Subtype", Object::name("TrueType"))
-            .with("BaseFont", name)
-            .with("FirstChar", 32)
-            .with("LastChar", 255)
-            .with("Widths", Object::Array((32..=255).map(|code| number(width(code))).collect()))
-            .with("Encoding", Object::name("WinAnsiEncoding"))
-            .with("FontDescriptor", descriptor);
-        doc.set_object(self.id, dict)
+        let codes = tables::WIN_ANSI.iter().filter(|(_, c)| characters.contains(c));
+        let codes = codes.filter_map(|&(code, c)| Some((code, (font.glyph_index(c)?, c.to_string())))).collect();
+        SimpleFont { font, codes, metadata: None }.write(doc, self.id, tags)
     }
 }
 
@@ -159,7 +137,7 @@ impl DocumentBuilder {
             return Err(err("the font's licence (OS/2 fsType) does not permit editing, which form fields need"));
         }
         let latin: BTreeMap<char, u8> = tables::WIN_ANSI.iter().rev().map(|&(code, c)| (c, code)).collect();
-        let simple = font.outlines() == Outlines::TrueType && characters.chars().all(|c| latin.contains_key(&c));
+        let simple = characters.chars().all(|c| latin.contains_key(&c));
         if let Some(c) = characters.chars().find(|&c| font.glyph_index(c).is_none()) {
             return Err(Error::new(
                 ErrorKind::InvalidContent,
@@ -231,8 +209,33 @@ fn symbol_font(name: &str) -> Option<Symbols> {
     }
 }
 
-/// The character for a glyph name, as far as Latin text and the font Symbol
-/// need it.
+/// The names in `Differences` (Table 112).
+pub(crate) fn differences(reader: &FontReader<'_, '_>) -> Result<BTreeMap<u8, String>> {
+    let mut out = BTreeMap::new();
+    let encoding = reader.dictionary(reader.dict, "Encoding")?;
+    let mut code = 0i64;
+    for item in reader.get(&encoding, "Differences")?.as_array().unwrap_or_default() {
+        match reader.file.resolve(item)? {
+            Object::Integer(i) => code = i,
+            Object::Name(name) => {
+                if let Ok(code) = u8::try_from(code) {
+                    out.insert(code, String::from_utf8_lossy(name.as_bytes()).into_owned());
+                }
+                code = code.saturating_add(1);
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+/// Whether the font Symbol has a glyph with this name (Annex D.5).
+pub(crate) fn is_symbol(name: &str) -> bool {
+    tables::SYMBOL.iter().any(|(_, n, ..)| *n == name)
+}
+
+/// The character for a glyph name (Adobe Glyph List). The fonts of form fields
+/// have the characters of Latin text and of the font Symbol.
 pub(crate) fn glyph_character(name: &[u8]) -> Option<char> {
     let name = std::str::from_utf8(name).ok()?;
     if let Some(&(_, c)) = tables::GLYPH_NAMES.iter().find(|(n, _)| *n == name) {
@@ -241,12 +244,7 @@ pub(crate) fn glyph_character(name: &[u8]) -> Option<char> {
     if let Some(&(.., c, _)) = tables::SYMBOL.iter().find(|(_, n, ..)| *n == name) {
         return Some(c);
     }
-    // The Adobe Glyph List also defines names made of code points.
-    let digits = match name.strip_prefix("uni") {
-        Some(digits) if digits.len() == 4 => digits,
-        _ => name.strip_prefix('u').filter(|digits| (4..=6).contains(&digits.len()))?,
-    };
-    char::from_u32(u32::from_str_radix(digits, 16).ok()?)
+    telchar_fonts::glyph_name::character(name)
 }
 
 /// The widths of all single-byte codes, and the ascent and descent.
@@ -283,6 +281,12 @@ impl FontReader<'_, '_> {
             Some((tag, name)) if is_tag(tag) => (name.to_owned(), true),
             _ => (base, false),
         })
+    }
+
+    /// The names of the glyphs of the fonts Symbol and ZapfDingbats.
+    pub(crate) fn built_in_names(&self) -> Result<Option<BTreeMap<u8, String>>> {
+        let symbols = symbol_font(&self.base_name()?.0);
+        Ok(symbols.map(|s| s.iter().map(|&(code, name, ..)| (code, name.to_owned())).collect()))
     }
 
     /// The characters of the codes of a simple font (9.6.5).
@@ -444,16 +448,26 @@ impl FontReader<'_, '_> {
     }
 
     fn composite(&self) -> Result<TextFont> {
-        let (map, is_vertical) = CidMap::read(self)?;
-        if is_vertical {
+        let map = CMap::read(self)?;
+        if map.is_vertical {
             return Err(Error::unsupported("9.7.4.3", "form fields with vertical writing"));
         }
         let cid_font = self.cid_font()?;
-        let to_unicode = self.dict.get_reference("ToUnicode").map(|id| self.file.get(id)).transpose()?.flatten();
-        let characters = match to_unicode {
-            Some(IndirectBody::Stream(to_unicode)) => read_to_unicode(&decode_stream(&to_unicode)?)?,
-            _ => self.characters_of_program(&cid_font, &map)?,
-        };
+        // The first source that the font has (9.10.2).
+        let mut characters: Vec<(Vec<u8>, char)> = to_unicode(self.file, self.dict)?
+            .into_iter()
+            .filter_map(|(code, text)| Some((code, single(&text)?)))
+            .collect();
+        if characters.is_empty() {
+            let texts = map.texts(self, &cid_font)?;
+            let of_cid = |cid| single(texts.get(&u16::try_from(cid).ok()?)?);
+            if !texts.is_empty() {
+                characters.extend(map.codes().into_iter().filter_map(|(code, cid)| Some((code, of_cid(cid)?))));
+            }
+        }
+        if characters.is_empty() {
+            characters = self.characters_of_program(&cid_font, &map)?;
+        }
         let widths = self.cid_widths(&cid_font)?;
         let default = self.get(&cid_font, "DW")?.as_number().unwrap_or(1000.0);
         let mut codes = BTreeMap::new();
@@ -472,7 +486,7 @@ impl FontReader<'_, '_> {
 impl FontReader<'_, '_> {
     /// The codes of the characters in the `cmap` table of an embedded
     /// TrueType font, for fonts without `ToUnicode`.
-    fn characters_of_program(&self, cid_font: &Dictionary, map: &CidMap) -> Result<Vec<(Vec<u8>, char)>> {
+    fn characters_of_program(&self, cid_font: &Dictionary, map: &CMap) -> Result<Vec<(Vec<u8>, char)>> {
         let missing = || Error::unsupported("9.10.2", "form fields with fonts that do not tell their characters");
         let descriptor = self.dictionary(cid_font, "FontDescriptor")?;
         let stream = |dict: &Dictionary, key: &str| -> Result<Option<Vec<u8>>> {
@@ -530,64 +544,10 @@ pub(crate) fn read_font(file: &PdfFile<'_>, dict: &Dictionary) -> Result<TextFon
     }
 }
 
-/// The codes that a ToUnicode CMap (9.10.3) maps to single characters.
-fn read_to_unicode(data: &[u8]) -> Result<Vec<(Vec<u8>, char)>> {
-    /// Upper bound on the mappings, because ranges can be long.
-    const LIMIT: usize = 0x1_0000;
-    let single = |bytes: &[u8]| {
-        let units: Vec<u16> = bytes.as_chunks().0.iter().map(|&b| u16::from_be_bytes(b)).collect();
-        let mut chars = char::decode_utf16(units);
-        match (chars.next(), chars.next()) {
-            (Some(Ok(c)), None) => Some(c),
-            _ => None,
-        }
-    };
-    let value = |bytes: &[u8]| bytes.iter().fold(0u32, |v, &b| v << 8 | u32::from(b));
-    let mut parser = Parser::with_options(data, ParserOptions { max_depth: 16, allow_references: false });
-    let mut operands: Vec<Object> = Vec::new();
-    let mut out = Vec::new();
-    while let Some(item) = parser.parse_item()? {
-        let keyword = match item {
-            Item::Object(object) => {
-                operands.push(object);
-                continue;
-            }
-            Item::Keyword(keyword, _) => keyword,
-        };
-        let strings = |o: &Object| if let Object::String(s) = o { Some(s.as_bytes().to_vec()) } else { None };
-        if keyword == b"endbfchar" {
-            for pair in operands.as_chunks::<2>().0 {
-                if let (Some(code), Some(text)) = (strings(&pair[0]), strings(&pair[1])) {
-                    out.extend(single(&text).map(|c| (code, c)));
-                }
-            }
-        } else if keyword == b"endbfrange" {
-            for triple in operands.as_chunks::<3>().0 {
-                let (Some(first), Some(last)) = (strings(&triple[0]), strings(&triple[1])) else { continue };
-                if first.len() != last.len() || first.len() > 4 || value(&last) < value(&first) {
-                    continue;
-                }
-                let count = value(&last) - value(&first);
-                for offset in 0..=count.min(0xFFFF) {
-                    let code = (value(&first) + offset).to_be_bytes()[4 - first.len()..].to_vec();
-                    let c = match &triple[2] {
-                        Object::Array(list) => {
-                            list.get(offset as usize).and_then(strings).and_then(|text| single(&text))
-                        }
-                        other => strings(other)
-                            .and_then(|text| single(&text))
-                            .and_then(|c| char::from_u32(u32::from(c).checked_add(offset)?)),
-                    };
-                    out.extend(c.map(|c| (code, c)));
-                    if out.len() > LIMIT {
-                        return Err(Error::new(ErrorKind::LimitExceeded, "a ToUnicode CMap has too many entries"));
-                    }
-                }
-            }
-        }
-        operands.clear();
-    }
-    Ok(out)
+/// The only character of a text.
+fn single(text: &str) -> Option<char> {
+    let mut characters = text.chars();
+    characters.next().filter(|_| characters.next().is_none())
 }
 
 #[cfg(test)]
@@ -632,19 +592,5 @@ mod tests {
         assert_eq!(find("ZapfDingbats", '✔'), (0o64, 846));
         assert_eq!(find("ZapfDingbats", '①'), (0o254, 788));
         assert!(symbol_font("SymbolNeu").is_none() && symbol_font("Helvetica").is_none());
-    }
-
-    #[test]
-    fn to_unicode_cmaps() {
-        let cmap = b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n\
-            /CMapName /X def 1 begincodespacerange <0000> <FFFF> endcodespacerange\n\
-            2 beginbfchar <0003> <0041> <0004> <00660069> endbfchar\n\
-            3 beginbfrange <0010> <0012> <0061> <0020> <0021> [<0391> <D83DDE00>] <0030> <002F> <0041> endbfrange\n\
-            endcmap CMapName currentdict /CMap defineresource pop end end";
-        let map = read_to_unicode(cmap).unwrap();
-        let expected = [(3, 'A'), (16, 'a'), (17, 'b'), (18, 'c'), (32, 'Α'), (33, '😀')];
-        assert_eq!(map, expected.map(|(code, c): (u16, char)| (code.to_be_bytes().to_vec(), c)));
-        let endless = b"1 beginbfrange <0000> <FFFF> <0041> endbfrange ".repeat(3);
-        assert!(read_to_unicode(&endless).is_err());
     }
 }

@@ -1,6 +1,7 @@
-//! Telchar's native font engine: TrueType/OpenType (glyf and CFF) parsing, metrics,
-//! character-to-glyph mapping, embedding permissions and subsetting, with no
-//! external dependencies (ADR 0001).
+//! Telchar's native font engine: TrueType, OpenType (glyf, CFF and CFF2),
+//! variable, CFF and Type 1 fonts; metrics, character-to-glyph mapping,
+//! embedding permissions and subsetting, with no external dependencies
+//! (ADR 0001, 0031).
 //!
 //! ```no_run
 //! use telchar_fonts::Font;
@@ -13,15 +14,28 @@
 #![forbid(unsafe_code)]
 
 pub mod cff;
+mod cff2;
 mod charstring;
+pub mod embedded;
 pub mod font;
+mod glyf;
+pub mod glyph_name;
+mod joining;
 pub mod kerning;
 mod layout;
+pub mod outline;
 mod reader;
+pub mod shape;
 pub mod subset;
+mod type1;
+mod variation;
 mod vertical;
 
 pub use cff::Cff;
+pub use embedded::EmbeddedProgram;
 pub use font::{Font, FontMetrics, Outlines, Permissions, TableRecord};
 pub use kerning::Kerning;
-pub use subset::{checksum, glyph_closure, subset, subset_with_cmap};
+pub use outline::{Outline, Segment};
+pub use shape::{Cluster, ShapedRun, Shaping};
+pub use subset::{checksum, glyph_closure, subset, subset_with_cmap, subset_with_codes};
+pub use variation::{Axis, NamedInstance};

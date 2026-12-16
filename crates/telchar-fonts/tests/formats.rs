@@ -1,0 +1,190 @@
+//! Variable fonts, CFF2, bare CFF and Type 1 programs (outlines confirmed
+//! with fontTools by `tools/verify_font_formats.py`).
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
+
+use telchar_fonts::{Cff, Font, Outlines, Segment};
+
+fn data(name: &str) -> Vec<u8> {
+    std::fs::read(format!("{}/../../tests/fixtures/fonts/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+
+fn font(name: &str) -> Font {
+    Font::parse(data(name)).unwrap()
+}
+
+#[test]
+fn axes_and_names() {
+    for name in ["TelcharTestVF.ttf", "TelcharTestVF.otf"] {
+        let font = font(name);
+        let axes: Vec<_> = font.axes().iter().map(|a| (&a.tag, a.min, a.default, a.max, a.name.as_deref())).collect();
+        assert_eq!(
+            axes,
+            [(b"wght", 100.0, 400.0, 900.0, Some("Weight")), (b"wdth", 50.0, 100.0, 100.0, Some("Width"))]
+        );
+        let bold = &font.named_instances()[1];
+        assert_eq!(bold.name.as_deref(), Some("Bold"));
+        assert_eq!(bold.coordinates, [(*b"wght", 700.0), (*b"wdth", 100.0)]);
+        let instance = font.instance(&bold.coordinates).unwrap();
+        assert_eq!(instance.postscript_name(), Some("TelcharTestVFRegular_700wght"));
+        assert_eq!((instance.metrics().weight, instance.metrics().x_height), (700, 499));
+        assert!(instance.axes().is_empty() && instance.instance(&[]).is_err());
+        assert!(instance.table(b"gvar").is_none() && instance.table(b"CFF2").is_none());
+    }
+}
+
+#[test]
+fn instances_change_outlines_and_metrics() {
+    for (name, outlines) in [("TelcharTestVF.ttf", Outlines::TrueType), ("TelcharTestVF.otf", Outlines::Cff)] {
+        let font = font(name);
+        assert_eq!(font.outlines(), outlines);
+        let stem = |font: &Font| {
+            let glyph = font.glyph_index('I').unwrap();
+            let spans = font.outline(glyph).unwrap().spans(350.0);
+            assert_eq!(spans.len(), 1);
+            (spans[0].1 - spans[0].0, font.advance(glyph))
+        };
+        assert_eq!(stem(&font), (80.0, 240));
+        for (weight, width, expected) in
+            [(100.0, 100.0, (20.0, 180)), (700.0, 100.0, (150.0, 310)), (900.0, 50.0, (220.0, 300))]
+        {
+            let instance = font.instance(&[(*b"wght", weight), (*b"wdth", width)]).unwrap();
+            let (found, advance) = stem(&instance);
+            assert!((found - expected.0).abs() < 0.01, "{name} {weight} {found}");
+            assert_eq!(advance, expected.1);
+            // A CFF program states the stem; that of the other is measured.
+            assert!((instance.stem_width().unwrap() - expected.0).abs() < 0.01);
+            assert_eq!(instance.outlines(), outlines);
+        }
+        let pair = |font: &Font| font.kerning(font.glyph_index('V').unwrap(), font.glyph_index('O').unwrap());
+        assert_eq!(pair(&font), -60);
+        assert_eq!(pair(&font.instance(&[(*b"wght", 900.0)]).unwrap()), -100);
+        assert_eq!(pair(&font.instance(&[(*b"wght", 100.0), (*b"wdth", 100.0)]).unwrap()), -40);
+        // Values that do not exist are no silent defaults.
+        assert!(font.instance(&[(*b"wght", 901.0)]).is_err());
+        assert!(font.instance(&[(*b"wght", f64::NAN)]).is_err());
+        assert!(font.instance(&[(*b"opsz", 12.0)]).is_err());
+    }
+}
+
+#[test]
+fn composite_glyphs_vary() {
+    let font = font("TelcharTestVF.ttf");
+    let glyph = font.glyph_index('Ṽ').unwrap();
+    let condensed = font.instance(&[(*b"wdth", 50.0)]).unwrap();
+    assert_eq!(condensed.glyph_components(glyph).unwrap().len(), 2);
+    let ring = |font: &Font| font.outline(glyph).unwrap().spans(820.0);
+    assert_eq!((ring(&font), ring(&condensed)), (vec![(220.0, 380.0)], vec![(110.0, 190.0)]));
+    let bbox = condensed.glyph_bbox(glyph).unwrap().unwrap();
+    assert_eq!(bbox, [5, 0, 295, 900]);
+}
+
+#[test]
+fn type1_programs() {
+    let font = font("TelcharTestType1.pfb");
+    assert_eq!(font.outlines(), Outlines::Cff);
+    assert_eq!((font.postscript_name(), font.family_name()), (Some("TelcharTestType1"), Some("Telchar Test Type1")));
+    let m = font.metrics();
+    assert_eq!((m.units_per_em, m.weight, m.bbox), (1000, 500, [-70, -10, 800, 870]));
+    assert_eq!(font.stem_width(), Some(80.0));
+    let glyph = |c: char| font.glyph_index(c).unwrap();
+    assert_eq!([' ', 'E', 'I', 'O', '´', 'É'].map(|c| font.advance(glyph(c))), [250, 520, 240, 620, 300, 520]);
+    // The encoding of the font and that of its glyphs by name.
+    assert_eq!(font.encoded_glyph(0o111), Some(glyph('I')));
+    let sign = font.glyph_named("sign.one").unwrap().unwrap();
+    assert_eq!((font.encoded_glyph(33), font.encoded_glyph(34)), (Some(sign), None));
+    assert_eq!(font.advance(sign), 800);
+    // sbw sets both coordinates of the start.
+    assert_eq!(font.outline(sign).unwrap().segments[0], Segment::Move([30.0, 40.0]));
+    // The accent of a composite character is where seac says.
+    let accent = font.outline(glyph('É')).unwrap().segments.split_off(16);
+    assert_eq!(accent[0], Segment::Move([60.0 - 100.0 + 170.0 + 100.0, 750.0]));
+}
+
+#[test]
+fn pfa_files_and_bare_cff() {
+    let pfb = data("TelcharTestType1.pfb");
+    // The same font with hexadecimal digits and without segments.
+    let length = |at: usize| u32::from_le_bytes(pfb[at + 2..at + 6].try_into().unwrap()) as usize;
+    let (clear, secret) = (length(0), length(6 + length(0)));
+    let mut pfa = pfb[6..6 + clear].to_vec();
+    for (i, b) in pfb[12 + clear..12 + clear + secret].iter().enumerate() {
+        pfa.extend(format!("{b:02x}").bytes());
+        if i % 32 == 31 {
+            pfa.push(b'\n');
+        }
+    }
+    let (a, b) = (Font::parse(pfb).unwrap(), Font::parse(pfa).unwrap());
+    assert_eq!(a.data(), b.data());
+
+    // The converted program is a CFF font that can be read again.
+    let again = Font::parse(a.data().to_vec()).unwrap();
+    assert_eq!(again.cmap(), a.cmap());
+    assert_eq!(again.metrics(), a.metrics());
+    let program = font("TelcharTestCFF.otf").table(b"CFF ").unwrap().to_vec();
+    let bare = Font::parse(program).unwrap();
+    assert_eq!(bare.postscript_name(), Some("TelcharTestCFF-Regular"));
+    assert_eq!(bare.advance(bare.glyph_index('A').unwrap()), 640);
+    assert_eq!(bare.encoded_glyph(b'B'), bare.glyph_index('B'));
+    assert_eq!((bare.metrics().cap_height, bare.metrics().bbox[3]), (700, 870));
+}
+
+#[test]
+fn afm_kerning() {
+    let mut font = font("TelcharTestType1.pfb");
+    let afm = "StartKernData\nStartKernPairs 4\nKPX E O -35\nKP O I 12 0\nKPX E missing 4\nKPX I\nEndKernPairs\n";
+    assert_eq!(font.add_afm_kerning(afm).unwrap(), 2);
+    let glyph = |c: char| font.glyph_index(c).unwrap();
+    assert_eq!(font.kerning(glyph('E'), glyph('O')), -35);
+    assert_eq!(font.kerning(glyph('O'), glyph('I')), 12);
+    assert!(self::font("TelcharTestVF.ttf").add_afm_kerning(afm).is_err());
+}
+
+#[test]
+fn name_keyed_subsets() {
+    for (name, character) in [
+        ("TelcharTestCFF.otf", 'B'),
+        ("TelcharTestCID.otf", '口'),
+        ("TelcharTestType1.pfb", 'E'),
+        ("TelcharTestVF.otf", 'O'),
+    ] {
+        let font = font(name);
+        let cff = Cff::parse(font.table(b"CFF ").unwrap()).unwrap();
+        let glyph = font.glyph_index(character).unwrap();
+        let other = font.num_glyphs() - 1;
+        let names = [("B".to_owned(), glyph), ("own.name".to_owned(), other), ("again".to_owned(), glyph)];
+        let units = font.metrics().units_per_em;
+        let program = cff.subset_with_names("ABCDEF+Test", units, &names).unwrap();
+        let small = Cff::parse(&program).unwrap();
+        assert!(!small.is_cid_keyed());
+        assert_eq!(small.glyph_names().unwrap().unwrap(), [".notdef", "B", "own.name", "again"]);
+        for (new, old) in [(0, 0), (1, glyph), (2, other), (3, glyph)] {
+            assert_eq!(small.outline(new).unwrap(), cff.outline(old).unwrap(), "{name} {new}");
+            assert_eq!(small.width(new).unwrap(), cff.width(old).unwrap(), "{name} {new}");
+        }
+        assert_eq!(Font::parse(program).unwrap().metrics().units_per_em, units);
+        for wrong in [vec![names[0].clone(), names[0].clone()], vec![(String::new(), 1)], vec![("x".into(), 999)]] {
+            assert!(cff.subset_with_names("Test", units, &wrong).is_err());
+        }
+    }
+}
+
+#[test]
+fn damaged_fonts_do_not_crash() {
+    for name in ["TelcharTestVF.ttf", "TelcharTestVF.otf", "TelcharTestType1.pfb"] {
+        let original = data(name);
+        for at in 0..original.len() {
+            for value in [0, 0xFF, original[at] ^ 0x41] {
+                let mut bytes = original.clone();
+                bytes[at] = value;
+                let Ok(font) = Font::parse(bytes) else { continue };
+                let values: Vec<_> = font.axes().iter().map(|a| (a.tag, a.max)).collect();
+                if let Ok(instance) = font.instance(&values) {
+                    (0..instance.num_glyphs().min(20)).for_each(|g| drop(instance.outline(g)));
+                }
+            }
+        }
+        for length in (0..original.len()).step_by(7) {
+            let _ = Font::parse(original[..length].to_vec());
+        }
+    }
+}

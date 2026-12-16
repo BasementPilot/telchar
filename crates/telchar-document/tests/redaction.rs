@@ -8,6 +8,7 @@ use telchar_document::{
 use telchar_file::{FileWriter, IncrementalUpdate, PdfFile, TrailerInfo, Version, XrefMode};
 use telchar_syntax::{Dictionary, ErrorKind, IndirectBody, Object, ObjectId, Stream, parse_object};
 
+const LAYOUT: &[u8] = include_bytes!("../../../tests/fixtures/fonts/TelcharTestLayout.ttf");
 const INTER: &[u8] = include_bytes!("../../../tests/fixtures/fonts/Inter-Regular.ttf");
 
 fn id(number: u32) -> ObjectId {
@@ -796,12 +797,12 @@ fn signed_documents() {
 fn what_cannot_be_interpreted_is_an_error() {
     let apply = |source: &Source| source.apply_with(&RedactionOptions::new()).unwrap_err();
     let mut source = Source::new("BT /F 10 Tf 50 100 Td <0041> Tj ET", "", "300 300 310 310");
-    source.object(6, "<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/UniJIS-UTF16-H/DescendantFonts[7 0 R]>>");
-    source.object(
-        7,
-        "<</Type/Font/Subtype/CIDFontType0/BaseFont/X/CIDSystemInfo<</Registry(A)/Ordering(J)/Supplement 1>>>>",
-    );
-    assert!(matches!(apply(&source).kind, ErrorKind::Unsupported("9.7.5.2")));
+    source.object(6, "<</Type/Font/Subtype/Type0/BaseFont/X/Encoding 9 0 R/DescendantFonts[7 0 R]>>");
+    source.object(7, "<</Type/Font/Subtype/CIDFontType0/BaseFont/X>>");
+    source.stream(9, "<</Type/CMap/UseCMap 9 0 R>>", b"");
+    assert!(matches!(apply(&source).kind, ErrorKind::LimitExceeded));
+    source.object(6, "<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/UniJIS-UTF32-H/DescendantFonts[7 0 R]>>");
+    assert!(apply(&source).message.contains("Table 116"));
     let source = Source::new("BT /Missing 10 Tf (x) Tj ET", "", "300 300 310 310");
     assert!(apply(&source).message.contains("not a resource"));
     // No area, no mark, and pages that XFA generates.
@@ -811,6 +812,55 @@ fn what_cannot_be_interpreted_is_an_error() {
     assert!(matches!(apply(&source).kind, ErrorKind::Unsupported("Annex K")));
     source.object(1, "<</Type/Catalog/Pages 2 0 R>>").object(5, "<</Type/Annot/Subtype/Text/Rect[1 1 2 2]>>");
     assert!(apply(&source).message.contains("no redaction annotations"));
+}
+
+#[test]
+fn predefined_cmaps() {
+    let descendant = "/Type/Font/Subtype/CIDFontType0/BaseFont/X/DW 1000";
+    let shift_jis = |encoding: &str, rect: &str| {
+        // Full-width letters of 10 points, and half-width ones of 5.
+        let mut source = Source::new("BT /F 10 Tf 50 100 Td <93FA967B413132> Tj ET", "", rect);
+        source
+            .object(6, &format!("<</Type/Font/Subtype/Type0/BaseFont/X/Encoding {encoding}/DescendantFonts[7 0 R]>>"));
+        source.object(
+            7,
+            &format!("<<{descendant}/CIDSystemInfo<</Registry(Adobe)/Ordering(Japan1)/Supplement 2>>/W[231 600 500]>>"),
+        );
+        source.stream(
+            9,
+            "<</Type/CMap/CMapName/My/UseCMap 10 0 R>>",
+            b"begincmap 1 begincidchar <41> 265 endcidchar endcmap",
+        );
+        source.stream(
+            10,
+            "<</Type/CMap/CMapName/Other/UseCMap/90ms-RKSJ-H>>",
+            b"/90ms-RKSJ-H usecmap begincmap endcmap",
+        );
+        source.apply()
+    };
+    let result = shift_jis("/90ms-RKSJ-H", "61 95 73 110");
+    assert_eq!(page_text(&result), ["本A"], "the characters of the CIDs (9.10.2)");
+    assert!(all_streams(&result.pdf).contains("(12) Tj") || all_streams(&result.pdf).contains("[(12)] TJ"));
+    // A CMap that is based on another one, which is based on a predefined
+    // one, has another letter for the code 41.
+    assert_eq!(page_text(&shift_jis("9 0 R", "61 95 73 110")), ["本B"]);
+    // Below each other.
+    assert_eq!(page_text(&shift_jis("/90ms-RKSJ-V", "45 82 55 89")), ["本"]);
+}
+
+#[test]
+fn reversed_characters() {
+    let (mut doc, mut page) = (DocumentBuilder::new(), PageBuilder::new(Rect::from_size(300.0, 300.0)));
+    let font = doc.add_font(LAYOUT).unwrap();
+    let text = doc.shape_with(font, "بلا لب", &telchar_fonts::Shaping::default()).unwrap();
+    let name = page.add_font(doc.font_object(font).unwrap());
+    page.content().begin_text().font(&name, 10.0).move_text(50.0, 100.0).show(&text).end_text();
+    let end = 50.0 + text.width(10.0);
+    page.add_annotation(&mut doc, Annotation::redaction([Rect::new(48.0, 95.0, end, 110.0)])).unwrap();
+    doc.add_page(page).unwrap();
+    let pdf = doc.finish().unwrap();
+    let result = Document::open(&pdf).unwrap().apply_redactions(&RedactionOptions::new()).unwrap();
+    assert_eq!(page_text(&result), ["بلا لب"], "the order of reading (14.8.2.5.3)");
 }
 
 #[test]

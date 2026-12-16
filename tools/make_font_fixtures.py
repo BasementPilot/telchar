@@ -1,0 +1,360 @@
+"""Generates TelcharTestVF.ttf, TelcharTestVF.otf, TelcharTestType1.pfb and
+TelcharTestLayout.ttf in tests/fixtures/fonts/ (development tool).
+
+Fonts created from scratch for Telchar's tests (no third-party font data).
+Requires fontTools.
+
+The two variable fonts have the axes wght (100 to 900, with an avar table)
+and wdth (50 to 100) and the same letters, with the outlines in glyf and gvar,
+and in CFF2. Kerning and the metrics of the font vary, too, and bold text gets
+another x (feature rvrn).
+
+The Type 1 font uses subroutines, flex, hint replacement, seac, sbw, div and an
+encoding of its own.
+
+The layout font has boxes as glyphs, all with different widths, and rules for
+ligatures, contextual and chosen alternates, languages, the forms of Arabic
+letters, and kerning for vertical writing.
+"""
+import io
+import os
+
+from fontTools.designspaceLib import AxisDescriptor, DesignSpaceDocument, InstanceDescriptor, RuleDescriptor, SourceDescriptor
+from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
+from fontTools.fontBuilder import FontBuilder
+from fontTools.misc import eexec
+from fontTools.misc.psCharStrings import T1CharString
+from fontTools.pens.t2CharStringPen import T2CharStringPen
+from fontTools.pens.ttGlyphPen import TTGlyphPen
+from fontTools.ttLib import TTFont
+from fontTools.varLib import build
+
+OUT = "tests/fixtures/fonts/"
+
+
+def drawings(stem, scale):
+    """The glyphs for a width of the stems and a horizontal scale: the
+    advance width and a function that draws with quadratic or cubic curves."""
+    def x(v):
+        return round(v * scale)
+
+    def rect(pen, x0, y0, x1, y1):
+        pen.moveTo((x0, y0))
+        pen.lineTo((x0, y1))
+        pen.lineTo((x1, y1))
+        pen.lineTo((x1, y0))
+        pen.closePath()
+
+    def ellipse(pen, cubic, x0, y0, x1, y1, inner=False):
+        mx, my = (x0 + x1) // 2, (y0 + y1) // 2
+        corners = [(x0, y1), (x1, y1), (x1, y0), (x0, y0)]
+        ends = [(mx, y1), (x1, my), (mx, y0), (x0, my)]
+        if inner:
+            corners, ends = corners[::-1], [ends[2], ends[1], ends[0], ends[3]]
+        pen.moveTo((x0, my))
+        at = (x0, my)
+        for corner, end in zip(corners, ends):
+            if cubic:
+                near = [tuple(round(p + (c - p) * 0.55) for p, c in zip(point, corner)) for point in (at, end)]
+                pen.curveTo(*near, end)
+            else:
+                pen.qCurveTo(corner, end)
+            at = end
+        pen.closePath()
+
+    def letter_i(pen, cubic):
+        rect(pen, x(80), 0, x(80) + stem, 700)
+
+    def letter_v(pen, cubic):
+        pen.moveTo((x(10), 700))
+        pen.lineTo((x(10) + stem + 20, 700))
+        pen.lineTo((x(300), 60 + stem // 2))
+        pen.lineTo((x(590) - stem - 20, 700))
+        pen.lineTo((x(590), 700))
+        pen.lineTo((x(300) + stem // 2, 0))
+        pen.lineTo((x(300) - stem // 2, 0))
+        pen.closePath()
+
+    def letter_o(pen, cubic):
+        ellipse(pen, cubic, x(50), -10, x(650), 710)
+        ellipse(pen, cubic, x(50) + stem, -10 + stem, x(650) - stem, 710 - stem, inner=True)
+
+    def ring(pen, cubic):
+        ellipse(pen, cubic, x(100), 740, x(260), 900)
+
+    def letter_x(pen, cubic):
+        rect(pen, x(40), 0, x(40) + stem, 480 + stem // 8)
+
+    def vring(pen, cubic):
+        if cubic:
+            letter_v(pen, cubic)
+            mx = x(120)
+            for p in [(x(100), 740)]:
+                ellipse(pen, cubic, x(100) + mx, 740, x(260) + mx, 900)
+        else:
+            pen.addComponent("V", (1, 0, 0, 1, 0, 0))
+            pen.addComponent("ring", (1, 0, 0, 1, x(120), 0))
+
+    return {
+        ".notdef": (x(500), lambda pen, cubic: rect(pen, x(50), 0, x(450), 700)),
+        "space": (x(250), lambda pen, cubic: None),
+        "I": (x(160) + stem, letter_i),
+        "V": (x(600), letter_v),
+        "O": (x(700), letter_o),
+        "x": (x(80) + stem, letter_x),
+        "ring": (x(360), ring),
+        "Vring": (x(600), vring),
+        "x.bold": (x(90) + stem, letter_x),
+    }
+
+
+def master(stem, scale, kern, cubic):
+    glyphs = drawings(stem, scale)
+    order = list(glyphs)
+    fb = FontBuilder(1000, isTTF=not cubic)
+    fb.setupGlyphOrder(order)
+    fb.setupCharacterMap({0x20: "space", 0x49: "I", 0x56: "V", 0x4F: "O", 0x78: "x", 0x2DA: "ring", 0x1E7C: "Vring"})
+    metrics = {}
+    if cubic:
+        strings = {}
+        for name, (width, draw) in glyphs.items():
+            pen = T2CharStringPen(width, None)
+            draw(pen, True)
+            strings[name] = pen.getCharString()
+            metrics[name] = (width, 0)
+        fb.setupCFF("TelcharTestVF-Regular", {}, strings, {"StdVW": stem, "BlueValues": [-10, 0, 700, 710]})
+    else:
+        shapes = {}
+        for name, (width, draw) in glyphs.items():
+            pen = TTGlyphPen(shapes)
+            draw(pen, False)
+            shapes[name] = pen.glyph()
+            metrics[name] = (width, 0)
+        fb.setupGlyf(shapes)
+        metrics = {g: (w, getattr(fb.font["glyf"][g], "xMin", 0)) for g, (w, _) in metrics.items()}
+    fb.setupHorizontalMetrics(metrics)
+    fb.setupHorizontalHeader(ascent=900, descent=-200)
+    fb.setupNameTable({"familyName": "Telchar Test VF", "styleName": "Regular", "psName": "TelcharTestVF-Regular",
+                       "copyright": "Generated for Telchar tests; no restrictions"})
+    fb.setupOS2(sTypoAscender=900, sTypoDescender=-200, usWinAscent=900, usWinDescent=200,
+                sCapHeight=700, sxHeight=480 + stem // 8, fsType=0, version=4)
+    fb.setupPost()
+    addOpenTypeFeaturesFromString(fb.font, f"""
+        languagesystem DFLT dflt;
+        feature kern {{ pos V O {kern}; pos [V Vring] [I x] {kern // 2}; }} kern;""")
+    # varLib needs fonts that have been compiled.
+    data = io.BytesIO()
+    fb.font.save(data)
+    return TTFont(data)
+
+
+def variable(cubic):
+    doc = DesignSpaceDocument()
+    for tag, name, low, default, high, mapping in (
+            ("wght", "Weight", 100, 400, 900, [(100, 20), (400, 80), (700, 150), (900, 220)]),
+            ("wdth", "Width", 50, 100, 100, [])):
+        axis = AxisDescriptor(tag=tag, name=name, minimum=low, default=default, maximum=high)
+        axis.map = mapping
+        doc.addAxis(axis)
+    for i, (stem, width, kern) in enumerate([(80, 100, -60), (20, 100, -40), (220, 100, -100), (80, 50, -30), (220, 50, -50)]):
+        source = SourceDescriptor(name=f"m{i}", location={"Weight": stem, "Width": width})
+        source.font = master(stem, width / 100, kern, cubic)
+        doc.addSource(source)
+    for name, stem, width in (("Regular", 80, 100), ("Bold", 150, 100), ("Condensed Black", 220, 50)):
+        doc.addInstance(InstanceDescriptor(styleName=name, location={"Weight": stem, "Width": width}))
+    rule = RuleDescriptor(name="bold x", conditionSets=[[{"name": "Weight", "minimum": 150, "maximum": 220}]],
+                          subs=[("x", "x.bold")])
+    doc.addRule(rule)
+    font, _, _ = build(doc)
+    font.recalcTimestamp = False
+    font["head"].created = font["head"].modified = 3_800_000_000
+    path = OUT + ("TelcharTestVF.otf" if cubic else "TelcharTestVF.ttf")
+    font.save(path)
+    print(path, os.path.getsize(path), sorted(font.keys()))
+
+
+def type1():
+    def flex(points):
+        """Seven movements between the subroutines that describe a flex."""
+        program = [1, "callsubr"]
+        for dx, dy in points:
+            program += [dx, dy, "rmoveto", 2, "callsubr"]
+        return program
+
+    subrs = [
+        [3, 0, "callothersubr", "pop", "pop", "setcurrentpoint", "return"],
+        [0, 1, "callothersubr", "return"],
+        [0, 2, "callothersubr", "return"],
+        ["return"],
+        [1, 3, "callothersubr", "pop", "callsubr", "return"],
+        # Own ones: a horizontal bar of 400, and hints.
+        [400, "hlineto", 80, "vlineto", -400, "hlineto", "closepath", "return"],
+        [0, 80, "hstem", 310, 80, "hstem", "return"],
+    ]
+    glyphs = {
+        ".notdef": [50, 500, "hsbw", 700, "vlineto", 400, "hlineto", -700, "vlineto", "closepath", "endchar"],
+        "space": [0, 250, "hsbw", "endchar"],
+        # Hint replacement, subroutines, and div.
+        "E": [60, 520, "hsbw", 0, 80, "vstem", 80, "hlineto", 700, "vlineto", -80, "hlineto", "closepath",
+              0, -700, "rmoveto", 6, 4, "callsubr", 5, "callsubr",
+              230, "vmoveto", 5, "callsubr", 460, 2, "div", "vmoveto", 5, "callsubr", "endchar"],
+        # A foot with a flex: the reference point, then two curves.
+        "I": [80, 240, "hsbw", 700, "vlineto", 80, "hlineto", -700, "vlineto"]
+             + flex([(-40, 0), (30, 0), (0, 4), (-30, 0), (-20, 0), (-10, -4), (-10, 0)])
+             + [50, 80, 0, 0, "callsubr", "closepath", "endchar"],
+        "O": [40, 620, "hsbw", 350, "vmoveto", 200, 70, 160, 200, "vhcurveto", 200, 70, -160, -200, "hvcurveto",
+              -200, -70, -160, -200, "vhcurveto", -200, -70, 160, 200, "hvcurveto", "closepath", "endchar"],
+        "acute": [100, 300, "hsbw", 740, "vmoveto", 100, "hlineto", 60, 120, "rlineto", -100, "hlineto",
+                  "closepath", "endchar"],
+        "Eacute": [60, 520, "hsbw", 100, 170, 10, 69, 194, "seac"],
+        # A character of a symbol font: its code is in the encoding.
+        "sign.one": [30, 40, 800, 0, "sbw", 100, 100, "rlineto", 100, -100, "rlineto", "closepath", "endchar"],
+    }
+
+    def code(program):
+        item = T1CharString(program=list(program))
+        item.compile()
+        return eexec.encrypt(bytes(4) + item.bytecode, 4330)[0]
+
+    private = b"dup /Private 12 dict dup begin\n/RD {string currentfile exch readstring pop} executeonly def\n"
+    private += b"/ND {noaccess def} executeonly def\n/NP {noaccess put} executeonly def\n"
+    private += b"/BlueValues [0 0 700 700] def\n/StdHW [80] def\n/StdVW [80] def\n/password 5839 def\n/lenIV 4 def\n"
+    private += b"/Subrs %d array\n" % len(subrs)
+    for i, program in enumerate(subrs):
+        data = code(program)
+        private += b"dup %d %d RD " % (i, len(data)) + data + b" NP\n"
+    private += b"ND\n2 index /CharStrings %d dict dup begin\n" % len(glyphs)
+    for name, program in glyphs.items():
+        data = code(program)
+        private += b"/%s %d RD " % (name.encode(), len(data)) + data + b" ND\n"
+    private += b"end\nend\nreadonly put\nnoaccess put\ndup/FontName get exch definefont pop\nmark currentfile closefile\n"
+    public = b"""%!PS-AdobeFont-1.0: TelcharTestType1 001.000
+% Generated for Telchar tests; no restrictions
+11 dict begin
+/FontInfo 8 dict dup begin
+/FullName (Telchar Test Type1) readonly def
+/FamilyName (Telchar Test Type1) readonly def
+/Weight (Medium) readonly def
+/ItalicAngle 0 def
+/isFixedPitch false def
+end readonly def
+/FontName /TelcharTestType1 def
+/PaintType 0 def
+/FontType 1 def
+/FontMatrix [0.001 0 0 0.001 0 0] readonly def
+/Encoding 256 array
+0 1 255 {1 index exch /.notdef put} for
+dup 32 /space put
+dup 33 /sign.one put
+dup 69 /E put
+dup 8#111 /I put
+readonly def
+/FontBBox {-70 -10 800 870} readonly def
+currentdict end
+currentfile eexec
+"""
+    secret = eexec.encrypt(b"\x01\x02\x03\x04" + private, 55665)[0]
+    trailer = b"0" * 64 + b"\ncleartomark\n"
+    out = b""
+    for kind, data in ((1, public), (2, secret), (1, trailer)):
+        out += bytes([0x80, kind]) + len(data).to_bytes(4, "little") + data
+    path = OUT + "TelcharTestType1.pfb"
+    with open(path, "wb") as f:
+        f.write(out + b"\x80\x03")
+    print(path, len(out) + 2)
+
+
+def layout():
+    characters = {
+        " ": "space", "a": "a", "b": "b", "c": "c", "f": "f", "i": "i", "l": "l", "s": "s", "t": "t", "x": "x",
+        "(": "parenleft", ")": "parenright", "\u0301": "acutecomb", "\u00e1": "aacute",
+        "\u0627": "alef", "\u0628": "beh", "\u0644": "lam", "\u0640": "tatweel", "\u064E": "fatha",
+        "\u4E00": "one", "\u3002": "stop", "\u3042": "a_kana",
+    }
+    variants = ["f_i", "f_f_i", "a.sc", "a.alt1", "a.alt2", "b.after", "c.end", "s.tr", "t.x", "x.t", "x.rev", "alef.fina",
+                "beh.init", "beh.medi", "beh.fina", "lam.init", "lam.medi", "lam.fina", "lam_alef", "lam_alef.fina",
+                "stop.vert"]
+    order = [".notdef"] + list(characters.values()) + variants
+    shapes, metrics = {}, {}
+    for i, name in enumerate(order):
+        pen = TTGlyphPen(None)
+        width = 300 + 10 * i
+        if name != "space":
+            height = 100 + 12 * i
+            for points in ([(20, 0), (20, height), (width - 20, height), (width - 20, 0)],):
+                pen.moveTo(points[0])
+                for p in points[1:]:
+                    pen.lineTo(p)
+                pen.closePath()
+        shapes[name] = pen.glyph()
+        metrics[name] = (0 if name in ("fatha", "acutecomb") else width, 20)
+    fb = FontBuilder(1000, isTTF=True)
+    fb.setupGlyphOrder(order)
+    fb.setupCharacterMap({ord(c): name for c, name in characters.items()})
+    fb.setupGlyf(shapes)
+    fb.setupHorizontalMetrics(metrics)
+    fb.setupHorizontalHeader(ascent=880, descent=-120)
+    fb.setupVerticalHeader(ascent=500, descent=-500)
+    fb.setupVerticalMetrics({name: (1000, 100) for name in order})
+    fb.setupNameTable({"familyName": "Telchar Test Layout", "styleName": "Regular", "psName": "TelcharTestLayout",
+                       "copyright": "Generated for Telchar tests; no restrictions"})
+    fb.setupOS2(sTypoAscender=880, sTypoDescender=-120, usWinAscent=880, usWinDescent=120, fsType=0, version=4)
+    fb.setupPost()
+    addOpenTypeFeaturesFromString(fb.font, """
+        languagesystem DFLT dflt;
+        languagesystem latn dflt;
+        languagesystem latn TRK;
+        languagesystem arab dflt;
+        @behs = [beh.init beh.medi];
+        table GDEF {
+            GlyphClassDef [a b c f i l s t x], [f_i f_f_i lam_alef lam_alef.fina], [fatha acutecomb], ;
+        } GDEF;
+        feature ccmp {
+            sub a acutecomb by aacute;
+            # Not applied, because the place of the mark is not known.
+            sub aacute by a acutecomb;
+        } ccmp;
+        feature locl {
+            script latn; language TRK exclude_dflt; sub s by s.tr;
+        } locl;
+        feature init { sub beh by beh.init; sub lam by lam.init; } init;
+        feature medi { sub beh by beh.medi; sub lam by lam.medi; } medi;
+        feature fina { sub beh by beh.fina; sub lam by lam.fina; sub alef by alef.fina; } fina;
+        feature rlig {
+            lookupflag IgnoreMarks;
+            sub lam.init alef.fina by lam_alef;
+            sub lam.medi alef.fina by lam_alef.fina;
+        } rlig;
+        lookup SWAP_T { sub t by t.x; } SWAP_T;
+        lookup SWAP_X { sub x by x.t; } SWAP_X;
+        feature calt {
+            # A class based, a glyph based and a coverage based context.
+            sub [a b] b' lookup AFTER;
+            sub t' lookup SWAP_T x' lookup SWAP_X;
+            ignore sub c' [a b c];
+            sub c' by c.end;
+        } calt;
+        lookup LIGATURES { sub f f i by f_f_i; sub f i by f_i; } LIGATURES;
+        feature liga {
+            script DFLT; lookup LIGATURES;
+            script latn; lookup LIGATURES;
+            language TRK exclude_dflt;
+        } liga;
+        feature salt { sub a from [a.alt1 a.alt2]; } salt;
+        feature smcp { sub a by a.sc; } smcp;
+        feature ss01 { rsub l x' by x.rev; } ss01;
+        feature vert { sub stop by stop.vert; } vert;
+        feature kern { pos a b -50; pos f_i a -30; pos beh.init lam_alef.fina -20; } kern;
+        feature vkrn { pos one <0 0 0 -80> stop.vert <0 0 0 0>; } vkrn;
+        """.replace("feature calt {", "lookup AFTER { sub b by b.after; } AFTER;\n        feature calt {"))
+    fb.font.recalcTimestamp = False
+    fb.font["head"].created = fb.font["head"].modified = 3_800_000_000
+    path = OUT + "TelcharTestLayout.ttf"
+    fb.save(path)
+    print(path, os.path.getsize(path))
+
+
+layout()
+variable(False)
+variable(True)
+type1()
