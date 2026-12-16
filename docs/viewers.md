@@ -20,6 +20,8 @@ but files should also work there.
 - Printing: watermarks with `FixedPrint` and printer's marks; alternate images for printing are in the output
   (tested with "Microsoft Print to PDF"), although the preview shows the other version.
 - Links to pages and named destinations of other files, to embedded files and back to the file around them.
+- Sound in renditions, once the user trusts the document: playing, pause, continue, stop, a section of a clip and a
+  selector that chooses it. Checked with the volume level of Acrobat, which follows the tones of the example.
 - Measuring with the scale in the file, also free distances; positions on maps that are described with `WKT`.
 
 ## Differences, and what Telchar does
@@ -52,6 +54,5 @@ but files should also work there.
   other entries of the page made no difference.
 - A form font with CFF outlines can still cause the message about fonts. An OpenType program instead of a bare
   CFF program avoids it.
-- Not tested yet: playing media and 3D, for which the user has to trust the document, with a real U3D or PRC
-  model; whether Acrobat checks the integrity protection of files that it opens; encryption for recipients;
+- Not tested yet: video; rich media and 3D, which the user has to switch on, with a real U3D or PRC model; whether Acrobat checks the integrity protection of files that it opens; encryption for recipients;
   equivalent folder names.

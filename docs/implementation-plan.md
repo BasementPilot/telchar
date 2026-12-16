@@ -57,7 +57,7 @@ A milestone can be split into several commits.
 
 | # | Milestone | Clauses | What is missing | Checked with, besides MuPDF and pypdf |
 |---|---|---|---|---|
-| M39 | Tests that no program here could do | 7.5.8.4, 12.2–12.10, 13, 14.12, ISO/TS 32003, 32004 | Certifications with pages from templates; AES-GCM and integrity protection in a second reader; encryption for recipients; playing renditions, 3D views, comments and measurements on them, the handedness of cameras and rich media, with a real U3D or PRC model; canonical equivalence of folder names | Acrobat Reader |
+| M39 | Tests that no program here could do | 7.5.8.4, 12.2–12.10, 13, 14.12, ISO/TS 32003, 32004 | Certifications with pages from templates; AES-GCM and integrity protection in a second reader; encryption for recipients; video in renditions, 3D views, comments and measurements on them, the handedness of cameras and rich media, with a real U3D or PRC model; canonical equivalence of folder names | Acrobat Reader |
 
 M39 has begun: what Acrobat Reader confirmed, what it does differently and what is still open is in
 [viewers.md](viewers.md).
