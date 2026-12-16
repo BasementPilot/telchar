@@ -41,5 +41,5 @@ refuses to write if the file was opened with the user password and permits no
 kind of change. Finer distinctions are left to applications, which see
 `EncryptionInfo::allowed`.
 
-**Not implemented:** public-key security handlers (7.6.5), which need the
+**Not implemented at the time** (see ADR 0029)**:** public-key security handlers (7.6.5), which need the
 certificate code of M13; encrypting only embedded files when writing.

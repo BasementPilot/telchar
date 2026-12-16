@@ -44,16 +44,16 @@ below close them.
 
 ## (done) M33 annotations (ADR 0027). Follow-ups: additional actions of screen annotations and `ExData` of projections (with M38), what only a viewer can show (with M39)
 ## (done) M34 forms and actions (ADR 0028). Follow-ups: pages from templates of form data (with M36), predefined CMaps in fields (with M37), what only a viewer can show (with M39)
+## (done) M35 security (ADR 0029). Follow-ups: form fields on templates, also after signing (with M36), a check with Acrobat Reader (with M39)
 
 ## Next: closing the gaps in PDF 2.0
 
 Every limitation in CONFORMANCE.md belongs to a milestone here or to "Left out on purpose"
 below. A milestone that closes a gap removes it from the matrix; one that finds a new gap adds it to both.
-M35 to M39 come in this order, unless something else is needed first. A milestone can be split into several commits.
+M36 to M39 come in this order, unless something else is needed first. A milestone can be split into several commits.
 
 | # | Milestone | Clauses | What is missing | Checked with, besides MuPDF and pypdf |
 |---|---|---|---|---|
-| M35 | Security | 7.6.5, 7.6.7, 12.7.5.5, 12.8 | Public-key security handlers; checking the security handler of an encrypted payload; PKCS #12 keys; seed values; legal attestations; `Changes`, `Prop_Build`, `Prop_AuthTime`; `TU` and `TS`; BER indefinite lengths; delta and indirect CRLs, name and policy constraints; templates and structure changes after signing | OpenSSL, pyHanko, Acrobat Reader |
 | M36 | Changing existing files | 12.3.5, 12.9, 14.12, 12.11, 7.5.8.4, 12.7.7, Annex F | Form fields on templates, and pages made from templates, also those that form data ask for; collections, viewports, document parts and requirements of existing files; all requirements with `Encryption`, `DigSig`; writing hybrid-reference files; linearized files with threads, thumbnails and renditions, the remaining hint tables, the overflow hint stream | qpdf (`--check-linearization`) |
 | M37 | Fonts | 9.2–9.10 | CFF2; Type 1 charstrings; CFF and Type 1 in simple fonts; variable fonts at a chosen instance; embedded CMap files and the other predefined CMaps, also for redactions; several characters per code; `StemV`; vertical kerning; GSUB ligatures and contextual forms; diagnostics of Type 3 bounding boxes and direct font objects; WTPDF rules on widths and glyph names | fontTools, PDFium |
 | M38 | Multimedia and 3D | 13, 12.5.6.18, 12.5.6.24, 12.5.6.25, 12.6.4.14, 12.6.4.16, 12.6.4.18, 12.10 | Screen annotations with renditions and additional actions, 3D annotations with views, rich media, their actions, geospatial data of 3D, `ExData` of 3D markup. The media are embedded, not interpreted | Acrobat Reader |

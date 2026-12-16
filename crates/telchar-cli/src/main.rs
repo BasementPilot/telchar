@@ -48,6 +48,10 @@
 //! `--password <password>` opens an encrypted file. Other users of the
 //! computer may be able to see command lines; alternatively set the
 //! environment variable `TELCHAR_PASSWORD`.
+//!
+//! `--key <file>` opens a file that is encrypted for the holder of a
+//! certificate. The file contains the private key and the certificate, in PEM
+//! or PKCS #12; the password is the one of this file.
 #![forbid(unsafe_code)]
 
 use telchar::document::{AllowedChanges, SignatureKind, SignatureReport, TimeSource, VerificationOptions};
@@ -56,8 +60,8 @@ use telchar::document::{
     FieldType, FieldValue, FileEntry, Measure, NameTree, Permissions, PieceInfo, Redacted, RedactionOptions,
     StructureKid, WtpdfLevel, XmpProperty, XmpValue,
 };
-use telchar::file::CryptMethod;
-use telchar::pki::{Certificate, chain::Store};
+use telchar::file::{CryptMethod, Random, SecurityHandler};
+use telchar::pki::{Certificate, chain::Store, envelope::KeyRecipient, pkcs12::KeyStore};
 use telchar::syntax::{IndirectBody, Object, decode_text_string, to_vec};
 use std::io::Write;
 use std::process::ExitCode;
@@ -79,8 +83,10 @@ fn main() -> ExitCode {
     if flag("--decrypt") {
         redaction = redaction.decrypt();
     }
-    let mut options = [None, None, None, None, None];
-    for (name, value) in ["--password", "--trust", "--extract", "--output", "--font"].into_iter().zip(&mut options) {
+    let mut options = [const { None }; 6];
+    for (name, value) in
+        ["--password", "--key", "--trust", "--extract", "--output", "--font"].into_iter().zip(&mut options)
+    {
         if let Some(at) = args.iter().position(|a| a == name) {
             if at + 1 >= args.len() {
                 eprintln!("error: {name} needs a value");
@@ -90,11 +96,11 @@ fn main() -> ExitCode {
             args.remove(at);
         }
     }
-    let [password, trust, folder, output, font] = options;
+    let [password, key, trust, folder, output, font] = options;
     let password = password.or_else(|| std::env::var("TELCHAR_PASSWORD").ok()).unwrap_or_default();
     let (Some(command), Some(path)) = (args.first(), args.get(1)) else {
         eprintln!(
-            "usage: telchar <info|check|wtpdf|tags|pages|objects|metadata|names|files|collection|layers|parts|requirements|measures|annotations|actions|fields|fill|export|import|redact|signatures> <file.pdf> [<name>=<value>...|<data.fdf>] [--password <password>] [--trust <certificates.pem>] [--extract <folder>] [--output <file.pdf>] [--font <file>]"
+            "usage: telchar <info|check|wtpdf|tags|pages|objects|metadata|names|files|collection|layers|parts|requirements|measures|annotations|actions|fields|fill|export|import|redact|signatures> <file.pdf> [<name>=<value>...|<data.fdf>] [--password <password>] [--key <file>] [--trust <certificates.pem>] [--extract <folder>] [--output <file.pdf>] [--font <file>]"
         );
         return ExitCode::from(2);
     };
@@ -102,6 +108,13 @@ fn main() -> ExitCode {
         Ok(b) => b,
         Err(e) => {
             eprintln!("error: cannot read {path}: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let access = match Access::new(password, key.as_deref()) {
+        Ok(access) => access,
+        Err(e) => {
+            eprintln!("error: cannot read the key: {e}");
             return ExitCode::from(2);
         }
     };
@@ -117,21 +130,43 @@ fn main() -> ExitCode {
         }
     };
     let result = if command == "fill" {
-        fill(&bytes, &password, &args[2..], output.as_deref(), font.as_deref())
+        fill(&bytes, &access, &args[2..], output.as_deref(), font.as_deref())
     } else if command == "redact" {
-        redact(&bytes, &password, output.as_deref(), &redaction)
+        redact(&bytes, &access, output.as_deref(), &redaction)
     } else if command == "export" {
-        export(&bytes, &password, output.as_deref())
+        export(&bytes, &access, output.as_deref())
     } else if command == "import" {
-        import(&bytes, &password, args.get(2).map(String::as_str), output.as_deref(), font.as_deref())
+        import(&bytes, &access, args.get(2).map(String::as_str), output.as_deref(), font.as_deref())
     } else {
-        run(command, &bytes, &password, trusted, folder.as_deref())
+        run(command, &bytes, &access, trusted, folder.as_deref())
     };
     match result {
         Ok(code) => code,
         Err(e) => {
             eprintln!("error: {e}");
             ExitCode::from(2)
+        }
+    }
+}
+
+/// What files are opened with.
+struct Access {
+    password: String,
+    key: Option<KeyRecipient>,
+}
+
+impl Access {
+    fn new(password: String, key: Option<&str>) -> Result<Self, Box<dyn std::error::Error>> {
+        let Some(path) = key else { return Ok(Self { password, key: None }) };
+        let (key, certificate, _) = KeyStore::from_file(&std::fs::read(path)?, &password)?.identity()?;
+        let key = KeyRecipient::new(key, certificate, Random::from_system()?)?;
+        Ok(Self { password, key: Some(key) })
+    }
+
+    fn open<'a>(&self, bytes: &'a [u8]) -> telchar::Result<Document<'a>> {
+        match &self.key {
+            Some(key) => Document::open_with_recipient(bytes, &mut key.clone()),
+            None => Document::open_with_password(bytes, &self.password),
         }
     }
 }
@@ -174,11 +209,17 @@ fn print_report(report: &SignatureReport, with_trust: bool) {
     println!("  covers: {}", if report.covers_file { "the whole file" } else { "an earlier version of the file" });
     for (label, text) in [("reason", &info.reason), ("location", &info.location), ("contact", &info.contact)] {
         if let Some(text) = text {
-            println!("  {label}: {text}");
+            println!("  {label}: {}", printable(text));
         }
     }
     if let Some(time) = info.claimed_time_utc() {
         println!("  claimed time: {time}");
+    }
+    if let Some(application) = &info.application {
+        println!("  program: {}", printable(application));
+    }
+    if let Some([pages, altered, filled]) = info.changes {
+        println!("  changes since the last signature: {pages} pages, {altered} fields altered, {filled} filled in");
     }
     if let Some(time) = report.stamped_time {
         println!("  time-stamp: {time}");
@@ -405,7 +446,7 @@ fn parse_values(arguments: &[String]) -> Result<Vec<(&str, Vec<&str>)>, String> 
 /// Fills in a form and writes the result to a new file.
 fn fill(
     bytes: &[u8],
-    password: &str,
+    access: &Access,
     arguments: &[String],
     output: Option<&str>,
     font: Option<&str>,
@@ -419,7 +460,7 @@ fn fill(
         Ok(values) => values,
         Err(message) => return usage(&message),
     };
-    let doc = Document::open_with_password(bytes, password)?;
+    let doc = access.open(bytes)?;
     let fields = doc.form()?.map(|form| form.fields).unwrap_or_default();
     let mut form = doc.fill_form()?;
     if let Some(font) = font {
@@ -462,12 +503,12 @@ fn write_new(path: &str, bytes: &[u8]) -> telchar::Result<ExitCode> {
 }
 
 /// Writes the values of the form and the annotations as form data.
-fn export(bytes: &[u8], password: &str, output: Option<&str>) -> telchar::Result<ExitCode> {
+fn export(bytes: &[u8], access: &Access, output: Option<&str>) -> telchar::Result<ExitCode> {
     let Some(output) = output else {
         eprintln!("error: name the new file with --output");
         return Ok(ExitCode::from(2));
     };
-    let doc = Document::open_with_password(bytes, password)?;
+    let doc = access.open(bytes)?;
     let mut data = doc.export_fields(&FieldSelection::All)?;
     doc.export_annotations(&mut data, |_, _| true)?;
     write_new(output, &data.write()?)
@@ -476,7 +517,7 @@ fn export(bytes: &[u8], password: &str, output: Option<&str>) -> telchar::Result
 /// Applies the redaction annotations, and reports what was removed.
 fn redact(
     bytes: &[u8],
-    password: &str,
+    access: &Access,
     output: Option<&str>,
     options: &RedactionOptions,
 ) -> telchar::Result<ExitCode> {
@@ -484,7 +525,7 @@ fn redact(
         eprintln!("error: name the new file with --output");
         return Ok(ExitCode::from(2));
     };
-    let Redacted { pdf, report } = Document::open_with_password(bytes, password)?.apply_redactions(options)?;
+    let Redacted { pdf, report } = access.open(bytes)?.apply_redactions(options)?;
     let written = write_new(output, &pdf)?;
     for page in &report.pages {
         println!("page {}", page.page + 1);
@@ -509,7 +550,7 @@ fn redact(
 /// Takes over form data, in up to two incremental updates.
 fn import(
     bytes: &[u8],
-    password: &str,
+    access: &Access,
     data: Option<&str>,
     output: Option<&str>,
     font: Option<&str>,
@@ -520,7 +561,7 @@ fn import(
     };
     let data = Fdf::parse(&std::fs::read(data)?)?;
     let mut bytes = bytes.to_vec();
-    let doc = Document::open_with_password(&bytes, password)?;
+    let doc = access.open(&bytes)?;
     if data.is_from(&doc) == Some(false) {
         eprintln!("note: the form data come from another document");
     }
@@ -551,7 +592,7 @@ fn import(
         bytes = form.finish()?;
     }
     if !data.annotations().is_empty() {
-        let doc = Document::open_with_password(&bytes, password)?;
+        let doc = access.open(&bytes)?;
         let mut annotator = doc.annotate()?;
         let report = annotator.import(&data)?;
         for name in report.skipped {
@@ -568,11 +609,11 @@ fn import(
 fn run(
     command: &str,
     bytes: &[u8],
-    password: &str,
+    access: &Access,
     trusted: Option<Vec<Certificate>>,
     folder: Option<&str>,
 ) -> telchar::Result<ExitCode> {
-    let doc = Document::open_with_password(bytes, password)?;
+    let doc = access.open(bytes)?;
     match command {
         "info" => {
             println!("version:   {}", doc.version());
@@ -592,7 +633,11 @@ fn run(
                     } else {
                         print!("encrypted: {}", e.streams);
                     }
-                    println!(", revision {}, opened as {:?}", e.revision, e.access);
+                    match e.handler {
+                        SecurityHandler::Standard => print!(", revision {}", e.revision),
+                        SecurityHandler::PublicKey => print!(", for holders of certificates"),
+                    }
+                    println!(", opened as {:?}", e.access);
                     println!("allowed:   {}", allowed(e.allowed()));
                 }
             }
@@ -929,6 +974,14 @@ fn run(
             let reports = doc.verify_signatures(&store, &VerificationOptions::default())?;
             for report in &reports {
                 print_report(report, with_trust);
+            }
+            for record in doc.validation_records()? {
+                let name = record.field.map_or("another version".into(), |f| printable(&f));
+                let time = record.stamped.map(|t| format!(", time-stamp {t}")).unwrap_or_default();
+                println!("validation data for {name}{time}");
+            }
+            if let Some(text) = doc.legal_attestation()?.and_then(|legal| legal.attestation) {
+                println!("legal attestation: {}", printable(&text));
             }
             if reports.is_empty() {
                 println!("the document is not signed");

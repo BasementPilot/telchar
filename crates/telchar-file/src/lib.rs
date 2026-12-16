@@ -26,6 +26,7 @@ mod hints;
 pub mod integrity;
 mod linearize;
 pub mod linearized;
+pub mod public_key;
 pub mod reader;
 pub mod security;
 pub mod writer;
@@ -40,7 +41,10 @@ pub use fdf::FdfFile;
 pub use header::{Header, Version, parse_header};
 pub use integrity::{ByteRange, UnsignedFile};
 pub use linearized::Linearization;
+pub use public_key::RecipientRights;
 pub use reader::{PdfFile, Section, SectionKind, parse_startxref};
-pub use security::{Access, CryptMethod, Encryption, EncryptionAlgorithm, EncryptionInfo, Permissions};
+pub use security::{
+    Access, CryptMethod, Encryption, EncryptionAlgorithm, EncryptionInfo, Permissions, SecurityHandler,
+};
 pub use writer::{FileWriter, IncrementalUpdate, OBJECTS_PER_STREAM, TrailerInfo, XrefMode};
 pub use xref::{XrefEntry, XrefSection, XrefStreamLayout};

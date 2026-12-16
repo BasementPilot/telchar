@@ -26,9 +26,6 @@ impl Annotator<'_, '_> {
     /// [`StructureTree`]. If it is an `Annot` element, the annotation becomes
     /// a part of it; otherwise, the annotation gets an `Annot` element of its
     /// own, as the last child of `element`.
-    ///
-    /// Documents with signatures are an error, because a verifier would
-    /// report a changed structure.
     pub fn add_tagged(&mut self, page: usize, annotation: Annotation, element: ObjectId) -> Result<AnnotationId> {
         if matches!(annotation.kind, AnnotationKind::PrinterMark { .. }) {
             return Err(err("printer's marks are artifacts (14.8.2.2, WTPDF 8.9.2.4.14)"));
@@ -58,12 +55,8 @@ impl Annotator<'_, '_> {
         Ok(id)
     }
 
-    /// The structure, if it can be changed.
+    /// The structure.
     pub(crate) fn structure_to_change(&self) -> Result<StructureTree> {
-        if !self.document.signatures()?.is_empty() {
-            let what = "changing the structure of a signed document";
-            return Err(Error::new(ErrorKind::Unsupported("12.8.2.2"), what));
-        }
         self.document.structure()?.ok_or_else(|| err("the document has no logical structure (14.7)"))
     }
 

@@ -1,12 +1,13 @@
-//! Checking certificates against trust anchors (a subset of RFC 5280 6).
+//! Checking certificates against trust anchors (RFC 5280 6).
 //!
 //! Checked are signatures, names, validity periods, basic constraints with
-//! path lengths, key usage and revocation. Certificates with critical
-//! extensions that are not processed, in particular name and policy
-//! constraints, are reported and never accepted silently.
+//! path lengths, name constraints, policies, key usage and revocation.
+//! Certificates with other critical extensions are reported and never
+//! accepted silently.
 
-use crate::revocation::{Evidence, OcspResponse, RevocationList, Status};
-use crate::{Certificate, Time, oid};
+use crate::names::ALL_REASONS;
+use crate::revocation::{Evidence, HOLD, OcspResponse, RevocationList, Status};
+use crate::{Certificate, Time, oid, policy};
 
 /// What the end certificate is used for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,6 +17,9 @@ pub enum Purpose {
     /// Issuing time-stamps, which requires a critical extended key usage
     /// with this only purpose (RFC 3161 2.3).
     TimeStamping,
+    /// Signing revocation lists for other issuers. Whether the certificate is
+    /// revoked itself is not checked.
+    RevocationLists,
 }
 
 /// The certificates and revocation data available for a check.
@@ -29,6 +33,9 @@ pub struct Store {
     pub lists: Vec<RevocationList>,
     /// OCSP responses.
     pub responses: Vec<OcspResponse>,
+    /// Object identifiers of certificate policies. Unless empty, a chain
+    /// shall be valid for one of them.
+    pub policies: Vec<String>,
 }
 
 /// Why a certificate is not accepted.
@@ -49,6 +56,10 @@ pub enum Problem {
     /// The certificate with this name has a critical extension that is not
     /// supported.
     CriticalExtension(String, String),
+    /// An issuer may not certify the names of the certificate with this name.
+    Names(String),
+    /// The chain is not valid for a required policy.
+    Policies,
 }
 
 impl std::fmt::Display for Problem {
@@ -62,6 +73,8 @@ impl std::fmt::Display for Problem {
             Self::CriticalExtension(name, oid) => {
                 write!(f, "the certificate of {name} has the unsupported critical extension {oid}")
             }
+            Self::Names(name) => write!(f, "the names of {name} are outside the constraints of an issuer"),
+            Self::Policies => f.write_str("the certificates are not valid for a required policy"),
         }
     }
 }
@@ -186,6 +199,7 @@ impl Store {
             if i == 0 {
                 let purposes = certificate.extensions.purposes.as_deref();
                 let suitable = match purpose {
+                    Purpose::RevocationLists => usage.is_none_or(|u| u.crl_sign()),
                     Purpose::Signing => usage.is_none_or(|u| u.digital_signature() || u.content_commitment()),
                     Purpose::TimeStamping => {
                         certificate.extensions.purposes_critical
@@ -207,6 +221,19 @@ impl Store {
                 if !certificate.is_self_issued() {
                     levels += 1;
                 }
+                if let Some(limits) = &certificate.extensions.name_constraints {
+                    // Only the end certificate if it is self-issued.
+                    let below = chain[..i].iter().enumerate().filter(|(j, c)| *j == 0 || !c.is_self_issued());
+                    for (_, other) in below.filter(|(_, c)| !limits.allow(&c.names())) {
+                        let problem = Problem::Names(other.common_name());
+                        if !problems.contains(&problem) {
+                            problems.push(problem);
+                        }
+                    }
+                }
+            }
+            if purpose == Purpose::RevocationLists {
+                continue;
             }
             // The status of a trust anchor is the user's decision.
             if let Some(issuer) = chain.get(i + 1) {
@@ -219,29 +246,88 @@ impl Store {
                 unknown_revocation.push(name);
             }
         }
+        // The policies of a trust anchor do not matter.
+        if trusted && chain.len() > 1 && !policy::acceptable(&chain[..chain.len() - 1], &self.policies) {
+            problems.push(Problem::Policies);
+        }
         Validation { chain: chain.iter().map(|&c| c.clone()).collect(), problems, unknown_revocation }
+    }
+
+    /// The certificate whose key signed a list for certificates of `issuer`:
+    /// the issuer itself, or somebody else with a trusted chain.
+    fn signer<'a>(&'a self, list: &RevocationList, issuer: &'a Certificate) -> Option<&'a Certificate> {
+        if list.is_signed_by(issuer) {
+            return Some(issuer);
+        }
+        let trusted = |c: &Certificate| self.validate(c, Purpose::RevocationLists, list.period().0).is_trusted();
+        self.candidates().find(|&c| c != issuer && list.is_signed_by(c) && trusted(c))
+    }
+
+    /// The validly signed revocation lists that say something about
+    /// `certificate`, which `issuer` issued, each with the certificate of
+    /// its signer.
+    #[must_use]
+    pub fn lists_for<'a>(
+        &'a self,
+        certificate: &Certificate,
+        issuer: &'a Certificate,
+    ) -> Vec<(&'a RevocationList, &'a Certificate)> {
+        let covering = self.lists.iter().filter(|list| list.covers(certificate) != 0);
+        covering.filter_map(|list| Some((list, self.signer(list, issuer)?))).collect()
     }
 
     /// The status of `certificate` at `time` according to all data that was
     /// current at that time or issued later.
+    ///
+    /// Delta lists complete the lists that they extend, and lists for some
+    /// reasons only count if together they cover all reasons.
     #[must_use]
     pub fn status(&self, certificate: &Certificate, issuer: &Certificate, time: Time) -> Option<Status> {
-        let from_lists = self.lists.iter().filter_map(|l| l.check(certificate, issuer).map(|e| (e, true)));
-        let from_responses = self.responses.iter().filter_map(|r| r.check(certificate, issuer).map(|e| (e, false)));
-        let mut good = None;
-        for (Evidence { status, this_update, next_update }, list) in from_lists.chain(from_responses) {
-            match status {
-                Status::Revoked(when, _) if when <= time => return Some(status),
-                _ => {}
+        let lists: Vec<&RevocationList> =
+            self.lists_for(certificate, issuer).into_iter().map(|(list, _)| list).collect();
+        // The statement, the reasons that it covers, and whether it comes
+        // from a list.
+        let mut found: Vec<(Evidence, u16, bool)> = Vec::new();
+        for list in &lists {
+            let reasons = list.covers(certificate);
+            if list.is_delta() {
+                let evidence = list.evidence(certificate, None);
+                if evidence.status != Status::Good {
+                    found.push((evidence, reasons, true));
+                }
+                continue;
+            }
+            found.push((list.evidence(certificate, None), reasons, true));
+            for delta in lists.iter().filter(|delta| delta.extends(list)) {
+                found.push((list.evidence(certificate, Some(delta)), reasons, true));
+            }
+        }
+        let from_responses = self.responses.iter().filter_map(|r| r.check(certificate, issuer));
+        found.extend(from_responses.map(|evidence| (evidence, ALL_REASONS, false)));
+
+        let mut covered = 0;
+        for (Evidence { status, this_update, next_update }, reasons, list) in &found {
+            if let Status::Revoked(when, reason) = status
+                && *when <= time
+            {
+                // A certificate may be released from hold.
+                let released = *reason == Some(HOLD)
+                    && found.iter().any(|(other, ..)| {
+                        other.status == Status::Good && other.this_update > *this_update && other.this_update <= time
+                    });
+                if released {
+                    continue;
+                }
+                return Some(*status);
             }
             let end = next_update.unwrap_or(Time(this_update.0.saturating_add(DAY)));
             // Lists omit revoked certificates after they have expired.
-            let complete = !list || this_update <= certificate.validity().1 || status != Status::Good;
-            if complete && time <= end.max(this_update) {
-                good = Some(Status::Good);
+            let complete = !list || *this_update <= certificate.validity().1 || *status != Status::Good;
+            if complete && time <= end.max(*this_update) {
+                covered |= reasons;
             }
         }
-        good
+        (covered == ALL_REASONS).then_some(Status::Good)
     }
 }
 
@@ -299,6 +385,59 @@ mod tests {
         );
         assert!(matches!(problems(&store, "below-sub-ca", date(2026, 6))[..], [Problem::Constraints(..)]));
         assert!(matches!(problems(&store, "ca", date(2026, 6))[..], [Problem::KeyUsage(..)]));
+    }
+
+    #[test]
+    fn constraints() {
+        let mut store = store();
+        store.certificates.extend([certificate("names-ca"), certificate("policy-ca"), certificate("no-any-ca")]);
+        for good in ["names-good", "policy-good", "policy-mapped", "policy-any", "no-any-good", "names-address"] {
+            assert_eq!(problems(&store, good, date(2026, 6)), [], "{good}");
+        }
+        for bad in ["names-subject", "names-email", "names-excluded", "names-old-email"] {
+            assert!(matches!(problems(&store, bad, date(2026, 6))[..], [Problem::Names(_)]), "{bad}");
+        }
+        for bad in ["policy-other", "policy-none", "no-any-bad"] {
+            assert_eq!(problems(&store, bad, date(2026, 6)), [Problem::Policies], "{bad}");
+        }
+        store.policies = vec!["1.2.3.2".into()];
+        assert_eq!(problems(&store, "policy-mapped", date(2026, 6)), []);
+        assert_eq!(problems(&store, "policy-good", date(2026, 6)), [Problem::Policies]);
+    }
+
+    #[test]
+    fn special_lists() {
+        let lists = |names: &[&str]| -> Vec<RevocationList> {
+            names.iter().map(|n| RevocationList::from_der(&fixture(&format!("{n}.crl"))).unwrap()).collect()
+        };
+        let ca = certificate("ca");
+        let status = |store: &Store, name: &str, time| store.status(&certificate(name), &ca, time);
+        let mut store = store();
+        store.lists = lists(&["base", "delta"]);
+        // On hold until the delta list was issued.
+        assert!(matches!(status(&store, "p256", date(2026, 3)), Some(Status::Revoked(_, Some(HOLD)))));
+        assert_eq!(status(&store, "p256", date(2026, 9)), Some(Status::Good));
+        assert!(matches!(status(&store, "p384", date(2026, 9)), Some(Status::Revoked(_, Some(1)))));
+        assert_eq!(status(&store, "rsa", date(2026, 9)), Some(Status::Good));
+        store.lists = lists(&["delta"]);
+        assert_eq!(status(&store, "rsa", date(2026, 9)), None);
+        assert!(matches!(status(&store, "p384", date(2026, 9)), Some(Status::Revoked(..))));
+
+        // The signer of an indirect list needs a chain of its own.
+        store.lists = lists(&["indirect"]);
+        assert_eq!(status(&store, "indirect", date(2026, 9)), None);
+        store.certificates.push(certificate("lister"));
+        assert_eq!(status(&store, "indirect", date(2026, 9)), Some(Status::Good));
+        assert!(matches!(status(&store, "indirect-revoked", date(2026, 9)), Some(Status::Revoked(..))));
+        let used = store.lists_for(&certificate("indirect"), &ca);
+        assert_eq!(used[0].1, &certificate("lister"));
+        store.trusted.clear();
+        assert_eq!(status(&store, "indirect", date(2026, 9)), None);
+
+        store.lists = lists(&["compromise"]);
+        assert_eq!(status(&store, "parted", date(2026, 9)), None);
+        store.lists = lists(&["compromise", "other-reasons"]);
+        assert_eq!(status(&store, "parted", date(2026, 9)), Some(Status::Good));
     }
 
     #[test]

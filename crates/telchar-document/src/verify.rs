@@ -8,7 +8,8 @@
 use crate::fields::{FormField, LockedFields};
 use crate::modification::forbidden_changes;
 use crate::reader::Document;
-use crate::signature::{AllowedChanges, FieldLock, invalid};
+use crate::seed_value::{Facts, SeedValues};
+use crate::signature::{AllowedChanges, AuthenticationMethod, FieldLock, invalid};
 use telchar_file::Hash;
 use telchar_file::integrity::{ByteRange, signature_error};
 use telchar_file::pki::chain::{Purpose, Store, Validation};
@@ -17,7 +18,10 @@ use telchar_file::pki::revocation::{OcspResponse, RevocationList};
 use telchar_file::pki::tsp::Token;
 use telchar_file::pki::{Certificate, SignatureAlgorithm, Time};
 use telchar_filters::{DecodeLimits, decode_stream};
-use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, PdfDate, Result, UtOffset, decode_text_string};
+use telchar_syntax::{
+    Dictionary, IndirectBody, Name, Object, ObjectId, PdfDate, Result, UtOffset, decode_text_string,
+};
+use std::collections::BTreeSet;
 
 /// The types of signatures (12.8.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +61,17 @@ pub struct SignatureInfo {
     pub contact: Option<String>,
     /// The time of signing that the signer claims (not verified).
     pub claimed_time: Option<PdfDate>,
+    /// According to the signer, the number of pages altered, of fields
+    /// altered and of fields filled in since the previous signature
+    /// (`Changes`).
+    pub changes: Option<[i64; 3]>,
+    /// The program that the signer used, with its version if known
+    /// (`Prop_Build`).
+    pub application: Option<String>,
+    /// How the signer proved who they are (`Prop_AuthType`).
+    pub authentication: Option<AuthenticationMethod>,
+    /// How many seconds before signing that was (`Prop_AuthTime`).
+    pub authentication_age: Option<i64>,
     /// The signature dictionary.
     pub dict: Dictionary,
 }
@@ -66,6 +81,19 @@ impl SignatureInfo {
     fn end(&self) -> usize {
         self.range.as_ref().map_or(0, |r| r.end)
     }
+}
+
+/// Information about the validation of a signature in the document security
+/// store (Table 262).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidationRecord {
+    /// The name of the signature field, if the signature is in the document.
+    pub field: Option<String>,
+    /// When the record was made, as stated (`TU`).
+    pub created: Option<PdfDate>,
+    /// When it was made according to a time-stamp for the signature (`TS`).
+    /// The authority is not checked.
+    pub stamped: Option<Time>,
 }
 
 /// Settings for [`Document::verify_signatures`].
@@ -199,7 +227,7 @@ impl<'a> Document<'a> {
         for field in self.form_fields()?.iter().filter(|f| f.is_signature()) {
             match field.value.as_ref().map(|v| self.file().resolve(v)).transpose()? {
                 None | Some(Object::Null) => {}
-                Some(Object::Dictionary(dict)) => out.push(self.read_signature(field, dict)?),
+                Some(Object::Dictionary(dict)) => out.push(self.read_signature(field, &dict)?),
                 Some(_) => {
                     return Err(invalid(format!("V of the field {} shall be a dictionary (12.7.5.5)", field.name)));
                 }
@@ -209,7 +237,7 @@ impl<'a> Document<'a> {
         Ok(out)
     }
 
-    fn read_signature(&self, field: &FormField, dict: Dictionary) -> Result<SignatureInfo> {
+    fn read_signature(&self, field: &FormField, dict: &Dictionary) -> Result<SignatureInfo> {
         let contents = match dict.get("Contents") {
             Some(Object::String(s)) => s.as_bytes().to_vec(),
             _ => Vec::new(),
@@ -244,10 +272,22 @@ impl<'a> Document<'a> {
             _ => None,
         };
         let kind = match certifies {
-            _ if is_time_stamp(&dict) => SignatureKind::DocumentTimeStamp,
+            _ if is_time_stamp(dict) => SignatureKind::DocumentTimeStamp,
             Some(_) => SignatureKind::Certification,
             None => SignatureKind::Approval,
         };
+        let build = self.resolved_dictionary(dict, "Prop_Build").ok().flatten();
+        let app = build.and_then(|b| self.resolved_dictionary(&b, "App").ok().flatten()).unwrap_or_default();
+        let application = app.get_name("Name").map(|name| {
+            let name = String::from_utf8_lossy(name.as_bytes()).into_owned();
+            match app.get("REx") {
+                Some(Object::String(s)) => {
+                    let version = decode_text_string(s.as_bytes()).map(|t| t.text).unwrap_or_default();
+                    format!("{name} {version}")
+                }
+                _ => name,
+            }
+        });
         Ok(SignatureInfo {
             field: field.name.clone(),
             kind,
@@ -261,7 +301,11 @@ impl<'a> Document<'a> {
             location: text("Location"),
             contact: text("ContactInfo"),
             claimed_time: text("M").and_then(|m| PdfDate::parse(&m).ok()),
-            dict,
+            changes: dict.get("Changes").and_then(changes_of),
+            application,
+            authentication: dict.get_name("Prop_AuthType").and_then(AuthenticationMethod::from_name),
+            authentication_age: dict.get_integer("Prop_AuthTime"),
+            dict: dict.clone(),
         })
     }
 
@@ -530,6 +574,60 @@ impl<'a> Document<'a> {
         store.certificates.extend(streams("Certs").filter_map(|d| Certificate::from_der(&d).ok()));
         store.responses.extend(streams("OCSPs").filter_map(|d| OcspResponse::from_der(&d).ok()));
         store.lists.extend(streams("CRLs").filter_map(|d| RevocationList::from_der(&d).ok()));
+        // The arrays shall have all data of the records, but may not.
+        let listed: BTreeSet<ObjectId> = ["Certs", "OCSPs", "CRLs"]
+            .iter()
+            .filter_map(|key| self.file().resolve(dss.get(key)?).ok())
+            .flat_map(|list| {
+                let ids = list.as_array().unwrap_or_default().iter().filter_map(Object::as_reference);
+                ids.collect::<Vec<_>>()
+            })
+            .collect();
+        for (_, record) in self.records(&dss) {
+            let streams = |key| {
+                let streams = self.dss_streams(&record, key).unwrap_or_default().into_iter();
+                streams.filter(|(id, _)| !listed.contains(id)).map(|(_, data)| data)
+            };
+            store.certificates.extend(streams("Cert").filter_map(|d| Certificate::from_der(&d).ok()));
+            store.responses.extend(streams("OCSP").filter_map(|d| OcspResponse::from_der(&d).ok()));
+            store.lists.extend(streams("CRL").filter_map(|d| RevocationList::from_der(&d).ok()));
+        }
+    }
+
+    /// The records of the document security store for single signatures.
+    fn records(&self, dss: &Dictionary) -> Vec<(Name, Dictionary)> {
+        let records = self.resolved_dictionary(dss, "VRI").ok().flatten().unwrap_or_default();
+        let read = |(key, value): (&Name, &Object)| {
+            Some((key.clone(), self.file().resolve(value).ok()?.as_dictionary()?.clone()))
+        };
+        records.iter().filter_map(read).collect()
+    }
+
+    /// The time-stamp in a record.
+    fn record_token(&self, record: &Dictionary) -> Option<Token> {
+        let id = record.get_reference("TS")?;
+        let Ok(Some(IndirectBody::Stream(stream))) = self.file().get(id) else { return None };
+        Token::from_der(&decode_stream(&stream, &DecodeLimits::default()).ok()?).ok()
+    }
+
+    /// What the document security store says about when the validation data
+    /// of the signatures was collected (12.8.4.3).
+    pub fn validation_records(&self) -> Result<Vec<ValidationRecord>> {
+        let Some(dss) = self.resolved_dictionary(self.catalog(), "DSS")? else { return Ok(Vec::new()) };
+        let signatures = self.signatures()?;
+        let read = |(key, record): (Name, Dictionary)| {
+            let signature = signatures.iter().find(|s| key == s.record_key().as_str());
+            let token = self.record_token(&record).filter(|token| {
+                signature.is_some_and(|s| token.covers(&token.hash().digest(&s.value())))
+                    && token.verify_signature().is_ok()
+            });
+            ValidationRecord {
+                field: signature.map(|s| s.field.clone()),
+                created: self.date(&record, "TU").ok().flatten(),
+                stamped: token.map(|t| t.time()),
+            }
+        };
+        Ok(self.records(&dss).into_iter().map(read).collect())
     }
 
     /// All validation data for the signature of `report`.
@@ -565,12 +663,111 @@ impl<'a> Document<'a> {
             if s.format != "adbe.x509.rsa_sha1" && s.dict.contains_key("Cert") {
                 report("12.8.1", "Cert shall not be used with this SubFilter (Table 255)");
             }
-            if s.kind == SignatureKind::DocumentTimeStamp && s.dict.contains_key("Reference") {
-                report("12.8.5", "a document time-stamp shall not have a Reference entry (Table 255)");
+            for key in ["Reference", "Changes", "Prop_AuthTime", "Prop_AuthType"] {
+                if s.kind == SignatureKind::DocumentTimeStamp && s.dict.contains_key(key) {
+                    report("12.8.5", &format!("a document time-stamp shall not have the entry {key} (Table 255)"));
+                }
+            }
+            if s.dict.contains_key("Changes") && s.changes.is_none() {
+                report("12.8.1", "Changes shall be an array of three integers (Table 255)");
+            }
+            if s.dict.contains_key("Prop_AuthType") && s.authentication.is_none() {
+                report("12.8.1", "Prop_AuthType shall be PIN, Password or Fingerprint (Table 255)");
+            }
+            if s.dict.contains_key("Prop_AuthTime") && s.authentication_age.is_none_or(|n| n < 0) {
+                report("12.8.1", "Prop_AuthTime shall be a number of seconds (Table 255)");
+            }
+            if s.dict.get("Prop_Build").is_some_and(|o| o.as_dictionary().is_none()) {
+                report("12.8.1", "Prop_Build shall be a dictionary (Table 255)");
             }
         }
         if signatures.iter().filter(|s| s.kind == SignatureKind::Certification).count() > 1 {
             push("12.8.1", "a document shall have at most one certification signature".into());
+        }
+        self.check_seed_values(&signatures, push);
+        self.check_records(push);
+    }
+
+    /// Checks locks and seed values, and whether signatures follow them.
+    fn check_seed_values(&self, signatures: &[SignatureInfo], push: &mut impl FnMut(&'static str, String)) {
+        let fields = self.form_fields().unwrap_or_default();
+        for field in fields.iter().filter(|f| f.is_signature()) {
+            let mut report = |message: String| push("12.7.5.5", format!("signature field {}: {message}", field.name));
+            for key in ["Lock", "SV"] {
+                if field.dict.get(key).is_some_and(|o| !matches!(o, Object::Reference(_) | Object::Null)) {
+                    report(format!("{key} shall be an indirect reference (Table 235)"));
+                }
+            }
+            let methods = self.resolved_dictionary(&field.dict, "SV").ok().flatten().unwrap_or_default();
+            let methods = methods.get("DigestMethod").and_then(|o| self.file().resolve(o).ok());
+            let methods = methods.as_ref().and_then(Object::as_array).unwrap_or_default();
+            if methods.iter().any(|o| matches!(o, Object::String(_))) {
+                report("DigestMethod shall be an array of names (Table 237)".into());
+            }
+            let mut problems = Vec::new();
+            let seeds = match self.seeds_of(field, &mut problems) {
+                Ok(seeds) => seeds,
+                Err(e) => {
+                    report(e.message);
+                    continue;
+                }
+            };
+            problems.into_iter().for_each(&mut report);
+            let signature = signatures.iter().find(|s| s.field == field.name);
+            if let (Some(seeds), Some(signature)) = (seeds, signature) {
+                for violation in self.seed_violations(&seeds, signature) {
+                    report(format!("the signature does not follow the seed values: {violation} (Table 237)"));
+                }
+            }
+        }
+    }
+
+    /// The required seed values that a signature does not follow.
+    fn seed_violations(&self, seeds: &SeedValues, signature: &SignatureInfo) -> Vec<String> {
+        let Ok(data) = SignedData::from_der(&signature.contents) else { return Vec::new() };
+        let Some(signer) = data.signers().first() else { return Vec::new() };
+        let Some(certificate) = signer.certificate(data.certificates()) else { return Vec::new() };
+        let hash = match signer.algorithm() {
+            SignatureAlgorithm::RsaPkcs1(hash) | SignatureAlgorithm::RsaPss(hash, ..) => Some(hash),
+            _ => None,
+        };
+        let handler = signature.dict.get_name("Filter").and_then(|n| n.as_str()).unwrap_or_default();
+        let attestation = self.legal_attestation().ok().flatten().and_then(|legal| legal.attestation);
+        let (policy, commitment) = (signer.policy(), signer.commitment());
+        let allowed = [signature.certifies, signature.lock.as_ref().and_then(|lock| lock.allowed)];
+        seeds.violations(&Facts {
+            handler,
+            format: &signature.format,
+            hash,
+            reason: signature.reason.as_deref(),
+            certifies: signature.certifies,
+            time_stamp: !signer.time_stamps().is_empty(),
+            attestation: attestation.as_deref(),
+            revocation_data: signer.has_revocation_data(),
+            locks_document: allowed.contains(&Some(AllowedChanges::None)),
+            appearance: None,
+            certificate,
+            chain: data.certificates(),
+            policy: policy.as_ref(),
+            commitment: commitment.as_deref(),
+        })
+    }
+
+    /// Checks the records of single signatures (Table 262).
+    fn check_records(&self, push: &mut impl FnMut(&'static str, String)) {
+        let Ok(Some(dss)) = self.resolved_dictionary(self.catalog(), "DSS") else { return };
+        for (key, record) in self.records(&dss) {
+            let name = String::from_utf8_lossy(key.as_bytes()).into_owned();
+            let mut report = |message: &str| push("12.8.4.3", format!("VRI {name}: {message}"));
+            if name.len() != 40 || !name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'A'..=b'F')) {
+                report("the key shall be an SHA-1 digest in uppercase hexadecimal digits (Table 261)");
+            }
+            if record.contains_key("TU") && !matches!(self.date(&record, "TU"), Ok(Some(_))) {
+                report("TU shall be a date (Table 262)");
+            }
+            if record.contains_key("TS") && self.record_token(&record).is_none() {
+                report("TS shall be a stream with a time-stamp (Table 262)");
+            }
         }
     }
 }
@@ -586,7 +783,34 @@ fn contains_reference(value: &Object, data: bool) -> bool {
     }
 }
 
+/// The three numbers of `Changes` (Table 255).
+fn changes_of(object: &Object) -> Option<[i64; 3]> {
+    match object.as_array()? {
+        [a, b, c] => {
+            let numbers = [a.as_integer()?, b.as_integer()?, c.as_integer()?];
+            numbers.iter().all(|n| *n >= 0).then_some(numbers)
+        }
+        _ => None,
+    }
+}
+
 impl SignatureInfo {
+    /// The key of the signature in the document security store: a digest
+    /// that includes the padding (Table 261 note a).
+    pub(crate) fn record_key(&self) -> String {
+        Hash::Sha1.digest(&self.contents).iter().map(|b| format!("{b:02X}")).collect()
+    }
+
+    /// The signature value without certificates and attributes; empty if
+    /// the signature cannot be read.
+    pub(crate) fn value(&self) -> Vec<u8> {
+        if self.format == "adbe.x509.rsa_sha1" {
+            return cms::octet_string(&self.contents).unwrap_or_default();
+        }
+        let data = SignedData::from_der(&self.contents).ok();
+        data.and_then(|d| d.signers().first().map(|s| s.value().to_vec())).unwrap_or_default()
+    }
+
     /// The certificates in the signature.
     #[must_use]
     pub fn certificates(&self) -> Vec<Certificate> {

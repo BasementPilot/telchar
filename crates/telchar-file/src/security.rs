@@ -1,15 +1,17 @@
-//! Encryption (ISO 32000-2 7.6) with the standard security handler and the
-//! AES-GCM extension of ISO/TS 32003.
+//! Encryption (ISO 32000-2 7.6) with the standard security handler, with
+//! public-key security handlers, and the AES-GCM extension of ISO/TS 32003.
 //!
 //! New files use AES-256 in CBC mode (revision 6) or GCM mode (revision 7).
 //! The deprecated algorithms (RC4, AES-128; revisions 2 to 4) are supported
-//! for reading and updating existing files only. Public-key security
-//! handlers (7.6.5) are not implemented.
+//! for reading and updating existing files only.
 
 use crate::check::Diagnostic;
 use crate::header::Version;
 use crate::integrity::MacKeys;
+use crate::public_key::{self, Purpose, RecipientRights};
 use telchar_crypto::{Aes, Random, equal, gcm, md5::md5, rc4::rc4, saslprep, sha2};
+use telchar_pki::Certificate;
+use telchar_pki::envelope::{EncryptionPadding, Recipient};
 use telchar_syntax::{
     Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, PdfString, Result, Stream, StringFormat,
     text::char_to_pdfdoc,
@@ -18,7 +20,7 @@ use telchar_syntax::{
 /// Nesting limit for objects being encrypted or decrypted.
 const MAX_DEPTH: usize = 512;
 
-fn invalid(message: impl Into<String>) -> Error {
+pub(crate) fn invalid(message: impl Into<String>) -> Error {
     Error::new(ErrorKind::InvalidEncryption, message)
 }
 
@@ -94,7 +96,7 @@ impl Permissions {
     /// Bits 7, 8, 10 and 13 to 32, which writers set, except that bit 13 is
     /// zero if the file has a MAC (ISO/TS 32004 Table 3).
     const RESERVED: u32 = 0xffff_f2c0;
-    const NO_MAC: u32 = 1 << 12;
+    pub(crate) const NO_MAC: u32 = 1 << 12;
 
     /// The value of `P` as an unsigned number.
     #[must_use]
@@ -130,14 +132,38 @@ impl Permissions {
     }
 }
 
-/// Which password opened the file (7.6.4.1).
+/// What somebody needs to open a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecurityHandler {
+    /// A password (7.6.4).
+    Standard,
+    /// The private key of a certificate (7.6.5).
+    PublicKey,
+}
+
+impl std::fmt::Display for SecurityHandler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Standard => "password",
+            Self::PublicKey => "certificates",
+        })
+    }
+}
+
+/// What a file is opened with.
+pub(crate) enum Credential<'k> {
+    Password(&'k str),
+    Recipient(&'k mut dyn Recipient),
+}
+
+/// With which rights the file was opened (7.6.4.1, Table 24).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Access {
-    /// The user password; [`Permissions`] apply.
+    /// Those of the user password or of a recipient; [`Permissions`] apply.
     User,
-    /// The owner password; everything is allowed.
+    /// Those of the owner password or of a recipient who may do everything.
     Owner,
-    /// None. Only the embedded files are encrypted, and they cannot be read
+    /// None. Only embedded files are encrypted, and they cannot be read
     /// (`AuthEvent` `EFOpen`, Table 25). [`Permissions`] apply.
     Locked,
 }
@@ -145,9 +171,12 @@ pub enum Access {
 /// How an existing file is encrypted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncryptionInfo {
+    /// What somebody needs to open the file.
+    pub handler: SecurityHandler,
     /// `V` (Table 20).
     pub version: i64,
-    /// `R`, the revision of the standard security handler (Table 21).
+    /// `R`, the revision of the standard security handler (Table 21); 0 for
+    /// other handlers.
     pub revision: i64,
     /// Length of the file encryption key in bits.
     pub key_bits: usize,
@@ -159,9 +188,9 @@ pub struct EncryptionInfo {
     pub embedded_files: CryptMethod,
     /// Whether the document metadata is encrypted.
     pub encrypt_metadata: bool,
-    /// What the user password permits.
+    /// What the user password permits, or the recipient may do.
     pub permissions: Permissions,
-    /// Which password was used.
+    /// The rights of the password or key that was used.
     pub access: Access,
     /// Whether every revision of the file needs a MAC (ISO/TS 32004). See
     /// [`PdfFile::verify_mac`](crate::PdfFile::verify_mac).
@@ -169,7 +198,7 @@ pub struct EncryptionInfo {
 }
 
 impl EncryptionInfo {
-    /// What is permitted with the password that was used.
+    /// What is permitted with the password or key that was used.
     #[must_use]
     pub fn allowed(&self) -> Permissions {
         match self.access {
@@ -209,6 +238,7 @@ pub struct Encryption {
     only_files: bool,
     mac: bool,
     random: Option<Random>,
+    recipients: Option<(Vec<public_key::Group>, EncryptionPadding)>,
 }
 
 impl std::fmt::Debug for Encryption {
@@ -240,10 +270,46 @@ impl Encryption {
             only_files: false,
             mac: false,
             random: None,
+            recipients: None,
         }
     }
 
-    /// Sets what the user password permits.
+    /// Encrypts with AES-256-CBC so that only the holders of `certificates`
+    /// can open the file, with their private keys (7.6.5).
+    ///
+    /// The keys are RSA keys or on elliptic curves, and the key usage of the
+    /// certificates shall permit encryption. Whether the certificates are
+    /// trusted and valid is up to the application; see
+    /// [`Store`](telchar_pki::chain::Store). Include a certificate of your
+    /// own, or you cannot read the file yourself.
+    #[must_use]
+    pub fn for_recipients(certificates: &[Certificate], rights: RecipientRights) -> Self {
+        let groups = vec![(certificates.to_vec(), rights)];
+        Self { recipients: Some((groups, EncryptionPadding::Pkcs1)), ..Self::new("", "") }
+    }
+
+    /// Adds recipients with other rights. Somebody in several groups has the
+    /// rights of the first one. Has no effect on encryption with passwords.
+    #[must_use]
+    pub fn and_recipients(mut self, certificates: &[Certificate], rights: RecipientRights) -> Self {
+        if let Some((groups, _)) = &mut self.recipients {
+            groups.push((certificates.to_vec(), rights));
+        }
+        self
+    }
+
+    /// Selects how the key is encrypted for RSA certificates. The default is
+    /// PKCS #1 v1.5, which every reader supports.
+    #[must_use]
+    pub fn with_key_padding(mut self, padding: EncryptionPadding) -> Self {
+        if let Some((_, own)) = &mut self.recipients {
+            *own = padding;
+        }
+        self
+    }
+
+    /// Sets what the user password permits. Recipients have the permissions
+    /// of their [`RecipientRights`] instead.
     #[must_use]
     pub fn with_permissions(mut self, permissions: Permissions) -> Self {
         self.permissions = permissions;
@@ -299,8 +365,9 @@ impl Encryption {
         self
     }
 
-    /// Creates key and encryption dictionary (7.6.4.4.7 to 7.6.4.4.9).
-    pub(crate) fn begin(&self) -> Result<(Security, Dictionary, Nonces)> {
+    /// The file encryption key and the entries of the standard security
+    /// handler (7.6.4.4.7 to 7.6.4.4.9).
+    fn standard(&self, encrypt_metadata: bool, random: &mut Random) -> Result<(Vec<u8>, Dictionary)> {
         let prepare = |password: &str, which: &str| {
             let text = saslprep::saslprep(password, saslprep::Usage::Stored)
                 .map_err(|e| Error::new(ErrorKind::InvalidPassword, format!("{which} password: {e}")))?;
@@ -314,10 +381,6 @@ impl Encryption {
                 "an empty owner password would give everybody owner access",
             ));
         }
-        let mut random = match &self.random {
-            Some(random) => random.clone(),
-            None => system_random()?,
-        };
         let key: [u8; 32] = random.bytes();
         // Algorithms 8 and 9: hash, validation salt, key salt; and the file
         // encryption key encrypted with a key derived from the password.
@@ -336,28 +399,10 @@ impl Encryption {
         let mut perms: [u8; 16] = random.bytes();
         perms[..4].copy_from_slice(&bits.to_le_bytes());
         perms[4..8].fill(0xff);
-        let encrypt_metadata = self.encrypt_metadata && !self.only_files;
         perms[8] = if encrypt_metadata { b'T' } else { b'F' };
         perms[9..12].copy_from_slice(b"adb");
         let perms = aes(&key)?.encrypt_block(&perms);
-
-        let (version, revision, method, cfm) = match self.algorithm {
-            EncryptionAlgorithm::Aes256Cbc => (5, 6, CryptMethod::AesV3, "AESV3"),
-            EncryptionAlgorithm::Aes256Gcm => (6, 7, CryptMethod::AesV4, "AESV4"),
-        };
-        // The standard security handler gives Length in bytes (Table 25).
-        let filter = Dictionary::new()
-            .with("Type", Object::name("CryptFilter"))
-            .with("AuthEvent", Object::name("DocOpen"))
-            .with("CFM", Object::name(cfm))
-            .with("Length", 32);
-        let mut dict = Dictionary::new()
-            .with("Filter", Object::name("Standard"))
-            .with("V", version)
-            .with("R", revision)
-            .with("CF", Dictionary::new().with("StdCF", filter))
-            .with("StmF", Object::name(if self.only_files { "Identity" } else { "StdCF" }))
-            .with("StrF", Object::name(if self.only_files { "Identity" } else { "StdCF" }))
+        let dict = Dictionary::new()
             .with("O", PdfString::hex(o))
             .with("U", PdfString::hex(u))
             .with("OE", PdfString::hex(oe))
@@ -365,8 +410,55 @@ impl Encryption {
             // A 32-bit two's complement number (7.6.4.2 NOTE).
             .with("P", i64::from(bits.cast_signed()))
             .with("Perms", PdfString::hex(perms.to_vec()));
+        Ok((key.to_vec(), dict))
+    }
+
+    /// Creates key and encryption dictionary.
+    pub(crate) fn begin(&self) -> Result<(Security, Dictionary, Nonces)> {
+        let mut random = match &self.random {
+            Some(random) => random.clone(),
+            None => system_random()?,
+        };
+        let encrypt_metadata = self.encrypt_metadata && !self.only_files;
+        let (version, revision, method, cfm) = match self.algorithm {
+            EncryptionAlgorithm::Aes256Cbc => (5, 6, CryptMethod::AesV3, "AESV3"),
+            EncryptionAlgorithm::Aes256Gcm => (6, 7, CryptMethod::AesV4, "AESV4"),
+        };
+        let mut filter = Dictionary::new().with("Type", Object::name("CryptFilter")).with("CFM", Object::name(cfm));
+        let (key, entries, name) = match &self.recipients {
+            None => {
+                // The standard security handler gives Length in bytes (Table
+                // 25) and supports no other event (7.6.4.1).
+                filter.set("AuthEvent", Object::name("DocOpen"));
+                filter.set("Length", 32);
+                let (key, entries) = self.standard(encrypt_metadata, &mut random)?;
+                let entries = entries.with("Filter", Object::name("Standard")).with("R", revision);
+                (key, entries, "StdCF")
+            }
+            Some((groups, padding)) => {
+                let options = (!self.only_files, !encrypt_metadata, self.mac);
+                let (key, recipients) = public_key::seal(groups, *padding, options, &mut random)?;
+                filter.set("AuthEvent", Object::name(if self.only_files { "EFOpen" } else { "DocOpen" }));
+                filter.set("Length", 256);
+                filter.set("Recipients", recipients);
+                if !encrypt_metadata && !self.only_files {
+                    filter.set("EncryptMetadata", false);
+                }
+                let entries = Dictionary::new()
+                    .with("Filter", Object::name("Adobe.PubSec"))
+                    .with("SubFilter", Object::name("adbe.pkcs7.s5"))
+                    .with("Length", 256);
+                (key, entries, "DefaultCryptFilter")
+            }
+        };
+        let default = if self.only_files { "Identity" } else { name };
+        let mut dict = entries
+            .with("V", version)
+            .with("CF", Dictionary::new().with(name, filter))
+            .with("StmF", Object::name(default))
+            .with("StrF", Object::name(default));
         if self.only_files {
-            dict.set("EFF", Object::name("StdCF"));
+            dict.set("EFF", Object::name(name));
         }
         if !encrypt_metadata {
             dict.set("EncryptMetadata", false);
@@ -375,17 +467,22 @@ impl Encryption {
         if let Some(salt) = &mac_salt {
             dict.set("KDFSalt", PdfString::hex(salt.clone()));
         }
+        let encrypted = Method { kind: method, key: Some(0) };
+        let default = if self.only_files { Method::IDENTITY } else { encrypted };
         let security = Security {
             mac_salt,
-            cipher: Some(aes(&key)?),
-            key: key.to_vec(),
-            filters: vec![(Name::from_static("StdCF"), Some(method))],
+            keys: vec![FileKey::new(key)?],
+            filters: vec![(Name::from_static(name), Some(encrypted))],
+            streams: default,
+            strings: default,
+            embedded_files: encrypted,
             info: EncryptionInfo {
+                handler: if self.recipients.is_some() { SecurityHandler::PublicKey } else { SecurityHandler::Standard },
                 version,
-                revision,
+                revision: if self.recipients.is_some() { 0 } else { revision },
                 key_bits: 256,
-                streams: if self.only_files { CryptMethod::Identity } else { method },
-                strings: if self.only_files { CryptMethod::Identity } else { method },
+                streams: default.kind,
+                strings: default.kind,
                 embedded_files: method,
                 encrypt_metadata,
                 permissions: self.permissions,
@@ -548,16 +645,49 @@ impl Legacy<'_> {
     }
 }
 
+/// A file encryption key.
+#[derive(Clone)]
+struct FileKey {
+    bytes: Vec<u8>,
+    /// The expanded key for `AESV3` and `AESV4`.
+    cipher: Option<Aes>,
+}
+
+impl FileKey {
+    fn new(bytes: Vec<u8>) -> Result<Self> {
+        Ok(Self { cipher: if bytes.len() == 32 { Some(aes(&bytes)?) } else { None }, bytes })
+    }
+
+    fn cipher(&self) -> Result<&Aes> {
+        self.cipher.as_ref().ok_or_else(|| invalid("AES-256 needs a key of 32 bytes"))
+    }
+}
+
+/// What a crypt filter does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Method {
+    kind: CryptMethod,
+    /// Index of the key; `None` if it is not available or not needed.
+    key: Option<usize>,
+}
+
+impl Method {
+    const IDENTITY: Self = Self { kind: CryptMethod::Identity, key: None };
+}
+
 /// The state needed to encrypt and decrypt the objects of one file.
 #[derive(Clone)]
 pub(crate) struct Security {
-    key: Vec<u8>,
-    /// The expanded key for `AESV3` and `AESV4`.
-    cipher: Option<Aes>,
+    /// With public-key security handlers every crypt filter can have a key
+    /// of its own.
+    keys: Vec<FileKey>,
+    streams: Method,
+    strings: Method,
+    embedded_files: Method,
     /// `KDFSalt` (ISO/TS 32004 Table 2).
     mac_salt: Option<Vec<u8>>,
     /// Entries of `CF`; `None` marks methods that are not supported.
-    filters: Vec<(Name, Option<CryptMethod>)>,
+    filters: Vec<(Name, Option<Method>)>,
     pub(crate) info: EncryptionInfo,
     /// The encryption dictionary itself, whose strings are not encrypted.
     pub(crate) dictionary: Option<ObjectId>,
@@ -581,17 +711,32 @@ fn string<'a>(dict: &'a Dictionary, key: &str, length: usize) -> Result<&'a [u8]
 }
 
 impl Security {
-    /// Reads the encryption dictionary and authenticates the password.
-    /// `file_id` is the first element of the trailer's `ID`.
-    pub(crate) fn open(dict: &Dictionary, file_id: &[u8], password: &str) -> Result<Self> {
-        match dict.get_name("Filter") {
-            Some(n) if *n == "Standard" => {}
-            Some(n) => {
-                let name = String::from_utf8_lossy(n.as_bytes()).into_owned();
-                return Err(Error::unsupported("7.6.5", format!("security handler {name} is not supported")));
+    /// Reads the encryption dictionary and authenticates the password or
+    /// recipient. `file_id` is the first element of the trailer's `ID`.
+    pub(crate) fn open(dict: &Dictionary, file_id: &[u8], credential: Credential<'_>) -> Result<Self> {
+        let password = match (dict.get_name("Filter"), credential) {
+            (Some(n), Credential::Password(password)) if *n == "Standard" => password,
+            // Nobody needs a key if the password is empty.
+            (Some(n), Credential::Recipient(_)) if *n == "Standard" => "",
+            (Some(n), credential) => {
+                // Any handler can be used that supports the format (7.6.5.2).
+                let format = dict.get_name("SubFilter").map(Name::as_bytes);
+                let revision = match format {
+                    Some(b"adbe.pkcs7.s3") => 2,
+                    Some(b"adbe.pkcs7.s4" | b"adbe.pkcs7.s5") => 3,
+                    _ => {
+                        let name = String::from_utf8_lossy(n.as_bytes()).into_owned();
+                        return Err(Error::unsupported("7.6.2", format!("security handler {name} is not supported")));
+                    }
+                };
+                let recipient = match credential {
+                    Credential::Password(_) => None,
+                    Credential::Recipient(recipient) => Some(recipient),
+                };
+                return Self::open_public(dict, format == Some(b"adbe.pkcs7.s5"), revision, recipient);
             }
-            None => return Err(invalid("encryption dictionary: Filter is required")),
-        }
+            (None, _) => return Err(invalid("encryption dictionary: Filter is required")),
+        };
         let integer = |key: &str| {
             dict.get_integer(key).ok_or_else(|| invalid(format!("encryption dictionary: {key} shall be an integer")))
         };
@@ -653,21 +798,19 @@ impl Security {
         };
         let requires_mac = version >= 5 && bits & Permissions::NO_MAC == 0;
         let reserved = if requires_mac { 0xffff_e0c0 } else { 0xffff_f0c0 };
-        let mac_salt = match dict.get("KDFSalt") {
-            Some(Object::String(salt)) if version >= 5 && salt.as_bytes().len() == 32 => Some(salt.as_bytes().to_vec()),
-            None if !requires_mac => None,
-            _ => {
-                let message = "KDFSalt shall be a string of 32 bytes".into();
-                problems.push(Diagnostic { clause: "ISO/TS 32004 5.1.1", message });
-                None
-            }
-        };
+        let mac_salt = Self::read_mac_salt(dict, version, requires_mac, &mut problems);
         if bits & 3 != 0 || (revision >= 3 && bits & reserved != reserved) {
             problems.push(Diagnostic { clause: "7.6.4.2", message: format!("reserved bits of P ({p}) are wrong") });
         }
+        let available = access != Access::Locked;
+        let rc4 = Method { kind: CryptMethod::Rc4, key: available.then_some(0) };
         let mut security = Self {
-            cipher: if key.len() == 32 { Some(aes(&key)?) } else { None },
+            keys: if available { vec![FileKey::new(key)?] } else { Vec::new() },
+            streams: rc4,
+            strings: rc4,
+            embedded_files: rc4,
             info: EncryptionInfo {
+                handler: SecurityHandler::Standard,
                 version,
                 revision,
                 key_bits: key_length * 8,
@@ -680,16 +823,169 @@ impl Security {
                 requires_mac,
             },
             mac_salt,
-            key,
             filters: Vec::new(),
             dictionary: None,
             metadata: None,
             problems,
         };
         if version >= 4 {
-            security.read_filters(dict)?;
+            for (name, filter) in dict.get_dictionary("CF").into_iter().flat_map(Dictionary::iter) {
+                let kind = filter.as_dictionary().and_then(|filter| filter_method(filter, version));
+                security.filters.push((name.clone(), kind.map(|kind| Method { kind, key: available.then_some(0) })));
+            }
+            security.select_filters(dict)?;
         }
         Ok(security)
+    }
+
+    /// `KDFSalt` (ISO/TS 32004 Table 2).
+    fn read_mac_salt(
+        dict: &Dictionary,
+        version: i64,
+        required: bool,
+        problems: &mut Vec<Diagnostic>,
+    ) -> Option<Vec<u8>> {
+        match dict.get("KDFSalt") {
+            Some(Object::String(salt)) if version >= 5 && salt.as_bytes().len() == 32 => Some(salt.as_bytes().to_vec()),
+            None if !required => None,
+            _ => {
+                let message = "KDFSalt shall be a string of 32 bytes".into();
+                problems.push(Diagnostic { clause: "ISO/TS 32004 5.1.1", message });
+                None
+            }
+        }
+    }
+
+    /// Reads the encryption dictionary of a public-key security handler
+    /// (7.6.5). `with_filters` is the format `adbe.pkcs7.s5`, and `revision`
+    /// the one of the standard security handler whose permissions apply.
+    fn open_public(
+        dict: &Dictionary,
+        with_filters: bool,
+        revision: i64,
+        mut recipient: Option<&mut dyn Recipient>,
+    ) -> Result<Self> {
+        let given = recipient.is_some();
+        let version = dict.get_integer("V").ok_or_else(|| invalid("encryption dictionary: V shall be an integer"))?;
+        match (version, with_filters) {
+            (1 | 2, false) | (4..=6, true) => {}
+            (0 | 3, _) => return Err(Error::unsupported("7.6.2", format!("V {version} shall not be used"))),
+            _ => return Err(invalid(format!("V {version} does not go with this SubFilter (Table 23)"))),
+        }
+        let only_files = with_filters && Self::asks_for_files_only(dict);
+        // Crypt filters of this handler tell whether metadata is encrypted
+        // (Table 27), other writers use the entry of Table 20.
+        let boolean = |dict: &Dictionary| match dict.get("EncryptMetadata") {
+            None => Ok(None),
+            Some(Object::Boolean(b)) => Ok(Some(*b)),
+            Some(_) => Err(invalid("EncryptMetadata shall be a boolean")),
+        };
+        let filters = dict.get_dictionary("CF");
+        let filter = |key: &str| filters?.get_bytes(dict.get_name(key)?.as_bytes())?.as_dictionary();
+        let encrypt_metadata = match filter("StmF").map(boolean).transpose()?.flatten() {
+            _ if !with_filters => true,
+            Some(value) => value,
+            None => boolean(dict)?.unwrap_or(true),
+        };
+        let identity = Method::IDENTITY;
+        let mut security = Self {
+            keys: Vec::new(),
+            streams: identity,
+            strings: identity,
+            embedded_files: identity,
+            info: EncryptionInfo {
+                handler: SecurityHandler::PublicKey,
+                version,
+                revision: 0,
+                key_bits: 0,
+                streams: CryptMethod::Identity,
+                strings: CryptMethod::Identity,
+                embedded_files: CryptMethod::Identity,
+                encrypt_metadata,
+                permissions: Permissions::ALL,
+                access: Access::Owner,
+                requires_mac: false,
+            },
+            mac_salt: None,
+            filters: Vec::new(),
+            dictionary: None,
+            metadata: None,
+            problems: Vec::new(),
+        };
+        let mut permissions = None;
+        if with_filters {
+            for (name, entry) in filters.into_iter().flat_map(Dictionary::iter) {
+                let Some(filter) = entry.as_dictionary() else { continue };
+                let Some(method) = filter_method(filter, version) else {
+                    security.filters.push((name.clone(), None));
+                    continue;
+                };
+                let length = match (method, filter.get_integer("Length")) {
+                    (CryptMethod::AesV3 | CryptMethod::AesV4, _) => 32,
+                    (CryptMethod::AesV2, _) => 16,
+                    // Some writers give bytes instead of bits.
+                    (_, Some(n @ 5..=16)) => n as usize,
+                    (_, Some(n)) if (40..=128).contains(&n) && n % 8 == 0 => (n / 8) as usize,
+                    (_, None) => 5,
+                    _ => return Err(invalid("Length shall be a multiple of 8 from 40 to 128 (Table 25)")),
+                };
+                let used = |key: &str| dict.get_name(key) == Some(name);
+                let default = used("StmF") || used("StrF");
+                let purpose = Purpose { method, length, plain_metadata: default && !encrypt_metadata };
+                let opened = public_key::open(
+                    filter,
+                    purpose,
+                    recipient.as_mut().map(|r| &mut **r as &mut dyn Recipient),
+                    &mut security.problems,
+                )?;
+                let key = match opened {
+                    Some(opened) => {
+                        if default && permissions.is_none() {
+                            permissions = opened.permissions;
+                        }
+                        Some(security.add_key(opened.key)?)
+                    }
+                    None if default => return Err(public_key::no_recipient(given)),
+                    None => None,
+                };
+                security.filters.push((name.clone(), Some(Method { kind: method, key })));
+            }
+            security.select_filters(dict)?;
+            let files = security.embedded_files;
+            if files.kind != CryptMethod::Identity && files.key.is_none() && only_files {
+                security.info.access = Access::Locked;
+            }
+        } else {
+            let length = match dict.get("Length") {
+                _ if version == 1 => 5,
+                None => 5,
+                Some(Object::Integer(n)) if (40..=128).contains(n) && n % 8 == 0 => (*n / 8) as usize,
+                Some(_) => return Err(invalid("Length shall be a multiple of 8 from 40 to 128")),
+            };
+            let purpose = Purpose { method: CryptMethod::Rc4, length, plain_metadata: false };
+            let opened = public_key::open(dict, purpose, recipient, &mut security.problems)?;
+            let opened = opened.ok_or_else(|| public_key::no_recipient(given))?;
+            permissions = opened.permissions;
+            let method = Method { kind: CryptMethod::Rc4, key: Some(security.add_key(opened.key)?) };
+            (security.streams, security.strings, security.embedded_files) = (method, method, method);
+            let kind = CryptMethod::Rc4;
+            (security.info.streams, security.info.strings, security.info.embedded_files) = (kind, kind, kind);
+        }
+        if let Some(bits) = permissions {
+            security.info.permissions = Permissions::from_bits(bits, revision);
+            if !public_key::is_owner(bits) {
+                security.info.access = Access::User;
+            }
+            security.info.requires_mac = version >= 5 && bits & Permissions::NO_MAC == 0;
+        }
+        security.mac_salt = Self::read_mac_salt(dict, version, security.info.requires_mac, &mut security.problems);
+        security.info.key_bits = security.keys.first().map_or(0, |key| key.bytes.len() * 8);
+        Ok(security)
+    }
+
+    fn add_key(&mut self, key: Vec<u8>) -> Result<usize> {
+        self.keys.push(FileKey::new(key)?);
+        Ok(self.keys.len() - 1)
     }
 
     /// Whether only embedded files are encrypted, and readers need the
@@ -709,11 +1005,19 @@ impl Security {
         if self.info.access == Access::Locked {
             return None;
         }
-        self.mac_salt.as_ref().map(|salt| MacKeys { file_key: self.key.clone(), salt: salt.clone() })
+        // Public-key security handlers use the key of this filter (ISO/TS
+        // 32004 6.4).
+        let named = self.filters.iter().find(|(name, _)| *name == "DefaultCryptFilter");
+        let index = match (self.info.handler, named) {
+            (SecurityHandler::PublicKey, Some((_, Some(method)))) => method.key?,
+            _ => 0,
+        };
+        let key = self.keys.get(index)?;
+        self.mac_salt.as_ref().map(|salt| MacKeys { file_key: key.bytes.clone(), salt: salt.clone() })
     }
 
     pub(crate) fn locked() -> Error {
-        Error::new(ErrorKind::InvalidPassword, "the embedded files can only be read with the password")
+        Error::new(ErrorKind::InvalidPassword, "the encrypted embedded files can only be read with the password or key")
     }
 
     fn wrong_password() -> Error {
@@ -769,39 +1073,28 @@ impl Security {
         Ok(())
     }
 
-    /// Reads `CF`, `StmF`, `StrF` and `EFF` (7.6.6).
-    fn read_filters(&mut self, dict: &Dictionary) -> Result<()> {
-        for (name, filter) in dict.get_dictionary("CF").into_iter().flat_map(Dictionary::iter) {
-            let method = filter.as_dictionary().and_then(|d| d.get_name("CFM"));
-            // Only methods that fit the length of the file encryption key.
-            let method = match (method.map(Name::as_bytes), self.info.version) {
-                (Some(b"V2"), 4) => Some(CryptMethod::Rc4),
-                (Some(b"AESV2"), 4) => Some(CryptMethod::AesV2),
-                (Some(b"AESV3"), 5 | 6) => Some(CryptMethod::AesV3),
-                (Some(b"AESV4"), 6) => Some(CryptMethod::AesV4),
-                _ => None,
-            };
-            self.filters.push((name.clone(), method));
-        }
-        let method = |key: &str, default: CryptMethod| match dict.get(key) {
+    /// Reads `StmF`, `StrF` and `EFF` (7.6.6).
+    fn select_filters(&mut self, dict: &Dictionary) -> Result<()> {
+        let method = |key: &str, default: Method| match dict.get(key) {
             None => Ok(default),
             Some(Object::Name(n)) => self.method(n),
             Some(_) => Err(invalid(format!("{key} shall be a name"))),
         };
-        let streams = method("StmF", CryptMethod::Identity)?;
-        let strings = method("StrF", CryptMethod::Identity)?;
+        let streams = method("StmF", Method::IDENTITY)?;
+        let strings = method("StrF", Method::IDENTITY)?;
         let embedded_files = method("EFF", streams)?;
-        self.info.streams = streams;
-        self.info.strings = strings;
-        self.info.embedded_files = embedded_files;
+        (self.streams, self.strings, self.embedded_files) = (streams, strings, embedded_files);
+        self.info.streams = streams.kind;
+        self.info.strings = strings.kind;
+        self.info.embedded_files = embedded_files.kind;
         Ok(())
     }
 
     /// The method of a named crypt filter.
-    fn method(&self, name: &Name) -> Result<CryptMethod> {
+    fn method(&self, name: &Name) -> Result<Method> {
         // Table 26 names take precedence over CF (Table 20).
         if *name == "Identity" {
-            return Ok(CryptMethod::Identity);
+            return Ok(Method::IDENTITY);
         }
         let shown = || String::from_utf8_lossy(name.as_bytes()).into_owned();
         match self.filters.iter().find(|(n, _)| n == name) {
@@ -813,69 +1106,63 @@ impl Security {
 
     /// The method for a stream's data, and whether the stream names it in a
     /// `Crypt` filter (7.4.10).
-    fn stream_method(&self, id: ObjectId, dict: &Dictionary) -> Result<(CryptMethod, bool)> {
+    fn stream_method(&self, id: ObjectId, dict: &Dictionary) -> Result<(Method, bool)> {
         if let Some(name) = crypt_filter(dict)? {
             return Ok((self.method(&name)?, true));
         }
         let method = if self.metadata == Some(id) {
-            CryptMethod::Identity
+            Method::IDENTITY
         } else if dict.has_type("EmbeddedFile") {
-            self.info.embedded_files
+            self.embedded_files
         } else {
-            self.info.streams
+            self.streams
         };
         Ok((method, false))
     }
 
-    /// The key for one object (Algorithm 1 a to d).
-    fn object_key(&self, id: ObjectId, aes: bool) -> Vec<u8> {
-        let mut input = self.key.clone();
-        input.extend_from_slice(&id.number.to_le_bytes()[..3]);
-        input.extend_from_slice(&id.generation.to_le_bytes());
-        if aes {
-            input.extend_from_slice(b"sAlT");
-        }
-        md5(&input)[..(self.key.len() + 5).min(16)].to_vec()
+    /// The key for a method other than `Identity`.
+    fn key(&self, method: Method) -> Result<&FileKey> {
+        method.key.and_then(|index| self.keys.get(index)).ok_or_else(Self::locked)
     }
 
-    fn cipher(&self) -> Result<&Aes> {
-        self.cipher.as_ref().ok_or_else(|| invalid("AES-256 needs a key of 32 bytes"))
-    }
-
-    fn decrypt(&self, method: CryptMethod, id: ObjectId, data: &[u8]) -> Result<Vec<u8>> {
+    fn decrypt(&self, method: Method, id: ObjectId, data: &[u8]) -> Result<Vec<u8>> {
         let cbc = |aes: &Aes| {
             let (iv, rest) = data.split_first_chunk()?;
             aes.decrypt_cbc_padded(iv, rest)
         };
-        match method {
+        if method.kind == CryptMethod::Identity {
+            return Ok(data.to_vec());
+        }
+        let key = self.key(method)?;
+        match method.kind {
             CryptMethod::Identity => return Ok(data.to_vec()),
-            _ if self.info.access == Access::Locked => return Err(Self::locked()),
-            CryptMethod::Rc4 => return Ok(rc4(&self.object_key(id, false), data)),
+            CryptMethod::Rc4 => return Ok(rc4(&object_key(key, id, false), data)),
             // Some writers leave empty strings and streams as they are.
             _ if data.is_empty() => return Ok(Vec::new()),
-            CryptMethod::AesV2 => cbc(&aes(&self.object_key(id, true))?),
-            CryptMethod::AesV3 => cbc(self.cipher()?),
+            CryptMethod::AesV2 => cbc(&aes(&object_key(key, id, true))?),
+            CryptMethod::AesV3 => cbc(key.cipher()?),
             CryptMethod::AesV4 => {
-                let aes = self.cipher()?;
+                let aes = key.cipher()?;
                 data.split_first_chunk().and_then(|(iv, rest)| gcm::open(aes, iv, &[], rest))
             }
         }
-        .ok_or_else(|| invalid(format!("object {id}: data encrypted with {method} is damaged")))
+        .ok_or_else(|| invalid(format!("object {id}: data encrypted with {} is damaged", method.kind)))
     }
 
-    fn encrypt(&self, method: CryptMethod, id: ObjectId, data: &[u8], nonces: &mut Nonces) -> Result<Vec<u8>> {
+    fn encrypt(&self, method: Method, id: ObjectId, data: &[u8], nonces: &mut Nonces) -> Result<Vec<u8>> {
         let cbc = |aes: &Aes, iv: [u8; 16]| [&iv[..], &aes.encrypt_cbc_padded(&iv, data)].concat();
-        if method != CryptMethod::Identity && self.info.access == Access::Locked {
-            return Err(Self::locked());
+        if method.kind == CryptMethod::Identity {
+            return Ok(data.to_vec());
         }
-        Ok(match method {
+        let key = self.key(method)?;
+        Ok(match method.kind {
             CryptMethod::Identity => data.to_vec(),
-            CryptMethod::Rc4 => rc4(&self.object_key(id, false), data),
-            CryptMethod::AesV2 => cbc(&aes(&self.object_key(id, true))?, nonces.cbc()),
-            CryptMethod::AesV3 => cbc(self.cipher()?, nonces.cbc()),
+            CryptMethod::Rc4 => rc4(&object_key(key, id, false), data),
+            CryptMethod::AesV2 => cbc(&aes(&object_key(key, id, true))?, nonces.cbc()),
+            CryptMethod::AesV3 => cbc(key.cipher()?, nonces.cbc()),
             CryptMethod::AesV4 => {
                 let iv = nonces.gcm();
-                let sealed = gcm::seal(self.cipher()?, &iv, &[], data).ok_or_else(|| {
+                let sealed = gcm::seal(key.cipher()?, &iv, &[], data).ok_or_else(|| {
                     Error::new(ErrorKind::LimitExceeded, "AES-GCM is limited to 2^39 - 256 bits per object")
                 })?;
                 [&iv[..], &sealed].concat()
@@ -927,29 +1214,50 @@ impl Security {
         &self,
         id: ObjectId,
         body: &mut IndirectBody,
-        mut change: impl FnMut(CryptMethod, &[u8]) -> Result<Vec<u8>>,
+        mut change: impl FnMut(Method, &[u8]) -> Result<Vec<u8>>,
     ) -> Result<()> {
-        let strings = self.info.strings;
+        let strings = self.strings;
         let mut change_string = |data: &[u8]| change(strings, data);
         match body {
-            IndirectBody::Object(o) if strings != CryptMethod::Identity => {
-                change_strings(o, MAX_DEPTH, &mut change_string)
-            }
+            IndirectBody::Object(o) if strings != Method::IDENTITY => change_strings(o, MAX_DEPTH, &mut change_string),
             IndirectBody::Object(_) => Ok(()),
             // Cross-reference streams are never encrypted (7.5.8.2).
             IndirectBody::Stream(s) if s.dict.has_type("XRef") => Ok(()),
             IndirectBody::Stream(Stream { dict, data }) => {
-                if strings != CryptMethod::Identity {
+                if strings != Method::IDENTITY {
                     change_dictionary(dict, MAX_DEPTH, &mut change_string)?;
                 }
                 let (method, _) = self.stream_method(id, dict)?;
                 // Data in external files is not part of the PDF file.
-                if method != CryptMethod::Identity && !dict.contains_key("F") {
+                if method != Method::IDENTITY && !dict.contains_key("F") {
                     *data = change(method, data)?;
                 }
                 Ok(())
             }
         }
+    }
+}
+
+/// The key for one object (Algorithm 1 a to d).
+fn object_key(key: &FileKey, id: ObjectId, aes: bool) -> Vec<u8> {
+    let mut input = key.bytes.clone();
+    input.extend_from_slice(&id.number.to_le_bytes()[..3]);
+    input.extend_from_slice(&id.generation.to_le_bytes());
+    if aes {
+        input.extend_from_slice(b"sAlT");
+    }
+    md5(&input)[..(key.bytes.len() + 5).min(16)].to_vec()
+}
+
+/// The method of a crypt filter if it fits the version, which determines the
+/// length of the file encryption key.
+fn filter_method(filter: &Dictionary, version: i64) -> Option<CryptMethod> {
+    match (filter.get_name("CFM")?.as_bytes(), version) {
+        (b"V2", 4) => Some(CryptMethod::Rc4),
+        (b"AESV2", 4) => Some(CryptMethod::AesV2),
+        (b"AESV3", 5 | 6) => Some(CryptMethod::AesV3),
+        (b"AESV4", 6) => Some(CryptMethod::AesV4),
+        _ => None,
     }
 }
 

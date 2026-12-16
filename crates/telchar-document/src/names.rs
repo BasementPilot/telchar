@@ -5,10 +5,13 @@ use crate::builder::{DocumentBuilder, PageBuilder};
 use crate::content::{check_nesting, parse_content};
 use crate::navigation::{build_tree, walk_tree};
 use crate::reader::{Document, PageInfo};
+use crate::signature::AllowedChanges;
 use crate::structure::err;
 use crate::tags::Push;
-use telchar_file::Version;
-use telchar_syntax::{Dictionary, Name, Object, ObjectId, PdfString, Result, decode_text_string, encode_text_string};
+use telchar_file::{Access, IncrementalUpdate, Version};
+use telchar_syntax::{
+    Dictionary, Error, Name, Object, ObjectId, PdfString, Result, decode_text_string, encode_text_string,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A name tree of the name dictionary (Table 32).
@@ -202,6 +205,98 @@ impl Document<'_> {
             out.push((name, self.standalone_page(id)?));
         }
         Ok(out)
+    }
+
+    /// Makes a page from a template (12.7.7) and returns the new file. The
+    /// page becomes the one with the index `position`, counted from 0.
+    ///
+    /// For signatures this is the same as filling in a form (12.8.2.2).
+    /// Templates with form fields are not supported.
+    pub fn instantiate_template(&self, name: &str, position: usize) -> Result<Vec<u8>> {
+        if self.allowed_changes()? < AllowedChanges::FillForms {
+            return Err(err("a signature does not permit making pages from templates (12.8.2.2)"));
+        }
+        if let Some(e) = self.file().encryption()
+            && e.access != Access::Owner
+            && !e.permissions.modify
+            && !e.permissions.assemble
+        {
+            return Err(err("the file does not permit inserting pages (Table 22)"));
+        }
+        if self.catalog().contains_key("DPartRoot") {
+            return Err(Error::unsupported("14.12", "pages from templates in documents with document parts"));
+        }
+        let template = self.templates()?.into_iter().find(|(known, _)| known == name);
+        let (_, template) = template.ok_or_else(|| err(format!("there is no template {name:?} (12.7.7)")))?;
+        let pages = self.pages()?;
+        if position > pages.len() {
+            return Err(err(format!("the document has only {} pages", pages.len())));
+        }
+        let file = self.file();
+        let mut update = IncrementalUpdate::new(file);
+        let id = update.allocate();
+
+        // The place in the page tree, which was found to be free of cycles.
+        let neighbour = pages.get(position).or(pages.last());
+        let root = self.catalog().get_reference("Pages");
+        let parent = neighbour.map_or(root, |page| page.dict.get_reference("Parent"));
+        let parent = parent.ok_or_else(|| err("the page tree has no root (7.7.3.2)"))?;
+        let mut node = Some(parent);
+        let mut inherited = BTreeSet::new();
+        while let Some(current) = node {
+            let mut dict = file.get_dictionary(current)?;
+            node = dict.get_reference("Parent");
+            inherited.extend(["CropBox", "Rotate"].into_iter().filter(|key| dict.contains_key(key)));
+            dict.set("Count", dict.get_integer("Count").unwrap_or(0).saturating_add(1));
+            if current == parent {
+                let kids = file.resolve(dict.get("Kids").unwrap_or(&Object::Null))?;
+                let mut kids = kids.as_array().unwrap_or_default().to_vec();
+                let at = kids.iter().position(|o| o.as_reference() == neighbour.map(|n| n.id));
+                let at = at.map_or(0, |at| if position < pages.len() { at } else { at + 1 });
+                kids.insert(at, id.into());
+                dict.set("Kids", Object::Array(kids));
+            }
+            update.set(current, dict)?;
+        }
+
+        let mut page = template.dict.clone();
+        page.set("Type", Object::name("Page"));
+        page.set("Parent", parent);
+        page.set("TemplateInstantiated", Name::new(name.as_bytes().to_vec())?);
+        if inherited.contains("CropBox") && !page.contains_key("CropBox") {
+            page.set("CropBox", template.crop_box.to_object());
+        }
+        if inherited.contains("Rotate") && !page.contains_key("Rotate") {
+            page.set("Rotate", template.rotate);
+        }
+        // An annotation belongs to one page only (12.5.2).
+        let list = file.resolve(page.get("Annots").unwrap_or(&Object::Null))?;
+        let mut copies: BTreeMap<ObjectId, ObjectId> = BTreeMap::from([(template.id, id)]);
+        let mut annotations = Vec::new();
+        for object in list.as_array().unwrap_or_default() {
+            let dict = file.resolve(object)?.as_dictionary().cloned().unwrap_or_default();
+            if dict.get_name("Subtype").is_some_and(|s| *s == "Widget") {
+                return Err(Error::unsupported("12.7.7", "templates with form fields"));
+            }
+            let copy = update.allocate();
+            if let Some(original) = object.as_reference() {
+                copies.insert(original, copy);
+            }
+            annotations.push((copy, dict));
+        }
+        if !annotations.is_empty() {
+            page.set("Annots", Object::Array(annotations.iter().map(|(id, _)| (*id).into()).collect()));
+        }
+        for (copy, mut dict) in annotations {
+            for (_, value) in dict.iter_mut() {
+                if let Some(other) = value.as_reference().and_then(|o| copies.get(&o)) {
+                    *value = (*other).into();
+                }
+            }
+            update.set(copy, dict)?;
+        }
+        update.set(id, page)?;
+        update.write()
     }
 
     /// Checks the name dictionary except for the trees whose values are

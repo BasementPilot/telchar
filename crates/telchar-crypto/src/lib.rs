@@ -7,6 +7,7 @@
 //! - [`md5`], [`rc4`]: for files of earlier PDF versions only; both are broken
 //! - [`hash`]: the hash functions of signatures including SHA-3, HMAC, HKDF
 //! - [`rsa`], [`ecdsa`], [`eddsa`]: signatures
+//! - [`des`], [`rc2`]: decryption for old key files only
 //! - [`random`]: random bytes from the operating system
 //! - [`saslprep`]: password preparation (RFC 4013)
 //!
@@ -20,6 +21,7 @@
 
 pub mod aes;
 mod curve_constants;
+pub mod des;
 pub mod ecdsa;
 pub mod eddsa;
 pub mod gcm;
@@ -27,6 +29,7 @@ pub mod hash;
 pub mod md5;
 mod modular;
 pub mod random;
+pub mod rc2;
 pub mod rc4;
 pub mod rsa;
 pub mod saslprep;

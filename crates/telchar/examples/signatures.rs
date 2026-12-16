@@ -6,17 +6,21 @@
 //! - `examples/output/signed-encrypted.pdf`: an Ed25519 signature in an
 //!   encrypted file with integrity protection (ISO/TS 32004); the user
 //!   password is "user", the owner password "owner".
+//! - `examples/output/signed-rules.pdf`: an application form whose signature
+//!   field has seed values; the signature follows them, and afterwards a page
+//!   is made from a template and validation data is added.
 //!
-//! `tools/verify_signatures.py` checks them with other implementations.
+//! `tools/verify_signatures.py` and `tools/verify_signing_rules.py` check them with other implementations.
 #![allow(clippy::unwrap_used, missing_docs)]
 
 use telchar::document::{
-    AllowedChanges, Document, DocumentBuilder, Encryption, FillRule, FormBuilder, PageBuilder, Rect, ResourceKind,
+    AllowedChanges, Annotation, AuthenticationMethod, CertificateSeed, Document, DocumentBuilder, Encryption, FillRule,
+    FormBuilder, NoteIcon, PageBuilder, Rect, ResourceKind, Seed, SeedPurpose, SeedValues, SignatureFormat,
     SignatureOptions, VerificationOptions,
 };
-use telchar::file::Random;
+use telchar::file::{Hash, Random};
 use telchar::pki::chain::Store;
-use telchar::pki::cms::KeySigner;
+use telchar::pki::cms::{KeySigner, SignaturePolicy};
 use telchar::pki::revocation::RevocationList;
 use telchar::pki::tsp::LocalAuthority;
 use telchar::pki::{Certificate, Time};
@@ -131,9 +135,81 @@ fn encrypted() -> Result<Vec<u8>> {
     Ok(Document::open_with_password(&bytes, "owner")?.sign(&mut signer("ed25519")?, options)?)
 }
 
+/// What the author demands of the signature: the object identifier of the
+/// rules is one for tests.
+fn seeds() -> Result<SeedValues> {
+    let text = |text: &str| text.to_owned();
+    Ok(SeedValues {
+        formats: Some(Seed::required(vec![text("adbe.pkcs7.detached")])),
+        digests: Some(Seed::required(vec![Hash::Sha256, Hash::Sha384, Hash::Sha512])),
+        version: Some(Seed::required(3)),
+        certificate: Some(CertificateSeed {
+            issuers: Some(Seed::required(vec![certificate("root.pem")?])),
+            names: Some(Seed::required(vec![(text("O"), text("Telchar Test"))])),
+            key_usages: Some(Seed::required(vec![text("1")])),
+            url: Some(Seed::suggested(text("https://example.org/certificates"))),
+            signature_policy: Some(policy()),
+            ..CertificateSeed::default()
+        }),
+        reasons: Some(Seed::required(vec![text("Ich beantrage die Aufnahme"), text("I apply for membership")])),
+        purpose: Some(SeedPurpose::Certification(AllowedChanges::FillForms)),
+        time_stamp: Some(Seed::required(text("https://example.org/tsa"))),
+        attestations: Some(Seed::suggested(vec![text("The note does not change the application.")])),
+        revocation_data: Some(Seed::required(true)),
+        ..SeedValues::default()
+    })
+}
+
+fn policy() -> SignaturePolicy {
+    let digest = Hash::Sha256.digest(b"The rules of the example");
+    SignaturePolicy { id: "1.3.6.1.4.1.99999.2".into(), digest: Some((Hash::Sha256, digest)) }
+}
+
+fn rules() -> Result<Vec<u8>> {
+    let mut doc = DocumentBuilder::new();
+    let inter = font(&mut doc)?;
+    let mut page = PageBuilder::new(Rect::from_size(500.0, 300.0));
+    page.draw_text(&mut doc, inter, 24.0, 30.0, 240.0, "Aufnahmeantrag")?;
+    page.draw_text(&mut doc, inter, 11.0, 30.0, 200.0, "The field below says what the signature shall be like.")?;
+    page.add_annotation(&mut doc, Annotation::note(440.0, 260.0, NoteIcon::Help).with_contents("Sign below"))?;
+    page.add_signature_field(&mut doc, "Applicant", Rect::new(30.0, 60.0, 30.0 + FIELD.0, 60.0 + FIELD.1), None)?;
+    doc.set_seed_values("Applicant", &seeds()?)?;
+    doc.add_page(page)?;
+    let mut sheet = PageBuilder::new(Rect::from_size(500.0, 300.0));
+    sheet.draw_text(&mut doc, inter, 24.0, 30.0, 240.0, "Anlage")?;
+    doc.add_template("Anlage", sheet)?;
+    let form = doc.finish()?;
+
+    let lists = [pki("ca.crl"), pki("root.crl")];
+    let lists = lists.iter().map(|l| RevocationList::from_der(l)).collect::<std::result::Result<Vec<_>, _>>()?;
+    let store = Store { trusted: vec![certificate("root.pem")?], lists, ..Store::default() };
+    let (content, appearance) = appearance(&["Signed by the applicant"])?;
+    let mut tsa = authority(10)?;
+    let options = SignatureOptions::new()
+        .field("Applicant")
+        .appearance(content, appearance)
+        .format(SignatureFormat::Pkcs7)
+        .certify(AllowedChanges::FillForms)
+        .attestation("The note does not change the application.")
+        .reason("I apply for membership")
+        .policy(policy())
+        .revocation_data(&store)
+        .application("Telchar-Beispiel", "1.0")
+        .authenticated(AuthenticationMethod::Pin, 5)
+        .time(time(10))
+        .time_stamp(&mut tsa)
+        .random(Random::from_seed(b"example applicant"));
+    let signed = Document::open(&form)?.sign(&mut signer("rsa")?, options)?;
+    let random = Some(Random::from_seed(b"example record"));
+    let stored = Document::open(&signed)?.add_stamped_validation_data(&store, time(11), &mut authority(11)?, random)?;
+    Ok(Document::open(&stored)?.instantiate_template("Anlage", 1)?)
+}
+
 fn main() -> Result<()> {
     let store = Store { trusted: vec![certificate("root.pem")?], ..Store::default() };
-    for (name, bytes) in [("signed.pdf", signed()?), ("signed-encrypted.pdf", encrypted()?)] {
+    for (name, bytes) in
+        [("signed.pdf", signed()?), ("signed-encrypted.pdf", encrypted()?), ("signed-rules.pdf", rules()?)]
+    {
         let path = format!("{ROOT}examples/output/{name}");
         std::fs::write(&path, &bytes)?;
         println!("wrote {path} ({} bytes)", bytes.len());

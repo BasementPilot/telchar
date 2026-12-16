@@ -32,7 +32,7 @@ use crate::requirement::RequirementKind;
 use crate::structure::err;
 use telchar_file::{PdfFile, Version};
 use telchar_syntax::{
-    Dictionary, ErrorKind, IndirectBody, Name, Object, ObjectId, PdfDate, PdfString, Result, decode_text_string,
+    Dictionary, IndirectBody, Name, Object, ObjectId, PdfDate, PdfString, Result, decode_text_string,
     encode_text_string,
 };
 use std::collections::BTreeSet;
@@ -445,7 +445,8 @@ pub struct EncryptedPayload {
 
 impl EncryptedPayload {
     /// `data` is the complete encrypted PDF file, and `filter` the name of
-    /// the cryptographic filter that is needed to open it. The real name of
+    /// the security handler that is needed to open it, which is the `Filter`
+    /// of its encryption dictionary. The real name of
     /// the file is not stored, as 7.6.7 requires.
     #[must_use]
     pub fn new(data: impl Into<Vec<u8>>, filter: impl Into<String>, modified: PdfDate) -> Self {
@@ -586,13 +587,13 @@ impl DocumentBuilder {
         if payload.version.as_deref().is_some_and(|v| !is_filter_version(v)) {
             return Err(err("the version of a cryptographic filter consists of integers and periods (Table 28)"));
         }
-        match PdfFile::parse(&payload.data) {
-            Ok(file) if file.encryption().is_none() => {
-                return Err(err("the payload of an unencrypted wrapper document shall be encrypted (7.6.7)"));
+        match PdfFile::security_handler_name(&payload.data) {
+            Ok(None) => return Err(err("the payload of an unencrypted wrapper document shall be encrypted (7.6.7)")),
+            Ok(Some(handler)) if handler != payload.filter => {
+                let filter = &payload.filter;
+                return Err(err(format!("the payload needs the security handler {handler}, not {filter} (Table 28)")));
             }
-            Ok(_) => {}
-            // Encrypted, and not for us.
-            Err(e) if matches!(e.kind, ErrorKind::InvalidPassword | ErrorKind::Unsupported(_)) => {}
+            Ok(Some(_)) => {}
             Err(e) => return Err(err(format!("the encrypted payload is not a valid PDF file: {}", e.message))),
         }
         let default = || format!("This embedded file is encrypted using {}", payload.filter);

@@ -4,6 +4,7 @@
 use crate::content::{check_mark_nesting, check_nesting, parse_content};
 use crate::geometry::Rect;
 use crate::type3_check::sets_glyph_metrics;
+use telchar_file::pki::envelope::Recipient;
 use telchar_file::{Diagnostic, PdfFile, Version, check_file};
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result};
 use std::collections::BTreeSet;
@@ -83,6 +84,13 @@ impl<'a> Document<'a> {
     /// Opens an encrypted file with its user or owner password (7.6.4).
     pub fn open_with_password(input: &'a [u8], password: &str) -> Result<Self> {
         Self::from_file(PdfFile::parse_with_password(input, password)?)
+    }
+
+    /// Opens a file that is encrypted for the holders of certificates
+    /// (7.6.5) with a private key. Other files open as with
+    /// [`Document::open`].
+    pub fn open_with_recipient(input: &'a [u8], recipient: &mut dyn Recipient) -> Result<Self> {
+        Self::from_file(PdfFile::parse_with_recipient(input, recipient)?)
     }
 
     /// Wraps an already parsed file.
@@ -422,6 +430,7 @@ impl<'a> Document<'a> {
         self.check_metadata(&mut push);
         self.check_pieces(&mut push);
         self.check_signatures(&mut push);
+        self.check_attestation(&mut push);
         self.check_form(&mut push);
         self.check_layers(&mut push);
         self.check_images(&mut push);

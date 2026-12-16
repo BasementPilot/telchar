@@ -5,14 +5,17 @@
 //! Every operation appends an incremental update, so earlier signatures
 //! stay intact.
 
+use crate::attestation::{LegalAttestation, count_update};
 use crate::builder::DocumentBuilder;
 use crate::fields::{FormField, LockedFields, fields, form};
 use crate::geometry::Rect;
+use crate::modification::count_changes;
 use crate::reader::Document;
+use crate::seed_value::{Facts, SeedValues};
 use crate::verify::{SignatureKind, VerificationOptions};
 use telchar_file::integrity::signature_error;
 use telchar_file::pki::chain::Store;
-use telchar_file::pki::cms::{self, Signer};
+use telchar_file::pki::cms::{self, SignaturePolicy, SignedDetails, Signer};
 use telchar_file::pki::tsp::{self, TimestampAuthority};
 use telchar_file::pki::{Certificate, PublicKey, SignatureAlgorithm, Time, hash_name};
 use telchar_file::{Hash, IncrementalUpdate, IsoExtension, Random, Version};
@@ -33,6 +36,45 @@ pub enum SignatureFormat {
     Cades,
     /// `adbe.pkcs7.detached`, which older readers understand too.
     Pkcs7,
+}
+
+impl SignatureFormat {
+    pub(crate) const ALL: [Self; 2] = [Self::Cades, Self::Pkcs7];
+
+    /// `SubFilter` (Table 255).
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Cades => "ETSI.CAdES.detached",
+            Self::Pkcs7 => "adbe.pkcs7.detached",
+        }
+    }
+}
+
+/// How the signer proved to the application who they are (`Prop_AuthType`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthenticationMethod {
+    /// A number.
+    Pin,
+    /// A password.
+    Password,
+    /// A fingerprint.
+    Fingerprint,
+}
+
+impl AuthenticationMethod {
+    const ALL: [Self; 3] = [Self::Pin, Self::Password, Self::Fingerprint];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Pin => "PIN",
+            Self::Password => "Password",
+            Self::Fingerprint => "Fingerprint",
+        }
+    }
+
+    pub(crate) fn from_name(name: &Name) -> Option<Self> {
+        Self::ALL.into_iter().find(|method| name == method.name())
+    }
 }
 
 /// The changes that a certification signature or a field lock permits
@@ -73,6 +115,52 @@ impl FieldLock {
     }
 }
 
+/// The signature handler that Telchar names (`Filter`), which common
+/// programs know.
+const HANDLER: &str = "Adobe.PPKLite";
+
+/// What a store knows about the certificates of a chain.
+#[derive(Default)]
+struct Evidence {
+    certificates: Vec<Vec<u8>>,
+    responses: Vec<Vec<u8>>,
+    lists: Vec<Vec<u8>>,
+}
+
+impl Evidence {
+    fn find(store: &Store, chain: Vec<Certificate>) -> Self {
+        fn add(list: &mut Vec<Vec<u8>>, der: &[u8]) -> bool {
+            let new = !list.iter().any(|known| known == der);
+            if new {
+                list.push(der.to_vec());
+            }
+            new
+        }
+        let mut out = Self::default();
+        let mut pending = vec![chain];
+        while let Some(chain) = pending.pop() {
+            for (i, certificate) in chain.iter().enumerate() {
+                add(&mut out.certificates, certificate.der());
+                let Some(issuer) = chain.get(i + 1) else { continue };
+                for response in store.responses.iter().filter(|r| r.check(certificate, issuer).is_some()) {
+                    add(&mut out.responses, response.der());
+                    // The responder is needed for validation as well.
+                    for responder in response.certificates() {
+                        add(&mut out.certificates, responder.der());
+                    }
+                }
+                for (list, signer) in store.lists_for(certificate, issuer) {
+                    // So is the signer of an indirect list, with its chain.
+                    if add(&mut out.lists, list.der()) && signer != issuer {
+                        pending.push(store.chain(signer));
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
 /// Where a signature is shown and what it looks like.
 struct Appearance {
     page: usize,
@@ -96,7 +184,7 @@ struct Appearance {
 pub struct SignatureOptions<'t> {
     field: Option<String>,
     appearance: Option<Appearance>,
-    format: SignatureFormat,
+    format: Option<SignatureFormat>,
     name: Option<String>,
     reason: Option<String>,
     location: Option<String>,
@@ -105,6 +193,11 @@ pub struct SignatureOptions<'t> {
     certify: Option<AllowedChanges>,
     lock: Option<FieldLock>,
     reserve: Option<usize>,
+    application: Option<(String, String)>,
+    authentication: Option<(AuthenticationMethod, u32)>,
+    attestation: Option<String>,
+    details: SignedDetails,
+    evidence: Option<&'t Store>,
     authority: Option<(&'t mut dyn TimestampAuthority, Hash)>,
     random: Option<Random>,
 }
@@ -155,10 +248,11 @@ impl<'t> SignatureOptions<'t> {
         self
     }
 
-    /// Selects the format of the signature value.
+    /// Selects the format of the signature value instead of the one that the
+    /// seed values of the field prefer, or else [`SignatureFormat::Cades`].
     #[must_use]
     pub fn format(mut self, format: SignatureFormat) -> Self {
-        self.format = format;
+        self.format = Some(format);
         self
     }
 
@@ -203,6 +297,56 @@ impl<'t> SignatureOptions<'t> {
     #[must_use]
     pub fn certify(mut self, allowed: AllowedChanges) -> Self {
         self.certify = Some(allowed);
+        self
+    }
+
+    /// The author's explanation of contents that can look different on other
+    /// systems, for a certification signature (12.8.7). The number of such
+    /// contents is added in any case.
+    #[must_use]
+    pub fn attestation(mut self, text: &str) -> Self {
+        self.attestation = Some(text.into());
+        self
+    }
+
+    /// The program that the signer uses (`Prop_Build`).
+    #[must_use]
+    pub fn application(mut self, name: &str, version: &str) -> Self {
+        self.application = Some((name.into(), version.into()));
+        self
+    }
+
+    /// How the signer proved to the application who they are, and how many
+    /// seconds ago (`Prop_AuthType` and `Prop_AuthTime`).
+    #[must_use]
+    pub fn authenticated(mut self, method: AuthenticationMethod, seconds: u32) -> Self {
+        self.authentication = Some((method, seconds));
+        self
+    }
+
+    /// The rules that the signature follows, which the signer knows and
+    /// accepts.
+    #[must_use]
+    pub fn policy(mut self, policy: SignaturePolicy) -> Self {
+        self.details.policy = Some(policy);
+        self
+    }
+
+    /// What the signature means, as the object identifier of a commitment
+    /// type (ETSI EN 319 122-1 5.2.3).
+    #[must_use]
+    pub fn commitment(mut self, identifier: &str) -> Self {
+        self.details.commitment = Some(identifier.into());
+        self
+    }
+
+    /// Includes the revocation lists and OCSP responses in `store` for the
+    /// certificates of the signer (12.8.3.3.2). Only for
+    /// [`SignatureFormat::Pkcs7`]; for the other format see
+    /// [`Document::add_validation_data`].
+    #[must_use]
+    pub fn revocation_data(mut self, store: &'t Store) -> Self {
+        self.evidence = Some(store);
         self
     }
 
@@ -393,7 +537,8 @@ impl<'a> Document<'a> {
     /// Signs the document and returns the new file.
     ///
     /// The signature covers the whole file. Fails if an earlier signature
-    /// does not permit signing.
+    /// does not permit signing, or if the field has seed values
+    /// ([`Document::seed_values`]) that the options do not meet.
     pub fn sign(&self, signer: &mut dyn Signer, options: SignatureOptions<'_>) -> Result<Vec<u8>> {
         let algorithm = signer.algorithm();
         let hash = algorithm.hash();
@@ -415,6 +560,7 @@ impl<'a> Document<'a> {
             return Err(invalid(format!("an earlier signature locks the field {name} (12.8.2.4)")));
         }
         let mut lock = options.lock;
+        let mut seeds = SeedValues::default();
         if let Some(field) = existing {
             if !field.is_signature() {
                 return Err(invalid(format!("the field {name} is no signature field")));
@@ -425,23 +571,67 @@ impl<'a> Document<'a> {
             if options.appearance.as_ref().is_some_and(|a| a.rect.width() != 0.0) {
                 return Err(invalid(format!("the field {name} exists and has a position already")));
             }
-            self.check_seed_value(field)?;
+            seeds = self.binding_seeds(field)?;
             if let Some(dict) = self.resolved_dictionary(&field.dict, "Lock")? {
                 lock = Some(self.read_lock(&dict)?);
             }
         }
 
+        let format = options.format.or_else(|| seeds.preferred_format()).unwrap_or_default();
+        let mut details = options.details;
+        if let Some(store) = options.evidence {
+            if format != SignatureFormat::Pkcs7 {
+                let message = "revocation data in the signature needs the format adbe.pkcs7.detached (12.8.3.3.2)";
+                return Err(invalid(message));
+            }
+            let mut store = store.clone();
+            store.certificates.extend_from_slice(signer.chain());
+            let found = Evidence::find(&store, store.chain(signer.certificate()));
+            if found.lists.is_empty() && found.responses.is_empty() {
+                return Err(invalid("there is no revocation data for the certificate of the signer"));
+            }
+            (details.lists, details.responses) = (found.lists, found.responses);
+        }
+        if options.attestation.is_some() && options.certify.is_none() {
+            return Err(invalid("a legal attestation belongs to a certification signature (12.8.7)"));
+        }
+        let attestation = match options.attestation {
+            Some(text) => Some(text),
+            None => self.legal_attestation()?.and_then(|legal| legal.attestation),
+        };
+        let locks = lock.as_ref().and_then(|lock| lock.allowed);
+        let mut violations = seeds.violations(&Facts {
+            handler: HANDLER,
+            format: format.name(),
+            hash: matches!(algorithm, SignatureAlgorithm::RsaPkcs1(_) | SignatureAlgorithm::RsaPss(..)).then_some(hash),
+            reason: options.reason.as_deref(),
+            certifies: options.certify,
+            time_stamp: options.authority.is_some(),
+            attestation: attestation.as_deref(),
+            revocation_data: options.evidence.is_some(),
+            locks_document: options.certify.min(locks).or(options.certify).or(locks) == Some(AllowedChanges::None),
+            appearance: None,
+            certificate: signer.certificate(),
+            chain: signer.chain(),
+            policy: details.policy.as_ref(),
+            commitment: details.commitment.as_deref(),
+        });
+        // Of several formats, the first one that the program supports.
+        if let Some(first) = seeds.preferred_format().filter(|first| *first != format)
+            && seeds.formats.as_ref().is_some_and(|f| f.required)
+        {
+            violations.push(format!("the format shall be {}", first.name()));
+        }
+        if !violations.is_empty() {
+            let message = format!("the seed values of the field {name} are not met: {}", violations.join("; "));
+            return Err(Error::new(ErrorKind::InvalidSignature, message));
+        }
+
         let signature = revision.update.allocate();
         let mut dict = Dictionary::new()
             .with("Type", Object::name("Sig"))
-            .with("Filter", Object::name("Adobe.PPKLite"))
-            .with(
-                "SubFilter",
-                Object::name(match options.format {
-                    SignatureFormat::Cades => "ETSI.CAdES.detached",
-                    SignatureFormat::Pkcs7 => "adbe.pkcs7.detached",
-                }),
-            )
+            .with("Filter", Object::name(HANDLER))
+            .with("SubFilter", Object::name(format.name()))
             .with("M", pdf_date(options.time.unwrap_or_else(Time::now)));
         let texts = [
             ("Name", options.name),
@@ -453,6 +643,21 @@ impl<'a> Document<'a> {
             if let Some(text) = text {
                 dict.set(key, encode_text_string(&text));
             }
+        }
+        if let Some((name, version)) = options.application {
+            // Adobe PDF Signature Build Dictionary Specification.
+            let app =
+                Dictionary::new().with("Name", Name::new(name.into_bytes())?).with("REx", encode_text_string(&version));
+            let module = Dictionary::new().with("Name", Object::name("Telchar"));
+            dict.set("Prop_Build", Dictionary::new().with("Filter", module).with("App", app));
+        }
+        if let Some((method, seconds)) = options.authentication {
+            dict.set("Prop_AuthTime", i64::from(seconds));
+            dict.set("Prop_AuthType", Object::name(method.name()));
+        }
+        if let Some(range) = signatures.last().and_then(|s| s.range.as_ref().ok()) {
+            let changes = count_changes(&self.revision(range.end)?, self)?;
+            dict.set("Changes", Object::Array(changes.into_iter().map(Object::Integer).collect()));
         }
         let mut references = Vec::new();
         if let Some(allowed) = options.certify {
@@ -493,6 +698,10 @@ impl<'a> Document<'a> {
                     dict.set("AP", appearance);
                     revision.update.set(widget, dict)?;
                 }
+                if let Some(lock) = lock.as_ref().filter(|_| !field.dict.contains_key("Lock")) {
+                    let lock = revision.update.add(lock.to_dictionary());
+                    entries.set("Lock", lock);
+                }
                 for (key, value) in entries.iter() {
                     changed.insert(key.clone(), value.clone());
                 }
@@ -520,14 +729,23 @@ impl<'a> Document<'a> {
             IsoExtension::HashAlgorithms.declare(&mut revision.catalog)?;
             revision.require_version(Version::PDF_2_0);
         }
-        if options.format == SignatureFormat::Cades {
+        if format == SignatureFormat::Cades {
             revision.require_version(Version::PDF_2_0);
+        }
+        if options.certify.is_some() {
+            let mut legal = count_update(&revision.catalog, &revision.update);
+            legal.attestation = attestation;
+            if legal != LegalAttestation::default() {
+                revision.catalog.set("Legal", legal.to_dictionary());
+            }
         }
         revision.finish_catalog()?;
 
-        let reserve = options.reserve.unwrap_or_else(|| estimate(signer, options.authority.is_some()));
+        let more: usize = details.lists.iter().chain(&details.responses).map(|d| d.len() + 8).sum();
+        let reserve = options.reserve.unwrap_or_else(|| estimate(signer, options.authority.is_some()) + more);
         let mut unsigned = revision.update.write_for_signature(signature, reserve)?;
-        let mut value = cms::Signature::detached(signer, &unsigned.digest(hash)).map_err(signature_error)?;
+        let mut value =
+            cms::Signature::detached_with(signer, &unsigned.digest(hash), &details).map_err(signature_error)?;
         if let Some((authority, hash)) = options.authority {
             let digest = hash.digest(value.value());
             let token = tsp::obtain(authority, hash, &digest, &mut revision.random).map_err(signature_error)?;
@@ -581,6 +799,28 @@ impl<'a> Document<'a> {
     /// trusted signatures and time-stamps at the time `now` is stored. Fails
     /// if there is nothing to store.
     pub fn add_validation_data(&self, store: &Store, now: Time, random: Option<Random>) -> Result<Vec<u8>> {
+        self.store_validation_data(store, now, None, random)
+    }
+
+    /// Like [`Document::add_validation_data`], and proves with a time-stamp
+    /// for each signature when its data was stored (`TS`, Table 262).
+    pub fn add_stamped_validation_data(
+        &self,
+        store: &Store,
+        now: Time,
+        authority: &mut dyn TimestampAuthority,
+        random: Option<Random>,
+    ) -> Result<Vec<u8>> {
+        self.store_validation_data(store, now, Some(authority), random)
+    }
+
+    fn store_validation_data(
+        &self,
+        store: &Store,
+        now: Time,
+        mut authority: Option<&mut dyn TimestampAuthority>,
+        random: Option<Random>,
+    ) -> Result<Vec<u8>> {
         let mut revision = Revision::new(self, random)?;
         let mut dss = self.resolved_dictionary(self.catalog(), "DSS")?.unwrap_or_default();
         dss.set("Type", Object::name("DSS"));
@@ -599,31 +839,29 @@ impl<'a> Document<'a> {
             let available = self.store_for(&report, store);
             let mut selected: [Vec<Object>; 3] = Default::default();
             for chain in chains {
-                for (i, certificate) in chain.iter().enumerate() {
-                    pool.select(&mut revision.update, &mut selected[0], "Certs", certificate.der())?;
-                    let Some(issuer) = chain.get(i + 1) else { continue };
-                    for response in available.responses.iter().filter(|r| r.check(certificate, issuer).is_some()) {
-                        pool.select(&mut revision.update, &mut selected[1], "OCSPs", response.der())?;
-                        // The responder is needed for validation as well.
-                        for responder in response.certificates() {
-                            pool.select(&mut revision.update, &mut selected[0], "Certs", responder.der())?;
-                        }
-                    }
-                    for list in available.lists.iter().filter(|l| l.check(certificate, issuer).is_some()) {
-                        pool.select(&mut revision.update, &mut selected[2], "CRLs", list.der())?;
+                let found = Evidence::find(&available, chain);
+                for (i, key, items) in
+                    [(0, "Certs", found.certificates), (1, "OCSPs", found.responses), (2, "CRLs", found.lists)]
+                {
+                    for item in items {
+                        pool.select(&mut revision.update, &mut selected[i], key, &item)?;
                     }
                 }
             }
-            let mut record = Dictionary::new().with("Type", Object::name("VRI"));
+            let mut record = Dictionary::new().with("Type", Object::name("VRI")).with("TU", pdf_date(now));
+            if let Some(authority) = authority.as_deref_mut() {
+                let value = report.signature.value();
+                let digest = Hash::Sha256.digest(&value);
+                let token =
+                    tsp::obtain(authority, Hash::Sha256, &digest, &mut revision.random).map_err(signature_error)?;
+                record.set("TS", revision.update.add(flate_stream(Dictionary::new(), &token)));
+            }
             for (key, objects) in ["Cert", "OCSP", "CRL"].into_iter().zip(selected) {
                 if !objects.is_empty() {
                     record.set(key, Object::Array(objects));
                 }
             }
-            // The digest includes the padding (Table 261 note a).
-            let digest = Hash::Sha1.digest(&report.signature.contents);
-            let key: String = digest.iter().map(|b| format!("{b:02X}")).collect();
-            records.insert(Name::new(key)?, revision.update.add(record));
+            records.insert(Name::new(report.signature.record_key())?, revision.update.add(record));
         }
         if pool.known.len() == known {
             return Err(invalid("there is no new validation data for trusted signatures"));
@@ -656,17 +894,6 @@ impl<'a> Document<'a> {
             fields: LockedFields::read(self.file(), dict)?,
             allowed: dict.get_integer("P").and_then(AllowedChanges::from_number),
         })
-    }
-
-    /// Seed values that shall be honoured are not supported (Table 237).
-    fn check_seed_value(&self, field: &FormField) -> Result<()> {
-        match self.resolved_dictionary(&field.dict, "SV")? {
-            Some(seed) if seed.get_integer("Ff").unwrap_or(0) != 0 => Err(Error::unsupported(
-                "12.7.5.5",
-                format!("the field {} has binding seed values, which are not supported", field.name),
-            )),
-            _ => Ok(()),
-        }
     }
 }
 

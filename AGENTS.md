@@ -111,6 +111,9 @@ UTF-8 with `\n` line endings.
   Check with `python -I tools/verify_signatures.py` (OpenSSL, `cryptography`). Fixtures from
   `tools/make_pki_fixtures.py` (test keys), `tools/make_signed_fixtures.py` (files signed by
   OpenSSL), `tools/make_signature_vectors.py`
+- Encryption for recipients: `crates/telchar-file/src/public_key.rs`; `crates/telchar-pki/src/`: `envelope`, `pkcs12`, `password`; fixtures from `tools/make_recipient_fixtures.py` (pyHanko),
+  `tools/make_security_fixtures.py` (OpenSSL: keys, lists, constraints), `tools/make_security_vectors.py`. Chains: `chain`, `names`, `policy`, `revocation` (ADR 0029)
+- Seed values, legal attestations, `crates/telchar-document/src/`: `seed_value`, `attestation` (ADR 0029); `cargo build -p telchar-cli`, then `python -I tools/verify_signing_rules.py`
 - Linearization: `crates/telchar-file/src/` `linearize` (which object goes where), `hints` (hint
   tables), `linearized` (assembly, reading, checks) (ADR 0008); `python -I tools/verify_linearization.py`
 - Attached files and layers: `crates/telchar-document/src/` `attachment`, `optional`; check with

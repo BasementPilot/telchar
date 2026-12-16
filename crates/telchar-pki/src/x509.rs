@@ -1,6 +1,7 @@
 //! X.509 certificates (RFC 5280).
 
 use crate::der::{self, Reader, Value};
+use crate::names::{GeneralName, NameConstraints, Point, named_bits, relative_names, same_name};
 use crate::{Error, PublicKey, Result, SignatureAlgorithm, Time, oid, pem};
 use telchar_crypto::Hash;
 
@@ -23,6 +24,25 @@ impl KeyUsage {
     #[must_use]
     pub fn content_commitment(self) -> bool {
         self.has(1)
+    }
+
+    /// Encryption of keys.
+    #[must_use]
+    pub fn key_encipherment(self) -> bool {
+        self.has(2)
+    }
+
+    /// Agreement on keys.
+    #[must_use]
+    pub fn key_agreement(self) -> bool {
+        self.has(4)
+    }
+
+    /// The nine uses in the order of RFC 5280, as ISO 32000-2 Table 238
+    /// lists them.
+    #[must_use]
+    pub fn all(self) -> [bool; 9] {
+        std::array::from_fn(|bit| self.has(bit as u32))
     }
 
     /// Signatures on certificates.
@@ -67,7 +87,20 @@ pub(crate) struct Extensions {
     authority_key: Option<Vec<u8>>,
     ocsp: Vec<String>,
     issuers: Vec<String>,
-    pub(crate) crl_points: Vec<String>,
+    pub(crate) points: Vec<Point>,
+    crl_urls: Vec<String>,
+    delta_urls: Vec<String>,
+    alternative: Vec<GeneralName>,
+    pub(crate) name_constraints: Option<NameConstraints>,
+    /// `None` without the extension.
+    pub(crate) policies: Option<Vec<String>>,
+    /// Policies of the issuer and what the subject calls them.
+    pub(crate) policy_mappings: Vec<(String, String)>,
+    /// Certificates that may follow until policies are required, must not be
+    /// mapped, and "any policy" has no meaning.
+    pub(crate) explicit_policy: Option<u64>,
+    pub(crate) inhibit_mapping: Option<u64>,
+    pub(crate) inhibit_any: Option<u64>,
     /// Critical extensions that are not processed.
     pub(crate) unknown: Vec<String>,
 }
@@ -85,14 +118,6 @@ pub(crate) fn uris(names: Reader<'_>) -> Result<Vec<String>> {
     let values = names.values()?;
     let uris = values.iter().filter(|v| v.tag == der::implicit(6));
     Ok(uris.map(|v| String::from_utf8_lossy(v.content).into_owned()).collect())
-}
-
-/// The URIs of a DistributionPointName's fullName inside its `[0]` wrapper.
-pub(crate) fn point_uris(point: &Value<'_>) -> Result<Vec<String>> {
-    match point.reader().optional(der::context(0))? {
-        Some(full) => uris(full.reader()),
-        None => Ok(Vec::new()),
-    }
 }
 
 impl Extensions {
@@ -114,12 +139,7 @@ impl Extensions {
                     }
                 }
                 oid::KEY_USAGE => {
-                    let [unused @ 0..8, bits @ ..] = inner.content else {
-                        return Err(Error::Malformed("invalid key usage".into()));
-                    };
-                    let byte = |i| bits.get(i).copied().unwrap_or(0);
-                    let mask = if bits.len() == 1 { 0xff00u16 << unused } else { 0xffff };
-                    out.key_usage = Some(KeyUsage(u16::from_be_bytes([byte(0), byte(1)]) & mask));
+                    out.key_usage = Some(KeyUsage(named_bits(inner.content)?));
                 }
                 oid::EXTENDED_KEY_USAGE => {
                     out.purposes = Some(inner.reader().values()?.iter().map(Value::oid).collect::<Result<_>>()?);
@@ -141,15 +161,45 @@ impl Extensions {
                         }
                     }
                 }
-                oid::CRL_DISTRIBUTION_POINTS => {
-                    for point in inner.reader().values()? {
-                        if let Some(name) = point.reader().optional(der::context(0))? {
-                            out.crl_points.extend(point_uris(&name)?);
+                oid::CRL_DISTRIBUTION_POINTS | oid::FRESHEST_CRL => {
+                    let points: Vec<Point> =
+                        inner.reader().values()?.iter().map(Point::parse).collect::<Result<_>>()?;
+                    let urls = points.iter().flat_map(Point::urls).cloned().collect();
+                    if name == oid::FRESHEST_CRL {
+                        out.delta_urls = urls;
+                    } else {
+                        (out.crl_urls, out.points) = (urls, points);
+                    }
+                }
+                oid::SUBJECT_ALT_NAME => out.alternative = GeneralName::parse_all(inner.reader())?,
+                oid::NAME_CONSTRAINTS => match NameConstraints::parse(inner.reader()) {
+                    Ok(constraints) => out.name_constraints = Some(constraints),
+                    // Shall be critical (RFC 5280 4.2.1.10).
+                    Err(_) => out.unknown.push(name),
+                },
+                oid::CERTIFICATE_POLICIES => {
+                    let policies = inner.reader().values()?;
+                    out.policies = Some(policies.iter().map(|p| p.reader().oid()).collect::<Result<_>>()?);
+                }
+                oid::POLICY_MAPPINGS => {
+                    for pair in inner.reader().values()? {
+                        let mut reader = pair.reader();
+                        out.policy_mappings.push((reader.oid()?, reader.oid()?));
+                    }
+                }
+                oid::POLICY_CONSTRAINTS => {
+                    for value in inner.reader().values()? {
+                        let number = der::encode(der::INTEGER, &[value.content]);
+                        let number = Some(Reader::new(&number).small()?);
+                        match value.tag {
+                            0x80 => out.explicit_policy = number,
+                            0x81 => out.inhibit_mapping = number,
+                            _ => return Err(Error::Malformed("invalid policy constraints".into())),
                         }
                     }
                 }
-                // Any policy and any alternative name is acceptable.
-                oid::CERTIFICATE_POLICIES | oid::SUBJECT_ALT_NAME | oid::QC_STATEMENTS => {}
+                oid::INHIBIT_ANY_POLICY => out.inhibit_any = Some(Reader::new(inner.encoded).small()?),
+                oid::QC_STATEMENTS => {}
                 _ if critical => out.unknown.push(name),
                 _ => {}
             }
@@ -318,7 +368,41 @@ impl Certificate {
     /// Addresses of certificate revocation lists.
     #[must_use]
     pub fn crl_urls(&self) -> &[String] {
-        &self.extensions.crl_points
+        &self.extensions.crl_urls
+    }
+
+    /// Addresses of delta revocation lists, which contain the changes since
+    /// a complete list.
+    #[must_use]
+    pub fn delta_crl_urls(&self) -> &[String] {
+        &self.extensions.delta_urls
+    }
+
+    /// The identifiers of the policies that the certificate was issued under.
+    #[must_use]
+    pub fn policies(&self) -> &[String] {
+        self.extensions.policies.as_deref().unwrap_or_default()
+    }
+
+    /// The attributes of the subject's name: object identifier of the type,
+    /// and value.
+    #[must_use]
+    pub fn subject_attributes(&self) -> Vec<(String, String)> {
+        name_attributes(&self.subject).unwrap_or_default()
+    }
+
+    /// All names that name constraints apply to (RFC 5280 4.2.1.10).
+    pub(crate) fn names(&self) -> Vec<GeneralName> {
+        let mut out = self.extensions.alternative.clone();
+        let attributes = self.subject_attributes();
+        if !out.iter().any(|name| matches!(name, GeneralName::Email(_))) {
+            let old = attributes.iter().filter(|(name, _)| name == "1.2.840.113549.1.9.1");
+            out.extend(old.map(|(_, address)| GeneralName::Email(address.clone())));
+        }
+        if !attributes.is_empty() {
+            out.push(GeneralName::Directory(self.subject.clone()));
+        }
+        out
     }
 
     /// Addresses of certificates of the issuer.
@@ -359,43 +443,7 @@ impl Certificate {
 
 /// The attributes of a Name in their order: type and value.
 fn name_attributes(name: &[u8]) -> Result<Vec<(String, String)>> {
-    let mut out = Vec::new();
-    for set in der::open(name)?.values()? {
-        for attribute in set.reader().values()? {
-            let mut reader = attribute.reader();
-            let name = reader.oid()?;
-            let value = reader.next()?;
-            let text = match value.tag {
-                // BMPString
-                0x1e => {
-                    let units: Vec<u16> =
-                        value.content.chunks(2).map(|c| c.iter().fold(0, |a, &b| a << 8 | u16::from(b))).collect();
-                    String::from_utf16_lossy(&units)
-                }
-                // TeletexString, which is used as Latin-1 in practice.
-                0x14 => value.content.iter().map(|&b| char::from(b)).collect(),
-                _ => String::from_utf8_lossy(value.content).into_owned(),
-            };
-            out.push((name, text));
-        }
-    }
-    Ok(out)
-}
-
-/// Compares names; differences in case and spacing do not matter (RFC 5280
-/// 7.1, simplified: no Unicode normalization).
-pub(crate) fn same_name(a: &[u8], b: &[u8]) -> bool {
-    if a == b {
-        return true;
-    }
-    let prepare = |name: &[u8]| -> Option<Vec<(String, String)>> {
-        let mut attributes = name_attributes(name).ok()?;
-        for (_, value) in &mut attributes {
-            *value = value.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
-        }
-        Some(attributes)
-    };
-    prepare(a).is_some_and(|a| Some(a) == prepare(b))
+    Ok(relative_names(name)?.into_iter().flatten().collect())
 }
 
 fn display_name(name: &[u8]) -> String {

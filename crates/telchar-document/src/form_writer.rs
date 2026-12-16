@@ -414,6 +414,19 @@ impl DocumentBuilder {
         self.place_widget(field, Widget { contents: contents.map(str::to_owned), ..Widget::new(rect) })
     }
 
+    /// Sets an entry of a signature field that was added before.
+    pub(crate) fn set_signature_entry(
+        &mut self,
+        name: &str,
+        key: &'static str,
+        value: impl Into<Object>,
+    ) -> Result<()> {
+        let field = self.form.fields.iter_mut().find(|f| f.name == name && matches!(f.kind, Kind::Signature));
+        let field = field.ok_or_else(|| err(format!("there is no signature field {name:?}")))?;
+        field.dict.set(key, value);
+        Ok(())
+    }
+
     /// Creates the widget annotation of a field with its appearances.
     pub(crate) fn place_widget(&mut self, field: FieldId, widget: Widget) -> Result<PlacedId> {
         let rect = widget.rect;

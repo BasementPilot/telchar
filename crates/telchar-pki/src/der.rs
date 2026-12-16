@@ -1,6 +1,8 @@
-//! Reading and writing the Distinguished Encoding Rules (ITU-T X.690).
+//! Reading and writing the Distinguished Encoding Rules (ITU-T X.690), and
+//! converting from the Basic Encoding Rules.
 
 use crate::{Error, Result};
+use std::borrow::Cow;
 
 pub(crate) const BOOLEAN: u8 = 0x01;
 pub(crate) const INTEGER: u8 = 0x02;
@@ -191,6 +193,100 @@ impl<'a> Value<'a> {
     }
 }
 
+/// Nesting limit for values in the Basic Encoding Rules.
+const MAX_DEPTH: usize = 64;
+/// The tag of an OCTET STRING in parts.
+const PARTS: u8 = OCTET_STRING | 0x20;
+
+/// Converts one value from BER to DER as far as necessary for reading it:
+/// indefinite lengths and strings in parts. Values that use neither stay as
+/// they are, so that signatures of parts remain valid. Returns the value and
+/// its original length; data after it is ignored.
+pub(crate) fn from_ber(bytes: &[u8]) -> Result<(Cow<'_, [u8]>, usize)> {
+    if let Ok(value) = Reader::new(bytes).next()
+        && !is_ber(value.encoded, MAX_DEPTH)
+    {
+        return Ok((Cow::Borrowed(value.encoded), value.encoded.len()));
+    }
+    let mut rest = bytes;
+    let mut out = Vec::new();
+    convert(&mut rest, &mut out, MAX_DEPTH)?;
+    Ok((Cow::Owned(out), bytes.len() - rest.len()))
+}
+
+/// Whether values contain one that [`convert`] changes.
+fn is_ber(encoded: &[u8], depth: usize) -> bool {
+    let mut reader = Reader::new(encoded);
+    while !reader.is_empty() {
+        let Ok(value) = reader.next() else { return true };
+        let constructed = value.tag & 0x20 != 0;
+        if value.tag == PARTS || (constructed && (depth == 0 || is_ber(value.content, depth - 1))) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Moves one value from `rest` to `out`.
+fn convert(rest: &mut &[u8], out: &mut Vec<u8>, depth: usize) -> Result<()> {
+    let depth = depth.checked_sub(1).ok_or_else(|| malformed("values are nested too deeply"))?;
+    let &[tag, length, ref after @ ..] = *rest else { return Err(malformed("unexpected end of BER data")) };
+    let constructed = tag & 0x20 != 0;
+    let mut content = Vec::new();
+    if length == 0x80 {
+        if !constructed || tag & 0x1f == 0x1f {
+            return Err(malformed("indefinite length of a primitive value"));
+        }
+        *rest = after;
+        while !rest.starts_with(&[0, 0]) {
+            convert(rest, &mut content, depth)?;
+        }
+        *rest = &rest[2..];
+    } else {
+        let mut reader = Reader::new(rest);
+        let value = reader.next()?;
+        *rest = reader.rest();
+        if !constructed || (tag != PARTS && !is_ber(value.content, depth)) {
+            out.extend_from_slice(value.encoded);
+            return Ok(());
+        }
+        let mut inner = value.content;
+        while !inner.is_empty() {
+            convert(&mut inner, &mut content, depth)?;
+        }
+    }
+    if tag == PARTS {
+        out.extend(encode(OCTET_STRING, &[&join(Reader::new(&content))?]));
+    } else {
+        out.extend(encode(tag, &[&content]));
+    }
+    Ok(())
+}
+
+/// The parts of an OCTET STRING.
+fn join(parts: Reader<'_>) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    for part in parts.values()? {
+        if part.tag != OCTET_STRING {
+            return Err(malformed("part of an OCTET STRING"));
+        }
+        out.extend_from_slice(part.content);
+    }
+    Ok(out)
+}
+
+/// The content of `[number] IMPLICIT OCTET STRING`, which BER may divide
+/// into parts.
+pub(crate) fn implicit_octets<'a>(value: &Value<'a>, number: u8) -> Result<Cow<'a, [u8]>> {
+    if value.tag == implicit(number) {
+        Ok(Cow::Borrowed(value.content))
+    } else if value.tag == context(number) {
+        join(value.reader()).map(Cow::Owned)
+    } else {
+        Err(malformed("expected an OCTET STRING"))
+    }
+}
+
 /// Parses exactly one value.
 pub(crate) fn single(bytes: &[u8]) -> Result<Value<'_>> {
     let mut reader = Reader::new(bytes);
@@ -298,6 +394,27 @@ mod tests {
             assert!(single(bad).is_err(), "{bad:?}");
         }
         assert!(single(&[4, 0x84, 255, 255, 255, 255, 0]).is_err());
+    }
+
+    #[test]
+    fn basic_encoding() {
+        let convert = |bytes: &[u8]| from_ber(bytes).map(|(out, length)| (out.into_owned(), length));
+        // { 1, { "ab" "c" } } with indefinite lengths, then other data.
+        let bytes = [0x30, 0x80, 2, 1, 1, 0x30, 0x80, 0x24, 0x80, 4, 2, 97, 98, 4, 1, 99, 0, 0, 0, 0, 0, 0, 9, 9];
+        let expected = [0x30, 10, 2, 1, 1, 0x30, 5, 4, 3, 97, 98, 99];
+        assert_eq!(convert(&bytes).unwrap(), (expected.to_vec(), 22));
+        assert_eq!(convert(&expected).unwrap(), (expected.to_vec(), 12));
+        // Without indefinite lengths nothing changes, not even long lengths.
+        let long = [0x30, 0x81, 3, 2, 1, 1];
+        assert_eq!(convert(&long).unwrap().0, long);
+        let wrapped = [&[0x30, 0x80][..], &long, &[0, 0]].concat();
+        assert_eq!(convert(&wrapped).unwrap().0, [&[0x30, 6][..], &long].concat());
+        let unfinished: [&[u8]; 4] = [&[0x30, 0x80], &[0x30, 0x80, 2, 1, 1], &[0x30, 0x80, 0], &[]];
+        for bad in unfinished.into_iter().chain([&[4, 0x80, 0, 0][..], &[0x24, 3, 2, 1, 1]]) {
+            assert!(convert(bad).is_err(), "{bad:?}");
+        }
+        assert!(convert(&[0x30, 0x80].repeat(10_000)).is_err());
+        assert!(convert(&[[0x30, 0x80].repeat(60), vec![0; 120]].concat()).is_ok());
     }
 
     #[test]

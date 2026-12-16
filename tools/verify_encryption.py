@@ -6,18 +6,29 @@
   contains its own implementation of the password algorithms, decrypts every
   string and stream with the AES-GCM of the `cryptography` package, writes a
   plain file and compares its rendering with that of encrypted.pdf.
+- encrypted-recipients.pdf (certificates, 7.6.5): pyHanko opens it with both
+  keys, checks the MAC and finds the expected permissions and contents.
+  OpenSSL decrypts the CMS objects, from which this tool derives the file
+  encryption key, which has to decrypt a string.
 
 With file names as arguments, only opens those with MuPDF and pypdf.
 
 Run from the repository root: python -I tools/verify_encryption.py
 """
 import hashlib
+import io
 import re
+import subprocess
 import sys
 
 import fitz
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from pyhanko.pdf_utils.crypt import AuthStatus
+from pyhanko.pdf_utils.crypt.permissions import PubKeyPermissions
+from pyhanko.pdf_utils.crypt.pubkey import SimpleEnvelopeKeyDecrypter
+from pyhanko.pdf_utils.reader import PdfFileReader
+from pyhanko.pdf_utils.writer import copy_into_new_writer
 from pypdf import PdfReader
 
 OUT = "examples/output/"
@@ -230,4 +241,43 @@ plain = decrypt_gcm(OUT + "encrypted-gcm.pdf")
 other = fitz.open(stream=plain, filetype="pdf")
 check("decrypted GCM file: text", TEXT in other[0].get_text())
 check("same rendering", other[0].get_pixmap().samples == doc[0].get_pixmap().samples)
+
+path, pki = OUT + "encrypted-recipients.pdf", "tests/fixtures/pki/"
+data = open(path, "rb").read()
+check("recipients: contents are not readable", b"geheim" not in data.lower() and b"Encrypted example" not in data)
+for key, name, limited in [("rsa", "to-rsa", True), ("p256", "to-p256", False)]:
+    reader = PdfFileReader(io.BytesIO(data))
+    result = reader.decrypt_pubkey(SimpleEnvelopeKeyDecrypter.load(pki + key + ".key", pki + name + ".pem"))
+    allowed = result.permission_flags
+    check(f"pyHanko opens it with the {key} key", result.status in (AuthStatus.USER, AuthStatus.OWNER))
+    # decrypt_pubkey fails if the MAC is wrong.
+    check("  MAC", reader.security_handler.pdf_mac_enabled)
+    check("  permissions", bool(allowed & PubKeyPermissions.ALLOW_PRINTING) and limited == (
+        not allowed & PubKeyPermissions.ALLOW_ENCRYPTION_CHANGE) == (
+        not allowed & PubKeyPermissions.ALLOW_MODIFICATION_GENERIC))
+    out = io.BytesIO()
+    copied = copy_into_new_writer(reader)
+    copied.security_handler = copied._encrypt = None
+    copied.write(out)
+    other = fitz.open(stream=out.getvalue(), filetype="pdf")
+    check("  same rendering", other[0].get_pixmap().samples == doc[0].get_pixmap().samples)
+
+table = int(data[data.rindex(b"startxref") + 9 :].split()[0])
+trailer, _ = parse(data, data.index(b"trailer", table) + 7)
+at = {int(m[1]): m.end() for m in re.finditer(rb"(?m)^(\d+) 0 obj", data)}
+d, _ = parse(data, at[trailer["Encrypt"]])
+recipients = d["CF"]["DefaultCryptFilter"]["Recipients"]
+for cms, key, name in [(recipients[0], "rsa", "to-rsa"), (recipients[1], "p256", "to-p256")]:
+    command = ["openssl", "cms", "-decrypt", "-inform", "DER", "-inkey", pki + key + ".key", "-recip", pki + name + ".pem"]
+    content = subprocess.run(command, input=cms, capture_output=True).stdout
+    check(f"OpenSSL decrypts the object for {key}", len(content) == 24)
+    file_key_ = hashlib.sha256(content[:20] + b"".join(recipients)).digest()
+    for start in at.values():
+        head, end = parse(data, start)
+        stream = re.compile(rb"\s*stream\r?\n").match(data, end)
+        if stream:
+            break
+    body = data[stream.end() : stream.end() + int(head["Length"])]
+    text = aes_cbc(file_key_, body[:16], body[16:], False)
+    check("  its seed gives the file encryption key", 1 <= text[-1] <= 16 and text.endswith(bytes([text[-1]]) * text[-1]))
 sys.exit(failed)

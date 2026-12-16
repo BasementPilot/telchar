@@ -1,7 +1,8 @@
 //! Certificate revocation lists (RFC 5280 5) and OCSP (RFC 6960).
 
 use crate::der::{self, Reader, Value};
-use crate::x509::{extension, point_uris, same_name};
+use crate::names::{ALL_REASONS, GeneralName, Point, named_bits, same_name};
+use crate::x509::extension;
 use crate::{Certificate, Error, Result, SignatureAlgorithm, Time, key, oid};
 use telchar_crypto::Hash;
 
@@ -32,7 +33,14 @@ struct Revoked {
     serial: Vec<u8>,
     time: Time,
     reason: Option<u8>,
+    /// Index of the certificate's issuer in `issuers` of the list.
+    issuer: usize,
 }
+
+/// The reason code removeFromCRL: no longer on hold.
+const REMOVED: u8 = 8;
+/// The reason code certificateHold.
+pub(crate) const HOLD: u8 = 6;
 
 /// A certificate revocation list.
 #[derive(Debug, Clone)]
@@ -41,7 +49,8 @@ pub struct RevocationList {
     signed: Vec<u8>,
     signature: Vec<u8>,
     algorithm: Result<SignatureAlgorithm>,
-    issuer: Vec<u8>,
+    /// The issuer of the list, and those of certificates in indirect lists.
+    issuers: Vec<Vec<u8>>,
     this_update: Time,
     next_update: Option<Time>,
     revoked: Vec<Revoked>,
@@ -50,10 +59,26 @@ pub struct RevocationList {
     authorities: bool,
     /// If not empty, the list covers only certificates with one of these
     /// distribution points.
-    points: Vec<String>,
-    /// The list has critical extensions that are not processed, such as
-    /// those of delta and indirect lists.
+    points: Vec<GeneralName>,
+    /// The reasons that the list covers.
+    reasons: u16,
+    /// The list contains certificates of other issuers.
+    indirect: bool,
+    /// The content of the issuing distribution point.
+    scope: Option<Vec<u8>>,
+    authority_key: Option<Vec<u8>>,
+    number: Option<Vec<u8>>,
+    /// The number of the complete list that a delta list extends.
+    base: Option<Vec<u8>>,
+    /// The list has critical extensions that are not processed.
     unusable: bool,
+}
+
+/// Compares big-endian numbers.
+fn less(a: &[u8], b: &[u8]) -> bool {
+    let strip = |n: &[u8]| n[n.iter().position(|&b| b != 0).unwrap_or(n.len())..].to_vec();
+    let (a, b) = (strip(a), strip(b));
+    (a.len(), &a) < (b.len(), &b)
 }
 
 impl RevocationList {
@@ -81,34 +106,49 @@ impl RevocationList {
             signed: signed.encoded.to_vec(),
             signature: signature.to_vec(),
             algorithm: SignatureAlgorithm::parse(&algorithm, None),
-            issuer: issuer.to_vec(),
+            issuers: vec![issuer.to_vec()],
             this_update,
             next_update,
             revoked: Vec::new(),
             users: true,
             authorities: true,
             points: Vec::new(),
+            reasons: ALL_REASONS,
+            indirect: false,
+            scope: None,
+            authority_key: None,
+            number: None,
+            base: None,
             unusable: false,
         };
         if let Some(entries) = fields.optional(der::SEQUENCE)? {
+            let mut issuer = 0;
             for entry in entries.reader().values()? {
-                out.add_entry(&entry)?;
+                out.add_entry(&entry, &mut issuer)?;
             }
         }
         if let Some(extensions) = fields.optional(der::context(0))? {
             for value in extensions.reader().sequence()?.values()? {
                 let (name, critical, content) = extension(&value)?;
-                if name == oid::ISSUING_DISTRIBUTION_POINT {
-                    out.add_scope(der::open(content)?)?;
-                } else if critical {
-                    out.unusable = true;
+                match name.as_str() {
+                    oid::ISSUING_DISTRIBUTION_POINT => {
+                        out.add_scope(der::open(content)?)?;
+                        out.scope = Some(content.to_vec());
+                    }
+                    oid::CRL_NUMBER => out.number = Some(Reader::new(content).unsigned()?.to_vec()),
+                    oid::DELTA_CRL => out.base = Some(Reader::new(content).unsigned()?.to_vec()),
+                    oid::AUTHORITY_KEY_ID => {
+                        out.authority_key = der::open(content)?.optional(der::implicit(0))?.map(|v| v.content.to_vec());
+                    }
+                    _ => out.unusable |= critical,
                 }
             }
         }
         Ok(out)
     }
 
-    fn add_entry(&mut self, entry: &Value<'_>) -> Result<()> {
+    /// `issuer` is the one of the entry before (RFC 5280 5.3.3).
+    fn add_entry(&mut self, entry: &Value<'_>, issuer: &mut usize) -> Result<()> {
         let mut reader = entry.reader();
         let serial = reader.integer()?.to_vec();
         let time = Time::parse(&reader.next()?)?;
@@ -116,14 +156,25 @@ impl RevocationList {
         if let Some(extensions) = reader.optional(der::SEQUENCE)? {
             for value in extensions.reader().values()? {
                 let (name, critical, content) = extension(&value)?;
-                if name == oid::CRL_REASON {
-                    reason = der::single(content)?.content.first().copied();
-                } else if critical {
-                    self.unusable = true;
+                match name.as_str() {
+                    oid::CRL_REASON => reason = der::single(content)?.content.first().copied(),
+                    oid::CERTIFICATE_ISSUER => {
+                        let names = GeneralName::parse_all(der::open(content)?)?;
+                        let name = names.into_iter().find_map(|name| match name {
+                            GeneralName::Directory(name) => Some(name),
+                            _ => None,
+                        });
+                        let name = name.ok_or_else(|| Error::Malformed("issuer of a revoked certificate".into()))?;
+                        *issuer = self.issuers.iter().position(|known| *known == name).unwrap_or_else(|| {
+                            self.issuers.push(name);
+                            self.issuers.len() - 1
+                        });
+                    }
+                    _ => self.unusable |= critical,
                 }
             }
         }
-        self.revoked.push(Revoked { serial, time, reason });
+        self.revoked.push(Revoked { serial, time, reason, issuer: *issuer });
         Ok(())
     }
 
@@ -133,15 +184,16 @@ impl RevocationList {
             let set = value.content.first().is_some_and(|&b| b != 0);
             match value.tag {
                 0xa0 => {
-                    self.points = point_uris(&value)?;
-                    // Names that are no URI cannot be compared.
-                    self.unusable |= self.points.is_empty();
+                    let mut point = Point::default();
+                    point.read_name(&value)?;
+                    self.points = point.names(&self.issuers[0]);
                 }
                 0x81 if set => self.authorities = false,
                 0x82 if set => self.users = false,
                 0x81 | 0x82 => {}
-                // Only some reasons, indirect, attribute certificates.
-                0x83 => self.unusable = true,
+                0x83 => self.reasons = named_bits(value.content)? & ALL_REASONS,
+                0x84 => self.indirect = set,
+                // Attribute certificates.
                 _ => self.unusable |= set,
             }
         }
@@ -160,34 +212,95 @@ impl RevocationList {
         (self.this_update, self.next_update)
     }
 
-    /// What the list says about `certificate`, which `issuer` issued. `None`
-    /// if it does not cover the certificate or is not validly signed by the
-    /// issuer. Delta and indirect lists are not supported.
+    /// Whether this is a delta list, which contains only the changes since a
+    /// complete list.
+    #[must_use]
+    pub fn is_delta(&self) -> bool {
+        self.base.is_some()
+    }
+
+    /// The reasons for a revocation that the list covers for `certificate`;
+    /// 0 if it says nothing about it. The signature is not checked.
+    pub(crate) fn covers(&self, certificate: &Certificate) -> u16 {
+        let kind = if certificate.is_authority() { self.authorities } else { self.users };
+        if self.unusable || !kind {
+            return 0;
+        }
+        // RFC 5280 6.3.3: the points of the certificate, and at last its
+        // issuer without a point.
+        let default = Point::default();
+        let points = certificate.extensions.points.iter().chain([&default]);
+        points.fold(0, |reasons, point| {
+            let own = same_name(&self.issuers[0], certificate.issuer());
+            let issued = if point.issuers.is_empty() {
+                own
+            } else {
+                point.issuers.iter().any(|name| same_name(name, &self.issuers[0])) && (self.indirect || own)
+            };
+            let mut names = point.names(&self.issuers[0]);
+            if names.is_empty() {
+                names.extend(point.issuers.iter().cloned().map(GeneralName::Directory));
+            }
+            let named = self.points.is_empty() || self.points.iter().any(|a| names.iter().any(|b| a.same(b)));
+            if issued && named { reasons | point.reasons.unwrap_or(ALL_REASONS) & self.reasons } else { reasons }
+        })
+    }
+
+    /// Whether `signer` has the name of the list's issuer and its key signed
+    /// the list.
+    pub(crate) fn is_signed_by(&self, signer: &Certificate) -> bool {
+        let (Ok(algorithm), Ok(key)) = (&self.algorithm, signer.public_key()) else { return false };
+        same_name(&self.issuers[0], signer.subject())
+            && signer.key_usage().is_none_or(|usage| usage.crl_sign())
+            && key.verify(*algorithm, &self.signed, &self.signature)
+    }
+
+    /// Whether this delta list contains the changes since `list` (RFC 5280
+    /// 5.2.4).
+    pub(crate) fn extends(&self, list: &Self) -> bool {
+        let (Some(base), Some(number), Some(complete)) = (&self.base, &self.number, &list.number) else { return false };
+        !list.is_delta()
+            && same_name(&self.issuers[0], &list.issuers[0])
+            && self.scope == list.scope
+            && self.authority_key == list.authority_key
+            && !less(complete, base)
+            && less(complete, number)
+    }
+
+    fn entry(&self, certificate: &Certificate) -> Option<&Revoked> {
+        let of_issuer = |entry: &&Revoked| same_name(&self.issuers[entry.issuer], certificate.issuer());
+        self.revoked.iter().filter(|entry| entry.serial == certificate.serial()).find(of_issuer)
+    }
+
+    /// What the entries say about `certificate`, after the changes of
+    /// `delta`.
+    pub(crate) fn evidence(&self, certificate: &Certificate, delta: Option<&Self>) -> Evidence {
+        let entry = delta.and_then(|delta| delta.entry(certificate)).or_else(|| self.entry(certificate));
+        let revoked = entry.filter(|entry| entry.reason != Some(REMOVED));
+        let newest = delta.unwrap_or(self);
+        Evidence {
+            status: revoked.map_or(Status::Good, |r| Status::Revoked(r.time, r.reason)),
+            this_update: newest.this_update,
+            next_update: newest.next_update,
+        }
+    }
+
+    /// What the list says about `certificate`. `None` if it does not cover
+    /// the certificate or `issuer` did not validly sign it.
+    ///
+    /// `issuer` is the issuer of the list, for indirect lists somebody else
+    /// than that of the certificate. Delta lists and lists for some reasons
+    /// only can just show that a certificate is revoked;
+    /// [`Store::status`](crate::chain::Store::status) combines them.
     #[must_use]
     pub fn check(&self, certificate: &Certificate, issuer: &Certificate) -> Option<Evidence> {
-        let covered = if certificate.is_authority() { self.authorities } else { self.users };
-        let points = &self.points;
-        let at_point = points.is_empty() || points.iter().any(|p| certificate.crl_urls().contains(p));
-        if self.unusable
-            || !covered
-            || !at_point
-            || !same_name(&self.issuer, certificate.issuer())
-            || !same_name(&self.issuer, issuer.subject())
-            || issuer.key_usage().is_some_and(|usage| !usage.crl_sign())
-        {
+        let reasons = self.covers(certificate);
+        if reasons == 0 || !self.is_signed_by(issuer) {
             return None;
         }
-        let algorithm = *self.algorithm.as_ref().ok()?;
-        if !issuer.public_key().ok()?.verify(algorithm, &self.signed, &self.signature) {
-            return None;
-        }
-        // Code 8 is removeFromCRL.
-        let entry = self.revoked.iter().find(|r| r.serial == certificate.serial() && r.reason != Some(8));
-        Some(Evidence {
-            status: entry.map_or(Status::Good, |r| Status::Revoked(r.time, r.reason)),
-            this_update: self.this_update,
-            next_update: self.next_update,
-        })
+        let evidence = self.evidence(certificate, None);
+        let complete = reasons == ALL_REASONS && !self.is_delta();
+        (complete || evidence.status != Status::Good).then_some(evidence)
     }
 }
 
@@ -414,6 +527,40 @@ mod tests {
     }
 
     #[test]
+    fn special_lists() {
+        let (ca, lister) = (certificate("ca"), certificate("lister"));
+        let list = |name: &str| RevocationList::from_der(&fixture(name)).unwrap();
+        let (base, delta, later) = (list("base.crl"), list("delta.crl"), list("later-delta.crl"));
+        assert!(delta.is_delta() && !base.is_delta());
+        assert!(delta.extends(&base) && !later.extends(&base) && !base.extends(&base) && !delta.extends(&delta));
+        assert!(!delta.extends(&list("ca.crl")), "without a number");
+        // Alone, a delta list can only show a revocation.
+        assert_eq!(delta.check(&certificate("p384"), &ca).unwrap().status, Status::Revoked(date(2025, 6), Some(1)));
+        assert!(delta.check(&certificate("p256"), &ca).is_none());
+        let on_hold = base.evidence(&certificate("p256"), None);
+        assert_eq!(on_hold.status, Status::Revoked(date(2025, 6), Some(HOLD)));
+        assert_eq!(base.evidence(&certificate("p256"), Some(&delta)).status, Status::Good);
+
+        let indirect = list("indirect.crl");
+        assert_eq!(indirect.check(&certificate("indirect"), &lister).unwrap().status, Status::Good);
+        let revoked = indirect.check(&certificate("indirect-revoked"), &lister).unwrap();
+        assert_eq!(revoked.status, Status::Revoked(date(2025, 6), Some(4)));
+        assert!(indirect.check(&certificate("indirect"), &ca).is_none());
+        assert!(indirect.check(&certificate("p256"), &lister).is_none(), "does not name the list");
+        assert!(list("not-indirect.crl").check(&certificate("indirect"), &lister).is_none());
+
+        let parts = ["compromise.crl", "other-reasons.crl"].map(list);
+        assert!(parts.iter().all(|l| l.check(&certificate("parted"), &ca).is_none()));
+        assert_eq!(parts.iter().fold(0, |all, l| all | l.covers(&certificate("parted"))), ALL_REASONS);
+        assert!(parts.iter().all(|l| l.covers(&certificate("p256")) == 0));
+    }
+
+    #[test]
+    fn numbers() {
+        assert!(less(&[0, 1], &[2]) && less(&[255], &[1, 0]) && !less(&[2], &[0, 2]) && !less(&[1, 0], &[255]));
+    }
+
+    #[test]
     fn responses() {
         let ca = certificate("ca");
         let response = |name: &str| OcspResponse::from_der(&fixture(name)).unwrap();
@@ -432,7 +579,7 @@ mod tests {
     #[test]
     fn damaged_data_does_not_panic() {
         let (ca, cert) = (certificate("ca"), certificate("p256"));
-        for name in ["ca.crl", "good.ocsp"] {
+        for name in ["ca.crl", "good.ocsp", "indirect.crl"] {
             let bytes = fixture(name);
             for i in 0..bytes.len() {
                 let mut bad = bytes.clone();

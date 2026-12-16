@@ -42,8 +42,8 @@ appearances of fields, signatures in existing or new fields, additional form
 resources, and metadata, which programs update on every save. With `P` 3 or
 without certification, annotations that are no form fields are added to the
 list. Unknown kinds of changes are reported as forbidden. This can reject
-harmless updates of other programs, for example page templates or an extended
-structure tree; that is the safe direction.
+harmless updates of other programs; that is the safe direction. ADR 0029 adds
+pages from templates and parts of the structure tree to the list.
 
 **The time of a check.** Certificates are checked for the earliest time that
 a trusted time-stamp proves, from the last document time-stamp backwards. The
@@ -53,7 +53,7 @@ time that the signer claims is only displayed.
 from 1024 bits can be verified, because old documents use them. Applications
 see `SignatureReport::algorithm` and decide. New signatures never use SHA-1.
 
-**Not implemented:** BER with indefinite lengths, delta and indirect CRLs, name
+**Not implemented at the time** (see ADR 0029)**:** BER with indefinite lengths, delta and indirect CRLs, name
 and policy constraints (certificates with these critical extensions are not
 trusted), PKCS #12, binding seed values (signing raises `Unsupported`), usage
 rights signatures (deprecated), legal attestations (12.8.7), signature fields

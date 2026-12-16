@@ -2,8 +2,9 @@
 //! attributes of CAdES (ETSI EN 319 122-1).
 
 use crate::der::{self, Value};
+use crate::names::same_name;
+use crate::pkcs12::KeyStore;
 use crate::revocation::{OcspResponse, RevocationList};
-use crate::x509::same_name;
 use crate::{Certificate, Error, PrivateKey, PublicKey, Result, SignatureAlgorithm, Time, key, oid};
 use telchar_crypto::{Hash, Random};
 
@@ -60,6 +61,12 @@ impl KeySigner {
         Ok(Self::new(PrivateKey::from_pem(key)?, certificate, random)?.with_chain(certificates))
     }
 
+    /// A signer from a PKCS #12 file, whose other certificates are embedded.
+    pub fn from_pkcs12(file: &[u8], password: &str, random: Random) -> Result<Self> {
+        let (key, certificate, chain) = KeyStore::from_der(file, password)?.identity()?;
+        Ok(Self::new(key, certificate, random)?.with_chain(chain))
+    }
+
     /// Adds certificates to embed.
     #[must_use]
     pub fn with_chain(mut self, chain: Vec<Certificate>) -> Self {
@@ -109,6 +116,71 @@ fn encode_algorithm(algorithm: SignatureAlgorithm) -> Vec<u8> {
     }
 }
 
+/// The rules that a signature follows (ETSI EN 319 122-1 5.2.9), which makes
+/// it a signature of the kind EPES.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignaturePolicy {
+    /// The object identifier of the policy in dotted notation.
+    pub id: String,
+    /// The digest of the document that describes the policy, if known.
+    pub digest: Option<(Hash, Vec<u8>)>,
+}
+
+impl SignaturePolicy {
+    fn encode(&self) -> Result<Vec<u8>> {
+        let digest = match &self.digest {
+            Some((hash, value)) => der::sequence(&[&key::encode_hash(*hash), &der::octets(value)]),
+            None => Vec::new(),
+        };
+        Ok(der::sequence(&[&identifier(&self.id)?, &digest]))
+    }
+}
+
+/// An object identifier that comes from the application.
+fn identifier(name: &str) -> Result<Vec<u8>> {
+    let encoded = der::oid(name);
+    if der::single(&encoded)?.oid()? != name {
+        return Err(Error::Malformed(format!("{name} is no object identifier")));
+    }
+    Ok(encoded)
+}
+
+/// What the signer signs besides the data.
+#[derive(Debug, Clone, Default)]
+pub struct SignedDetails {
+    /// The rules for the signature.
+    pub policy: Option<SignaturePolicy>,
+    /// The object identifier of what the signature means, such as approval
+    /// (ETSI EN 319 122-1 5.2.3).
+    pub commitment: Option<String>,
+    /// Revocation lists in DER for the certificates of the signer (ISO
+    /// 32000-2 12.8.3.3.2).
+    pub lists: Vec<Vec<u8>>,
+    /// OCSP responses in DER for the certificates of the signer.
+    pub responses: Vec<Vec<u8>>,
+}
+
+impl SignedDetails {
+    fn attributes(&self) -> Result<Vec<Vec<u8>>> {
+        let mut out = Vec::new();
+        if let Some(policy) = &self.policy {
+            out.push(attribute(oid::SIGNATURE_POLICY, &policy.encode()?));
+        }
+        if let Some(commitment) = &self.commitment {
+            out.push(attribute(oid::COMMITMENT_TYPE, &der::sequence(&[&identifier(commitment)?])));
+        }
+        if !self.lists.is_empty() || !self.responses.is_empty() {
+            let field = |number: u8, items: &[Vec<u8>]| match items {
+                [] => Vec::new(),
+                items => der::encode(der::context(number), &[&der::sequence(&[&items.concat()])]),
+            };
+            let value = der::sequence(&[&field(0, &self.lists), &field(1, &self.responses)]);
+            out.push(attribute(oid::REVOCATION_INFO_ARCHIVAL, &value));
+        }
+        Ok(out)
+    }
+}
+
 /// A new signature. Unsigned attributes can be added until it is encoded.
 #[derive(Debug, Clone)]
 pub struct Signature {
@@ -127,12 +199,17 @@ impl Signature {
     /// Signs data that is not part of the signature object, given by its
     /// digest with the hash function of the signer's algorithm.
     pub fn detached(signer: &mut dyn Signer, digest: &[u8]) -> Result<Self> {
-        Self::create(signer, oid::DATA, None, digest)
+        Self::detached_with(signer, digest, &SignedDetails::default())
+    }
+
+    /// Like [`Signature::detached`], and signs more details.
+    pub fn detached_with(signer: &mut dyn Signer, digest: &[u8], details: &SignedDetails) -> Result<Self> {
+        Self::create(signer, oid::DATA, None, digest, details)
     }
 
     pub(crate) fn encapsulated(signer: &mut dyn Signer, content_type: &'static str, content: Vec<u8>) -> Result<Self> {
         let digest = signer.algorithm().hash().digest(&content);
-        Self::create(signer, content_type, Some(content), &digest)
+        Self::create(signer, content_type, Some(content), &digest, &SignedDetails::default())
     }
 
     fn create(
@@ -140,6 +217,7 @@ impl Signature {
         content_type: &'static str,
         content: Option<Vec<u8>>,
         digest: &[u8],
+        details: &SignedDetails,
     ) -> Result<Self> {
         let algorithm = signer.algorithm();
         let hash = algorithm.hash();
@@ -154,11 +232,12 @@ impl Signature {
         // default hash function is SHA-256 (RFC 5035 4).
         let identity = der::sequence(&[&der::octets(&certificate.digest(Hash::Sha256))]);
         let identity = der::sequence(&[&der::sequence(&[&identity])]);
-        let attributes = vec![
+        let mut attributes = details.attributes()?;
+        attributes.extend([
             attribute(oid::CONTENT_TYPE, &der::oid(content_type)),
             attribute(oid::MESSAGE_DIGEST, &der::octets(digest)),
             attribute(oid::SIGNING_CERTIFICATE_V2, &identity),
-        ];
+        ]);
         // Signed is the SET, encoded the implicitly tagged form (RFC 5652 5.4).
         let mut attributes = der::set_of(der::SET, attributes);
         let signature = signer.sign(&attributes)?;
@@ -218,7 +297,8 @@ impl Signature {
 /// Adds the MAC token of ISO/TS 32004 6.5.2 as an unsigned attribute to the
 /// only signer of an existing signature, such as a document time-stamp.
 pub fn add_mac(signature: &[u8], token: &[u8]) -> Result<Vec<u8>> {
-    let mut reader = der::open(signature)?;
+    let (signature, _) = der::from_ber(signature)?;
+    let mut reader = der::open(&signature)?;
     let name = reader.expect(der::OID)?;
     let signed = reader.expect(der::context(0))?.reader().expect(der::SEQUENCE)?;
     let mut fields = signed.reader().values()?;
@@ -327,11 +407,11 @@ impl std::fmt::Display for Invalid {
 }
 
 impl SignedData {
-    /// Reads a ContentInfo with SignedData in DER. Data after it, such as
-    /// the padding in PDF files, is ignored; see [`SignedData::length`].
+    /// Reads a ContentInfo with SignedData in DER or BER. Data after it, such
+    /// as the padding in PDF files, is ignored; see [`SignedData::length`].
     pub fn from_der(bytes: &[u8]) -> Result<Self> {
-        let info = der::Reader::new(bytes).expect(der::SEQUENCE)?;
-        let mut reader = info.reader();
+        let (bytes, length) = der::from_ber(bytes)?;
+        let mut reader = der::open(&bytes)?;
         let name = reader.oid()?;
         if name != oid::SIGNED_DATA {
             return Err(Error::Malformed(format!("expected SignedData, found content type {name}")));
@@ -346,14 +426,8 @@ impl SignedData {
             Some(value) => Some(value.reader().octets()?.to_vec()),
             None => None,
         };
-        let mut out = Self {
-            content_type,
-            content,
-            certificates: Vec::new(),
-            lists: Vec::new(),
-            signers: Vec::new(),
-            length: info.encoded.len(),
-        };
+        let mut out =
+            Self { content_type, content, certificates: Vec::new(), lists: Vec::new(), signers: Vec::new(), length };
         if let Some(value) = fields.optional(der::context(0))? {
             // Other choices are obsolete or attribute certificates. A
             // certificate that cannot be read matters only if it is needed.
@@ -510,6 +584,36 @@ impl SignerInfo {
         Time::parse(&der::single(find(&self.signed_attributes, oid::SIGNING_TIME)?).ok()?).ok()
     }
 
+    /// The rules that the signature follows, if it names some.
+    #[must_use]
+    pub fn policy(&self) -> Option<SignaturePolicy> {
+        let read = |value: &[u8]| -> Result<SignaturePolicy> {
+            let mut reader = der::open(value)?;
+            let id = reader.oid()?;
+            let digest = match reader.optional(der::SEQUENCE)? {
+                Some(digest) => {
+                    let mut digest = digest.reader();
+                    Some((key::parse_hash(&digest.expect(der::SEQUENCE)?)?, digest.octets()?.to_vec()))
+                }
+                None => None,
+            };
+            Ok(SignaturePolicy { id, digest })
+        };
+        read(find(&self.signed_attributes, oid::SIGNATURE_POLICY)?).ok()
+    }
+
+    /// The object identifier of what the signature means, if it says so.
+    #[must_use]
+    pub fn commitment(&self) -> Option<String> {
+        der::open(find(&self.signed_attributes, oid::COMMITMENT_TYPE)?).ok()?.oid().ok()
+    }
+
+    /// Whether the signer signed revocation data (ISO 32000-2 12.8.3.3.2).
+    #[must_use]
+    pub fn has_revocation_data(&self) -> bool {
+        !self.archived(0).is_empty() || !self.archived(1).is_empty()
+    }
+
     /// The time-stamp tokens for the signature value.
     #[must_use]
     pub fn time_stamps(&self) -> Vec<&[u8]> {
@@ -612,13 +716,17 @@ pub(crate) mod tests {
     #[test]
     fn signatures_of_openssl() {
         let content = fixture("content.txt");
-        for (file, name) in [("rsa", "rsa"), ("rsa-pss", "rsa"), ("p256", "p256"), ("bp384", "bp384")] {
-            let data = SignedData::from_der(&fixture(&format!("openssl-{file}.p7s"))).unwrap();
+        for (file, name) in [("rsa", "rsa"), ("rsa-pss", "rsa"), ("p256", "p256"), ("bp384", "bp384"), ("ber", "p256")]
+        {
+            let bytes = fixture(&format!("openssl-{file}.p7s"));
+            let data = SignedData::from_der(&bytes).unwrap();
+            assert_eq!(data.length(), bytes.len());
+            assert_eq!(data.content(), (file == "ber").then_some(&content[..]));
             let signer = &data.signers()[0];
             let cert = signer.certificate(data.certificates()).unwrap();
             assert_eq!(cert, &certificate(name));
             assert_eq!(signer.names_certificate(cert), Some(true));
-            assert!(signer.signing_time().is_some() && data.content().is_none());
+            assert!(signer.signing_time().is_some());
             let digest = signer.hash().digest(&content);
             assert_eq!(signer.verify(cert, DATA, &digest), Ok(()), "{file}");
             assert_eq!(signer.verify(cert, DATA, &signer.hash().digest(b"x")), Err(Invalid::Digest));
@@ -653,6 +761,35 @@ pub(crate) mod tests {
             assert_eq!(data.signers()[0].time_stamps().len(), 1);
             assert_eq!(data.signers()[0].verify(cert, DATA, &digest), Ok(()));
         }
+    }
+
+    #[test]
+    fn signed_details() {
+        let digest = Hash::Sha256.digest(b"data");
+        let policy = SignaturePolicy { id: "1.2.3.4".into(), digest: Some((Hash::Sha384, vec![7; 48])) };
+        let unknown = SignaturePolicy { digest: None, ..policy.clone() };
+        for policy in [policy, unknown] {
+            let details = SignedDetails {
+                policy: Some(policy.clone()),
+                commitment: Some("1.2.840.113549.1.9.16.6.5".into()),
+                lists: vec![fixture("ca.crl")],
+                responses: vec![fixture("good.ocsp")],
+            };
+            let signature = Signature::detached_with(&mut signer("p256"), &digest, &details).unwrap().encode();
+            let data = SignedData::from_der(&signature).unwrap();
+            let info = &data.signers()[0];
+            info.verify(&certificate("p256"), DATA, &digest).unwrap();
+            assert_eq!(info.policy(), Some(policy));
+            assert_eq!(info.commitment().as_deref(), Some("1.2.840.113549.1.9.16.6.5"));
+            assert!(info.has_revocation_data());
+            assert_eq!((data.lists().len(), data.responses().len()), (1, 1));
+        }
+        let plain = Signature::detached(&mut signer("p256"), &digest).unwrap().encode();
+        let data = SignedData::from_der(&plain).unwrap();
+        let info = &data.signers()[0];
+        assert!(info.policy().is_none() && info.commitment().is_none() && !info.has_revocation_data());
+        let wrong = SignedDetails { commitment: Some("approval".into()), ..SignedDetails::default() };
+        assert!(Signature::detached_with(&mut signer("p256"), &digest, &wrong).is_err());
     }
 
     #[test]

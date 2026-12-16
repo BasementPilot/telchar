@@ -26,6 +26,7 @@ mod annotation_shapes;
 mod annotation_writer;
 mod appearance;
 pub mod attachment;
+pub mod attestation;
 mod attribute_rules;
 pub mod attributes;
 pub mod builder;
@@ -88,6 +89,7 @@ pub mod requirement;
 mod rewrite;
 mod rich_layout;
 pub mod rich_text;
+pub mod seed_value;
 pub mod shading;
 pub mod signature;
 pub mod standard;
@@ -122,6 +124,7 @@ pub use annotation_path::{CurvedPath, PathStep};
 pub use annotation_reader::{AnnotationInfo, Annotator};
 pub use appearance::{BorderStyle, DeviceColor, Mark};
 pub use attachment::{AttachedFile, AttachmentIcon, FileAttachment, FileEntry, FileId, Relationship};
+pub use attestation::{LegalAttestation, LegalContent};
 pub use attributes::{
     Attributes, BlockAlign, EdgeStyle, Edges, Extent, GlyphOrientation, InlineAlign, Layout, LayoutColor, LineHeight,
     ListNumbering, NoteType, Placement, PrintRole, PrintState, RubyAlign, RubyPosition, Scope, TableAttributes,
@@ -196,14 +199,17 @@ pub use rich_text::{
     FontStretch, Paragraph, ParagraphAlign, RichText, Script, TabAlign, TabStop, TextFormat, TextRun, Underline,
     VerticalAlign,
 };
+pub use seed_value::{CertificateSeed, LockDocument, Seed, SeedPurpose, SeedValues};
 pub use shading::{ColorFunction, Geometry, MeshEdge, MeshVertex, Patch, Shading};
-pub use signature::{AllowedChanges, FieldLock, SignatureFormat, SignatureOptions};
+pub use signature::{AllowedChanges, AuthenticationMethod, FieldLock, SignatureFormat, SignatureOptions};
 pub use standard::StandardType;
 pub use structure::{Element, ElementId, ElementType, NamespaceId, PhoneticAlphabet};
 pub use tags::{AttributeObject, StructureElement, StructureKid, StructureTree};
 pub use text::{FontId, ShapedText, TextRenderingMode};
 pub use transparency::{SoftMask, TransparencyGroup};
 pub use type3::{Type3Font, Type3Glyph};
-pub use verify::{SignatureInfo, SignatureKind, SignatureProblem, SignatureReport, TimeSource, VerificationOptions};
+pub use verify::{
+    SignatureInfo, SignatureKind, SignatureProblem, SignatureReport, TimeSource, ValidationRecord, VerificationOptions,
+};
 pub use wtpdf::WtpdfLevel;
 pub use xmp::{Xmp, XmpItem, XmpProperty, XmpValue};

@@ -1,5 +1,6 @@
-//! Certificates, revocation data, signatures and time-stamps in the formats
-//! that ISO 32000-2 12.8 and ISO/TS 32002 and 32004 embed in PDF files.
+//! Certificates, revocation data, signatures, time-stamps and encrypted keys
+//! in the formats
+//! that ISO 32000-2 7.6.5 and 12.8 and ISO/TS 32002 and 32004 embed in PDF files.
 //!
 //! - [`key`]: private and public keys, signature algorithms
 //! - [`mod@x509`]: X.509 certificates (RFC 5280)
@@ -7,6 +8,8 @@
 //!   responses (RFC 6960)
 //! - [`chain`]: checking certificates against trust anchors
 //! - [`cms`]: SignedData with CAdES attributes (RFC 5652, ETSI EN 319 122-1)
+//! - [`envelope`]: EnvelopedData, encrypted for the holders of certificates
+//! - [`pkcs12`]: files with keys and certificates
 //! - [`tsp`]: time-stamp requests, responses and tokens (RFC 3161)
 //! - [`mac`]: the MAC token of ISO/TS 32004
 //!
@@ -17,10 +20,15 @@
 pub mod chain;
 pub mod cms;
 mod der;
+pub mod envelope;
 pub mod key;
 pub mod mac;
+mod names;
 mod oid;
+mod password;
 pub mod pem;
+pub mod pkcs12;
+mod policy;
 pub mod revocation;
 pub mod time;
 pub mod tsp;

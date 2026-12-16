@@ -1,4 +1,4 @@
-//! RSA signatures (RFC 8017): PKCS #1 v1.5 and PSS.
+//! RSA signatures and encryption (RFC 8017): PKCS #1 v1.5, PSS and OAEP.
 
 use crate::hash::Hash;
 use crate::modular::{Modulus, Number, add_assign, multiply_add, to_be};
@@ -17,6 +17,16 @@ pub enum Padding {
     Pkcs1,
     /// RSASSA-PSS with MGF1 on the same hash and a salt of this length.
     Pss(usize),
+}
+
+/// How a key is encoded before it is encrypted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EncryptionPadding {
+    /// RSAES-PKCS1-v1_5.
+    Pkcs1,
+    /// RSAES-OAEP with this hash function, the hash function of MGF1 and an
+    /// empty label.
+    Oaep(Hash, Hash),
 }
 
 fn strip(bytes: &[u8]) -> &[u8] {
@@ -77,6 +87,34 @@ impl PublicKey {
         let number = self.modulus.parse(signature)?;
         let power = self.modulus.pow(&number, strip(&self.exponent.to_be_bytes()));
         Some(to_be(&self.modulus.leave(&power), self.size()))
+    }
+
+    /// Encrypts a short message, such as the key of a cipher. `None` if it
+    /// is too long for the key and the padding.
+    #[must_use]
+    pub fn encrypt(&self, padding: EncryptionPadding, message: &[u8], random: &mut Random) -> Option<Vec<u8>> {
+        let size = self.size();
+        let encoded = match padding {
+            EncryptionPadding::Pkcs1 => {
+                let mut filler = vec![0; size.checked_sub(message.len() + 3).filter(|&n| n >= 8)?];
+                for byte in &mut filler {
+                    while *byte == 0 {
+                        [*byte] = random.bytes();
+                    }
+                }
+                [&[0, 2][..], &filler, &[0], message].concat()
+            }
+            EncryptionPadding::Oaep(hash, mgf) => {
+                let filler = size.checked_sub(message.len() + 2 * hash.size() + 2)?;
+                let mut data = [&hash.digest(&[])[..], &vec![0; filler], &[1], message].concat();
+                let mut seed = vec![0; hash.size()];
+                random.fill(&mut seed);
+                mask(mgf, &seed, &mut data);
+                mask(mgf, &data, &mut seed);
+                [&[0][..], &seed, &data].concat()
+            }
+        };
+        self.open(&encoded)
     }
 
     /// Checks a signature of a message digest.
@@ -253,8 +291,48 @@ impl PrivateKey {
                 pss(hash, digest, &salt, self.public.bits() - 1)?
             }
         };
-        let m1 = self.half(&self.p, &self.dp, &encoded, random);
-        let mut m2 = self.q.leave(&self.half(&self.q, &self.dq, &encoded, random));
+        self.apply(&encoded, random)
+    }
+
+    /// Decrypts a message. `None` if it was not encrypted with this key and
+    /// padding.
+    ///
+    /// With PKCS #1 v1.5, somebody who can submit many messages and learns
+    /// which of them fail can decrypt others. This does not matter for files
+    /// that a user opens, but do not offer it as a service.
+    #[must_use]
+    pub fn decrypt(&self, padding: EncryptionPadding, encrypted: &[u8], random: &mut Random) -> Option<Vec<u8>> {
+        let size = self.public.size();
+        if encrypted.len() != size {
+            return None;
+        }
+        self.public.modulus.parse(encrypted)?;
+        let encoded = self.apply(encrypted, random)?;
+        match padding {
+            EncryptionPadding::Pkcs1 => {
+                let end = 2 + encoded.get(2..)?.iter().position(|&b| b == 0)?;
+                (encoded[..2] == [0, 2] && end >= 10).then(|| encoded[end + 1..].to_vec())
+            }
+            EncryptionPadding::Oaep(hash, mgf) => {
+                if size < 2 * hash.size() + 2 {
+                    return None;
+                }
+                let (seed, data) = encoded[1..].split_at(hash.size());
+                let (mut seed, mut data) = (seed.to_vec(), data.to_vec());
+                mask(mgf, &data, &mut seed);
+                mask(mgf, &seed, &mut data);
+                let (label, rest) = data.split_at(hash.size());
+                let start = rest.iter().position(|&b| b != 0)?;
+                let valid = encoded[0] == 0 && equal(label, &hash.digest(&[])) && rest[start] == 1;
+                valid.then(|| rest[start + 1..].to_vec())
+            }
+        }
+    }
+
+    /// `encoded^d`
+    fn apply(&self, encoded: &[u8], random: &mut Random) -> Option<Vec<u8>> {
+        let m1 = self.half(&self.p, &self.dp, encoded, random);
+        let mut m2 = self.q.leave(&self.half(&self.q, &self.dq, encoded, random));
         // m = m2 + q ((m1 - m2) q^-1 mod p)
         let difference = self.p.sub(&m1, &self.p.reduce(&to_be(&m2, 8 * m2.len())));
         let h = self.p.leave(&self.p.mul(&difference, &self.inverse));
@@ -266,7 +344,7 @@ impl PrivateKey {
         // A wrong result, for example from inconsistent exponents, could
         // reveal the primes.
         let opened = self.public.open(&signature)?;
-        (strip(&opened) == strip(&encoded)).then_some(signature)
+        (strip(&opened) == strip(encoded)).then_some(signature)
     }
 }
 
@@ -334,6 +412,40 @@ mod tests {
         assert!(PublicKey::new(&[0xff; 1025], &[3]).is_none());
         assert!(PublicKey::new(&[0xfe; 128], &[3]).is_none(), "even");
         assert!(PublicKey::new(&[&[0][..], &[0xff; 128]].concat(), &[0, 3]).is_some());
+    }
+
+    /// Messages encrypted with the package cryptography.
+    #[test]
+    fn encryption() {
+        let mut random = Random::from_seed(b"rsa encryption");
+        let mut key = None;
+        for line in include_str!("../../../tests/fixtures/crypto/rsa-encryption.txt").lines() {
+            let f: Vec<&str> = line.split(' ').collect();
+            if f[0] == "key" {
+                let v: Vec<Vec<u8>> = f[1..].iter().map(|s| unhex(s)).collect();
+                let [modulus, exponent, p, q, dp, dq, q_inverse] = &v[..] else { panic!() };
+                key = PrivateKey::new(&PrivateNumbers { modulus, exponent, p, q, dp, dq, q_inverse });
+                continue;
+            }
+            let key = key.as_ref().unwrap();
+            let padding = match f[0] {
+                "pkcs1" => EncryptionPadding::Pkcs1,
+                "oaep-sha1" => EncryptionPadding::Oaep(Hash::Sha1, Hash::Sha1),
+                "oaep-sha256" => EncryptionPadding::Oaep(Hash::Sha256, Hash::Sha256),
+                _ => EncryptionPadding::Oaep(Hash::Sha512, Hash::Sha1),
+            };
+            let (message, encrypted) = (unhex(f[1]), unhex(f[2]));
+            assert_eq!(key.decrypt(padding, &encrypted, &mut random), Some(message.clone()), "{}", f[0]);
+            let own = key.public_key().encrypt(padding, &message, &mut random).unwrap();
+            assert_ne!(own, encrypted);
+            assert_eq!(key.decrypt(padding, &own, &mut random), Some(message));
+            let mut bad = encrypted.clone();
+            bad[100] ^= 1;
+            assert!(key.decrypt(padding, &bad, &mut random).is_none());
+            assert!(key.decrypt(padding, &encrypted[1..], &mut random).is_none());
+            assert!(key.decrypt(padding, &[0xff; 256], &mut random).is_none());
+            assert!(key.public_key().encrypt(padding, &[1; 250], &mut random).is_none());
+        }
     }
 
     #[test]

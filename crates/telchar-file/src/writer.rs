@@ -316,7 +316,7 @@ impl FileWriter {
         let mut root = root.cloned().unwrap_or_default();
         let mut changed = false;
         for (needed, extension) in [
-            (security.info.revision == 7, IsoExtension::AesGcm),
+            (security.info.version == 6, IsoExtension::AesGcm),
             (security.info.requires_mac, IsoExtension::IntegrityProtection),
         ] {
             changed |= needed && extension.declare(&mut root)?;
@@ -516,7 +516,7 @@ impl<'f, 'a> IncrementalUpdate<'f, 'a> {
         {
             return Err(Error::new(
                 ErrorKind::InvalidPassword,
-                "the file does not permit changes; open it with the owner password",
+                "the file does not permit changes; open it with the owner password or another key",
             ));
         }
         if security.info.access == Access::Locked && security.info.requires_mac {
@@ -588,6 +588,15 @@ impl<'f, 'a> IncrementalUpdate<'f, 'a> {
         }
         self.changes.insert(id.number, (id.generation, Change::Set(body.into())));
         Ok(())
+    }
+
+    /// An object as it will be after the update.
+    pub fn get(&self, id: ObjectId) -> Result<Option<IndirectBody>> {
+        match self.changes.get(&id.number) {
+            Some((generation, Change::Set(body))) if *generation == id.generation => Ok(Some(body.clone())),
+            Some(_) => Ok(None),
+            None => self.file.get(id),
+        }
     }
 
     /// Deletes an in-use object: its entry becomes free with the generation

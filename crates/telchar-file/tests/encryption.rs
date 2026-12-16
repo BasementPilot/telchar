@@ -350,7 +350,7 @@ fn with_dictionary(change: impl Fn(&mut Dictionary)) -> telchar_syntax::Result<V
 fn malformed_encryption_dictionaries() {
     assert_eq!(with_dictionary(|_| {}).unwrap(), Vec::<String>::new());
     let kind = |change: fn(&mut Dictionary)| with_dictionary(change).unwrap_err().kind;
-    assert_eq!(kind(|d| d.set("Filter", Object::name("Adobe.PubSec"))), ErrorKind::Unsupported("7.6.5"));
+    assert_eq!(kind(|d| d.set("Filter", Object::name("Adobe.PubSec"))), ErrorKind::Unsupported("7.6.2"));
     assert_eq!(kind(|d| d.set("R", 5)), ErrorKind::Unsupported("7.6.2"));
     assert_eq!(kind(|d| d.set("V", 3)), ErrorKind::Unsupported("7.6.2"));
     assert_eq!(kind(|d| d.set("V", 4)), ErrorKind::InvalidEncryption);

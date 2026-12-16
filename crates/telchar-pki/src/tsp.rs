@@ -1,10 +1,15 @@
 //! Time-stamps (RFC 3161).
 
-use crate::chain::{Purpose, Store, Validation};
+use crate::chain::{Problem, Purpose, Store, Validation};
 use crate::cms::{Invalid, Signature, SignedData, Signer, SignerInfo};
 use crate::der::{self, Reader};
+use crate::revocation::Status;
 use crate::{Certificate, Error, Result, Time, key, oid};
 use telchar_crypto::{Hash, Random};
+
+/// affiliationChanged, superseded, cessationOfOperation, privilegeWithdrawn
+/// (RFC 5280 5.3.1).
+const HARMLESS_REASONS: [u8; 4] = [3, 4, 5, 9];
 
 /// A service that issues time-stamps.
 ///
@@ -180,7 +185,21 @@ impl Token {
         self.verify_with(&store.certificates)?;
         let certificate = self.signer()?.certificate(&store.certificates);
         let certificate = certificate.ok_or(Invalid::Unsupported("the authority's certificate is missing".into()))?;
-        Ok(store.validate(certificate, Purpose::TimeStamping, at))
+        let mut validation = store.validate(certificate, Purpose::TimeStamping, at);
+        // The time stays reliable if the certificate was revoked afterwards
+        // for a reason that does not concern its key (ISO 32000-2
+        // 12.8.3.4.6).
+        let issuer = validation.chain.get(1);
+        if let Some(Status::Revoked(when, Some(reason))) = issuer.and_then(|i| store.status(certificate, i, at))
+            && HARMLESS_REASONS.contains(&reason)
+            && when > self.time
+        {
+            let problem = Problem::Revoked(certificate.common_name(), when);
+            if let Some(at) = validation.problems.iter().position(|p| *p == problem) {
+                validation.problems.remove(at);
+            }
+        }
+        Ok(validation)
     }
 }
 
@@ -251,6 +270,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::cms::KeySigner;
     use crate::cms::tests::signer;
+    use crate::revocation::RevocationList;
     use crate::x509::tests::{certificate, fixture};
 
     pub(crate) const NOW: Time = Time(1_780_000_000);
@@ -282,6 +302,31 @@ pub(crate) mod tests {
         assert!(token.verify(&store(), NOW).unwrap().is_trusted());
         let untrusted = token.verify(&Store::default(), NOW).unwrap();
         assert!(!untrusted.is_trusted());
+    }
+
+    /// ISO 32000-2 12.8.3.4.8: the reason matters if the certificate of the
+    /// authority was revoked after it issued the time-stamp.
+    #[test]
+    fn revoked_authorities() {
+        let token = |time| {
+            let digest = Hash::Sha256.digest(b"data");
+            let mut authority = LocalAuthority::new(signer("tsa"), "1.2.3.4", 7, move || time).unwrap();
+            let token = obtain(&mut authority, Hash::Sha256, &digest, &mut Random::from_seed(b"tsp")).unwrap();
+            Token::from_der(&token).unwrap()
+        };
+        let later = Time::from_utc([2026, 9, 1, 0, 0, 0]).unwrap();
+        let after = Time::from_utc([2026, 7, 20, 0, 0, 0]).unwrap();
+        for (list, time, trusted) in [
+            ("tsa-superseded", NOW, true),
+            ("tsa-superseded", after, false),
+            ("tsa-stolen", NOW, false),
+            ("tsa-revoked", NOW, false),
+        ] {
+            let mut store = store();
+            store.lists.push(RevocationList::from_der(&fixture(&format!("{list}.crl"))).unwrap());
+            let validation = token(time).verify(&store, later).unwrap();
+            assert_eq!(validation.is_trusted(), trusted, "{list}: {:?}", validation.problems);
+        }
     }
 
     #[test]

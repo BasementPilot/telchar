@@ -2,9 +2,10 @@
 //! (ISO 32000-2 7.5.4 to 7.5.8).
 
 use crate::header::{Header, Version, parse_header, rfind};
-use crate::security::{EncryptionInfo, Security};
+use crate::security::{Credential, EncryptionInfo, Security};
 use crate::xref::{XrefEntry, XrefSection, XrefStreamLayout, parse_xref_section, parse_xref_stream_data};
 use telchar_filters::{DecodeLimits, decode_stream};
+use telchar_pki::envelope::Recipient;
 use telchar_syntax::{
     Dictionary, Error, ErrorKind, IndirectBody, Object, ObjectId, Parser, Result,
     chars::{is_eol, is_whitespace},
@@ -93,7 +94,15 @@ impl<'a> PdfFile<'a> {
     /// Like [`PdfFile::parse_with_password`] with explicit decoding limits.
     pub fn parse_with(input: &'a [u8], password: &str, limits: DecodeLimits) -> Result<Self> {
         let mut file = Self::parse_sections(input, limits)?;
-        file.unlock(password)?;
+        file.unlock(Credential::Password(password))?;
+        Ok(file)
+    }
+
+    /// Opens a file that is encrypted for the holders of certificates (7.6.5)
+    /// with a private key. Other files open as with [`PdfFile::parse`].
+    pub fn parse_with_recipient(input: &'a [u8], recipient: &mut dyn Recipient) -> Result<Self> {
+        let mut file = Self::parse_sections(input, DecodeLimits::default())?;
+        file.unlock(Credential::Recipient(recipient))?;
         Ok(file)
     }
 
@@ -175,11 +184,24 @@ impl<'a> PdfFile<'a> {
         })
     }
 
-    /// Sets up decryption if the trailer has an `Encrypt` entry (7.6.2).
-    fn unlock(&mut self, password: &str) -> Result<()> {
+    /// The name of the security handler that is needed to open a file: the
+    /// `Filter` of its encryption dictionary (Table 20). `None` if the file
+    /// is not encrypted.
+    pub fn security_handler_name(input: &[u8]) -> Result<Option<String>> {
+        let file = PdfFile::parse_sections(input, DecodeLimits::default())?;
+        let Some((dict, _)) = file.encryption_dictionary()? else { return Ok(None) };
+        let name = dict
+            .get_name("Filter")
+            .ok_or_else(|| Error::new(ErrorKind::InvalidEncryption, "encryption dictionary: Filter is required"))?;
+        Ok(Some(String::from_utf8_lossy(name.as_bytes()).into_owned()))
+    }
+
+    /// The encryption dictionary (7.6.2) without references, and its
+    /// identifier unless it is in the trailer itself.
+    fn encryption_dictionary(&self) -> Result<Option<(Dictionary, Option<ObjectId>)>> {
         let bad = |message: &str| Error::new(ErrorKind::InvalidEncryption, message);
         let (dict, id) = match self.trailer().get("Encrypt") {
-            None => return Ok(()),
+            None => return Ok(None),
             Some(Object::Dictionary(d)) => (d.clone(), None),
             Some(Object::Reference(id)) => {
                 // It would have to be decrypted with itself (7.5.7).
@@ -190,13 +212,41 @@ impl<'a> PdfFile<'a> {
             }
             Some(_) => return Err(bad("trailer Encrypt shall be a dictionary")),
         };
+        match self.inline(Object::Dictionary(dict), 5)? {
+            Object::Dictionary(dict) => Ok(Some((dict, id))),
+            _ => Err(bad("trailer Encrypt shall be a dictionary")),
+        }
+    }
+
+    /// Sets up decryption if the trailer has an `Encrypt` entry (7.6.2).
+    fn unlock(&mut self, credential: Credential<'_>) -> Result<()> {
+        let Some((dict, id)) = self.encryption_dictionary()? else { return Ok(()) };
         let file_id = match self.trailer().get_array("ID").and_then(<[Object]>::first) {
             Some(Object::String(s)) => s.as_bytes(),
             _ => &[],
         };
-        let mut security = Security::open(&dict, file_id, password)?;
+        let mut security = Security::open(&dict, file_id, credential)?;
         security.dictionary = id;
         self.adopt(security)
+    }
+
+    /// Replaces references in the encryption dictionary. Its parts are not
+    /// encrypted, as the key comes from them.
+    fn inline(&self, object: Object, depth: usize) -> Result<Object> {
+        let Some(depth) = depth.checked_sub(1) else { return Ok(object) };
+        Ok(match object {
+            Object::Reference(_) => self.inline(self.resolve(&object)?, depth)?,
+            Object::Array(items) => {
+                Object::Array(items.into_iter().map(|item| self.inline(item, depth)).collect::<Result<_>>()?)
+            }
+            Object::Dictionary(mut dict) => {
+                for (_, value) in dict.iter_mut() {
+                    *value = self.inline(std::mem::replace(value, Object::Null), depth)?;
+                }
+                Object::Dictionary(dict)
+            }
+            other => other,
+        })
     }
 
     fn adopt(&mut self, security: Security) -> Result<()> {

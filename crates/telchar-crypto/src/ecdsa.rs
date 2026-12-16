@@ -1,4 +1,5 @@
-//! ECDSA (FIPS 186-5) on the curves of ISO/TS 32002 Table 3.
+//! ECDSA (FIPS 186-5) and the agreement on keys (NIST SP 800-56A) on the
+//! curves of ISO/TS 32002 Table 3.
 
 use crate::curve_constants as constants;
 use crate::hash::Hash;
@@ -297,6 +298,33 @@ impl PrivateKey {
         Some(PublicKey { curve: self.curve, x: to_be(&x, size), y: to_be(&y, size) })
     }
 
+    /// A new random key.
+    #[must_use]
+    pub fn generate(curve: Curve, random: &mut crate::Random) -> Option<Self> {
+        let order = &curve.parameters()?.order;
+        (0..1000).find_map(|_| {
+            let mut secret = vec![0; curve.size()];
+            random.fill(&mut secret);
+            shift_right(&mut secret, 8 * curve.size() - order.bits());
+            Self::from_bytes(curve, &secret)
+        })
+    }
+
+    /// The secret shared with the owner of `other`: the x coordinate of the
+    /// common point (SP 800-56A 5.7.1.2). `None` if the keys belong to
+    /// different curves.
+    #[must_use]
+    pub fn agree(&self, other: &PublicKey) -> Option<Vec<u8>> {
+        if self.curve != other.curve {
+            return None;
+        }
+        let parameters = self.curve.parameters()?;
+        let field = &parameters.field;
+        let point = [field.parse(&other.x)?, field.parse(&other.y)?, field.one()];
+        let (x, _) = parameters.affine(&parameters.multiply(&self.secret, &point))?;
+        Some(to_be(&x, self.curve.size()))
+    }
+
     /// Signs a message digest. The secret number is derived from key and
     /// digest with `hash` (RFC 6979), so no random source is needed and the
     /// result is reproducible. `None` does not occur in practice.
@@ -385,6 +413,23 @@ mod tests {
             assert!(!public.verify(&other, &signature));
             let hash = hashes.into_iter().find(|h| h.size() == digest.len()).unwrap();
             assert_eq!(key.sign(hash, &digest).unwrap(), split(f[5]), "{curve:?}");
+        }
+    }
+
+    /// Secrets computed with the package cryptography.
+    #[test]
+    fn agreement() {
+        let mut random = crate::Random::from_seed(b"agreement");
+        for line in include_str!("../../../tests/fixtures/crypto/ecdh.txt").lines() {
+            let f: Vec<&str> = line.split(' ').collect();
+            let curve = Curve::ALL[f[0].parse::<usize>().unwrap()];
+            let key = PrivateKey::from_bytes(curve, &unhex(f[1])).unwrap();
+            let other = PublicKey::from_bytes(curve, &unhex(f[2])).unwrap();
+            assert_eq!(hex(&key.agree(&other).unwrap()), f[3], "{curve:?}");
+            let new = PrivateKey::generate(curve, &mut random).unwrap();
+            assert_eq!(new.agree(&key.public_key().unwrap()), key.agree(&new.public_key().unwrap()));
+            let foreign = if curve == Curve::P256 { Curve::P384 } else { Curve::P256 };
+            assert!(PrivateKey::generate(foreign, &mut random).unwrap().agree(&other).is_none());
         }
     }
 

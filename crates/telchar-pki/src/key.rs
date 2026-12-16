@@ -1,11 +1,11 @@
 //! Keys and signature algorithms with their encodings.
 
 use crate::der::{self, Reader, Value};
-use crate::{Error, Result, oid};
+use crate::{Error, Result, oid, password};
 use telchar_crypto::ecdsa::{self, Curve};
 use telchar_crypto::eddsa::{self, EdwardsCurve};
 use telchar_crypto::rsa::{self, Padding};
-use telchar_crypto::{Aes, Hash, Random};
+use telchar_crypto::{Hash, Random};
 
 /// A signature algorithm of ISO 32000-2 Table 260 and ISO/TS 32002.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,7 +194,7 @@ pub enum PublicKey {
     Edwards(EdwardsCurve, Vec<u8>),
 }
 
-const CURVES: [(Curve, &str); 6] = [
+pub(crate) const CURVES: [(Curve, &str); 6] = [
     (Curve::P256, oid::P256),
     (Curve::P384, oid::P384),
     (Curve::P521, oid::P521),
@@ -358,18 +358,25 @@ impl PrivateKey {
     }
 
     /// Like [`PrivateKey::from_pem`], and reads keys encrypted according to
-    /// PKCS #8 (`ENCRYPTED PRIVATE KEY`) with PBKDF2 and AES (PBES2).
+    /// PKCS #8 (`ENCRYPTED PRIVATE KEY`).
     pub fn from_encrypted_pem(text: &str, password: &str) -> Result<Self> {
         for (label, bytes) in crate::pem::decode(text)? {
-            match label.as_str() {
-                "PRIVATE KEY" => return Self::from_pkcs8(&bytes),
-                "RSA PRIVATE KEY" => return Self::from_pkcs1(&bytes),
-                "EC PRIVATE KEY" => return Self::from_sec1(&bytes, None),
-                "ENCRYPTED PRIVATE KEY" => return Self::from_pkcs8(&decrypt(&bytes, password)?),
-                _ => {}
+            if let Some(key) = Self::from_block(&label, &bytes, password)? {
+                return Ok(key);
             }
         }
         Err(Error::Malformed("no private key in the PEM text".into()))
+    }
+
+    /// Reads a PEM block; `None` if it contains something else.
+    pub(crate) fn from_block(label: &str, bytes: &[u8], password: &str) -> Result<Option<Self>> {
+        match label {
+            "PRIVATE KEY" => Self::from_pkcs8(bytes).map(Some),
+            "RSA PRIVATE KEY" => Self::from_pkcs1(bytes).map(Some),
+            "EC PRIVATE KEY" => Self::from_sec1(bytes, None).map(Some),
+            "ENCRYPTED PRIVATE KEY" => Self::from_pkcs8(&decrypt(bytes, password)?).map(Some),
+            _ => Ok(None),
+        }
     }
 
     /// Reads a PKCS #8 PrivateKeyInfo in DER (RFC 5958).
@@ -465,68 +472,11 @@ impl PrivateKey {
     }
 }
 
-/// PBKDF2 (RFC 8018 5.2).
-fn pbkdf2(hash: Hash, password: &[u8], salt: &[u8], iterations: u64, length: usize) -> Vec<u8> {
-    let mut out = Vec::new();
-    for block in 1u32.. {
-        let mut u = hash.hmac(password, &[salt, &block.to_be_bytes()]);
-        let mut t = u.clone();
-        for _ in 1..iterations {
-            u = hash.hmac(password, &[&u]);
-            t.iter_mut().zip(&u).for_each(|(a, b)| *a ^= b);
-        }
-        out.extend_from_slice(&t);
-        if out.len() >= length {
-            break;
-        }
-    }
-    out.truncate(length);
-    out
-}
-
-/// EncryptedPrivateKeyInfo with PBES2 (RFC 8018 A.4).
-fn decrypt(bytes: &[u8], password: &str) -> Result<Vec<u8>> {
-    const MAX_ITERATIONS: u64 = 10_000_000;
-    let unsupported = |what: &str| Error::Unsupported(format!("{what} of an encrypted private key"));
-    let mut reader = Reader::new(bytes).sequence()?;
-    let mut algorithm = reader.sequence()?;
-    let data = reader.octets()?;
-    if algorithm.oid()? != oid::PBES2 {
-        return Err(unsupported("encryption scheme"));
-    }
-    let mut parameters = algorithm.sequence()?;
-    let (mut derivation, mut cipher) = (parameters.sequence()?, parameters.sequence()?);
-    if derivation.oid()? != oid::PBKDF2 {
-        return Err(unsupported("key derivation"));
-    }
-    let mut derivation = derivation.sequence()?;
-    let (salt, iterations) = (derivation.octets()?, derivation.small()?);
-    derivation.optional(der::INTEGER)?;
-    let hash = match derivation.optional(der::SEQUENCE)? {
-        None => Hash::Sha1,
-        Some(value) => match value.reader().oid()?.as_str() {
-            oid::HMAC_SHA1 => Hash::Sha1,
-            oid::HMAC_SHA256 => Hash::Sha256,
-            oid::HMAC_SHA384 => Hash::Sha384,
-            oid::HMAC_SHA512 => Hash::Sha512,
-            _ => return Err(unsupported("key derivation")),
-        },
-    };
-    let length = match cipher.oid()?.as_str() {
-        oid::AES128_CBC => 16,
-        oid::AES256_CBC => 32,
-        _ => return Err(unsupported("cipher")),
-    };
-    if iterations == 0 || iterations > MAX_ITERATIONS {
-        return Err(unsupported("iteration count"));
-    }
-    let iv = cipher.octets()?;
-    let key = pbkdf2(hash, password.as_bytes(), salt, iterations, length);
-    Aes::new(&key)
-        .zip(iv.first_chunk::<16>())
-        .and_then(|(aes, iv)| aes.decrypt_cbc_padded(iv, data))
-        .filter(|plain| der::single(plain).is_ok())
-        .ok_or_else(|| Error::Key("wrong password for the private key".into()))
+/// Decrypts an EncryptedPrivateKeyInfo (RFC 5958 3).
+pub(crate) fn decrypt(bytes: &[u8], password: &str) -> Result<Vec<u8>> {
+    let mut reader = der::open(bytes)?;
+    let algorithm = reader.expect(der::SEQUENCE)?;
+    password::decrypt(&algorithm, reader.octets()?, password)
 }
 
 #[cfg(test)]
@@ -599,13 +549,5 @@ mod tests {
         assert_eq!(key.public_key().unwrap(), load(KEYS[1].1));
         assert!(matches!(PrivateKey::from_encrypted_pem(encrypted, "wrong"), Err(Error::Key(_))));
         assert!(PrivateKey::from_pem("nothing").is_err());
-    }
-
-    /// RFC 7914 11 (PBKDF2 with HMAC-SHA-256).
-    #[test]
-    fn pbkdf2_vector() {
-        let out = pbkdf2(Hash::Sha256, b"passwd", b"salt", 1, 64);
-        assert_eq!(out[..8], [0x55, 0xac, 0x04, 0x6e, 0x56, 0xe3, 0x08, 0x9f]);
-        assert_eq!(out[60..], [0xd3, 0xa1, 0x97, 0x83]);
     }
 }

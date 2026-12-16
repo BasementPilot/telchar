@@ -323,25 +323,33 @@ fn encrypted(password: &str) -> Vec<u8> {
     doc.finish().unwrap()
 }
 
+/// A file that says it needs another security handler.
+fn encrypted_by(handler: &str, password: &str) -> Vec<u8> {
+    let mut data = encrypted(password);
+    let at = data.windows(9).position(|w| w == b"/Standard").unwrap();
+    data[at + 1..at + 9].copy_from_slice(handler.as_bytes());
+    data
+}
+
 #[test]
 fn wrapper_documents() {
     for password in ["secret", ""] {
-        let data = encrypted(password);
+        let data = encrypted_by("Acme:Cry", password);
         let mut doc = with_page();
-        doc.set_encrypted_payload(&EncryptedPayload::new(data.clone(), "Acme:Crypto", date()).with_version("1.0"))
+        doc.set_encrypted_payload(&EncryptedPayload::new(data.clone(), "Acme:Cry", date()).with_version("1.0"))
             .unwrap();
         let bytes = doc.finish().unwrap();
         let read = Document::open(&bytes).unwrap();
         assert_eq!(read.check(), []);
         let payload = read.encrypted_payload().unwrap().unwrap();
-        assert_eq!((payload.filter.as_str(), payload.version.as_deref()), ("Acme:Crypto", Some("1.0")));
-        assert_eq!(payload.file.name, "Acme_Crypto Protected PDF.pdf");
+        assert_eq!((payload.filter.as_str(), payload.version.as_deref()), ("Acme:Cry", Some("1.0")));
+        assert_eq!(payload.file.name, "Acme_Cry Protected PDF.pdf");
         assert_eq!(payload.file.relationship, Relationship::EncryptedPayload);
-        assert_eq!(payload.file.description.as_deref(), Some("This embedded file is encrypted using Acme:Crypto"));
+        assert_eq!(payload.file.description.as_deref(), Some("This embedded file is encrypted using Acme:Cry"));
         assert_eq!(read.file_data(&payload.file).unwrap().unwrap(), data);
         let collection = read.collection().unwrap().unwrap();
         assert_eq!(collection.view, CollectionView::Hidden);
-        assert_eq!(collection.initial.as_deref(), Some("Acme_Crypto Protected PDF.pdf"));
+        assert_eq!(collection.initial.as_deref(), Some("Acme_Cry Protected PDF.pdf"));
         assert_eq!(read.associated_files(read.catalog()).unwrap(), [payload.file]);
     }
     let plain = with_page().finish().unwrap();
@@ -351,9 +359,7 @@ fn wrapper_documents() {
 /// A file for a security handler that Telchar does not know.
 #[test]
 fn payload_for_another_security_handler() {
-    let mut data = encrypted("x");
-    let at = data.windows(9).position(|w| w == b"/Standard").unwrap();
-    data[at + 1..at + 9].copy_from_slice(b"AcmeSafe");
+    let data = encrypted_by("AcmeSafe", "x");
     let mut doc = with_page();
     doc.set_encrypted_payload(&EncryptedPayload::new(data, "AcmeSafe", date()).with_description("Ask Acme")).unwrap();
     let bytes = doc.finish().unwrap();
@@ -364,7 +370,7 @@ fn payload_for_another_security_handler() {
 
 #[test]
 fn wrong_wrappers_are_refused() {
-    let payload = || EncryptedPayload::new(encrypted("x"), "Acme", date());
+    let payload = || EncryptedPayload::new(encrypted("x"), "Standard", date());
     let plain = with_page().finish().unwrap();
     let set = |doc: &mut DocumentBuilder| doc.set_encrypted_payload(&payload()).map(drop);
     for (message, expected) in [
@@ -378,6 +384,10 @@ fn wrong_wrappers_are_refused() {
             "needs the name",
         ),
         (fails(|doc| doc.set_encrypted_payload(&payload().with_version("1.x")).map(drop)), "integers and periods"),
+        (
+            fails(|doc| doc.set_encrypted_payload(&EncryptedPayload::new(encrypted("x"), "Acme", date())).map(drop)),
+            "security handler Standard, not Acme",
+        ),
         (
             fails(|doc| {
                 set(doc)?;
@@ -433,7 +443,8 @@ fn raw(catalog: &str, specification: &str, objects: &[(u32, &str)]) -> Vec<u8> {
     file.set(id(3), object("<</Type/Page/Parent 2 0 R/Resources<<>>/MediaBox[0 0 9 9]>>")).unwrap();
     let embedded = object("<</Type/EmbeddedFile/Subtype/text#2Fplain/Params<</ModDate(D:2026)>>>>");
     let Object::Dictionary(embedded) = embedded else { panic!("a dictionary") };
-    file.set(id(16), telchar_syntax::Stream::new(embedded, b"x".to_vec())).unwrap();
+    let data = if specification.contains("EncryptedPayload") { encrypted("x") } else { b"x".to_vec() };
+    file.set(id(16), telchar_syntax::Stream::new(embedded, data)).unwrap();
     let specification = format!("<</Type/Filespec/F(a)/UF(a)/EF<</F 16 0 R>>{specification}>>");
     file.set(id(17), object(&specification)).unwrap();
     for number in 4..16 {
@@ -573,7 +584,7 @@ fn diagnostics_of_folders() {
 
 #[test]
 fn diagnostics_of_wrappers() {
-    let specification = "/AFRelationship/EncryptedPayload/EP<</Subtype/Acme>>";
+    let specification = "/AFRelationship/EncryptedPayload/EP<</Subtype/Standard>>";
     let collection = "/Collection<</D(a)/View/H>>";
     let good = format!("{NAMES}{collection}/AF[17 0 R]");
     assert_eq!(problems(&raw(&good, specification, &[])), Vec::<String>::new());
@@ -588,6 +599,11 @@ fn diagnostics_of_wrappers() {
         (good.clone(), "/AFRelationship/EncryptedPayload/EP<<>>", "shall have a Subtype"),
         (good.clone(), "/AFRelationship/EncryptedPayload/EP<</Subtype/A/Version/x>>", "integers and periods"),
         (good.clone(), "/AFRelationship/EncryptedPayload", "EP"),
+        (
+            good.clone(),
+            "/AFRelationship/EncryptedPayload/EP<</Subtype/Acme>>",
+            "handler Standard, but its Subtype is Acme",
+        ),
     ] {
         let found = problems(&raw(&catalog, specification, &[(4, "<</Type/Filespec/F(b)/UF(b)/EF<</F 16 0 R>>>>")]));
         assert!(found.iter().any(|p| p.contains(expected)), "{expected}: {found:?}");

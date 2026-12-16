@@ -7,11 +7,14 @@
 //! changes are never overlooked.
 
 use crate::fields::{FormField, LockedFields, form};
+use crate::navigation::read_tree;
 use crate::reader::{Document, PageInfo};
 use crate::signature::AllowedChanges;
+use crate::standard::StandardType;
+use crate::tags::{StructureKid, StructureTree};
 use crate::verify::is_time_stamp;
 use telchar_file::{PdfFile, Version};
-use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, Result};
+use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, Result, decode_text_string};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Differences that are listed at most.
@@ -29,7 +32,15 @@ enum Role {
     Annotation,
     /// Node of the field tree, or a widget of it.
     Field(usize),
+    /// The root or an element of the logical structure, whose children are
+    /// compared separately.
+    Structure,
 }
+
+/// Entries that a page inherits (Table 31), and those that differ between a
+/// template and a page made from it.
+const INHERITED: [&[u8]; 4] = [b"MediaBox", b"CropBox", b"Rotate", b"Resources"];
+const INSTANTIATED: [&[u8]; 4] = [b"Type", b"Parent", b"TemplateInstantiated", b"Annots"];
 
 struct Comparison<'x, 'a> {
     old: &'x PdfFile<'a>,
@@ -41,6 +52,8 @@ struct Comparison<'x, 'a> {
     visited: BTreeSet<(ObjectId, ObjectId)>,
     pending: Vec<(String, ObjectId, ObjectId)>,
     changes: Vec<String>,
+    /// Whether pages were made from templates, so that the page tree differs.
+    grown: bool,
 }
 
 /// Lists the changes from `signed` to `current` that are not permitted.
@@ -50,8 +63,75 @@ pub(crate) fn forbidden_changes(
     allowed: AllowedChanges,
     locked: Option<&LockedFields>,
 ) -> Result<Vec<String>> {
-    let fields = signed.form_fields()?;
     let pages = signed.pages()?;
+    let mut comparison = compare(signed, current, &pages, allowed, locked)?;
+    comparison.run(signed, current, &pages)?;
+    Ok(comparison.changes)
+}
+
+/// Counts the changes between two revisions for `Changes` (Table 255): pages
+/// altered, fields altered and fields filled in.
+pub(crate) fn count_changes(signed: &Document<'_>, current: &Document<'_>) -> Result<[i64; 3]> {
+    let pages = signed.pages()?;
+    let mut comparison = compare(signed, current, &pages, AllowedChanges::None, None)?;
+    // Only the contents of the pages count.
+    comparison.roles.clear();
+    let old_pages: BTreeMap<ObjectId, &PageInfo> = pages.iter().map(|p| (p.id, p)).collect();
+    let new_pages = current.pages()?;
+    let mut common = 0;
+    let mut altered = 0;
+    for page in &new_pages {
+        let Some(old) = old_pages.get(&page.id) else {
+            altered += 1;
+            continue;
+        };
+        common += 1;
+        let before = comparison.visited.clone();
+        comparison.page("", old, page);
+        comparison.work();
+        if !comparison.changes.is_empty() {
+            altered += 1;
+            comparison.changes.clear();
+            comparison.visited = before;
+        }
+    }
+    altered += pages.len() - common;
+
+    let (old_fields, new_fields) = (signed.form_fields()?, current.form_fields()?);
+    let old_fields: BTreeMap<ObjectId, &FormField> =
+        old_fields.iter().filter(|f| f.terminal).map(|f| (f.id, f)).collect();
+    let (mut common, mut changed, mut filled) = (0, 0, 0);
+    for field in new_fields.iter().filter(|f| f.terminal) {
+        let Some(old) = old_fields.get(&field.id) else {
+            changed += 1;
+            continue;
+        };
+        common += 1;
+        comparison.visited.clear();
+        let get = |v: &Option<Object>| v.clone().unwrap_or(Object::Null);
+        comparison.values("", &get(&old.value), &get(&field.value));
+        comparison.work();
+        filled += usize::from(!comparison.changes.is_empty());
+        comparison.changes.clear();
+        comparison.dictionaries("", &old.dict, &field.dict, &|key| {
+            matches!(key, b"V" | b"RV" | b"AP" | b"AS" | b"I" | b"M" | b"P" | b"Parent" | b"Kids")
+        });
+        comparison.work();
+        changed += usize::from(!comparison.changes.is_empty());
+        comparison.changes.clear();
+    }
+    changed += old_fields.len() - common;
+    Ok([altered, changed, filled].map(|n| i64::try_from(n).unwrap_or(i64::MAX)))
+}
+
+fn compare<'x, 'a>(
+    signed: &'x Document<'a>,
+    current: &'x Document<'a>,
+    pages: &[PageInfo],
+    allowed: AllowedChanges,
+    locked: Option<&'x LockedFields>,
+) -> Result<Comparison<'x, 'a>> {
+    let fields = signed.form_fields()?;
     let mut roles = BTreeMap::new();
     for (i, page) in pages.iter().enumerate() {
         for annotation in annotations(signed.file(), page)? {
@@ -64,7 +144,7 @@ pub(crate) fn forbidden_changes(
     for (i, field) in fields.iter().enumerate() {
         roles.extend(field.widgets.iter().chain([&field.id]).map(|&id| (id, Role::Field(i))));
     }
-    let mut comparison = Comparison {
+    Ok(Comparison {
         old: signed.file(),
         new: current.file(),
         allowed,
@@ -74,9 +154,8 @@ pub(crate) fn forbidden_changes(
         visited: BTreeSet::new(),
         pending: Vec::new(),
         changes: Vec::new(),
-    };
-    comparison.run(signed, current, &pages)?;
-    Ok(comparison.changes)
+        grown: false,
+    })
 }
 
 fn annotations(file: &PdfFile<'_>, page: &PageInfo) -> Result<Vec<Object>> {
@@ -86,6 +165,52 @@ fn annotations(file: &PdfFile<'_>, page: &PageInfo) -> Result<Vec<Object>> {
 
 fn dictionary(file: &PdfFile<'_>, object: Option<&Object>) -> Option<Dictionary> {
     file.resolve(object?).ok()?.as_dictionary().cloned()
+}
+
+const STRUCTURE: &str = "the logical structure";
+
+/// The children of a structure element or of the root.
+fn children(file: &PdfFile<'_>, element: &Dictionary) -> Result<Vec<Object>> {
+    Ok(match element.get("K") {
+        // A single child keeps its reference.
+        Some(k) => match file.resolve(k)? {
+            Object::Array(items) => items,
+            Object::Null => Vec::new(),
+            _ => vec![k.clone()],
+        },
+        None => Vec::new(),
+    })
+}
+
+/// Whether a child of a structure element stands for some of these
+/// annotations and for nothing else.
+fn belongs(
+    file: &PdfFile<'_>,
+    tree: &StructureTree,
+    index: &BTreeMap<ObjectId, usize>,
+    kid: &Object,
+    annotations: &BTreeSet<ObjectId>,
+) -> bool {
+    let Some(element) = kid.as_reference().and_then(|id| index.get(&id)) else {
+        let dict = dictionary(file, Some(kid)).unwrap_or_default();
+        return dict.has_type("OBJR") && dict.get_reference("Obj").is_some_and(|id| annotations.contains(&id));
+    };
+    let mut pending = vec![*element];
+    while let Some(i) = pending.pop() {
+        let element = &tree.elements[i];
+        let suits = matches!(element.standard, Some(StandardType::Annot | StandardType::Link | StandardType::Form));
+        if !suits || element.kids.is_empty() {
+            return false;
+        }
+        for kid in &element.kids {
+            match kid {
+                StructureKid::Element(i) => pending.push(*i),
+                StructureKid::Object { object, .. } if annotations.contains(object) => {}
+                _ => return false,
+            }
+        }
+    }
+    true
 }
 
 impl Comparison<'_, '_> {
@@ -102,12 +227,19 @@ impl Comparison<'_, '_> {
 
     fn run(&mut self, signed: &Document<'_>, current: &Document<'_>, pages: &[PageInfo]) -> Result<()> {
         let new_fields = current.form_fields()?;
+        let new_pages = current.pages()?;
         let added = self.added_fields(&new_fields);
+        let templates = signed.templates().unwrap_or_default();
+        self.grown = self.may(AllowedChanges::FillForms) && self.instantiated(&templates, pages, &new_pages, &added)?;
         self.form(signed, current, &added)?;
         self.catalog(signed, current, &added);
+        if !self.structure(signed, current, (pages, &new_pages), &added)? {
+            let get = |d: &Document<'_>| d.catalog().get("StructTreeRoot").cloned().unwrap_or(Object::Null);
+            self.values(STRUCTURE, &get(signed), &get(current));
+        }
         self.trailer();
         self.work();
-        self.pages(pages, &current.pages()?, &added)?;
+        self.pages(pages, &new_pages, &added)?;
         self.inherited_values(&new_fields);
         self.work();
         Ok(())
@@ -236,7 +368,10 @@ impl Comparison<'_, '_> {
                 b"DSS" | b"Extensions" => true,
                 // Programs update the metadata when they save a document.
                 b"Metadata" => fill,
-                b"Perms" => certified,
+                b"Perms" | b"Legal" => certified,
+                // Compared separately.
+                b"StructTreeRoot" => true,
+                b"Pages" => self.grown,
                 _ => false,
             };
             if !permitted {
@@ -257,14 +392,192 @@ impl Comparison<'_, '_> {
         }
     }
 
+    /// Compares a page except for its annotations and its place in the page
+    /// tree.
+    fn page(&mut self, what: &str, old: &PageInfo, new: &PageInfo) {
+        self.attributes(what, old, new);
+        self.dictionaries(what, &old.dict, &new.dict, &|key| {
+            matches!(key, b"Annots" | b"Parent") || INHERITED.contains(&key)
+        });
+    }
+
+    /// Compares the attributes of pages that can be inherited.
+    fn attributes(&mut self, what: &str, old: &PageInfo, new: &PageInfo) {
+        if (old.media_box, old.crop_box, old.rotate) != (new.media_box, new.crop_box, new.rotate) {
+            self.report(format!("{what} changed"));
+        }
+        self.dictionaries(what, &old.resources, &new.resources, &|_| false);
+    }
+
+    /// Whether the new pages are the old ones and others that were made from
+    /// templates of the signed revision (12.7.7). If so, compares them all.
+    fn instantiated(
+        &mut self,
+        templates: &[(String, PageInfo)],
+        old: &[PageInfo],
+        new: &[PageInfo],
+        added: &[&FormField],
+    ) -> Result<bool> {
+        let known: BTreeSet<ObjectId> = old.iter().map(|p| p.id).collect();
+        let kept = new.iter().filter(|p| known.contains(&p.id));
+        if new.len() <= old.len() || !kept.clone().map(|p| p.id).eq(old.iter().map(|p| p.id)) {
+            return Ok(false);
+        }
+        let mut pairs = Vec::new();
+        for page in new.iter().filter(|p| !known.contains(&p.id)) {
+            let name = page.dict.get_name("TemplateInstantiated");
+            let name = name.and_then(|n| decode_text_string(n.as_bytes()).ok()).map(|n| n.text);
+            let template = templates.iter().find(|(known, _)| name.as_ref() == Some(known));
+            let Some((name, template)) = template else { return Ok(false) };
+            pairs.push((format!("the page made from the template {name}"), template, page));
+        }
+        for (what, template, page) in pairs {
+            self.attributes(&what, template, page);
+            self.dictionaries(&what, &template.dict, &page.dict, &|key| {
+                INSTANTIATED.contains(&key) || INHERITED.contains(&key)
+            });
+            self.instantiated_annotations(&what, template, page, added)?;
+        }
+        for (i, (old, new)) in old.iter().zip(kept).enumerate() {
+            self.page(&format!("page {}", i + 1), old, new);
+        }
+        Ok(true)
+    }
+
+    /// Compares the annotations of a page with those of its template.
+    fn instantiated_annotations(
+        &mut self,
+        what: &str,
+        template: &PageInfo,
+        page: &PageInfo,
+        added: &[&FormField],
+    ) -> Result<()> {
+        let before = annotations(self.old, template)?;
+        let mut after = annotations(self.new, page)?;
+        after.retain(|o| !o.as_reference().is_some_and(|id| added.iter().any(|f| f.widgets.contains(&id))));
+        if self.may(AllowedChanges::Annotate) {
+            // Widgets belong to fields, which were examined before.
+            return Ok(());
+        }
+        if before.len() != after.len() {
+            self.report(format!("the annotations of {what} changed"));
+            return Ok(());
+        }
+        for (before, after) in before.iter().zip(&after) {
+            match (dictionary(self.old, Some(before)), dictionary(self.new, Some(after))) {
+                (Some(before), Some(after)) => self.dictionaries(what, &before, &after, &|key| {
+                    // The page, and links between these annotations.
+                    matches!(key, b"P" | b"Popup" | b"Parent" | b"IRT")
+                }),
+                _ => self.report(format!("the annotations of {what} changed")),
+            }
+        }
+        Ok(())
+    }
+
+    /// Compares the logical structure (14.7) if annotations or signature
+    /// fields may have been added to it or annotations removed from it.
+    /// Returns `false` if it shall not have changed at all.
+    fn structure(
+        &mut self,
+        signed: &Document<'_>,
+        current: &Document<'_>,
+        (old_pages, new_pages): (&[PageInfo], &[PageInfo]),
+        added: &[&FormField],
+    ) -> Result<bool> {
+        let annotate = self.may(AllowedChanges::Annotate);
+        if !annotate && added.is_empty() {
+            return Ok(false);
+        }
+        let (Ok(Some(old)), Ok(Some(new))) = (signed.structure(), current.structure()) else { return Ok(false) };
+        if old.root != new.root {
+            return Ok(false);
+        }
+        let comments = |file: &PdfFile<'_>, pages: &[PageInfo]| -> Result<BTreeSet<ObjectId>> {
+            let mut out = BTreeSet::new();
+            for page in pages {
+                out.extend(annotations(file, page)?.iter().filter_map(Object::as_reference).filter(|&id| {
+                    file.get_dictionary(id).is_ok_and(|d| d.get_name("Subtype").is_some_and(|s| *s != "Widget"))
+                }));
+            }
+            Ok(out)
+        };
+        // Objects that only one of the revisions has.
+        let (mut fresh, mut gone) = (BTreeSet::new(), BTreeSet::new());
+        if annotate {
+            let (before, after) = (comments(self.old, old_pages)?, comments(self.new, new_pages)?);
+            fresh.extend(after.difference(&before).copied());
+            gone.extend(before.difference(&after).copied());
+        }
+        fresh.extend(added.iter().flat_map(|f| f.widgets.iter().copied()));
+
+        let index = |tree: &StructureTree| -> BTreeMap<ObjectId, usize> {
+            tree.elements.iter().enumerate().filter_map(|(i, e)| Some((e.id?, i))).collect()
+        };
+        let (old_index, new_index) = (index(&old), index(&new));
+        for id in old_index.keys().chain([&old.root]) {
+            self.roles.entry(*id).or_insert(Role::Structure);
+        }
+        self.pending.push((STRUCTURE.to_owned(), old.root, new.root));
+        let mut pending = vec![(old.dict.clone(), new.dict.clone())];
+        while let Some((before, after)) = pending.pop() {
+            let before = children(self.old, &before)?;
+            let after = children(self.new, &after)?;
+            let mut next = 0;
+            let mut kept = vec![false; after.len()];
+            for kid in &before {
+                if let Some(at) = after[next..].iter().position(|other| other == kid) {
+                    next += at + 1;
+                    kept[next - 1] = true;
+                    // The objects that it refers to may differ.
+                    self.values(STRUCTURE, kid, kid);
+                    if let Some(id) = kid.as_reference().filter(|id| old_index.contains_key(id)) {
+                        pending.push((self.old.get_dictionary(id)?, self.new.get_dictionary(id)?));
+                    }
+                } else if !belongs(self.old, &old, &old_index, kid, &gone) {
+                    self.report(format!("{STRUCTURE} changed"));
+                }
+            }
+            for (kid, _) in after.iter().zip(&kept).filter(|(_, kept)| !**kept) {
+                let known = kid.as_reference().is_some_and(|id| old_index.contains_key(&id));
+                if known || !belongs(self.new, &new, &new_index, kid, &fresh) {
+                    self.report(format!("{STRUCTURE} changed"));
+                }
+            }
+        }
+
+        let parents = |file: &PdfFile<'_>, tree: &StructureTree| -> Result<BTreeMap<i64, Object>> {
+            let Some(root) = tree.dict.get("ParentTree") else { return Ok(BTreeMap::new()) };
+            Ok(read_tree(file, root, true)?.into_iter().filter_map(|(k, v)| Some((k.as_integer()?, v))).collect())
+        };
+        let (before, after) = (parents(self.old, &old)?, parents(self.new, &new)?);
+        let keys: BTreeSet<i64> =
+            gone.iter().filter_map(|id| self.old.get_dictionary(*id).ok()?.get_integer("StructParent")).collect();
+        for (key, value) in &before {
+            if !keys.contains(key) || after.contains_key(key) {
+                self.values(STRUCTURE, value, after.get(key).unwrap_or(&Object::Null));
+            }
+        }
+        // Keys of content streams would have arrays.
+        if after.iter().any(|(key, value)| !before.contains_key(key) && value.as_reference().is_none()) {
+            self.report(format!("{STRUCTURE} changed"));
+        }
+        Ok(true)
+    }
+
     /// Compares the annotations of the pages. The page tree itself was
-    /// compared before, so both lists have the same pages.
+    /// compared before, so both lists have the same pages, except for those
+    /// made from templates.
     fn pages(&mut self, old: &[PageInfo], new: &[PageInfo], added: &[&FormField]) -> Result<()> {
+        let mut new = new.to_vec();
+        if self.grown {
+            new.retain(|page| old.iter().any(|o| o.id == page.id));
+        }
         if old.len() != new.len() {
             self.report("pages were added or removed");
             return Ok(());
         }
-        for (i, (old_page, new_page)) in old.iter().zip(new).enumerate() {
+        for (i, (old_page, new_page)) in old.iter().zip(&new).enumerate() {
             let mut before = annotations(self.old, old_page)?;
             let mut after = annotations(self.new, new_page)?;
             after.retain(|o| !o.as_reference().is_some_and(|id| added.iter().any(|f| f.widgets.contains(&id))));
@@ -324,7 +637,13 @@ impl Comparison<'_, '_> {
         let fixed = self.is_final(index);
         let (old_flags, new_flags) = (old.get_integer("Ff").unwrap_or(0), new.get_integer("Ff").unwrap_or(0));
         let flags = old_flags == new_flags || self.may(AllowedChanges::FillForms) && old_flags | READ_ONLY == new_flags;
+        // A signer may lock fields, which only forbids more.
+        let locks = !fixed
+            && self.fields[index].is_signature()
+            && !old.contains_key("Lock")
+            && dictionary(self.new, new.get("V")).is_some_and(|v| v.contains_key("ByteRange"));
         self.dictionaries(&what, old, new, &|key| match key {
+            b"Lock" => locks,
             b"V" => time_stamped || !fixed,
             b"RV" | b"AP" | b"AS" | b"I" | b"M" => !fixed,
             b"Ff" => flags,
@@ -361,7 +680,15 @@ impl Comparison<'_, '_> {
                     self.field(i, before, after);
                 }
                 (Some(Role::Page(i)), Object::Dictionary(before), Object::Dictionary(after)) => {
-                    self.dictionaries(&format!("page {}", i + 1), before, after, &|key| key == b"Annots");
+                    let grown = self.grown;
+                    self.dictionaries(&format!("page {}", i + 1), before, after, &|key| {
+                        key == b"Annots" || grown && (key == b"Parent" || INHERITED.contains(&key))
+                    });
+                }
+                (Some(Role::Structure), Object::Dictionary(before), Object::Dictionary(after)) => {
+                    self.dictionaries(what, before, after, &|key| {
+                        matches!(key, b"K" | b"ParentTree" | b"ParentTreeNextKey")
+                    });
                 }
                 _ => self.values(what, &before, &after),
             },

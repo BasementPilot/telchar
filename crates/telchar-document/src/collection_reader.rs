@@ -11,6 +11,7 @@ use crate::presentation_check::is_thumbnail;
 use crate::reader::Document;
 use crate::structure::err;
 use crate::tags::Push;
+use telchar_file::PdfFile;
 use telchar_syntax::{Dictionary, Object, ObjectId, PdfDate, Result, decode_text_string};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -536,7 +537,21 @@ impl Document<'_> {
                 Ok(Some(payload)) if payload.version.as_deref().is_some_and(|v| !is_filter_version(v)) => {
                     report("the Version of the filter shall consist of integers and periods (Table 28)");
                 }
-                Ok(_) => {}
+                Ok(Some(payload)) => {
+                    let Ok(Some(data)) = self.file_data(&payload.file) else {
+                        return report("the encrypted payload cannot be read");
+                    };
+                    match PdfFile::security_handler_name(&data) {
+                        Ok(None) => report("the payload is not encrypted"),
+                        Ok(Some(handler)) if handler != payload.filter => report(&format!(
+                            "the payload needs the security handler {handler}, but its Subtype is {} (Table 28)",
+                            payload.filter
+                        )),
+                        Ok(Some(_)) => {}
+                        Err(e) => report(&format!("the payload is not a valid PDF file: {}", e.message)),
+                    }
+                }
+                Ok(None) => {}
                 Err(e) => report(&e.message),
             }
         }
