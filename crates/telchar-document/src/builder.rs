@@ -7,6 +7,7 @@
 
 use crate::action::Known;
 use crate::annotation::{Annotation, AnnotationId, AnnotationKind};
+use crate::artwork::ArtworkState;
 use crate::attachment::{FileAttachment, FileId, Files};
 use crate::attributes::Attributes;
 use crate::collection::CollectionParts;
@@ -18,6 +19,7 @@ use crate::function::Function;
 use crate::geometry::{Matrix, Rect, numbers};
 use crate::icc::{IccColorSpace, IccProfile};
 use crate::image::{AlternateImage, ImageOptions, ImageSource};
+use crate::media::MediaState;
 use crate::names::Names;
 use crate::navigation::{Destination, Link, OutlineItem, PageLabel, Target, Targets, View};
 use crate::optional::{LayerSet, OptionalContent};
@@ -26,6 +28,7 @@ use crate::page_piece::PagePiece;
 use crate::part::Parts;
 use crate::presentation::{DocumentView, PageBox, PageView};
 use crate::requirement::Requirement;
+use crate::rich_media::RichMediaState;
 use crate::signature::FieldLock;
 use crate::standard::StandardType;
 use crate::structure::{Element, ElementId, NamespaceId, PageRef, PageTags, Resolved, Structure, err};
@@ -631,6 +634,9 @@ pub struct DocumentBuilder {
     pub(crate) parts: Parts,
     pub(crate) collections: CollectionParts,
     pub(crate) requirements: Vec<Requirement>,
+    pub(crate) media: MediaState,
+    pub(crate) artwork: ArtworkState,
+    pub(crate) rich_media: RichMediaState,
 }
 
 impl std::fmt::Debug for DocumentBuilder {
@@ -682,6 +688,9 @@ impl DocumentBuilder {
             parts: Parts::default(),
             collections: CollectionParts::default(),
             requirements: Vec::new(),
+            media: MediaState::default(),
+            artwork: ArtworkState::default(),
+            rich_media: RichMediaState::default(),
         }
     }
 
@@ -1440,16 +1449,8 @@ impl DocumentBuilder {
             PageAnnotation::Ready(id, _) => Some(*id),
             _ => None,
         });
-        let known = Known {
-            annotations: annotations.collect(),
-            fields: self.form.names(),
-            files: self.known_files(),
-            layers: self.layers.ids().collect(),
-            articles: self.view.articles(),
-            parts: self.parts.known(),
-            scripts: self.view.script_streams.clone(),
-            is_pdf_2: self.version() >= Version::PDF_2_0,
-        };
+        let annotations = annotations.collect();
+        let known = self.known(annotations, self.form.names());
         let targets = Targets { pages: &page_ids, structure: &resolved, known: &known };
         self.number_fields();
         for (index, &id) in all_ids.iter().enumerate() {
@@ -1630,6 +1631,42 @@ impl DocumentBuilder {
         self.structure.resolve(&mut self.writer, &tags, forms)
     }
 
+    /// What actions can refer to.
+    pub(crate) fn known(&self, annotations: std::collections::BTreeSet<ObjectId>, fields: Vec<String>) -> Known {
+        Known {
+            annotations,
+            fields,
+            files: self.known_files(),
+            layers: self.layers.ids().collect(),
+            articles: self.view.articles(),
+            parts: self.parts.known(),
+            scripts: self.view.script_streams.clone(),
+            renditions: self.media.renditions.clone(),
+            screens: self.media.actions.keys().copied().collect(),
+            views: self.artwork.views().chain(self.rich_media.views()).map(|(id, v)| (id, v.clone())).collect(),
+            instances: self.rich_media.instances().map(|(id, i)| (id, i.clone())).collect(),
+            is_pdf_2: self.version() >= Version::PDF_2_0,
+        }
+    }
+
+    /// `A` and `AA` of a screen annotation.
+    pub(crate) fn write_annotation_actions(
+        &self,
+        annotation: ObjectId,
+        targets: Targets<'_>,
+        dict: &mut Dictionary,
+    ) -> Result<()> {
+        let Some(actions) = self.media.actions.get(&annotation) else { return Ok(()) };
+        if let Some(action) = &actions.activate {
+            dict.set("A", action.write(targets)?);
+        }
+        if !actions.events.is_empty() {
+            let events = actions.events.iter().map(|(event, action)| (event.key(), action));
+            dict.set("AA", crate::action::additional_actions(events, targets)?);
+        }
+        Ok(())
+    }
+
     /// Writes each page's link annotations, assigns the parent tree keys
     /// (14.7.5.4) and writes the structure tree, if there is one.
     fn write_links(&mut self, targets: Targets<'_>, ids: &[ObjectId]) -> Result<Option<ObjectId>> {
@@ -1654,6 +1691,7 @@ impl DocumentBuilder {
                     PageAnnotation::File(file) => self.file_annotation(file, None)?.with("P", id),
                     PageAnnotation::Ready(annotation, dict) => {
                         let mut dict = dict.clone().with("P", id);
+                        self.write_annotation_actions(*annotation, targets, &mut dict)?;
                         if let Some(k) = link_key {
                             dict.set("StructParent", k);
                         }

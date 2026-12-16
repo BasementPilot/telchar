@@ -25,6 +25,7 @@ pub mod annotation_reader;
 mod annotation_shapes;
 mod annotation_writer;
 mod appearance;
+pub mod artwork;
 pub mod attachment;
 pub mod attestation;
 mod attribute_rules;
@@ -69,9 +70,12 @@ pub mod language;
 pub mod marked;
 pub mod measure;
 pub mod measure_reader;
+pub mod media;
 pub mod metadata;
 pub mod metadata_reader;
 mod modification;
+pub mod multimedia;
+mod multimedia_check;
 pub mod names;
 pub mod navigation;
 pub mod optional;
@@ -91,6 +95,7 @@ pub mod reference;
 pub mod requirement;
 mod rewrite;
 mod rich_layout;
+pub mod rich_media;
 pub mod rich_text;
 pub mod seed_value;
 pub mod shading;
@@ -109,6 +114,7 @@ pub mod transparency;
 pub mod type3;
 mod type3_check;
 pub mod verify;
+pub mod view3d;
 pub mod wtpdf;
 mod wtpdf_fonts;
 mod wtpdf_table;
@@ -128,6 +134,12 @@ pub use annotation::{
 pub use annotation_path::{CurvedPath, PathStep};
 pub use annotation_reader::{AnnotationInfo, Annotator};
 pub use appearance::{BorderStyle, DeviceColor, Mark};
+pub use artwork::{
+    ActivateWhen, ActivePresentation, Animation, AnimationStyle, Artwork3D, ArtworkActivation, ArtworkAnnotation,
+    ArtworkFormat, ArtworkId, ArtworkSource, ArtworkStatus, CommentedView, DeactivateWhen, Measurement3D,
+    MeasurementId, MeasurementKind, PresentationWindow, SharedArtworkId, UnitScale, Units3D, WindowAlignment,
+    WindowExtent,
+};
 pub use attachment::{AttachedFile, AttachmentIcon, FileAttachment, FileEntry, FileId, Relationship};
 pub use attestation::{LegalAttestation, LegalContent};
 pub use attributes::{
@@ -166,7 +178,10 @@ pub use form::{
 pub use form_reader::{FieldInfo, FieldType, FieldValue, Form, FormFiller};
 pub use function::{Function, Sampled};
 pub use geometry::{Matrix, Rect, mm};
-pub use geospatial::{AngleUnit, AreaUnit, CoordinateSystem, GeoMeasure, GeoPoint, LengthUnit, PointData, PointValue};
+pub use geospatial::{
+    AngleUnit, AreaUnit, CoordinateSystem, GeoMeasure, GeoMeasure3D, GeoPoint, GeoPoint3D, LengthUnit, PointData,
+    PointValue,
+};
 pub use graphics::{BlendMode, ExtGState, FormBuilder, RenderingIntent};
 pub use halftone::{
     CurrentHalftone, Halftone, InkFunction, PredefinedSpot, Screen, SpotFunction, TransferFunction, TransferFunctions,
@@ -179,8 +194,15 @@ pub use marked::{Artifact, ArtifactSubtype, ArtifactType, Edge, SpanProperties};
 pub use measure::{
     FractionStyle, Measure, NumberFormat, RectilinearMeasure, Ruler, Viewport, format_measurement, viewport_at,
 };
+pub use media::{
+    FloatingWindow, MediaClip, MediaClipKind, MediaCriteria, MediaDuration, MediaFit, MediaOffset, MediaOptions,
+    MediaPlayers, MediaRange, MediaRendition, MediaSource, MediaWindow, Monitor, OffScreen, PlayOptions, Rendition,
+    RenditionAction, RenditionId, RenditionKind, RenditionOperation, Resizing, ScreenAnnotation, ScreenOptions,
+    SoftwareIdentifier, TemporaryFiles, WindowOrigin, WindowPlace,
+};
 pub use metadata::Metadata;
 pub use metadata_reader::ObjectMetadata;
+pub use multimedia::{ArtworkInfo, ConfigurationInfo, MediaInfo, MultimediaInfo, MultimediaKind, ViewInfo};
 pub use names::NameTree;
 pub use navigation::{Destination, LabelStyle, Link, OutlineItem, PageLabel, Target, View};
 pub use optional::{
@@ -201,6 +223,10 @@ pub use reader::{Document, LinkEntry, OutlineEntry, PageInfo};
 pub use redaction::{Redacted, RedactedPage, RedactionOptions, RedactionReport, RedactionTrace};
 pub use reference::{ImportedPage, PageReference, PageReferenceInfo, TargetMatch};
 pub use requirement::{Requirement, RequirementInfo, RequirementKind};
+pub use rich_media::{
+    CommandArgument, RichMedia, RichMediaAnnotation, RichMediaCommand, RichMediaConfiguration, RichMediaId,
+    RichMediaInstance, RichMediaKind, RichMediaSettings,
+};
 pub use rich_text::{
     FontStretch, Paragraph, ParagraphAlign, RichText, Script, TabAlign, TabStop, TextFormat, TextRun, Underline,
     VerticalAlign,
@@ -217,6 +243,10 @@ pub use transparency::{SoftMask, TransparencyGroup};
 pub use type3::{Type3Font, Type3Glyph};
 pub use verify::{
     SignatureInfo, SignatureKind, SignatureProblem, SignatureReport, TimeSource, ValidationRecord, VerificationOptions,
+};
+pub use view3d::{
+    Axis3D, Background3D, BoxSize, Camera, Clipping, CrossSection, FieldDiameter, InstanceData, InstanceIndex,
+    Lighting, Matrix3D, Node3D, Point3D, Projection3D, RenderMode, RenderStyle, View3D, ViewTarget,
 };
 pub use wtpdf::WtpdfLevel;
 pub use xmp::{Xmp, XmpItem, XmpProperty, XmpValue};

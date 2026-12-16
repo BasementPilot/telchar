@@ -272,13 +272,8 @@ impl GeoMeasure {
         if let Some(system) = &self.display_system {
             d.set("DCS", system.to_dictionary()?);
         }
-        if let Some((length, area, angle)) = &self.units {
-            let names = vec![
-                unit_name(&LengthUnit::KEYS, length),
-                unit_name(&AreaUnit::KEYS, area),
-                unit_name(&AngleUnit::KEYS, angle),
-            ];
-            d.set("PDU", Object::Array(names));
+        if let Some(units) = &self.units {
+            d.set("PDU", unit_names(units));
         }
         if let Some(matrix) = self.matrix {
             if !self.system.projected {
@@ -329,6 +324,98 @@ fn fit(pairs: impl Iterator<Item = (Point, Point)>, at: Point) -> Option<Point> 
     let first = to.0 + apply(sum(|a, b| a.0 * b.0), sum(|a, b| a.1 * b.0));
     let second = to.1 + apply(sum(|a, b| a.0 * b.1), sum(|a, b| a.1 * b.1));
     (first.is_finite() && second.is_finite()).then_some((first, second))
+}
+
+/// `PDU`
+fn unit_names((length, area, angle): &(LengthUnit, AreaUnit, AngleUnit)) -> Object {
+    Object::Array(vec![
+        unit_name(&LengthUnit::KEYS, length),
+        unit_name(&AreaUnit::KEYS, area),
+        unit_name(&AngleUnit::KEYS, angle),
+    ])
+}
+
+/// A point of 3D artwork whose position on the earth is known.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GeoPoint3D {
+    /// The point in the world coordinates of the artwork.
+    pub local: [f64; 3],
+    /// Latitude and longitude in degrees, or easting and northing in the
+    /// projected coordinate system, and the elevation.
+    pub position: [f64; 3],
+}
+
+/// Where 3D artwork is on the earth (Table 269, PDF 2.0), for
+/// [`ArtworkAnnotation::position`](crate::ArtworkAnnotation::position).
+#[derive(Debug, Clone, PartialEq)]
+pub struct GeoMeasure3D {
+    /// `GCS`: the coordinate system of the positions.
+    pub system: CoordinateSystem,
+    /// `GPTS` and `LPTS`: at least four points that are not in a plane.
+    pub points: Vec<GeoPoint3D>,
+    /// `DCS`: the coordinate system in which users see positions.
+    pub display_system: Option<CoordinateSystem>,
+    /// `PDU`: the units that users see.
+    pub units: Option<(LengthUnit, AreaUnit, AngleUnit)>,
+}
+
+impl GeoMeasure3D {
+    /// A position without points.
+    #[must_use]
+    pub fn new(system: CoordinateSystem) -> Self {
+        Self { system, points: Vec::new(), display_system: None, units: None }
+    }
+
+    /// Adds a point.
+    #[must_use]
+    pub fn with_point(mut self, local: [f64; 3], position: [f64; 3]) -> Self {
+        self.points.push(GeoPoint3D { local, position });
+        self
+    }
+
+    pub(crate) fn to_dictionary(&self) -> Result<Dictionary> {
+        for point in &self.points {
+            let [latitude, longitude, _] = point.position;
+            if !point.position.iter().chain(&point.local).all(|v| v.is_finite())
+                || !self.system.projected && !is_on_earth((latitude, longitude))
+            {
+                return Err(err("a position shall be latitude, longitude in degrees and elevation (Table 269)"));
+            }
+        }
+        if !spans_space(&self.points) {
+            return Err(err("the position of 3D artwork needs four points that are not in a plane"));
+        }
+        let triples =
+            |of: fn(&GeoPoint3D) -> [f64; 3]| Object::Array(self.points.iter().flat_map(of).map(number).collect());
+        let mut d = Dictionary::new()
+            .with("Type", Object::name("Measure"))
+            .with("Subtype", Object::name("GEO"))
+            .with("GCS", self.system.to_dictionary()?)
+            .with("GPTS", triples(|p| p.position))
+            .with("LPTS", triples(|p| p.local));
+        if let Some(system) = &self.display_system {
+            d.set("DCS", system.to_dictionary()?);
+        }
+        if let Some(units) = &self.units {
+            d.set("PDU", unit_names(units));
+        }
+        Ok(d)
+    }
+}
+
+/// Whether the places of the points are not all in a plane, so that they
+/// determine an affine transformation.
+fn spans_space(points: &[GeoPoint3D]) -> bool {
+    let Some((first, others)) = points.split_first() else { return false };
+    let edges: Vec<[f64; 3]> = others.iter().map(|p| [0, 1, 2].map(|i| p.local[i] - first.local[i])).collect();
+    let length = crate::view3d::length;
+    let longest = |vectors: &mut dyn Iterator<Item = [f64; 3]>| {
+        vectors.fold([0.0; 3], |best, v| if length(v) > length(best) { v } else { best })
+    };
+    let a = longest(&mut edges.iter().copied());
+    let normal = longest(&mut edges.iter().map(|b| crate::view3d::cross(a, *b)));
+    let height = |v: &[f64; 3]| (v[0] * normal[0] + v[1] * normal[1] + v[2] * normal[2]).abs();
+    edges.iter().any(|v| height(v) > 1e-9 * length(normal) * length(a))
 }
 
 /// A value of a point.

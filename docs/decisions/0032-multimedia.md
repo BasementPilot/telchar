@@ -1,0 +1,45 @@
+# ADR 0032: Multimedia and 3D artwork
+
+Date: 2026-12-16. Status: accepted. Extends ADR 0010, 0013, 0017 and 0027.
+
+**Telchar embeds media, it does not interpret them.** Sound, video, U3D and PRC are formats of other standards. The only
+thing that is examined is the signature at the beginning of 3D files, because a wrong `Subtype` is an easy mistake. The
+names of nodes in a view, and the functions that a command calls, are therefore not compared with the file.
+
+**Sounds, movies and alternate presentations are deprecated and not written** (13.3 to 13.5). Renditions and rich media
+replace them.
+
+**Required and preferred options are separate values.** `MediaOptions` stands for `MH` (the viewer has to honour it, or it
+does not play) and `BE` (it does what it can). Options without this information become `BE`: a player that cannot set the
+volume should still play.
+
+**Names of renditions are in UTF-16BE,** also where ASCII would do, in the name tree and in `N`, as the errata ask.
+
+**Telchar creates references from indexes.** A view, a configuration or an instance is chosen with its index when the
+content is built. The same object then stands in all places, which the standard requires and which is easy to get wrong:
+the view of a comment is the view that the annotation shows, `TI` is in `Instances`, scripts are also in `Assets`.
+
+**A comment on an existing model** (`Annotator::add`) needs a view that is an object of its own in the file. A direct view
+dictionary is an error; a copy would not be "the current view" of Table 324, so that viewers would never show the comment.
+
+**The camera follows 13.6.5 literally:** z points away from the viewer, x to the right, y upwards. That is a left-handed
+system. `Matrix3D::look_at` gives a rotation for it, and `View3D::project` calculates with it, for example for posters.
+Models in right-handed coordinates appear mirrored in this calculation. Whether viewers do the same is not tested.
+
+**Units follow the equation of 13.6.7.2,** not the sentence next to it, which contradicts it.
+
+**`OB` of orthographic projections** is written, but `project` does not calculate with it: the standard does not say how
+large the scaled artwork is.
+
+**Screen annotations have `AA`,** the second type after widgets. Actions are added with `set_annotation_action` and
+`on_annotation`, after the annotation, because most of them refer to it.
+
+**Renditions with names cannot be added to existing files.** Everything else can.
+
+**Diagnostics are a table.** Each dictionary of clause 13 is described by its entries and their kinds of values, and rules
+that need more than one entry are code. Criteria are checked but never evaluated.
+
+**What was tested.** pypdf reads everything that the example contains; the sound is decoded with Python's `wave`, the
+posters are compared with a projection calculated with NumPy, and veraPDF accepts tagged screen, 3D and rich media
+annotations. **What was not:** no program available for development plays renditions or shows 3D artwork. The 3D file of the
+example is only a header, an empty scene. M39 contains the test in Acrobat Reader with a real model.

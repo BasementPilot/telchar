@@ -22,8 +22,8 @@ field. `Document::actions` lists all actions, so that a program can see what a f
 **The catalog's `OpenAction` is an array or an action.** A named destination therefore
 becomes a GoTo action (Table 29 permits no names or strings).
 
-**Deprecated and multimedia actions are not written:** sound, movie, rendition, 3D and
-rich media. They are recognized when reading. The platform-specific entries of launch
+**Deprecated actions are not written:** sound and movie. They are recognized when
+reading. Rendition, 3D view and rich media actions came with ADR 0032. The platform-specific entries of launch
 actions (`Win`, `Mac`, `Unix`) are not written either (ADR 0028).
 
 **Transitions have only the directions of Table 164.** A combination that the table does

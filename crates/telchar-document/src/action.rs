@@ -18,14 +18,18 @@
 //! ```
 
 use crate::annotation::AnnotationId;
+use crate::artwork::ViewList;
 use crate::attachment::FileId;
 use crate::fields::LockedFields as FieldSelection;
 use crate::form::{SubmitFormat, SubmitOptions};
+use crate::media::{RenditionAction, RenditionId};
 use crate::navigation::{Destination, Target, Targets, target_entry, uri_ascii};
 use crate::optional::LayerId;
 use crate::part::PartId;
 use crate::presentation::{ArticleId, Transition};
+use crate::rich_media::RichMediaCommand;
 use crate::structure::err;
+use crate::view3d::ViewTarget;
 use telchar_syntax::{Dictionary, Object, ObjectId, PdfString, Result, encode_text_string};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -124,6 +128,19 @@ pub enum Action {
     },
     /// Reads values of form fields from an FDF or XFDF file (12.7.6.4).
     ImportData(FileId),
+    /// Plays or stops a rendition in a screen annotation (12.6.4.14).
+    Rendition(RenditionAction),
+    /// Shows a view of the 3D model in a 3D or rich media annotation
+    /// (12.6.4.16).
+    GoToView {
+        /// The annotation.
+        annotation: AnnotationId,
+        /// The view.
+        view: ViewTarget,
+    },
+    /// Sends a command to a rich media annotation (12.6.4.18). Needs
+    /// PDF 2.0.
+    RichMediaCommand(RichMediaCommand),
     /// Several actions, one after the other (`Next`, 12.6.2).
     Sequence(Vec<Action>),
 }
@@ -377,6 +394,13 @@ pub(crate) struct Known {
     /// The document parts, and whether they have pages.
     pub(crate) parts: BTreeMap<PartId, bool>,
     pub(crate) scripts: BTreeSet<ScriptId>,
+    pub(crate) renditions: BTreeSet<RenditionId>,
+    /// The screen annotations.
+    pub(crate) screens: BTreeSet<ObjectId>,
+    /// The views of 3D and rich media annotations, with their names.
+    pub(crate) views: BTreeMap<ObjectId, ViewList>,
+    /// The instances of rich media annotations by configuration.
+    pub(crate) instances: BTreeMap<ObjectId, Vec<Vec<ObjectId>>>,
     /// Whether the document has the version 2.0.
     pub(crate) is_pdf_2: bool,
 }
@@ -629,6 +653,54 @@ impl Action {
                 d.with("Flags", flags | format)
             }
             Self::ImportData(file) => action("ImportData").with("F", known.file(*file, true)?),
+            Self::Rendition(rendition) => {
+                let screen = rendition.annotation.object;
+                if !known.screens.contains(&screen) || !known.annotations.contains(&screen) {
+                    return Err(err("a rendition plays in a screen annotation of a page (AN, Table 218)"));
+                }
+                let (operation, of) = rendition.operation.entries();
+                let mut d = action("Rendition").with("OP", operation).with("AN", screen);
+                if let Some(of) = of {
+                    if !known.renditions.contains(&of) {
+                        return Err(err("the rendition was not added to this document"));
+                    }
+                    d.set("R", of.0);
+                }
+                if let Some(script) = &rendition.script
+                    && let Some(script) = script_action(script, &known.scripts)?.get("JS")
+                {
+                    d.set("JS", script.clone());
+                }
+                d
+            }
+            Self::GoToView { annotation, view } => {
+                let views = known.views.get(&annotation.object);
+                let views = views.filter(|_| known.annotations.contains(&annotation.object));
+                let views = views.ok_or_else(|| err("the view belongs to no 3D annotation of a page (Table 220)"))?;
+                let exists = match view {
+                    ViewTarget::Index(index) => *index < views.len(),
+                    ViewTarget::Name(name) => views.iter().any(|(_, other)| other == name),
+                    _ => true,
+                };
+                if !exists {
+                    return Err(err(format!("the 3D artwork does not have the view {view:?} (V, Table 220)")));
+                }
+                action("GoTo3DView").with("TA", annotation.object).with("V", view.to_object())
+            }
+            Self::RichMediaCommand(command) => {
+                let annotation = command.annotation.object;
+                let instances = known.instances.get(&annotation);
+                let instances = instances.filter(|_| known.annotations.contains(&annotation));
+                let instances =
+                    instances.ok_or_else(|| err("a command needs a rich media annotation of a page (Table 222)"))?;
+                let mut d = action("RichMediaExecute").with("TA", annotation).with("CMD", command.to_dictionary()?);
+                if let Some(index) = command.instance {
+                    let instance = instances.get(index.configuration).and_then(|c| c.get(index.instance));
+                    let missing = || err("the rich media do not have this instance (TI, Table 222)");
+                    d.set("TI", *instance.ok_or_else(missing)?);
+                }
+                d
+            }
             Self::Sequence(_) => return Err(err("nested sequences are written as one")),
         })
     }

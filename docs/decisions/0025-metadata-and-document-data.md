@@ -28,7 +28,7 @@ template is the work of the program that does this; `Unsupported("12.7.7")`), ta
 the structure) and beads. Form fields on templates, and pages made from them in
 existing files, came with ADR 0030.
 
-**Name trees.** All ten trees are read and checked. `Renditions` is written with multimedia (M38).
+**Name trees.** All ten trees are read and checked. `Renditions` is written since ADR 0032.
 `AlternatePresentations`, `IDS` and `URLS` are deprecated and not written. `Limits` that are wrong are reported for leaves
 and intermediate nodes, but they do not prevent reading: all nodes are visited.
 

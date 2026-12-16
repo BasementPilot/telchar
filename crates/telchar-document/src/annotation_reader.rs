@@ -5,14 +5,16 @@ use crate::annotation::{Annotation, AnnotationBorder, AnnotationId, Point, Quad}
 use crate::annotation_path::CurvedPath;
 use crate::annotation_writer::check_reply;
 use crate::appearance::{BorderStyle, DeviceColor};
+use crate::artwork::{CommentedView, markup_data};
 use crate::builder::DocumentBuilder;
 use crate::fields::form;
 use crate::form_reader::rich_text;
 use crate::geometry::Rect;
+use crate::navigation::Targets;
 use crate::reader::{Document, PageInfo};
 use crate::rich_text::RichText;
 use crate::signature::AllowedChanges;
-use crate::structure::err;
+use crate::structure::{Resolved, err};
 use telchar_file::{Access, IncrementalUpdate, PdfFile, Random};
 use telchar_syntax::{Dictionary, Error, ErrorKind, Name, Object, ObjectId, PdfDate, Result, decode_text_string};
 use std::collections::{BTreeMap, BTreeSet};
@@ -409,9 +411,21 @@ impl Annotator<'_, '_> {
             annotation.reply = Some(reply);
             check_reply(&annotation, target.as_ref())?;
         }
+        // The model of a comment can be in the document already.
+        let commented = annotation.commented_view.filter(|v| v.annotation.existing);
+        let data = commented.map(|view| self.existing_view(view, &on_page)).transpose()?;
+        if data.is_some() {
+            annotation.commented_view = None;
+            if !annotation.is_markup() || annotation.geographic || annotation.measurement.is_some() {
+                return Err(err("only markup annotations are comments on 3D views, and nothing else (Table 173)"));
+            }
+        }
         let parent = self.page_placeholder(page)?;
         let id = self.builder.reserve();
-        let built = self.builder.build_annotation(&annotation, id)?;
+        let mut built = self.builder.build_annotation(&annotation, id)?;
+        if let Some(data) = data {
+            built.dict.set("ExData", data);
+        }
         self.builder.set_object(id, built.dict.with("P", parent))?;
         self.added.push((page, id));
         if let Some((window, dict)) = built.popup {
@@ -419,6 +433,27 @@ impl Annotator<'_, '_> {
             self.added.push((page, window));
         }
         Ok(AnnotationId::new(id))
+    }
+
+    /// `ExData` for a comment on a view of a 3D annotation of the document
+    /// (Table 324).
+    fn existing_view(&mut self, comment: CommentedView, on_page: &[Object]) -> Result<Dictionary> {
+        let file = self.document.file();
+        let id = comment.annotation.object;
+        if self.removed.contains(&id) || !on_page.iter().any(|o| o.as_reference() == Some(id)) {
+            return Err(err("the comment and the 3D annotation shall be on the same page (3DA, Table 324)"));
+        }
+        let Some((stream, artwork)) = self.document.artwork_stream(&file.get_dictionary(id)?)? else {
+            return Err(err("the comment is not about a 3D annotation (3DA, Table 324)"));
+        };
+        let views = artwork.dict.get("VA").map(|o| file.resolve(o)).transpose()?;
+        let view = views.as_ref().and_then(Object::as_array).and_then(|v| v.get(comment.view));
+        // Viewers only show the comment while this very object is shown.
+        let view = view.and_then(Object::as_reference).ok_or_else(|| {
+            err(format!("the 3D artwork {stream} has no view {} that a comment can refer to", comment.view))
+        })?;
+        let checksum = telchar_file::md5::md5(&crate::decode::decode_stream(&artwork)?);
+        Ok(markup_data(self.placeholder(id), self.placeholder(view), checksum))
     }
 
     /// Removes an annotation of the document, its window, all replies to it,
@@ -473,6 +508,30 @@ impl Annotator<'_, '_> {
         Ok(self)
     }
 
+    /// The actions of new screen annotations, which can refer to everything
+    /// that is new and to the pages and fields of the document.
+    fn write_actions(&mut self) -> Result<()> {
+        if self.builder.names.has_renditions() {
+            return Err(err("renditions with a name cannot be added to an existing document (Renditions, 7.7.4)"));
+        }
+        let used = self.builder.media.actions.values().any(|a| a.activate.is_some() || !a.events.is_empty());
+        if !used {
+            return Ok(());
+        }
+        let pages = (0..self.pages.len()).map(|page| self.page_placeholder(page)).collect::<Result<Vec<_>>>()?;
+        let fields = self.document.form()?.map(|f| f.fields).unwrap_or_default();
+        let fields = fields.into_iter().map(|f| f.name).collect();
+        let added: BTreeSet<ObjectId> = self.added.iter().map(|(_, id)| *id).collect();
+        let (structure, known) = (Resolved::default(), self.builder.known(added.clone(), fields));
+        let targets = Targets { pages: &pages, structure: &structure, known: &known };
+        for id in added {
+            let mut dict = self.builder.object_dictionary(id)?.clone();
+            self.builder.write_annotation_actions(id, targets, &mut dict)?;
+            *self.builder.object_dictionary(id)? = dict;
+        }
+        Ok(())
+    }
+
     /// Writes the document with the changes as an incremental update.
     pub fn finish(mut self) -> Result<Vec<u8>> {
         let file = self.document.file();
@@ -480,6 +539,7 @@ impl Annotator<'_, '_> {
             return Ok(file.input().to_vec());
         }
         let structure = self.number_tagged()?;
+        self.write_actions()?;
         let mut update = IncrementalUpdate::new(file);
         if let Some(random) = self.random.take() {
             update.set_random(random);

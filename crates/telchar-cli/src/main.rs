@@ -22,6 +22,8 @@
 //! telchar measures <file>  the scales of drawings and the positions of maps
 //! telchar annotations <file>
 //!                           the annotations of each page
+//! telchar media <file>     sound, video and 3D artwork, with the views;
+//!                           `files --extract` writes the files
 //! telchar actions <file>   what the file does when it is opened, printed,
 //!                           clicked and so on, with its scripts; nothing
 //!                           is executed
@@ -57,8 +59,8 @@
 use telchar::document::{AllowedChanges, SignatureKind, SignatureReport, TimeSource, VerificationOptions};
 use telchar::document::{
     AnnotationInfo, ChoiceKind, CollectionFile, CollectionValue, Document, Fdf, FdfScripts, FieldInfo, FieldSelection,
-    FieldType, FieldValue, FileEntry, Measure, NameTree, Permissions, PieceInfo, Redacted, RedactionOptions,
-    StructureKid, WtpdfLevel, XmpProperty, XmpValue,
+    FieldType, FieldValue, FileEntry, Measure, MediaInfo, MultimediaKind, NameTree, Permissions, PieceInfo, Redacted,
+    RedactionOptions, StructureKid, ViewInfo, WtpdfLevel, XmpProperty, XmpValue,
 };
 use telchar::file::{CryptMethod, Random, SecurityHandler};
 use telchar::pki::{Certificate, chain::Store, envelope::KeyRecipient, pkcs12::KeyStore};
@@ -100,7 +102,7 @@ fn main() -> ExitCode {
     let password = password.or_else(|| std::env::var("TELCHAR_PASSWORD").ok()).unwrap_or_default();
     let (Some(command), Some(path)) = (args.first(), args.get(1)) else {
         eprintln!(
-            "usage: telchar <info|check|wtpdf|tags|pages|objects|metadata|names|files|collection|layers|parts|requirements|measures|annotations|actions|fields|fill|export|import|redact|signatures> <file.pdf> [<name>=<value>...|<data.fdf>] [--password <password>] [--key <file>] [--trust <certificates.pem>] [--extract <folder>] [--output <file.pdf>] [--font <file>]"
+            "usage: telchar <info|check|wtpdf|tags|pages|objects|metadata|names|files|collection|layers|parts|requirements|measures|annotations|media|actions|fields|fill|export|import|redact|signatures> <file.pdf> [<name>=<value>...|<data.fdf>] [--password <password>] [--key <file>] [--trust <certificates.pem>] [--extract <folder>] [--output <file.pdf>] [--font <file>]"
         );
         return ExitCode::from(2);
     };
@@ -358,6 +360,22 @@ fn safe_name(name: &str, index: usize) -> String {
     let device = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str())
         || ["COM", "LPT"].iter().any(|p| stem.strip_prefix(p).is_some_and(|n| n.chars().count() == 1));
     if clean.is_empty() || device { format!("attachment-{}", index + 1) } else { clean.to_owned() }
+}
+
+/// Prints what a rendition can play.
+fn print_media(media: &MediaInfo) {
+    let file = media.file.as_ref().map_or("no file", |f| f.name.as_str());
+    let kind = media.media_type.as_deref().map(|t| format!(" ({t})")).unwrap_or_default();
+    let part = if media.is_section { ", a part of it" } else { "" };
+    println!("    plays {}{}{part}", printable(file), printable(&kind));
+}
+
+/// Prints the views of 3D artwork; `first` is the one that is shown first.
+fn print_views(views: &[ViewInfo], first: Option<usize>) {
+    for (index, view) in views.iter().enumerate() {
+        let first = if first == Some(index) { ", shown first" } else { "" };
+        println!("    view {}{first}", printable(&view.name));
+    }
 }
 
 /// Prints an annotation; `number` finds the number of another one.
@@ -941,6 +959,49 @@ fn run(
             }
             if actions.is_empty() {
                 println!("no actions");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        "media" => {
+            let mut none = true;
+            for (index, page) in doc.pages()?.iter().enumerate() {
+                for media in doc.multimedia(page)? {
+                    none = false;
+                    let title = media.title.or(media.contents).unwrap_or_default();
+                    let title = printable(&title);
+                    match &media.kind {
+                        MultimediaKind::Screen(renditions) => {
+                            println!("page {}, player {title}", index + 1);
+                            renditions.iter().for_each(print_media);
+                        }
+                        MultimediaKind::Artwork(artwork) => {
+                            let (format, size) = (printable(&artwork.format), doc.artwork_data(artwork)?.len());
+                            println!("page {}, 3D artwork {title}: {format}, {size} bytes", index + 1);
+                            print_views(&artwork.views, artwork.first_view);
+                        }
+                        MultimediaKind::RichMedia { assets, configurations, views } => {
+                            println!("page {}, rich media {title}", index + 1);
+                            for scene in configurations {
+                                let name = printable(scene.name.as_deref().unwrap_or_default());
+                                let files = scene.instances.iter().map(|(kind, file)| format!("{file} ({kind})"));
+                                let files = printable(&files.collect::<Vec<_>>().join(", "));
+                                println!("    scene {name}: {}, {files}", printable(&scene.kind));
+                            }
+                            for (name, _) in assets {
+                                println!("    file {}", printable(name));
+                            }
+                            print_views(views, None);
+                        }
+                    }
+                }
+            }
+            for (name, renditions) in doc.renditions()? {
+                none = false;
+                println!("rendition {}", printable(&name));
+                renditions.iter().for_each(print_media);
+            }
+            if none {
+                println!("no media");
             }
             Ok(ExitCode::SUCCESS)
         }

@@ -418,7 +418,7 @@ fn diagnostics_of_names() {
             "an embedded file with EF",
         ),
         ("/Names<</Renditions<</Names[<FEFF0061> 1]>>>>".to_owned(), vec![], "7.7.4", "shall be a rendition"),
-        (tree("Renditions", "<</S/MR>>"), vec![], "7.7.4", "UTF-16BE"),
+        (tree("Renditions", "<</S/SR/R[]>>"), vec![], "7.7.4", "UTF-16BE"),
         ("/Names<</Templates 1>>".to_owned(), vec![], "7.9.6", "Templates: tree nodes"),
         ("/Names<</Template<<>>>>".to_owned(), vec![], "7.7.4", "Template"),
     ] {

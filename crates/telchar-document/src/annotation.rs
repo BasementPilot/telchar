@@ -35,12 +35,15 @@
 
 use crate::annotation_path::CurvedPath;
 use crate::appearance::{BorderStyle, DeviceColor};
+use crate::artwork::{ArtworkAnnotation, CommentedView, MeasurementId};
 use crate::attachment::FileAttachment;
 use crate::form::TextStyle;
 use crate::geometry::{Matrix, Rect};
 use crate::graphics::BlendMode;
 use crate::measure::RectilinearMeasure;
+use crate::media::ScreenAnnotation;
 use crate::optional::OptionalContent;
+use crate::rich_media::RichMediaAnnotation;
 use crate::rich_text::RichText;
 use crate::text::FontId;
 use telchar_syntax::{ObjectId, PdfDate};
@@ -630,6 +633,13 @@ pub enum AnnotationKind {
         /// annotation rectangle (`RO`).
         form: Option<ObjectId>,
     },
+    /// A region where media play, and which starts actions (12.5.6.18).
+    Screen(ScreenAnnotation),
+    /// A 3D model (12.5.6.25, 13.6.2).
+    Artwork(Box<ArtworkAnnotation>),
+    /// Rich media: sound, video and 3D models with scripts (13.7.2). Needs
+    /// PDF 2.0.
+    RichMedia(RichMediaAnnotation),
 }
 
 /// A window with the text of an annotation (12.5.6.14).
@@ -712,6 +722,13 @@ pub struct Annotation {
     /// Whether the annotation belongs to geographic data
     /// (`ExData` `MarkupGeo`, Table 173). Needs PDF 2.0.
     pub geographic: bool,
+    /// The view of a 3D model that this is a comment on (`ExData`
+    /// `Markup3D`), see [`Annotation::with_commented_view`].
+    pub commented_view: Option<CommentedView>,
+    /// The measurement in the space of a 3D model that this projection
+    /// annotation is the comment of (`ExData` `3DM`), see
+    /// [`Annotation::with_measurement`].
+    pub measurement: Option<MeasurementId>,
 }
 
 const YELLOW: DeviceColor = DeviceColor::Rgb(1.0, 0.85, 0.2);
@@ -728,7 +745,10 @@ impl Annotation {
             | AnnotationKind::File(_)
             | AnnotationKind::Projection { .. }
             | AnnotationKind::Watermark { .. }
-            | AnnotationKind::PrinterMark { .. } => None,
+            | AnnotationKind::PrinterMark { .. }
+            | AnnotationKind::Screen(_)
+            | AnnotationKind::Artwork(_)
+            | AnnotationKind::RichMedia(_) => None,
             _ => Some(RED),
         };
         let typewriter = matches!(&kind, AnnotationKind::FreeText(text) if text.typewriter);
@@ -758,6 +778,8 @@ impl Annotation {
             measure: None,
             rich: None,
             geographic: false,
+            commented_view: None,
+            measurement: None,
         }
     }
 

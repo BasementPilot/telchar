@@ -3,6 +3,7 @@
 
 use crate::builder::{DocumentBuilder, PageBuilder};
 use crate::content::{check_nesting, parse_content};
+use crate::media::utf16;
 use crate::navigation::{build_tree, walk_tree};
 use crate::reader::{Document, PageInfo};
 use crate::structure::err;
@@ -77,6 +78,24 @@ pub(crate) struct Names {
     /// Templates by index, and the name of each.
     pub(crate) templates: BTreeMap<Vec<u8>, usize>,
     appearances: BTreeMap<Vec<u8>, ObjectId>,
+    renditions: BTreeMap<Vec<u8>, ObjectId>,
+}
+
+impl Names {
+    /// Names a rendition. Table 32 requires the encoding UTF-16BE.
+    pub(crate) fn add_rendition(&mut self, name: &str, rendition: ObjectId) -> Result<()> {
+        let key = utf16(name).as_bytes().to_vec();
+        if name.is_empty() || self.renditions.contains_key(&key) {
+            return Err(err(format!("the name '{name}' of a rendition is empty or used twice (7.9.6)")));
+        }
+        self.renditions.insert(key, rendition);
+        Ok(())
+    }
+
+    /// Whether a rendition has a name.
+    pub(crate) fn has_renditions(&self) -> bool {
+        !self.renditions.is_empty()
+    }
 }
 
 fn insert<T>(tree: &mut BTreeMap<Vec<u8>, T>, name: &str, value: T) -> Result<()> {
@@ -138,6 +157,7 @@ impl DocumentBuilder {
             (NameTree::Appearances, names.appearances.into_iter().collect()),
             (NameTree::Pages, resolve(names.pages, pages)?),
             (NameTree::Templates, resolve(names.templates, templates)?),
+            (NameTree::Renditions, names.renditions.into_iter().collect()),
         ];
         let mut out = Vec::new();
         for (tree, entries) in trees {

@@ -49,8 +49,9 @@ Rich text came later (ADR 0019).
 Measurements came with ADR 0017, curved paths (`Path`) and projection
 annotations with ADR 0027.
 
-**Not created:** screen, 3D and rich media annotations, and the deprecated
-types (sound, movie, trap network).
+Screen, 3D and rich media annotations came with ADR 0032.
+
+**Not created:** the deprecated types (sound, movie, trap network).
 
 **Checked without Telchar.** `tools/verify_annotations.py` reads the examples with
 pypdf and MuPDF, checks colours, checks that every annotation changes the page

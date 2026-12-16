@@ -26,12 +26,12 @@ can list and edit the annotation. An own icon is a name together with a form XOb
 its own for all notes.
 
 **No additional actions for other annotations.** 12.6.3 speaks of "selected types of annotations", and the only tables with the
-entry `AA` are those of widgets (Table 191) and screen annotations (Table 190). Widgets have them, screen annotations come with
-the multimedia milestone. Telchar does not write `AA` elsewhere. It reads them everywhere, and reports the events `Fo`
+entry `AA` are those of widgets (Table 191) and screen annotations (Table 190). Widgets have them, screen annotations have
+them since ADR 0032. Telchar does not write `AA` elsewhere. It reads them everywhere, and reports the events `Fo`
 and `Bl` outside of widgets (Table 197).
 
 **Projection annotations** are written with their common entries and an optional appearance. Their external data
-(`ExData` with `3DM`) belongs to 3D measurements.
+(`ExData` with `3DM`) belongs to 3D measurements (ADR 0032).
 
 **Tests.** pypdf and PDFium read the entries, borders, points and all three appearances; PDFium, MuPDF and the Windows engine
 draw the page, and the curves are compared with `Path`. veraPDF accepts the declared variant for both conformance levels.

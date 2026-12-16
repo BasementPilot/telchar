@@ -144,8 +144,14 @@ impl AnnotationBorder {
 
 impl Annotation {
     /// Whether this is a markup annotation (Table 171).
-    fn is_markup(&self) -> bool {
+    pub(crate) fn is_markup(&self) -> bool {
         !matches!(self.kind, AnnotationKind::Watermark { .. } | AnnotationKind::PrinterMark { .. })
+            && !self.is_multimedia()
+    }
+
+    /// Whether this plays media or shows 3D artwork.
+    fn is_multimedia(&self) -> bool {
+        matches!(self.kind, AnnotationKind::Screen(_) | AnnotationKind::Artwork(_) | AnnotationKind::RichMedia(_))
     }
 
     /// `BS` (Table 168).
@@ -191,7 +197,7 @@ impl Annotation {
                 | AnnotationKind::Watermark { .. }
                 | AnnotationKind::PrinterMark { .. }
                 | AnnotationKind::Stamp { stamp: Stamp::Snapshot(_), .. }
-        );
+        ) || self.is_multimedia();
         if normal.is_some() && has_form {
             return Err(err("the type of the annotation already has a form that it shows"));
         }
@@ -354,6 +360,9 @@ impl DocumentBuilder {
                     Dictionary::new().with("Subtype", Object::name("Stamp")).with("IT", Object::name("StampSnapshot"));
                 (*rect, entries, Some(*form))
             }
+            AnnotationKind::Screen(screen) => (screen.rect, screen.entries(self, id)?, Some(screen.form)),
+            AnnotationKind::Artwork(artwork) => (artwork.rect, artwork.entries(self, id)?, Some(artwork.form)),
+            AnnotationKind::RichMedia(media) => (media.rect, media.entries(self, id)?, Some(media.form)),
             _ => {
                 if matches!(a.kind, AnnotationKind::Note { .. }) {
                     bits |= flags::NO_ZOOM | flags::NO_ROTATE;
@@ -429,7 +438,33 @@ impl DocumentBuilder {
                 Some((window, entries))
             }
         };
+        self.external_data(a, id, &mut dict)?;
         Ok(Built { dict, popup })
+    }
+
+    /// `ExData` (Tables 173, 324 and 332).
+    fn external_data(&mut self, a: &Annotation, id: ObjectId, dict: &mut Dictionary) -> Result<()> {
+        let kinds = [a.geographic, a.commented_view.is_some(), a.measurement.is_some()];
+        match kinds.iter().filter(|used| **used).count() {
+            0 => return Ok(()),
+            1 if a.is_markup() => {}
+            1 => return Err(err("only markup annotations have external data (Table 173)")),
+            _ => return Err(err("an annotation belongs to geographic data, a 3D view or a measurement (Table 173)")),
+        }
+        let data = if let Some(view) = a.commented_view {
+            self.commented_view(view)?
+        } else if let Some(measurement) = a.measurement {
+            if !matches!(a.kind, AnnotationKind::Projection { .. }) {
+                return Err(err("the comment of a 3D measurement is a projection annotation (13.6.7.4)"));
+            }
+            self.measurement_comment(measurement, id)?
+        } else {
+            self.require_2_0("markup of geographic data (Table 173)")?;
+            let data = Dictionary::new().with("Type", Object::name("ExData"));
+            data.with("Subtype", Object::name("MarkupGeo"))
+        };
+        dict.set("ExData", data);
+        Ok(())
     }
 
     /// An appearance dictionary (Table 170).
@@ -482,20 +517,12 @@ impl DocumentBuilder {
                 _ => dict.set("RC", encode_text_string(&rich.to_xml()?)),
             }
         }
-        if a.geographic {
-            if !a.is_markup() {
-                return Err(err("only markup annotations have external data (Table 173)"));
-            }
-            self.require_2_0("markup of geographic data (Table 173)")?;
-            let data = Dictionary::new().with("Type", Object::name("ExData"));
-            dict.set("ExData", data.with("Subtype", Object::name("MarkupGeo")));
-        }
         match a.kind {
             AnnotationKind::Watermark { .. }
             | AnnotationKind::PrinterMark { .. }
             | AnnotationKind::Projection { .. }
             | AnnotationKind::State(_) => {}
-            _ if a.color.is_none() && matches!(a.kind, AnnotationKind::File(_)) => {}
+            _ if a.color.is_none() && (a.is_multimedia() || matches!(a.kind, AnnotationKind::File(_))) => {}
             _ => dict.set("C", color_array(a.color)?),
         }
         if a.opacity < 1.0 && (a.is_markup() || self.version() >= Version::PDF_2_0) {
@@ -721,7 +748,10 @@ impl DocumentBuilder {
             | AnnotationKind::File(_)
             | AnnotationKind::Projection { .. }
             | AnnotationKind::Watermark { .. }
-            | AnnotationKind::PrinterMark { .. } => Err(err("this type of annotation is not drawn")),
+            | AnnotationKind::PrinterMark { .. }
+            | AnnotationKind::Screen(_)
+            | AnnotationKind::Artwork(_)
+            | AnnotationKind::RichMedia(_) => Err(err("this type of annotation is not drawn")),
         }
     }
 

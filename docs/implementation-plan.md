@@ -24,7 +24,7 @@ below close them.
 ## (done) M13 signatures and integrity (ADR 0007). Follow-ups: PKCS #12 keys, legal attestations (12.8.7), seed values
 ## (done) M14 linearization, attached files, layers (ADR 0008). Follow-ups: related files, hint tables for threads, thumbnails and renditions
 ## (done) M15 interactive forms (ADR 0009). Follow-ups: button icons, rich text
-## (done) M16 annotations (ADR 0010). Follow-ups: curved paths, screen, 3D and rich media annotations, tagging annotations in existing files
+## (done) M16 annotations (ADR 0010). Follow-ups: curved paths, tagging annotations in existing files
 ## (done) M17 image gaps (ADR 0011). Follow-ups: `Interpolate`, colour chunks of PNG without a profile
 ## (done) M18 font gaps (ADR 0012)
 ## (done) M19 actions and presentations (ADR 0013). Follow-ups: events of annotations other than widgets, scripts in streams
@@ -42,22 +42,22 @@ below close them.
 ## (done) M31 metadata and document data (ADR 0025).
 ## (done) M32 structure (ADR 0026)
 
-## (done) M33 annotations (ADR 0027). Follow-ups: additional actions of screen annotations and `ExData` of projections (with M38), what only a viewer can show (with M39)
+## (done) M33 annotations (ADR 0027). Follow-up: what only a viewer can show (with M39)
 ## (done) M34 forms and actions (ADR 0028). Follow-up: what only a viewer can show (with M39)
 ## (done) M35 security (ADR 0029). Follow-up: a check with Acrobat Reader (with M39)
 ## (done) M36 changing existing files (ADR 0030). Follow-up: portfolios and hybrid files in Acrobat Reader (with M39)
 ## (done) M37 fonts (ADR 0031)
+## (done) M38 multimedia and 3D (ADR 0032). Follow-up: playing the media and showing a real model in a viewer (with M39)
 
 ## Next: closing the gaps in PDF 2.0
 
 Every limitation in CONFORMANCE.md belongs to a milestone here or to "Left out on purpose"
 below. A milestone that closes a gap removes it from the matrix; one that finds a new gap adds it to both.
-M38 to M39 come in this order, unless something else is needed first. A milestone can be split into several commits.
+A milestone can be split into several commits.
 
 | # | Milestone | Clauses | What is missing | Checked with, besides MuPDF and pypdf |
 |---|---|---|---|---|
-| M38 | Multimedia and 3D | 13, 12.5.6.18, 12.5.6.24, 12.5.6.25, 12.6.4.14, 12.6.4.16, 12.6.4.18, 12.10 | Screen annotations with renditions and additional actions, 3D annotations with views, rich media, their actions, geospatial data of 3D, `ExData` of 3D markup. The media are embedded, not interpreted | Acrobat Reader |
-| M39 | Tests that no program here could do | 7.5.8.4, 12.2–12.10, 14.12, ISO/TS 32003, 32004 | Layers by zoom and language, `ListMode`, `BM`, rollover and down appearances, also of buttons; sending and importing form data; portfolios, presentation steps, remote targets, measures, maps and printing of watermarks in a viewer; AES-GCM and integrity protection in a second reader; editing rich text; alternate images when printing; canonical equivalence of folder names | Acrobat Reader |
+| M39 | Tests that no program here could do | 7.5.8.4, 12.2–12.10, 13, 14.12, ISO/TS 32003, 32004 | Layers by zoom and language, `ListMode`, `BM`, rollover and down appearances, also of buttons; sending and importing form data; portfolios, presentation steps, remote targets, measures, maps and printing of watermarks in a viewer; AES-GCM and integrity protection in a second reader; editing rich text; alternate images when printing; renditions, 3D views, comments and measurements on them, the handedness of cameras and rich media, with a real U3D or PRC model; canonical equivalence of folder names | Acrobat Reader |
 
 After that: PDF/A-4 and PDF/UA-2 identification schemas, checked with veraPDF.
 
