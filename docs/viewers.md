@@ -9,11 +9,17 @@ but files should also work there.
 - Layers: the language of the system chooses a layer, `ListMode`, groups of which one is visible.
 - Fields: typing, comb fields, lists, check boxes, radio buttons, reset; rollover and down appearances and
   captions of buttons. `telchar check` reports nothing for the saved file.
+- Layers that depend on the zoom, and layers that are only printed.
 - Submitting as FDF, HTML with `POST`, XFDF and PDF; importing FDF.
 - Blend modes of annotations, `Invert` and `Outline` highlighting of links.
-- Presentations forward: transitions and steps (`PresSteps`).
+- Presentations: steps (`PresSteps`) with their transitions, forward and back, if the pages have no transitions.
 - Collections: columns, values, order, folders, initial document.
 - Opening files with AES-256-CBC, also with integrity protection or with only the attached files encrypted.
+- Signatures: certification, a second signature, time-stamps and validation data. The signatures are intact and
+  the document unchanged; the signers are "unknown" because the certificates are test certificates.
+- Printing: watermarks with `FixedPrint` and printer's marks; alternate images for printing are in the output
+  (tested with "Microsoft Print to PDF"), although the preview shows the other version.
+- Links to pages and named destinations of other files, to embedded files and back to the file around them.
 - Measuring with the scale in the file, also free distances; positions on maps that are described with `WKT`.
 
 ## Differences, and what Telchar does
@@ -29,17 +35,23 @@ but files should also work there.
 | writes the free entry of object 0 in cross-reference streams without its generation | allowed (Table 18); the check accepts it |
 | cannot decrypt files with AES-256-CBC without `Length` in the encryption dictionary | it is written, although Table 20 has it only for older methods |
 | does not know AES-GCM (ISO/TS 32003) and asks for a newer version | files for Acrobat need `Aes256Cbc`, the default |
+| ignores a signature if the seed values of its field have `V` as an integer, which Table 237 demands | note at `SeedValues::version`; the example leaves the entry out |
+| reports that a font could not be extracted if a simple TrueType font of form fields has no `OS/2` table | programs for simple fonts contain it |
+| does not play media without permission for temporary files (`TF`) | note at `MediaClip::with_temporary_files`; the example permits them |
+| sends no values when submitting with `GET` | note at `SubmitFormat::HtmlGet` |
+| does not know `GoToDp` | note at `Action::GoPart` |
+| warns about every entry of `Requirements` that it does not know, also with `Penalty` 0 | none |
+| stops responding in full-screen mode when pages have transitions (`Trans`), in both directions and at different pages; a file that MuPDF made does the same, and without transitions all steps work | none; a presentation for Acrobat should do without page transitions |
 | ignores `CharSet` and `SubmitCoordinates` when submitting | none |
 | shows no rollover and down appearances of markup annotations and links, and no rounded borders of links | none |
 
 ## Open
 
-- A document with several pages and an embedded font for form fields (`presentation.pdf`) can make a freshly
-  started Acrobat report that an embedded font could not be extracted. The pages look right. It also happens
-  with Arial as the embedded font, so the cause is not the font data; it has not been reproduced with a file
-  that another program made.
-- Acrobat stopped responding once in full-screen mode, after the last page was reached and the user went back.
-  Going back through the steps is therefore not confirmed.
-- Not tested yet: layers below their zoom range, submitting with `GET`, printing (fixed print, alternate
-  images), remote and embedded targets, media and 3D, whether Acrobat
-  checks the integrity protection of files that it opens, encryption for recipients, signatures, equivalent folder names.
+- A page from a template makes a certification with `P` 2 invalid in Acrobat (`signed-rules.pdf`), although
+  12.8.2.2 permits it and Acrobat itself lists "1 page created from templates". Copying the content stream or
+  other entries of the page made no difference.
+- A form font with CFF outlines can still cause the message about fonts. An OpenType program instead of a bare
+  CFF program avoids it.
+- Not tested yet: playing media and 3D, for which the user has to trust the document, with a real U3D or PRC
+  model; whether Acrobat checks the integrity protection of files that it opens; encryption for recipients;
+  equivalent folder names.

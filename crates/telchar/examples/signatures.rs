@@ -142,7 +142,6 @@ fn seeds() -> Result<SeedValues> {
     Ok(SeedValues {
         formats: Some(Seed::required(vec![text("adbe.pkcs7.detached")])),
         digests: Some(Seed::required(vec![Hash::Sha256, Hash::Sha384, Hash::Sha512])),
-        version: Some(Seed::required(3)),
         certificate: Some(CertificateSeed {
             issuers: Some(Seed::required(vec![certificate("root.pem")?])),
             names: Some(Seed::required(vec![(text("O"), text("Telchar Test"))])),

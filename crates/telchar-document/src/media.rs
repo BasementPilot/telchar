@@ -525,7 +525,8 @@ impl MediaClip {
     }
 
     /// Sets when the viewer may write a temporary file. Most players of
-    /// sound and video need one.
+    /// sound and video need one: without this, Acrobat Reader refuses to play
+    /// the clip.
     #[must_use]
     pub fn with_temporary_files(mut self, allowed: TemporaryFiles) -> Self {
         let mut kind = &mut self.kind;

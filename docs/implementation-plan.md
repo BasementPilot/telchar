@@ -35,7 +35,7 @@ below close them.
 ## (done) M24 forms data format (ADR 0018). Follow-ups: pages from templates, icons, East Asian encodings
 ## (done) M25 rich text (ADR 0019). Follow-ups: tab stops at given positions
 ## (done) M26 applying redactions (ADR 0020)
-## (done) M27 images (ADR 0021). Follow-ups: printing of alternate images in a viewer (M39)
+## (done) M27 images (ADR 0021)
 ## (done) M28 image filters (ADR 0022). Follow-ups: JPEG 2000 samples with 32 to 38 bits, and the colour spaces of ITU-T T.801 (not in `spec/`)
 ## (done) M29 content and graphics (ADR 0023). Follow-up: halftones in a program that applies them (Ghostscript)
 ## (done) M30 colour and print production (ADR 0024). Follow-up: spectral data with ISO 17972-4 and real CxF/X-4 files
@@ -57,7 +57,7 @@ A milestone can be split into several commits.
 
 | # | Milestone | Clauses | What is missing | Checked with, besides MuPDF and pypdf |
 |---|---|---|---|---|
-| M39 | Tests that no program here could do | 7.5.8.4, 12.2–12.10, 13, 14.12, ISO/TS 32003, 32004 | Layers by zoom and language, `ListMode`, `BM`, rollover and down appearances, also of buttons; sending and importing form data; portfolios, presentation steps, remote targets, measures, maps and printing of watermarks in a viewer; AES-GCM and integrity protection in a second reader; editing rich text; alternate images when printing; renditions, 3D views, comments and measurements on them, the handedness of cameras and rich media, with a real U3D or PRC model; canonical equivalence of folder names | Acrobat Reader |
+| M39 | Tests that no program here could do | 7.5.8.4, 12.2–12.10, 13, 14.12, ISO/TS 32003, 32004 | Certifications with pages from templates; AES-GCM and integrity protection in a second reader; encryption for recipients; playing renditions, 3D views, comments and measurements on them, the handedness of cameras and rich media, with a real U3D or PRC model; canonical equivalence of folder names | Acrobat Reader |
 
 M39 has begun: what Acrobat Reader confirmed, what it does differently and what is still open is in
 [viewers.md](viewers.md).

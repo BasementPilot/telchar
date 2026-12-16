@@ -135,7 +135,7 @@ def example():
     seeds = signature.seed_value_spec
     flags = fields.SigSeedValFlags
     expected = (
-        flags.SUBFILTER | flags.DIGEST_METHOD | flags.V | flags.REASONS | flags.ADD_REV_INFO)
+        flags.SUBFILTER | flags.DIGEST_METHOD | flags.REASONS | flags.ADD_REV_INFO)
     check("pyHanko reads the flags of the seed values", seeds.flags == expected)
     check("  formats, hash functions and reasons",
           seeds.subfilters == [fields.SigSeedSubFilter.ADOBE_PKCS7_DETACHED]

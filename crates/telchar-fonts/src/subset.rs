@@ -4,7 +4,9 @@
 //! `CIDToGIDMap /Identity`. Unused glyphs become empty, trailing unused glyphs
 //! are dropped, and only the tables PDF requires (`glyf`, `head`, `hhea`,
 //! `hmtx`, `loca`, `maxp`) plus the instruction tables (`cvt `, `fpgm`,
-//! `prep`) are kept.
+//! `prep`) are kept. Programs for simple fonts also have a `cmap` table, and
+//! the `OS/2` table: Acrobat Reader may otherwise report damaged fonts when
+//! such a font is used for form fields.
 
 use crate::font::Font;
 use crate::reader::font_error;
@@ -145,7 +147,11 @@ fn build(font: &Font, glyphs: &BTreeSet<u16>, cmap: Option<Vec<u8>>) -> Result<V
     let mut maxp = font.table(b"maxp").ok_or_else(|| font_error("maxp"))?.to_vec();
     maxp[4..6].copy_from_slice(&num_glyphs.to_be_bytes());
 
-    let mut tables: Vec<([u8; 4], Vec<u8>)> = cmap.map(|data| (*b"cmap", data)).into_iter().collect();
+    let mut tables: Vec<([u8; 4], Vec<u8>)> = Vec::new();
+    if let Some(cmap) = cmap {
+        tables.extend(font.table(b"OS/2").map(|data| (*b"OS/2", data.to_vec())));
+        tables.push((*b"cmap", cmap));
+    }
     for tag in KEPT_TABLES {
         let data = match tag {
             b"glyf" => glyf.clone(),

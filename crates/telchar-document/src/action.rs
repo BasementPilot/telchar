@@ -65,7 +65,8 @@ pub enum Action {
         new_window: Option<bool>,
     },
     /// Goes to the first page of a document part (12.6.4.5), which shall not
-    /// be a group.
+    /// be a group. Acrobat Reader does not know this action; links to pages
+    /// work everywhere.
     GoPart(PartId),
     /// Starts a program or opens a file (12.6.4.6). Most viewers ask first or
     /// refuse.

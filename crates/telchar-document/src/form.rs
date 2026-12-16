@@ -321,7 +321,8 @@ pub enum SubmitFormat {
     Fdf,
     /// Like an HTML form, with a POST request.
     Html,
-    /// Like an HTML form, with a GET request.
+    /// Like an HTML form, with a GET request. Acrobat Reader sends the request
+    /// without the values of the fields.
     HtmlGet,
     /// The XML form of FDF.
     Xfdf,

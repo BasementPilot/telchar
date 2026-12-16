@@ -15,7 +15,7 @@ use telchar::document::{
     RenditionOperation, RichMedia, RichMediaAnnotation, RichMediaCommand, RichMediaConfiguration, RichMediaKind,
     RichMediaSettings, ScreenAnnotation, ScreenOptions, UnitScale, Units3D, View3D, ViewTarget, WidgetEvent,
 };
-use telchar::document::{Axis3D, MediaOffset};
+use telchar::document::{Axis3D, MediaOffset, TemporaryFiles};
 
 const FONT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/fonts/Inter-Regular.ttf");
 /// The size of the box in metres.
@@ -96,7 +96,11 @@ fn sound(doc: &mut DocumentBuilder, font: FontId, tone: FileId) -> telchar::Resu
     let mut page = PageBuilder::new(Rect::a5());
     page.draw_text(doc, font, 18.0, 40.0, 530.0, "Renditions")?;
     let description = MultiLanguageText::new("Two tones").with("de", "Zwei Töne");
-    let clip = MediaClip::file(tone, "audio/wav").with_name("Tones").with_description(description);
+    // Acrobat Reader plays a medium only if it may write a temporary file.
+    let clip = MediaClip::file(tone, "audio/wav")
+        .with_name("Tones")
+        .with_description(description)
+        .with_temporary_files(TemporaryFiles::IfAccessible);
     let hidden = ScreenOptions { window: Some(MediaWindow::Hidden), ..ScreenOptions::default() };
     let loud = PlayOptions { volume: Some(100), ..PlayOptions::default() };
     let whole = Rendition::media(clip.clone())

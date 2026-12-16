@@ -558,6 +558,9 @@ impl PageBuilder {
     }
 
     /// Sets the effect with which this page appears in a presentation.
+    ///
+    /// Acrobat Reader 26.3 can stop responding in full-screen mode when pages
+    /// have transitions, whatever program made the file.
     pub fn set_transition(&mut self, transition: Transition) -> &mut Self {
         self.view.transition = Some(transition);
         self

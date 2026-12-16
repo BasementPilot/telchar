@@ -67,6 +67,9 @@ pub struct SeedValues {
     pub digests: Option<Seed<Vec<Hash>>>,
     /// The seed values that a program has to know (`V`): 1 for PDF 1.5, 2
     /// for PDF 1.7, 3 for PDF 2.0.
+    ///
+    /// Acrobat Reader ignores signatures in fields that have this entry as an
+    /// integer, which PDF 2.0 demands; leave it out of files for Acrobat.
     pub version: Option<Seed<i64>>,
     /// The properties of the certificate (`Cert`).
     pub certificate: Option<CertificateSeed>,

@@ -116,7 +116,8 @@ impl Document<'_> {
     ///
     /// Form fields get other names if the form has fields of their names
     /// already. For signatures this is the same as filling in a form
-    /// (12.8.2.2). [`Document::insert_pages`] has more options.
+    /// (12.8.2.2), but Acrobat Reader then shows a certification that permits
+    /// filling in forms as invalid. [`Document::insert_pages`] has more options.
     pub fn instantiate_template(&self, name: &str, position: usize) -> Result<Vec<u8>> {
         Ok(self.insert_pages(position, &[vec![PageTemplate::new(name)]])?.bytes)
     }

@@ -124,6 +124,10 @@ impl DocumentBuilder {
     ///
     /// The licence of the font shall permit editing, not only previewing and
     /// printing, because others will type with it (`fsType`).
+    ///
+    /// With CFF outlines, Acrobat Reader may report when it opens the file that
+    /// a font could not be extracted, although it shows everything; fonts with
+    /// TrueType outlines avoid that.
     pub fn add_field_font(&mut self, font: FontId) -> Result<FieldFont> {
         self.add_field_font_with(font, "")
     }

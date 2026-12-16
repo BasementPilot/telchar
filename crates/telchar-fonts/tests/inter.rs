@@ -164,6 +164,10 @@ fn subsets_with_a_cmap() {
         assert_eq!(small.glyph_index(other), None, "{other}");
     }
     assert_eq!(subset_with_cmap(&font, &characters).unwrap(), program, "reproducible");
+    // Acrobat needs this table in the fonts of form fields; others do not.
+    assert_eq!(small.table(b"OS/2"), font.table(b"OS/2"));
+    let glyphs = BTreeSet::from([font.glyph_index('A').unwrap()]);
+    assert!(Font::parse(subset(&font, &glyphs).unwrap()).unwrap().table(b"OS/2").is_none());
     // Only characters of the font and of the basic multilingual plane.
     assert!(subset_with_cmap(&font, &BTreeSet::from(['漢'])).is_err());
     assert!(subset_with_cmap(&font, &BTreeSet::from(['😀'])).is_err());
