@@ -2,7 +2,7 @@
 //! with fontTools by `tools/verify_font_formats.py`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
-use telchar_fonts::{Cff, Font, Outlines, Segment};
+use telchar_fonts::{Cff, EmbeddedProgram, Font, Outlines, Segment, open_type_with_names};
 
 fn data(name: &str) -> Vec<u8> {
     std::fs::read(format!("{}/../../tests/fixtures/fonts/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
@@ -166,6 +166,44 @@ fn name_keyed_subsets() {
             assert!(cff.subset_with_names("Test", units, &wrong).is_err());
         }
     }
+}
+
+#[test]
+fn open_type_subsets() {
+    for (name, character) in
+        [("TelcharTestCFF.otf", 'B'), ("TelcharTestCID.otf", '口'), ("TelcharTestType1.pfb", 'E')]
+    {
+        let font = font(name);
+        let glyph = font.glyph_index(character).unwrap();
+        let other = font.num_glyphs() - 1;
+        let names = [("other".to_owned(), other), ("B".to_owned(), glyph)];
+        let program = open_type_with_names(&font, "ABCDEF+Test", &names).unwrap();
+        assert!(program.starts_with(b"OTTO"));
+        assert_eq!(telchar_fonts::checksum(&program), 0xB1B0_AFBA);
+        let small = Font::parse(program.clone()).unwrap();
+        assert_eq!((small.num_glyphs(), small.postscript_name()), (3, Some("ABCDEF+Test")));
+        assert_eq!(small.glyph_index(character), Some(2));
+        assert!(small.cmap().values().all(|g| [1, 2].contains(g)));
+        // All tables that OpenType fonts need, also if the original has not.
+        let mut tags: Vec<_> = small.tables().map(|t| t.tag).collect();
+        tags.sort_unstable();
+        assert_eq!(tags, [b"CFF ", b"OS/2", b"cmap", b"head", b"hhea", b"hmtx", b"maxp", b"name", b"post"].map(|t| *t));
+        for (new, old) in [(0, 0), (1, other), (2, glyph)] {
+            assert_eq!(small.outline(new).unwrap(), font.outline(old).unwrap(), "{name} {new}");
+            assert_eq!(small.advance(new), font.advance(old), "{name} {new}");
+        }
+        let (a, b) = (small.metrics(), font.metrics());
+        assert_eq!((a.units_per_em, a.ascent, a.descent, a.weight), (b.units_per_em, b.ascent, b.descent, b.weight));
+        assert_eq!((a.cap_height, a.x_height), (b.cap_height, b.x_height));
+        assert_eq!(EmbeddedProgram::parse(&program).unwrap().glyph_named("B"), Some(2));
+        assert!(open_type_with_names(&font, "Test", &[("x".into(), 999)]).is_err());
+    }
+    // This font has no CFF outlines, and the licence of the other forbids it.
+    assert!(open_type_with_names(&font("TelcharTestVF.ttf"), "Test", &[]).is_err());
+    let mut restricted = data("TelcharTestCFF.otf");
+    let os2 = font("TelcharTestCFF.otf").tables().find(|t| &t.tag == b"OS/2").unwrap().offset;
+    restricted[os2 + 8..os2 + 10].copy_from_slice(&[0, 2]);
+    assert!(open_type_with_names(&Font::parse(restricted).unwrap(), "Test", &[]).is_err());
 }
 
 #[test]

@@ -39,6 +39,7 @@ but files should also work there.
 | does not know AES-GCM (ISO/TS 32003) and asks for a newer version | files for Acrobat need `Aes256Cbc`, the default |
 | ignores a signature if the seed values of its field have `V` as an integer, which Table 237 demands | note at `SeedValues::version`; the example leaves the entry out |
 | reports that a font could not be extracted if a simple TrueType font of form fields has no `OS/2` table | programs for simple fonts contain it |
+| reports the same, for another font of the file, if a form font is a bare CFF program | form fonts with CFF outlines are OpenType programs; two files that showed the message were tested alternately: it came in all 8 runs with the bare program, in none with the other |
 | does not play media without permission for temporary files (`TF`) | note at `MediaClip::with_temporary_files`; the example permits them |
 | sends no values when submitting with `GET` | note at `SubmitFormat::HtmlGet` |
 | does not know `GoToDp` | note at `Action::GoPart` |
@@ -52,7 +53,5 @@ but files should also work there.
 - A page from a template makes a certification with `P` 2 invalid in Acrobat (`signed-rules.pdf`), although
   12.8.2.2 permits it and Acrobat itself lists "1 page created from templates". Copying the content stream or
   other entries of the page made no difference.
-- A form font with CFF outlines can still cause the message about fonts. An OpenType program instead of a bare
-  CFF program avoids it.
-- Not tested yet: video; rich media and 3D, which the user has to switch on, with a real U3D or PRC model; whether Acrobat checks the integrity protection of files that it opens; encryption for recipients;
-  equivalent folder names.
+- Not tested yet: video; rich media and 3D, which the user has to switch on, with a real U3D or PRC model; whether
+  Acrobat checks the integrity protection of files that it opens; encryption for recipients; equivalent folder names.

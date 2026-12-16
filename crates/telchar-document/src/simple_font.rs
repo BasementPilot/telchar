@@ -5,7 +5,7 @@ use crate::builder::DocumentBuilder;
 use crate::geometry::number;
 use crate::standard_fonts as tables;
 use crate::text::{base_font_name, descriptor, is_standard_latin, round3, subset_tag, unicode_cmap};
-use telchar_fonts::{Cff, Font, Outlines, glyph_name, subset_with_cmap, subset_with_codes};
+use telchar_fonts::{Cff, Font, Outlines, glyph_name, open_type_with_names, subset_with_cmap, subset_with_codes};
 use telchar_syntax::{Dictionary, Name, Object, ObjectId, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -38,6 +38,10 @@ pub(crate) struct SimpleFont<'a> {
     pub(crate) codes: BTreeMap<u8, (u16, String)>,
     /// The metadata stream of the font program.
     pub(crate) metadata: Option<ObjectId>,
+    /// Whether others type with the font. CFF outlines are then in an
+    /// OpenType program: Acrobat Reader reports form fonts that are bare CFF
+    /// programs as damaged.
+    pub(crate) editable: bool,
 }
 
 impl SimpleFont<'_> {
@@ -93,9 +97,13 @@ impl SimpleFont<'_> {
                 let others = (1..font.num_glyphs()).filter(|g| !used.contains(g));
                 names.extend(others.map(|g| (format!("glyph.{g}"), g)));
             }
-            let cff = Cff::parse(font.table(b"CFF ").unwrap_or_default())?;
-            let program = cff.subset_with_names(&base, font.metrics().units_per_em, &names)?;
-            ("FontFile3", Dictionary::new().with("Subtype", Object::name("Type1C")), program)
+            let (subtype, program) = if self.editable {
+                ("OpenType", open_type_with_names(font, &base, &names)?)
+            } else {
+                let cff = Cff::parse(font.table(b"CFF ").unwrap_or_default())?;
+                ("Type1C", cff.subset_with_names(&base, font.metrics().units_per_em, &names)?)
+            };
+            ("FontFile3", Dictionary::new().with("Subtype", Object::name(subtype)), program)
         } else {
             let program = if all_usual {
                 subset_with_cmap(font, &self.codes.keys().filter_map(|&code| win_ansi(code)).collect())?

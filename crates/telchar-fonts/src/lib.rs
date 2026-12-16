@@ -37,5 +37,5 @@ pub use font::{Font, FontMetrics, Outlines, Permissions, TableRecord};
 pub use kerning::Kerning;
 pub use outline::{Outline, Segment};
 pub use shape::{Cluster, ShapedRun, Shaping};
-pub use subset::{checksum, glyph_closure, subset, subset_with_cmap, subset_with_codes};
+pub use subset::{checksum, glyph_closure, open_type_with_names, subset, subset_with_cmap, subset_with_codes};
 pub use variation::{Axis, NamedInstance};

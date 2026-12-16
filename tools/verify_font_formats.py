@@ -2,18 +2,20 @@
 (development tool).
 
 Run from the repository root after
-`cargo build --release -p telchar-fonts --example dump_outlines`:
+`cargo build --release -p telchar-fonts --examples`:
 
     python -I tools/verify_font_formats.py [<font file>...]
 
 Without arguments, the fonts in tests/fixtures/fonts/ are compared. The
 outlines, advance widths and kerning of every glyph are compared, for variable
-fonts at the ends of all axes and at values between them.
+fonts at the ends of all axes and at values between them. The OpenType programs
+that form fonts with CFF outlines use are read and compared with the original.
 """
 import os
 import random
 import subprocess
 import sys
+import tempfile
 
 from fontTools.pens.recordingPen import DecomposingRecordingPen
 from fontTools.t1Lib import T1Font
@@ -188,12 +190,49 @@ def type1(path):
     return ok
 
 
+def open_type(path, names, glyph_set, cmap, unknown=()):
+    """Checks the program that Telchar makes of a font with CFF outlines,
+    except for glyphs that fontTools does not know how to draw."""
+    with tempfile.TemporaryDirectory() as folder:
+        out = os.path.join(folder, "out.otf")
+        subprocess.run([os.path.join(TARGET, "release", "examples", "dump_open_type"), path, out], check=True)
+        # 2: wrong checksums are errors.
+        font = TTFont(out, checkChecksums=2, lazy=False)
+        errors = [] if [font[t] for t in font.keys()] else ["tables"]
+        new = font.getGlyphSet()
+        for i, name in enumerate(names):
+            if name in unknown:
+                continue
+            old, copy = DecomposingRecordingPen(glyph_set), DecomposingRecordingPen(new)
+            glyph_set[name].draw(old)
+            copied = f"g{i}" if i else ".notdef"
+            new[copied].draw(copy)
+            if not same(segments(copy.value), segments(old.value), 0.01):
+                errors.append(f"{name}: outline")
+            if abs(font["hmtx"][copied][0] - glyph_set[name].width) > 0.5:
+                errors.append(f"{name}: advance")
+        # Type 1 fonts have no cmap table of their own.
+        wanted = None if cmap is None else {c: f"g{names.index(n)}" for c, n in cmap.items() if c < 0xFFFF}
+        if not font.getBestCmap() or wanted is not None and font.getBestCmap() != wanted:
+            errors.append("cmap")
+        font.close()
+    print("ok  " if not errors else "FAIL", os.path.basename(path), "as an OpenType program", *errors[:6])
+    return not errors
+
+
 def main():
     random.seed(37)
     ok = True
     for path in sys.argv[1:] or [FIXTURES + n for n in sorted(os.listdir(FIXTURES)) if n[-4:] in (".ttf", ".otf", ".pfb")]:
         if path.lower().endswith((".pfb", ".pfa")):
             ok &= type1(path)
+            font = T1Font(path)
+            glyph_set = font.getGlyphSet()
+            names = [".notdef"] + sorted(n for n in glyph_set.keys() if n != ".notdef")
+            for name in names:
+                glyph_set[name].draw(DecomposingRecordingPen(glyph_set))
+            unknown = [n for n in names if "sbw" in font["CharStrings"][n].program]
+            ok &= open_type(path, names, glyph_set, None, unknown)
             continue
         font = TTFont(path)
         tolerance = 1.2 if "glyf" in font else 0.1
@@ -206,6 +245,8 @@ def main():
                 locations.append({a.axisTag: round(random.uniform(a.minValue, a.maxValue), 1) for a in axes})
         for location in locations:
             ok &= compare(path, location, font, tolerance)
+        if "CFF " in font:
+            ok &= open_type(path, font.getGlyphOrder(), font.getGlyphSet(), font.getBestCmap())
     sys.exit(not ok)
 
 

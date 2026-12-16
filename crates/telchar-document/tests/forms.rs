@@ -324,6 +324,14 @@ fn other_scripts_need_type_0_fonts() {
     doc.add_page(PageBuilder::new(Rect::from_size(10.0, 10.0))).unwrap();
     let bytes = doc.finish().unwrap();
     assert_eq!(Document::open(&bytes).unwrap().check(), vec![]);
+    // Others type with the font, so it is an OpenType program (Table 124).
+    let file = PdfFile::parse(&bytes).unwrap();
+    let is_program = |id: &ObjectId| {
+        let body = file.get(*id).unwrap();
+        let dict = body.as_ref().and_then(|b| b.as_stream()).map(|s| &s.dict);
+        dict.and_then(|d| d.get_name("Subtype")).is_some_and(|name| name == "OpenType")
+    };
+    assert_eq!(file.object_ids().filter(is_program).count(), 1);
     let foreign = DocumentBuilder::new().add_font(INTER).unwrap();
     assert!(DocumentBuilder::new().add_field_font(foreign).is_err());
 }

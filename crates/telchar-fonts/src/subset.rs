@@ -8,6 +8,7 @@
 //! the `OS/2` table: Acrobat Reader may otherwise report damaged fonts when
 //! such a font is used for form fields.
 
+use crate::cff::Cff;
 use crate::font::Font;
 use crate::reader::font_error;
 use telchar_syntax::{Error, Result};
@@ -123,21 +124,8 @@ fn build(font: &Font, glyphs: &BTreeSet<u16>, cmap: Option<Vec<u8>>) -> Result<V
     }
     loca.extend_from_slice(&(glyf.len() as u32).to_be_bytes());
 
-    // hmtx: full metrics for every remaining glyph.
-    let mut hmtx = Vec::with_capacity(usize::from(num_glyphs) * 4);
-    let original_hmtx = font.table(b"hmtx").unwrap_or_default();
+    let hmtx = horizontal_metrics(font, 0..num_glyphs)?;
     let original_hhea = font.table(b"hhea").unwrap_or_default();
-    let num_h = usize::from(u16::from_be_bytes([original_hhea[34], original_hhea[35]]));
-    for g in 0..usize::from(num_glyphs) {
-        let lsb = if g < num_h {
-            original_hmtx.get(g * 4 + 2..g * 4 + 4)
-        } else {
-            original_hmtx.get(num_h * 4 + (g - num_h) * 2..num_h * 4 + (g - num_h) * 2 + 2)
-        };
-        let lsb = lsb.ok_or_else(|| font_error("hmtx is too short"))?;
-        hmtx.extend_from_slice(&font.advance(g as u16).to_be_bytes());
-        hmtx.extend_from_slice(lsb);
-    }
 
     let mut head = font.table(b"head").ok_or_else(|| font_error("head"))?.to_vec();
     head[8..12].fill(0); // checkSumAdjustment, set at the end
@@ -168,6 +156,149 @@ fn build(font: &Font, glyphs: &BTreeSet<u16>, cmap: Option<Vec<u8>>) -> Result<V
         tables.push((*tag, data));
     }
     Ok(assemble(&tables))
+}
+
+/// A `hmtx` table with full metrics for these glyphs.
+fn horizontal_metrics(font: &Font, glyphs: impl IntoIterator<Item = u16>) -> Result<Vec<u8>> {
+    let hmtx = font.table(b"hmtx").unwrap_or_default();
+    let hhea = font.table(b"hhea").and_then(|t| t.get(34..36)).ok_or_else(|| font_error("hhea is too short"))?;
+    let long = usize::from(u16::from_be_bytes([hhea[0], hhea[1]]));
+    let mut out = Vec::new();
+    for glyph in glyphs {
+        let g = usize::from(glyph);
+        let at = if g < long { g * 4 + 2 } else { long * 4 + (g - long) * 2 };
+        let bearing = hmtx.get(at..at + 2).ok_or_else(|| font_error("hmtx is too short"))?;
+        out.extend_from_slice(&font.advance(glyph).to_be_bytes());
+        out.extend_from_slice(bearing);
+    }
+    Ok(out)
+}
+
+/// An OpenType program (Table 124, `OpenType`) named `name` with the CFF
+/// outlines of [`Cff::subset_with_names`] and all tables that such fonts have
+/// outside of PDF files, so that programs can also type with it.
+///
+/// The `cmap` table maps all characters of the basic multilingual plane that
+/// `font` has glyphs for, as far as these are in the subset.
+pub fn open_type_with_names(font: &Font, name: &str, glyphs: &[(String, u16)]) -> Result<Vec<u8>> {
+    if !font.permissions().allows_embedding() {
+        return Err(Error::new(
+            telchar_syntax::ErrorKind::InvalidDocument,
+            "the font's licence (OS/2 fsType) does not permit embedding (9.9)",
+        ));
+    }
+    let units = font.metrics().units_per_em;
+    let cff = Cff::parse(font.table(b"CFF ").ok_or_else(|| font_error("the font has no CFF outlines"))?)?;
+    let cff = cff.subset_with_names(name, units, glyphs)?;
+    // The glyph 0, .notdef, comes first.
+    let all: Vec<u16> = [0].into_iter().chain(glyphs.iter().map(|g| g.1)).collect();
+    let count = u16::try_from(all.len()).map_err(|_| font_error("too many glyphs"))?;
+    let mut new: BTreeMap<u16, u16> = BTreeMap::new();
+    for (&old, index) in all.iter().zip(0..).skip(1) {
+        new.entry(old).or_insert(index);
+    }
+    let map: Vec<(u16, u16)> = font
+        .cmap()
+        .iter()
+        .filter_map(|(&c, old)| Some((u16::try_from(c).ok().filter(|&c| c != 0xFFFF)?, *new.get(old)?)))
+        .collect();
+
+    // Type 1 fonts and bare CFF programs have none of the other tables.
+    let mut head = font.table(b"head").map_or_else(|| head(font), <[u8]>::to_vec);
+    head[8..12].fill(0); // checkSumAdjustment, set at the end
+    let hmtx = match font.table(b"hmtx") {
+        Some(_) => horizontal_metrics(font, all.iter().copied())?,
+        None => {
+            let mut out = Vec::new();
+            for &glyph in &all {
+                out.extend(font.advance(glyph).to_be_bytes());
+                let left = font.glyph_bbox(glyph)?.map_or(0, |b| b[0]);
+                out.extend(left.to_be_bytes());
+            }
+            out
+        }
+    };
+    let mut hhea = font.table(b"hhea").map_or_else(|| hhea(font, &hmtx), <[u8]>::to_vec);
+    hhea[34..36].copy_from_slice(&count.to_be_bytes());
+    let mut maxp = vec![0, 0, 0x50, 0]; // version 0.5, for CFF outlines
+    maxp.extend(count.to_be_bytes());
+    // Version 3: the names of the glyphs are in the CFF table.
+    let mut post = font.table(b"post").and_then(|t| t.get(..32)).map_or_else(|| vec![0; 32], <[u8]>::to_vec);
+    post[..4].copy_from_slice(&[0, 3, 0, 0]);
+    let os2 = font.table(b"OS/2").map_or_else(|| os2(font, &all, &map), <[u8]>::to_vec);
+    Ok(assemble(&[
+        (*b"CFF ", cff),
+        (*b"OS/2", os2),
+        (*b"cmap", cmap(&map, 1)?),
+        (*b"head", head),
+        (*b"hhea", hhea),
+        (*b"hmtx", hmtx),
+        (*b"maxp", maxp),
+        (*b"name", names(name)),
+        (*b"post", post),
+    ]))
+}
+
+/// A `head` table for fonts without one.
+fn head(font: &Font) -> Vec<u8> {
+    let m = font.metrics();
+    let mut words = vec![1, 0, 1, 0, 0, 0, 0x5F0F, 0x3CF5, 3, m.units_per_em];
+    words.extend([0; 8]); // created, modified
+    words.extend(m.bbox.map(|v| v as u16));
+    words.extend([u16::from(m.weight >= 700) | u16::from(m.italic) << 1, 8, 2, 0, 0]);
+    words.iter().flat_map(|w| w.to_be_bytes()).collect()
+}
+
+/// A `hhea` table for fonts without one. The number of metrics is missing.
+fn hhea(font: &Font, hmtx: &[u8]) -> Vec<u8> {
+    let m = font.metrics();
+    let widest = hmtx.as_chunks::<4>().0.iter().map(|e| u16::from_be_bytes([e[0], e[1]])).max().unwrap_or(0);
+    let left = hmtx.as_chunks::<4>().0.iter().map(|e| i16::from_be_bytes([e[2], e[3]])).min().unwrap_or(0);
+    let mut words = vec![1, 0, m.ascent as u16, m.descent as u16, m.line_gap as u16, widest, left as u16];
+    words.extend([0, m.bbox[2] as u16, 1, 0, 0]);
+    words.extend([0; 6]);
+    words.iter().flat_map(|w| w.to_be_bytes()).collect()
+}
+
+/// An `OS/2` table (version 4) for fonts without one, such as Type 1 fonts.
+fn os2(font: &Font, glyphs: &[u16], map: &[(u16, u16)]) -> Vec<u8> {
+    let m = font.metrics();
+    let widths: Vec<u32> = glyphs.iter().map(|&g| u32::from(font.advance(g))).filter(|&w| w > 0).collect();
+    let average = widths.iter().sum::<u32>() / (widths.len() as u32).max(1);
+    // Sizes as fractions of the em square.
+    let part = |percent: u32| (u32::from(m.units_per_em) * percent / 100) as u16;
+    let selection = match (m.italic, m.weight >= 700) {
+        (false, false) => 0x40,
+        (italic, bold) => u16::from(italic) | u16::from(bold) << 5,
+    };
+    let mut words = vec![4, average as u16, m.weight, 5, 0];
+    words.extend([part(65), part(60), 0, part(8), part(65), part(60), 0, part(35), part(5), part(30), 0]);
+    words.extend([0; 5]); // panose: any
+    words.extend([0, 1, 0, 0, 0, 0, 0, 0]); // ulUnicodeRange1-4: Basic Latin
+    words.extend([0x2020, 0x2020, selection]); // achVendID, fsSelection
+    words.extend([map.first().map_or(0, |m| m.0), map.last().map_or(0, |m| m.0)]);
+    words.extend([m.ascent as u16, m.descent as u16, m.line_gap as u16]);
+    words.extend([m.ascent.max(m.bbox[3]).max(0) as u16, m.descent.min(m.bbox[1]).unsigned_abs()]);
+    words.extend([0, 1, 0, 0]); // ulCodePageRange1-2: Latin 1
+    words.extend([m.x_height as u16, m.cap_height as u16, 0, 32, 1]);
+    words.iter().flat_map(|w| w.to_be_bytes()).collect()
+}
+
+/// A `name` table with the names that fonts need.
+fn names(name: &str) -> Vec<u8> {
+    let text: Vec<u8> = name.encode_utf16().flat_map(u16::to_be_bytes).collect();
+    let length = text.len() as u16;
+    // Family, style, unique name, full name and PostScript name.
+    let style: Vec<u8> = "Regular".encode_utf16().flat_map(u16::to_be_bytes).collect();
+    let mut words = vec![0, 5, 6 + 12 * 5];
+    for id in [1, 2, 3, 4, 6] {
+        let (length, offset) = if id == 2 { (style.len() as u16, length) } else { (length, 0) };
+        words.extend([3, 1, 0x0409, id, length, offset]);
+    }
+    let mut out: Vec<u8> = words.iter().flat_map(|w| w.to_be_bytes()).collect();
+    out.extend(text);
+    out.extend(style);
+    out
 }
 
 /// Assembles an sfnt file from tables sorted by tag, computing checksums and

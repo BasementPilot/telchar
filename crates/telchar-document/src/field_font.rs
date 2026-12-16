@@ -114,7 +114,7 @@ impl FieldFontEntry {
         let Some((font, characters)) = &self.simple else { return Ok(()) };
         let codes = tables::WIN_ANSI.iter().filter(|(_, c)| characters.contains(c));
         let codes = codes.filter_map(|&(code, c)| Some((code, (font.glyph_index(c)?, c.to_string())))).collect();
-        SimpleFont { font, codes, metadata: None }.write(doc, self.id, tags)
+        SimpleFont { font, codes, metadata: None, editable: true }.write(doc, self.id, tags)
     }
 }
 
@@ -124,10 +124,6 @@ impl DocumentBuilder {
     ///
     /// The licence of the font shall permit editing, not only previewing and
     /// printing, because others will type with it (`fsType`).
-    ///
-    /// With CFF outlines, Acrobat Reader may report when it opens the file that
-    /// a font could not be extracted, although it shows everything; fonts with
-    /// TrueType outlines avoid that.
     pub fn add_field_font(&mut self, font: FontId) -> Result<FieldFont> {
         self.add_field_font_with(font, "")
     }

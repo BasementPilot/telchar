@@ -142,7 +142,12 @@ impl EmbeddedFont {
     /// What [`crate::simple_font`] needs, if this is a simple font.
     pub(crate) fn as_simple(&self) -> Option<SimpleFont<'_>> {
         let codes = self.used.iter().filter_map(|(&code, what)| Some((u8::try_from(code).ok()?, what.clone())));
-        self.simple.then(|| SimpleFont { font: &self.font, codes: codes.collect(), metadata: self.metadata })
+        self.simple.then(|| SimpleFont {
+            font: &self.font,
+            codes: codes.collect(),
+            metadata: self.metadata,
+            editable: false,
+        })
     }
 
     fn scale(&self) -> f64 {

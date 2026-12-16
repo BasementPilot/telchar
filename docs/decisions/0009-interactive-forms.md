@@ -15,8 +15,10 @@ character or the field does not scroll, are errors when the widget is added.
 
 **Fonts for typing.** Viewers use the font of `DR` when somebody types. Such a
 font therefore contains the whole repertoire of `WinAnsiEncoding` and is
-written as a simple TrueType font, which all viewers can handle. Further
-characters, or CFF outlines, need a Type 0 font. The licence of the font has
+written as a simple font, which all viewers can handle. Fonts with CFF
+outlines are complete OpenType programs (`FontFile3` with the subtype
+`OpenType`): Acrobat Reader reports files with bare CFF programs as form
+fonts as damaged. Further characters need a Type 0 font. The licence of the font has
 to permit editing (`fsType`), not only embedding for preview and print.
 
 **States have readable names where possible.** If all options of a button field
