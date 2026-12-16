@@ -51,10 +51,10 @@ clause-level status.
 | M40 | PDF/X-4: writing and checking files for print production | ISO 15930-7 | Rules of public sources done (ADR 0033); comparison with the text of the standard is missing |
 | M41 | Scene: the content of a page as items with geometry and origin | 8, 9, 14.8 | Planned (ADR 0034) |
 | M42 | First previews as PNG in any resolution: `telchar-render` | 8, 9, 10.7 | Planned (ADR 0034) |
-| M43 | Colour conversion with ICC profiles for previews | 8.6, 10.3, 10.4 | Planned (ADR 0034) |
-| M44 | Rendering shadings, patterns, transparency | 8.7, 11 | Planned (ADR 0034) |
-| M45 | Rendering annotations, layers, overprinting and separations | 8.6.7, 8.11, 10.8, 12.5 | Planned (ADR 0034) |
-| M46 | Tiles, caches and damaged areas for interactive use | — | Planned (ADR 0034) |
-| M47 | Hit testing, carets and selection | 9.4, 14.8 | Planned (ADR 0034) |
+| M43 | Differences between two versions of a page, damaged areas, tiles, caches; speed in a browser (WebAssembly) | — | Planned (ADR 0034) |
+| M44 | Hit testing, carets and selection, with the place in the source | 9.4, 14.8 | Planned (ADR 0034) |
+| M45 | Colour conversion with ICC profiles for previews | 8.6, 10.3, 10.4 | Planned (ADR 0034) |
+| M46 | Rendering shadings, patterns, transparency | 8.7, 11 | Planned (ADR 0034) |
+| M47 | Rendering annotations, layers, overprinting and separations | 8.6.7, 8.11, 10.8, 12.5 | Planned (ADR 0034) |
 | M48 | Editing objects of existing pages, with undo | 7.8, 8, 12.8 | Planned (ADR 0034) |
 | M49 | Editing text in place | 9 | Planned (ADR 0034) |

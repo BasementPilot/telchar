@@ -63,13 +63,23 @@ delete and replace text and move what follows it. Where lines break is the work 
 the session accepts finished lines for an area: the application, or a layout library, computes them, Telchar replaces the old
 ones.
 
-**Two ways of editing share the preview.**
+**The main use is an editor in a browser, with a layout engine.** The document has a source. For each change, the
+application changes the source and the layout engine builds the concerned pages again. Telchar does not decide how text
+flows. It has three tasks: say which place in the source a click means, find out what differs between the old and the new
+page, and paint that fast enough for typing.
 
-- *Any PDF:* the content stream is changed, with the limits above.
-- *A document that was generated from a source* (other projects): the click should lead to the place in the source.
-  The source is changed, the page is made again and painted again. Text then flows as it should, because the layout
-  engine does it. For this, whoever writes the page can name its content with a source identifier, which the scene
-  returns for a hit. Telchar does not interpret the identifier and knows nothing of the other projects.
+- *Source identifiers:* whoever builds a page can name its content. The scene returns the name, and the position within
+  the text, for a hit, and the caret for a position. Telchar does not interpret the names and knows nothing of other
+  projects (ADR 0001). They exist only in the scene and are not written to the file.
+- *Scenes without a file:* a scene can be made from a `PageBuilder`. Writing, compressing and reading a PDF for every key
+  would be wasted time.
+- *Comparing scenes:* Telchar finds the changed areas itself. A layout engine that had to report them could forget one,
+  and old pixels would stay. It only says which pages it built again.
+- *WebAssembly* is a target that is checked all the time, on one thread. The functions for JavaScript belong to the
+  application, because they need `unsafe` attributes or a third-party crate.
+
+**PDF files without a source** are the second use and come later: there, the content stream itself is changed, with the
+limits above.
 
 **Fonts that are not embedded** are supplied by the caller. Without them, text is painted with boxes of the right width
 and the result contains a warning. Telchar does not look for system fonts by itself.
