@@ -58,7 +58,52 @@ A milestone can be split into several commits.
 All milestones up to M39 are done, and M40 as far as the sources allow. What Acrobat Reader confirmed, what it does differently and what could not be tested is in
 [viewers.md](viewers.md).
 
-### Next: compare PDF/X-4 with ISO 15930-7 (M40)
+### Next: M41 to M49, previews and editing in place (ADR 0034, proposed)
+
+Goal: images of pages in any resolution, and on the same basis editing of text, images and drawings in the preview. Each
+milestone is useful alone and ends with a commit, examples and independent checks. ADR 0034 explains the architecture.
+
+What exists and is used again: content parser, colour spaces, functions, shadings, all image decoders, glyph outlines of
+all font formats (`Font::outline`, `Cff::outline`), the selection of glyphs (`font_program`), positions and characters of glyphs
+(`glyph_font`), visibility of layers (`Layers::visible_operations`), writing changed content (`redact_content`), incremental
+updates, checks of signatures and permissions. New are the scene, scan conversion, compositing, conversion with ICC
+profiles and a PNG encoder. All crates compile for `wasm32-unknown-unknown` (checked with `cargo check`), which allows an
+editor in a browser; this has to stay so.
+
+| | Content | Done when |
+|---|---|---|
+| M41 | **Scene.** Module `scene`: `Document::scene(page)` with items for text, paths, images, shadings and forms; geometry, clipping, graphics state, and the origin of each item down to the bytes of a glyph. `Send` and `Sync`, limits, warnings. CLI `scene` | Positions and characters of all examples agree with MuPDF and PDFium; each origin leads back to the operation that painted the item; damaged files give warnings, no panics |
+| M42 | **First previews.** Crate `telchar-render`: scan conversion with anti-aliasing (10.7), fills, all strokes and dashes, clipping paths, glyph outlines, images with masks and smooth reduction, device colours. Size by dpi, by scale or to fit a frame; page box, rotation, background. PNG encoder in `telchar-images`. CLI `render <file> [--dpi N \| --fit WxH] [--page N] [--box trim]` | Simple examples (text, vector graphics, images) are as near to MuPDF and PDFium as these are to each other; same pixels on every run; thumbnails of 150 pixels are legible as a layout |
+| M43 | **Correct colours.** Conversion with ICC profiles (matrix and curves, `mft1`, `mft2`, `mAB`, `mBA`), intents, black point compensation, output intent as the meaning of DeviceCMYK; CalRGB, Lab, Separation, DeviceN, Indexed; conversions of 10.4 without a profile | Compared with LittleCMS for the profiles in `spec/print/icc` and the generated one; mean difference below 1, with the largest one documented |
+| M44 | **Everything that is painted.** All types of shadings, tiling patterns, Type 3 glyphs; groups, isolated and knockout, all blend modes, soft masks (11.3 to 11.6) | All examples; the patches of the Ghent suite and the Altona pages for transparency (local tests) |
+| M45 | **Complete pages and proofs.** Annotations, form fields, layers with their intents; for screen or for printing; overprinting, separations as single plates, total ink coverage, view of bleed and trim | Plates agree with those of MuPDF for `print-control.pdf`, `production.pdf` and `pdfx4.pdf`; the overprinting patches of the Ghent suite show no fault |
+| M46 | **Interactive speed.** Areas and tiles, caches for glyphs, images and colours, rendering in several threads by the caller, coarse picture first, cancelling, painting only a damaged area again | Tiles together give the same pixels as the whole page. Measured and documented times; target for an A4 page of text: 50 ms for the page at 96 dpi, 16 ms for one changed line |
+| M47 | **Selecting.** Hit testing, also through groups and forms and in rotated text; lines and words, carets, selection rectangles, extraction in reading order (with the structure tree if there is one, otherwise by geometry); snapping edges for guides | Carets and selected text agree with PDFium; vertical and right-to-left text; a click on overlapping items gives all of them, the topmost first |
+| M48 | **Editing objects.** `EditSession`: move, scale, rotate, delete, duplicate, change the order, change colours, replace images, add text, images and paths; undo and redo; damaged area; saving as an incremental update or as a new file; rules for signatures, permissions, shared forms and tagged content | After each command, the scene of the session equals the scene of the saved and opened file; undo restores the operations exactly; everything outside of the damaged area keeps its pixels, also in MuPDF and PDFium |
+| M49 | **Editing text in place.** Insert, delete and replace characters in a line; size, font, colour; what follows moves along; subset of the embedded font, or a font of the caller; replacing an area by lines of a layout engine; source identifiers for generated documents | Edited text can be extracted by all readers; a missing character is an error with its name; an example that changes the text of an invoice from another program; examples for both ways of editing |
+
+**Order.** M41 and M42 belong together: after them there are previews for most simple files. M43 to M45 can change places.
+M46 to M49 need each other in this order. If editing is more urgent than exact colours, M46 to M49 can come before M43 to
+M45, for files without transparency.
+
+**How pixels are judged.** No two renderers agree exactly. For each page the difference between MuPDF and PDFium is the
+measure: Telchar shall not be further from the nearer of them than they are from each other, plus a small fixed margin
+for edges. The Windows PDF engine decides in cases of doubt. Exact values are tested with drawings whose result can be
+calculated. The files in `spec/print` are used locally and never committed, nor are pictures of them.
+
+**Risks.**
+
+- *Subsets:* most PDF files contain only the glyphs that they use. Typing a new character often needs the complete font,
+  which the application has to supply. This cannot be solved by a library.
+- *Paragraphs:* a PDF has none. Editing beyond one line needs a layout engine, or the source of the document.
+- *Text from other programs* can be in pieces of single letters, or as outlines. Pieces are joined to lines by
+  geometry, which is a guess; outlines stay drawings.
+- *Speed* of large transparent groups and of large scans. Measured from M42 on, improved in M46.
+
+**Not planned:** a user interface, rendering with a GPU, text recognition in scans, hinting of glyphs, playing media and 3D
+models, running scripts, fonts of the system without being asked.
+
+### Waiting: compare PDF/X-4 with ISO 15930-7 (M40)
 
 `DocumentBuilder::pdf_x4`, `Document::check_pdfx`, the command `pdfx` and the example are done, with the rules on which
 public sources agree (ADR 0033). What is missing needs things that are not here:
@@ -78,8 +123,7 @@ After that: PDF/X-6, PDF/A-4 and PDF/UA-2, the last two checked with veraPDF.
   `NeedAppearances`, revision numbers of attributes, old encryption in new files and revision 5, `F` as path operator,
   encrypted FDF files, `Win`, `Mac` and `Unix` of launch actions. Reading keeps or reports them.
 - Content items in tiling patterns and glyphs (and so `StmOwn`): these are painted repeatedly, content items only once.
-- Work of a viewer: rendering, compositing, halftoning and scan conversion; running scripts, media and
-  presentations; evaluating requirements; converting colours between devices and coordinates between map projections.
+- Work of a viewer: halftoning; running scripts, media and presentations (rendering is planned, see above); evaluating requirements; converting colours between devices and coordinates between map projections.
 - Scripts and actions from form data: an import never adds them to a document (ADR 0018).
 - Work of a layout library: line breaking, bidirectional text, rotating Latin text in vertical lines.
 - Shaping beyond what PDF itself defines: positions of combining marks
