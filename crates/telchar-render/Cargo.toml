@@ -1,0 +1,20 @@
+[package]
+name = "telchar-render"
+description = "Pictures of PDF pages for Telchar: scan conversion of paths, text and images"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+telchar-syntax.workspace = true
+telchar-fonts.workspace = true
+telchar-images.workspace = true
+telchar-document.workspace = true
+
+[dev-dependencies]
+telchar-file.workspace = true
+
+[lints]
+workspace = true

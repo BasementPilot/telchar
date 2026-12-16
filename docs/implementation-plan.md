@@ -55,22 +55,22 @@ Every limitation in CONFORMANCE.md belongs to a milestone here or to "Left out o
 below. A milestone that closes a gap removes it from the matrix; one that finds a new gap adds it to both.
 A milestone can be split into several commits.
 
-All milestones up to M39 are done, and M40 as far as the sources allow. What Acrobat Reader confirmed, what it does differently and what could not be tested is in
+All milestones up to M39 are done, M40 as far as the sources allow, and M41. What Acrobat Reader confirmed, what it does differently and what could not be tested is in
 [viewers.md](viewers.md).
 
-### Next: M41 to M45, images of pages (ADR 0034, proposed)
+### Next: M42 to M45, images of pages (ADR 0034)
 
 Data in, image out: Telchar gets a page, from a file or from a `PageBuilder`, and returns its picture in any resolution.
 The main use is an editor in a browser. A layout engine places the text and knows where each character is, so clicks,
 carets, selection and line breaks are not the work of Telchar. When the document is saved, the same page becomes the PDF.
 
 What exists and is used again: content parser, colour spaces, functions, shadings, image decoders, glyph outlines of all
-font formats, the selection and positions of glyphs, visibility of layers. New are scan conversion, compositing,
-conversion with ICC profiles and a PNG encoder.
+font formats, the selection and positions of glyphs, visibility of layers. New since M41 are scan conversion and a PNG
+encoder; compositing of groups and conversion with ICC profiles are missing.
 
 | | Content | Done when |
 |---|---|---|
-| M41 | **First previews.** Crate `telchar-render`: fills, strokes, dashes, clipping, text, images with masks, device colours, anti-aliasing (10.7). Size by dpi, by scale or to fit a frame; page box, rotation, background. PNG encoder. CLI `render` | Text, vector graphics and image examples pass the comparison below; a page from a `PageBuilder` gives the same pixels as the written file; damaged files give warnings, no panics |
+| M41 (done) | **First previews.** Crate `telchar-render`: fills, strokes, dashes, clipping, text, images with masks, device colours, anti-aliasing (10.7). Size by dpi, by scale or to fit a frame; page box, rotation, background. PNG encoder. CLI `render` | Text, vector graphics and image examples pass the comparison below; a page from a `PageBuilder` gives the same pixels as the written file; damaged files give warnings, no panics |
 | M42 | **Speed while typing.** `render_changes`: finds what differs between the old and the new page and paints only that; caches for glyphs and images; benchmark, natively and as WebAssembly | Same pixels as painting the whole page, also after random changes. Times are measured and documented. Target in a browser on one thread for an A4 page of text at 96 dpi: 100 ms for the first picture, 16 ms after one changed paragraph |
 | M43 | **Correct colours.** Conversion with ICC profiles, intents, black point compensation; the output intent as the meaning of DeviceCMYK; CalRGB, Lab, spot colours | Compared with LittleCMS for the profiles in `spec/print/icc` and the generated one: mean difference below 1, the largest one documented |
 | M44 | **Everything that is painted.** Shadings, patterns, Type 3 glyphs, transparency groups, blend modes, soft masks (11.3 to 11.6) | All examples; the transparency patches of the Ghent and Altona files (local tests) |
@@ -83,10 +83,10 @@ built again.
 **How pixels are judged.** No two renderers agree exactly. For each page the difference between MuPDF and PDFium is the
 measure: Telchar shall not be further from the nearer of them than they are from each other, plus a small fixed margin
 for edges. Exact values are tested with drawings whose result can be calculated. The files in `spec/print` are used
-locally and never committed, nor are pictures of them.
+locally and never committed, nor are pictures of them. `tools/verify_render.py` does this.
 
-**WebAssembly.** All crates compile for `wasm32-unknown-unknown` (checked with `cargo check`, not yet run there). This
-check becomes part of the others with M41.
+**WebAssembly.** All crates compile for `wasm32-unknown-unknown` (checked with `cargo check`, see AGENTS.md; not
+yet run there).
 
 **Not planned:** everything of the editor itself, changing the content of PDF files from other programs, rendering with a
 GPU, hinting of glyphs, playing media and 3D models, fonts of the system without being asked.
@@ -111,7 +111,7 @@ After that: PDF/X-6, PDF/A-4 and PDF/UA-2, the last two checked with veraPDF.
   `NeedAppearances`, revision numbers of attributes, old encryption in new files and revision 5, `F` as path operator,
   encrypted FDF files, `Win`, `Mac` and `Unix` of launch actions. Reading keeps or reports them.
 - Content items in tiling patterns and glyphs (and so `StmOwn`): these are painted repeatedly, content items only once.
-- Work of a viewer: halftoning; running scripts, media and presentations (rendering is planned, see above); evaluating requirements; converting colours between devices and coordinates between map projections.
+- Work of a viewer: halftoning; running scripts, media and presentations (for rendering see above); evaluating requirements; converting colours between devices and coordinates between map projections.
 - Scripts and actions from form data: an import never adds them to a document (ADR 0018).
 - Work of a layout library: line breaking, bidirectional text, rotating Latin text in vertical lines.
 - Shaping beyond what PDF itself defines: positions of combining marks

@@ -1,0 +1,245 @@
+//! What programs need to draw a page, besides the operations of its content:
+//! the outlines of the glyphs of its fonts (ISO 32000-2 9), and the samples
+//! of its images (8.9).
+
+use crate::color::ColorSpace;
+use crate::field_font::FontReader;
+use crate::font_program::{FontProgram, Selected, embedded};
+use crate::geometry::Rect;
+use crate::glyph_font::GlyphFont;
+use crate::reader::Document;
+use crate::redact_image::{Samples, color_space, plain_image, size};
+use crate::rewrite::Rewrite;
+use crate::structure::err;
+use telchar_fonts::{EmbeddedOutlines, Outline};
+use telchar_images::row_bytes;
+use telchar_syntax::{Dictionary, Error, ErrorKind, Object, Result, Stream};
+
+/// The largest image that is decoded, in bytes.
+const MAX_IMAGE: usize = 1 << 29;
+
+/// A font of a file, for drawing text.
+#[derive(Debug)]
+pub struct DrawnFont {
+    name: String,
+    is_type3: bool,
+    glyphs: GlyphFont,
+    program: FontProgram,
+    outlines: Option<EmbeddedOutlines>,
+}
+
+/// The first glyph of a string, for font size 1.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DrawnGlyph {
+    /// The number of bytes of its code.
+    pub length: usize,
+    /// How far the next glyph is away: to the right, or upwards in vertical
+    /// writing.
+    pub advance: f64,
+    /// The position of the current point as seen from the origin of the
+    /// glyph. Only vertical writing has another one than (0, 0) (9.7.4.3).
+    pub origin: (f64, f64),
+    /// About what the glyph covers, as seen from the current point.
+    pub area: Rect,
+    /// Whether word spacing applies (9.3.3).
+    pub is_space: bool,
+    /// The characters, if they are known.
+    pub text: Option<String>,
+    /// The number of the glyph in the embedded font program; 0 if the
+    /// program does not have it. `None` without a program.
+    pub glyph: Option<u16>,
+}
+
+impl DrawnFont {
+    /// Reads a font dictionary.
+    pub fn read(doc: &Document<'_>, dict: &Dictionary) -> Result<Self> {
+        let reader = FontReader { file: doc.file(), dict };
+        let subtype = reader.get(dict, "Subtype")?;
+        let font = if subtype.as_name().is_some_and(|s| *s == "Type0") { reader.cid_font()? } else { dict.clone() };
+        let descriptor = reader.dictionary(&font, "FontDescriptor")?;
+        let name = reader.get(dict, "BaseFont")?;
+        let name = name.as_name().map(|n| String::from_utf8_lossy(n.as_bytes()).into_owned()).unwrap_or_default();
+        Ok(Self {
+            name,
+            is_type3: subtype.as_name().is_some_and(|s| *s == "Type3"),
+            glyphs: GlyphFont::read(doc.file(), dict)?,
+            program: FontProgram::read(doc, &reader)?,
+            outlines: embedded(doc, &descriptor).and_then(|data| EmbeddedOutlines::parse(&data).ok()),
+        })
+    }
+
+    /// The name of the font (`BaseFont`) without a subset tag.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        match self.name.split_once('+') {
+            Some((tag, name)) if tag.len() == 6 && tag.bytes().all(|b| b.is_ascii_uppercase()) => name,
+            _ => &self.name,
+        }
+    }
+
+    /// Whether the glyphs are content streams (9.6.4).
+    #[must_use]
+    pub fn is_type3(&self) -> bool {
+        self.is_type3
+    }
+
+    /// Whether text goes from top to bottom.
+    #[must_use]
+    pub fn is_vertical(&self) -> bool {
+        self.glyphs.is_vertical()
+    }
+
+    /// Whether there are outlines of glyphs.
+    #[must_use]
+    pub fn is_embedded(&self) -> bool {
+        self.outlines.is_some()
+    }
+
+    /// The first glyph of a string; `None` if the string is empty.
+    pub fn next(&self, string: &[u8]) -> Result<Option<DrawnGlyph>> {
+        if string.is_empty() {
+            return Ok(None);
+        }
+        let glyph = self.glyphs.next(string)?;
+        let selected = match self.program.select(&string[..glyph.length], glyph.cid) {
+            Selected::Glyph(glyph) => glyph,
+            Selected::Missing | Selected::Unknown => 0,
+        };
+        Ok(Some(DrawnGlyph {
+            length: glyph.length,
+            advance: glyph.advance,
+            origin: glyph.origin,
+            area: glyph.area,
+            is_space: glyph.is_space,
+            text: glyph.text,
+            glyph: self.outlines.as_ref().map(|_| selected),
+        }))
+    }
+
+    /// The outlines of glyphs for font size 1. `None` if a glyph is damaged.
+    #[must_use]
+    pub fn outlines(&self, glyphs: &[u16]) -> Vec<Option<Outline>> {
+        self.outlines.as_ref().map_or_else(|| vec![None; glyphs.len()], |outlines| outlines.get(glyphs))
+    }
+}
+
+/// An image with its samples (8.9). Rows begin at whole bytes, see
+/// [`telchar_images::read_sample`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct DecodedImage {
+    /// Samples in a row.
+    pub width: u32,
+    /// Rows, from top to bottom.
+    pub height: u32,
+    /// Components of a sample.
+    pub components: usize,
+    /// Bits of a component: 1, 2, 4, 8 or 16.
+    pub bits: u8,
+    /// The samples.
+    pub data: Vec<u8>,
+    /// The colour space; `None` for stencil masks (8.9.6.2), and for masks of
+    /// other images.
+    pub color_space: Option<ColorSpace>,
+    /// What the lowest and the highest value of each component mean, if it
+    /// is not the usual (8.9.5.2).
+    pub decode: Option<Vec<[f64; 2]>>,
+    /// Whether the image shall look smooth when it is enlarged (8.9.5.3).
+    pub interpolate: bool,
+    /// The lowest and highest value of each component that are transparent
+    /// (8.9.6.4).
+    pub color_key: Option<Vec<[u16; 2]>>,
+    /// What else is transparent.
+    pub mask: Option<Box<DecodedMask>>,
+}
+
+/// The mask of an image.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DecodedMask {
+    /// One component for each sample.
+    pub image: DecodedImage,
+    /// Whether the samples are opacities (11.6.5.2). Otherwise, the value 1
+    /// is transparent, and 0 is not (8.9.6.3).
+    pub is_soft: bool,
+    /// The colour with which the image has been mixed already.
+    pub matte: Option<Vec<f64>>,
+}
+
+impl Document<'_> {
+    /// Decodes an image XObject, or an inline image whose colour space is not
+    /// the name of a resource.
+    pub fn decoded_image(&self, stream: &Stream) -> Result<DecodedImage> {
+        let mut objects = Rewrite::new(self.file());
+        let stream = plain_image(&mut objects, stream)?;
+        let dict = &stream.dict;
+        if objects.entry(dict, "ImageMask")? == Object::Boolean(true) {
+            return samples(&objects, &stream, 1, Some(1));
+        }
+        let space = dict.get("ColorSpace").unwrap_or(&Object::Null);
+        let components = color_space(&objects, space)?.0;
+        let mut image = samples(&objects, &stream, components, None)?;
+        image.color_space = Some(match self.color_space(space) {
+            Ok(space) => space,
+            // The profile is in JPEG 2000 data, or it is damaged.
+            Err(error) => match components {
+                1 => ColorSpace::DeviceGray,
+                3 => ColorSpace::DeviceRgb,
+                4 => ColorSpace::DeviceCmyk,
+                _ => return Err(error),
+            },
+        });
+        // A soft mask overrides the entry Mask (Table 87).
+        let soft = objects.stream(dict.get("SMask").unwrap_or(&Object::Null))?;
+        if let Some((_, soft)) = soft {
+            let matte = objects.numbers(&soft.dict, "Matte")?.filter(|m| m.len() == components);
+            let soft = plain_image(&mut objects, &soft)?;
+            let image_of_mask = samples(&objects, &soft, 1, None)?;
+            image.mask = Some(Box::new(DecodedMask { image: image_of_mask, is_soft: true, matte }));
+            return Ok(image);
+        }
+        let mask = objects.entry(dict, "Mask")?;
+        if let Some((_, hard)) = objects.stream(&mask)? {
+            let hard = plain_image(&mut objects, &hard)?;
+            let image_of_mask = samples(&objects, &hard, 1, Some(1))?;
+            image.mask = Some(Box::new(DecodedMask { image: image_of_mask, is_soft: false, matte: None }));
+        } else if let Object::Array(ranges) = &mask {
+            let value = |o: &Object| -> Result<u16> {
+                let value = objects.resolve(o)?.as_integer().ok_or_else(|| err("a colour key shall be integers"))?;
+                Ok(value.clamp(0, 0xFFFF) as u16)
+            };
+            let ranges = ranges.as_chunks::<2>().0.iter().map(|[low, high]| Ok([value(low)?, value(high)?]));
+            image.color_key = Some(ranges.collect::<Result<Vec<_>>>()?).filter(|r| r.len() == components);
+        }
+        Ok(image)
+    }
+}
+
+/// The samples of an image without JPEG or JPEG 2000 data, and the entries
+/// that all kinds of images have.
+fn samples(objects: &Rewrite<'_, '_>, stream: &Stream, components: usize, bits: Option<u8>) -> Result<DecodedImage> {
+    let (width, height) = size(objects, &stream.dict)?;
+    let depth = bits.map_or_else(
+        || objects.entry(&stream.dict, "BitsPerComponent").map(|b| b.as_integer()),
+        |b| Ok(Some(b.into())),
+    );
+    let depth = depth?.and_then(|b| u8::try_from(b).ok()).unwrap_or(16);
+    let length = row_bytes(width, components, depth).checked_mul(height as usize);
+    if length.is_none_or(|length| length > MAX_IMAGE) {
+        return Err(Error::new(ErrorKind::LimitExceeded, "an image is too large to be decoded"));
+    }
+    let Samples { data, width, height, components, bits } = Samples::read(objects, stream, components, bits)?;
+    let decode = objects.numbers(&stream.dict, "Decode")?;
+    let decode = decode.map(|d| d.as_chunks::<2>().0.to_vec()).filter(|d| d.len() == components);
+    let interpolate = objects.entry(&stream.dict, "Interpolate")? == Object::Boolean(true);
+    Ok(DecodedImage {
+        width,
+        height,
+        components,
+        bits,
+        data,
+        color_space: None,
+        decode,
+        interpolate,
+        color_key: None,
+        mask: None,
+    })
+}

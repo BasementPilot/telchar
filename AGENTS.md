@@ -72,7 +72,7 @@ Telchar = native font engine + graphics engine + image engine + PDF writer
 `telchar-file` (header, xref, trailer, reader, writer, incremental updates,
 encryption, byte ranges and MACs; uses `telchar-crypto` and `telchar-pki`) <- `telchar-document` (catalog, page tree, content streams, graphics
 operators, resources, text; uses `telchar-filters` (7.4) and `telchar-fonts`
-(clause 9) and `telchar-images` (8.9)) <- `telchar` (facade) <- `telchar-cli`. Parsers are
+(clause 9) and `telchar-images` (8.9)) <- `telchar-render` (pictures of pages) <- `telchar` (facade) <- `telchar-cli`. Parsers are
 iterative with explicit depth limits. Details: docs/architecture.md;
 decisions: docs/decisions/.
 
@@ -84,7 +84,8 @@ After each meaningful increment:
 2. `cargo clippy --workspace --all-targets -- -D warnings`
 3. `cargo test --workspace` (includes doctests)
 4. `cargo doc --workspace --no-deps`
-5. Dependency check (rule 1)
+5. Dependency check (rule 1), and that everything compiles for browsers:
+   `CARGO_TARGET_DIR=target/wasm cargo check -p telchar --target wasm32-unknown-unknown`
 6. Regenerate examples: `cargo run -p telchar --example <name>` and verify:
    `python -I tools/verify_pdf.py <png-dir> examples/output/*.pdf`
    (development only; MuPDF and pypdf act as independent readers)
@@ -163,6 +164,8 @@ UTF-8 with `\n` line endings.
   `python -I tools/verify_print_control.py [<CMYK profile> <file.pdf>]` (see its first lines)
 - Reading colour spaces, output intents, print production, `crates/telchar-document/src/`: `color_reader`, `output_intent`, `production` (separations, `Trapped`, printer's marks), `xml` (reader for rich text and spectral data) (ADR 0024); `python -I tools/verify_production.py [<page rendered by another engine>]`
 - PDF/X-4, `crates/telchar-document/src/`: `pdfx` (builder mode, document rules), `pdfx_content` (colours and fonts where they paint) (ADR 0033); profile from `tools/make_cmyk_profile.py`; `cargo build -p telchar-cli`, then `python -I tools/verify_pdfx.py [<file that names PDF/X-4>...]` (with `spec/print/`)
+- Pictures of pages (ADR 0034), `crates/telchar-render/src/`: `interpret` (content to a list of items), `canvas` (painting), `raster` (areas to pixels), `stroke`, `path`, `image`, `color`; what it reads from documents: `drawing` in `crates/telchar-document/src/`, PNG: `png_writer` in `crates/telchar-images/src/`;
+  `cargo build -p telchar-cli`, then `python -I tools/verify_render.py [--show <folder>] [<file.pdf>...]`
 - Metadata and document data, `crates/telchar-document/src/`: `metadata` (simple form), `xmp` (data), `metadata_reader`, `page_piece`, `names` (name dictionary, templates), `language`, `catalog_check` (entries that no other check examines), `crates/telchar-file/src/extension.rs` (ADR 0025); `python -I tools/verify_document_data.py`
 - Pixel check of the colour example: `python -I tools/verify_color.py` (MuPDF); second engine:
   `powershell -File tools/render_windows.ps1 examples/output/color.pdf <dir>`, then

@@ -32,7 +32,7 @@ mod variation;
 mod vertical;
 
 pub use cff::Cff;
-pub use embedded::EmbeddedProgram;
+pub use embedded::{EmbeddedOutlines, EmbeddedProgram};
 pub use font::{Font, FontMetrics, Outlines, Permissions, TableRecord};
 pub use kerning::Kerning;
 pub use outline::{Outline, Segment};

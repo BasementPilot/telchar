@@ -39,16 +39,21 @@ const DROPPED: [&[u8]; 13] = [
 ];
 
 /// Samples in rows of whole bytes.
-struct Samples {
-    data: Vec<u8>,
-    width: u32,
-    height: u32,
-    components: usize,
-    bits: u8,
+pub(crate) struct Samples {
+    pub(crate) data: Vec<u8>,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) components: usize,
+    pub(crate) bits: u8,
 }
 
 impl Samples {
-    fn read(objects: &Rewrite<'_, '_>, stream: &Stream, components: usize, bits: Option<u8>) -> Result<Self> {
+    pub(crate) fn read(
+        objects: &Rewrite<'_, '_>,
+        stream: &Stream,
+        components: usize,
+        bits: Option<u8>,
+    ) -> Result<Self> {
         let (width, height) = size(objects, &stream.dict)?;
         let bits = match bits {
             Some(bits) => bits,
@@ -123,7 +128,7 @@ pub(crate) fn plain_stream(mut dict: Dictionary, data: &[u8]) -> Stream {
     flate_stream(dict, data)
 }
 
-fn size(objects: &Rewrite<'_, '_>, dict: &Dictionary) -> Result<(u32, u32)> {
+pub(crate) fn size(objects: &Rewrite<'_, '_>, dict: &Dictionary) -> Result<(u32, u32)> {
     let get = |key| {
         let value = objects.entry(dict, key)?.as_integer().and_then(|v| u32::try_from(v).ok());
         value.filter(|&v| v > 0).ok_or_else(|| err(format!("{key} of an image shall be positive (Table 87)")))
@@ -154,7 +159,7 @@ fn covers_all(mut spans: Vec<(u32, u32, u32)>, width: u32, height: u32) -> bool 
 }
 
 /// The number of components, and whether the greatest values are white.
-fn color_space(objects: &Rewrite<'_, '_>, space: &Object) -> Result<(usize, bool)> {
+pub(crate) fn color_space(objects: &Rewrite<'_, '_>, space: &Object) -> Result<(usize, bool)> {
     let space = objects.resolve(space)?;
     let items: Vec<Object> = match space {
         Object::Array(items) => items.iter().map(|o| objects.resolve(o)).collect::<Result<_>>()?,
@@ -243,7 +248,7 @@ pub(crate) fn clean_image(
 }
 
 /// An image with JPEG or JPEG 2000 data as one with plain samples.
-fn plain_image(objects: &mut Rewrite<'_, '_>, stream: &Stream) -> Result<Stream> {
+pub(crate) fn plain_image(objects: &mut Rewrite<'_, '_>, stream: &Stream) -> Result<Stream> {
     let Some((filter, data)) = encoded_data(objects, stream, "DCTDecode")? else {
         return jpeg2000::plain_image(objects, stream);
     };

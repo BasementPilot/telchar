@@ -2,7 +2,7 @@
 //! with fontTools by `tools/verify_font_formats.py`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
-use telchar_fonts::{Cff, EmbeddedProgram, Font, Outlines, Segment, open_type_with_names};
+use telchar_fonts::{Cff, EmbeddedOutlines, EmbeddedProgram, Font, Outlines, Segment, open_type_with_names};
 
 fn data(name: &str) -> Vec<u8> {
     std::fs::read(format!("{}/../../tests/fixtures/fonts/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
@@ -225,4 +225,38 @@ fn damaged_fonts_do_not_crash() {
             let _ = Font::parse(original[..length].to_vec());
         }
     }
+}
+
+#[test]
+fn outlines_of_embedded_programs() {
+    for name in ["Inter-Regular.ttf", "TelcharTestCFF.otf", "TelcharTestCID.otf", "TelcharTestType1.pfb"] {
+        let font = font(name);
+        let program = if name.ends_with("otf") { font.table(b"CFF ").unwrap().to_vec() } else { data(name) };
+        let em = f64::from(font.metrics().units_per_em);
+        let embedded = EmbeddedOutlines::parse(&program).unwrap();
+        let outlines = embedded.get(&[1, 2, 60_000]);
+        assert!(outlines[2].is_none(), "{name}");
+        for (glyph, outline) in [1, 2].into_iter().zip(&outlines) {
+            let (expected, found) = (font.outline(glyph).unwrap().segments, &outline.as_ref().unwrap().segments);
+            assert_eq!(expected.len(), found.len(), "{name}");
+            for (a, b) in expected.iter().zip(found) {
+                let is_same = match (a, b) {
+                    (Segment::Move(a), Segment::Move(b)) | (Segment::Line(a), Segment::Line(b)) => {
+                        a.iter().zip(b).all(|(a, b)| (a / em - b).abs() < 1e-9)
+                    }
+                    (Segment::Curve(a), Segment::Curve(b)) => a.iter().zip(b).all(|(a, b)| (a / em - b).abs() < 1e-9),
+                    _ => false,
+                };
+                assert!(is_same, "{name}: {a:?} {b:?}");
+            }
+        }
+        assert!(embedded.get(&[]).is_empty());
+    }
+    let inter = data("Inter-Regular.ttf");
+    for bad in [&b""[..], b"OTTO", &inter[..40]] {
+        assert!(EmbeddedOutlines::parse(bad).is_err(), "{} bytes", bad.len());
+    }
+    // The end of the file is missing, and the glyphs with it.
+    let short = EmbeddedOutlines::parse(&inter[..3000]).unwrap();
+    assert_eq!(short.get(&[40]), [None]);
 }

@@ -41,6 +41,7 @@ pub mod color;
 pub mod color_reader;
 pub mod content;
 pub mod decode;
+pub mod drawing;
 mod east_asian;
 pub mod editor;
 mod external;
@@ -162,7 +163,9 @@ pub use color::{
 };
 pub use content::{
     ContentBuilder, FillRule, LineCap, LineJoin, Operation, check_mark_nesting, check_nesting, parse_content,
+    parse_damaged_content,
 };
+pub use drawing::{DecodedImage, DecodedMask, DrawnFont, DrawnGlyph};
 pub use telchar_file::{
     Access, DeveloperExtension, Encryption, EncryptionAlgorithm, EncryptionInfo, Permissions, XrefMode,
 };

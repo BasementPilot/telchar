@@ -536,6 +536,23 @@ impl<'a> Cff<'a> {
         Ok(self.glyph(glyph)?.outline)
     }
 
+    /// From the units of a glyph to a font size of 1: the `FontMatrix`,
+    /// which CID-keyed fonts can have in two parts.
+    pub(crate) fn matrix(&self, glyph: u16) -> [f64; 6] {
+        let of = |dict: &[Entry<'_>]| -> Option<[f64; 6]> { find(dict, FONT_MATRIX)?.operands.clone().try_into().ok() };
+        let own = of(&self.fonts[usize::from(self.font_of(glyph))].entries).filter(|_| self.is_cid_keyed());
+        match (of(&self.top), own) {
+            (Some(m), None) | (None, Some(m)) => m,
+            (None, None) => [0.001, 0.0, 0.0, 0.001, 0.0, 0.0],
+            (Some(t), Some(f)) => {
+                let [a, b, c, d, e, h] = f;
+                let turn = |x: f64, y: f64| [x * t[0] + y * t[2], x * t[1] + y * t[3]];
+                let ([a, b], [c, d], [e, h]) = (turn(a, b), turn(c, d), turn(e, h));
+                [a, b, c, d, e + t[4], h + t[5]]
+            }
+        }
+    }
+
     /// The advance width that the charstring of a glyph states, in font
     /// units.
     pub fn width(&self, glyph: u16) -> Result<f64> {

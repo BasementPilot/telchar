@@ -482,6 +482,16 @@ pub(crate) struct PageView {
 }
 
 impl PageView {
+    /// The entries that matter for the size of a picture of the page.
+    pub(crate) fn write_boxes(&self, dict: &mut Dictionary) {
+        for (boundary, rect) in &self.boxes {
+            dict.set(boundary.key(), rect.to_object());
+        }
+        if let Some(unit) = self.user_unit {
+            dict.set("UserUnit", number(unit));
+        }
+    }
+
     pub(crate) fn has_beads(&self) -> bool {
         !self.beads.is_empty()
     }

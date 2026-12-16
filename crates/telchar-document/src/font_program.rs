@@ -120,7 +120,7 @@ impl FontProgram {
 }
 
 /// The data of the embedded font program.
-fn embedded(doc: &Document<'_>, descriptor: &Dictionary) -> Option<Vec<u8>> {
+pub(crate) fn embedded(doc: &Document<'_>, descriptor: &Dictionary) -> Option<Vec<u8>> {
     let id = ["FontFile", "FontFile2", "FontFile3"].iter().find_map(|key| descriptor.get_reference(key))?;
     match doc.file().get(id) {
         Ok(Some(IndirectBody::Stream(stream))) => doc.stream_data(&stream).ok(),

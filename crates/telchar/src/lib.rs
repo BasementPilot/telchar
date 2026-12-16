@@ -11,6 +11,7 @@
 //! - [`fonts`]: native TrueType font engine: parsing, metrics, subsetting (9)
 //! - [`images`]: native image engine: PNG decoding, JPEG inspection (8.9)
 //! - [`document`](mod@document): catalog, page tree, content streams, graphics (7.7, 7.8, 8)
+//! - [`render`]: pictures of pages (8 to 11)
 //!
 //! ```
 //! use telchar::document::{DocumentBuilder, FillRule, PageBuilder, Rect};
@@ -32,6 +33,7 @@ pub use telchar_filters as filters;
 pub use telchar_fonts as fonts;
 pub use telchar_images as images;
 pub use telchar_pki as pki;
+pub use telchar_render as render;
 pub use telchar_syntax as syntax;
 
 pub use telchar_syntax::{Error, ErrorKind, Result};

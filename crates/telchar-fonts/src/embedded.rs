@@ -4,6 +4,7 @@
 
 use crate::cff::Cff;
 use crate::font::{Font, parse_cmap_subtable};
+use crate::outline::Outline;
 use crate::reader::{Reader, font_error};
 use telchar_syntax::Result;
 use std::collections::{BTreeMap, HashMap};
@@ -39,18 +40,7 @@ impl EmbeddedProgram {
             out.encoding = (0..=255).filter_map(|code| Some((code, font.encoded_glyph(code)?))).collect();
             return Ok(out);
         }
-        let mut r = Reader::at(data, 4);
-        let count = r.u16()?;
-        r.skip(6)?;
-        let mut tables: BTreeMap<[u8; 4], &[u8]> = BTreeMap::new();
-        for _ in 0..count {
-            let tag = r.bytes(4)?.try_into().map_err(|_| font_error("tag"))?;
-            r.skip(4)?;
-            let (offset, length) = (r.u32()? as usize, r.u32()? as usize);
-            // Some programs state too large a length for the last table.
-            let end = offset.saturating_add(length).min(data.len());
-            tables.insert(tag, data.get(offset..end).unwrap_or_default());
-        }
+        let tables = tables(data)?;
         let table = |tag: &[u8; 4]| tables.get(tag).copied();
         let mut out = match table(b"CFF ") {
             Some(cff) => Self::of_cff(cff)?,
@@ -168,6 +158,95 @@ impl EmbeddedProgram {
     #[must_use]
     pub fn subtable(&self, platform: u16, encoding: u16) -> Option<&BTreeMap<u32, u16>> {
         self.subtables.get(&(platform, encoding))
+    }
+}
+
+/// The tables of a font file.
+fn tables(data: &[u8]) -> Result<BTreeMap<[u8; 4], &[u8]>> {
+    let mut r = Reader::at(data, 4);
+    let count = r.u16()?;
+    r.skip(6)?;
+    let mut tables = BTreeMap::new();
+    for _ in 0..count {
+        let tag = r.bytes(4)?.try_into().map_err(|_| font_error("tag"))?;
+        r.skip(4)?;
+        let (offset, length) = (r.u32()? as usize, r.u32()? as usize);
+        // Some programs state too large a length for the last table.
+        let end = offset.saturating_add(length).min(data.len());
+        tables.insert(tag, data.get(offset..end).unwrap_or_default());
+    }
+    Ok(tables)
+}
+
+/// The outlines of an embedded font program, for drawing.
+#[derive(Debug, Clone)]
+pub struct EmbeddedOutlines {
+    source: Source,
+}
+
+#[derive(Debug, Clone)]
+enum Source {
+    Cff(Vec<u8>),
+    TrueType { glyf: Vec<u8>, loca: Vec<usize>, units: f64 },
+}
+
+impl EmbeddedOutlines {
+    /// Reads a TrueType, OpenType, CFF or Type 1 font program.
+    pub fn parse(data: &[u8]) -> Result<Self> {
+        if crate::type1::is_type1(data) || data.starts_with(&[1, 0]) {
+            let font = Font::parse(data)?;
+            return Self::of_cff(font.table(b"CFF ").unwrap_or_default());
+        }
+        let tables = tables(data)?;
+        if let Some(cff) = tables.get(b"CFF ") {
+            return Self::of_cff(cff);
+        }
+        let required =
+            |tag: &[u8; 4]| tables.get(tag).copied().ok_or_else(|| font_error("a required table is missing"));
+        let head = required(b"head")?;
+        let units = f64::from(Reader::at(head, 18).u16()?);
+        if units == 0.0 {
+            return Err(font_error("head is damaged"));
+        }
+        let long = Reader::at(head, 50).u16()? != 0;
+        let mut r = Reader::new(required(b"loca")?);
+        let mut loca = Vec::new();
+        while let Ok(offset) = if long { r.u32().map(|v| v as usize) } else { r.u16().map(|v| usize::from(v) * 2) } {
+            loca.push(offset);
+        }
+        Ok(Self { source: Source::TrueType { glyf: required(b"glyf")?.to_vec(), loca, units } })
+    }
+
+    fn of_cff(data: &[u8]) -> Result<Self> {
+        Cff::parse(data)?;
+        Ok(Self { source: Source::Cff(data.to_vec()) })
+    }
+
+    /// The outlines of glyphs for font size 1. `None` if a glyph does not
+    /// exist or is damaged.
+    #[must_use]
+    pub fn get(&self, glyphs: &[u16]) -> Vec<Option<Outline>> {
+        let scaled = |outline: Outline, matrix: [f64; 6]| {
+            let mut out = Outline::default();
+            out.add(&outline, matrix);
+            out
+        };
+        match &self.source {
+            Source::Cff(data) => {
+                let Ok(cff) = Cff::parse(data) else { return vec![None; glyphs.len()] };
+                let outline = |&g: &u16| Some(scaled(cff.outline(g).ok()?, cff.matrix(g)));
+                glyphs.iter().map(outline).collect()
+            }
+            Source::TrueType { glyf, loca, units } => {
+                let data = |glyph: u16| {
+                    let at = usize::from(glyph);
+                    let range = loca.get(at).zip(loca.get(at + 1)).and_then(|(&a, &b)| glyf.get(a..b.min(glyf.len())));
+                    range.ok_or_else(|| font_error(format!("glyph {glyph} does not exist")))
+                };
+                let matrix = [1.0 / units, 0.0, 0.0, 1.0 / units, 0.0, 0.0];
+                glyphs.iter().map(|&g| Some(scaled(crate::glyf::outline(g, &data).ok()?, matrix))).collect()
+            }
+        }
     }
 }
 

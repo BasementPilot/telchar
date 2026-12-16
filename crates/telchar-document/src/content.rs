@@ -117,8 +117,29 @@ impl Operation {
 /// references are not permitted (7.8.2). An inline image becomes one operation
 /// with the operator `BI`, see [`Operation::inline_image`].
 pub fn parse_content(data: &[u8]) -> Result<Vec<Operation>> {
-    let mut parser = Parser::with_options(data, ParserOptions { max_depth: 64, allow_references: false });
     let mut ops = Vec::new();
+    parse_into(data, &mut ops, &mut Err)?;
+    Ok(ops)
+}
+
+/// Like [`parse_content`], for programs that show damaged pages as far as
+/// possible: the operations, and the first error. Operators that do not exist
+/// or have another number of operands than they should are left out; after an
+/// error in the syntax, the rest is missing.
+#[must_use]
+pub fn parse_damaged_content(data: &[u8]) -> (Vec<Operation>, Option<Error>) {
+    let mut ops = Vec::new();
+    let mut first = None;
+    let end = parse_into(data, &mut ops, &mut |error| {
+        first.get_or_insert(error);
+        Ok(())
+    });
+    (ops, first.or(end.err()))
+}
+
+/// `fault` decides whether to go on after an operator that is not valid.
+fn parse_into(data: &[u8], ops: &mut Vec<Operation>, fault: &mut dyn FnMut(Error) -> Result<()>) -> Result<()> {
+    let mut parser = Parser::with_options(data, ParserOptions { max_depth: 64, allow_references: false });
     let mut operands = Vec::new();
     let mut compat_depth = 0usize;
     while let Some(item) = parser.parse_item()? {
@@ -131,22 +152,23 @@ pub fn parse_content(data: &[u8]) -> Result<Vec<Operation>> {
                         continue;
                     }
                     None => {
-                        return Err(Error::at(
+                        operands.clear();
+                        fault(Error::at(
                             ErrorKind::InvalidContent,
                             pos,
                             format!("unknown operator '{}'", String::from_utf8_lossy(kw)),
-                        ));
+                        ))?;
+                        continue;
                     }
                     Some(Some(n)) if n != operands.len() => {
-                        return Err(Error::at(
+                        let found = operands.len();
+                        operands.clear();
+                        fault(Error::at(
                             ErrorKind::InvalidContent,
                             pos,
-                            format!(
-                                "operator '{}' takes {n} operands, found {}",
-                                String::from_utf8_lossy(kw),
-                                operands.len()
-                            ),
-                        ));
+                            format!("operator '{}' takes {n} operands, found {found}", String::from_utf8_lossy(kw)),
+                        ))?;
+                        continue;
                     }
                     _ => {}
                 }
@@ -157,11 +179,13 @@ pub fn parse_content(data: &[u8]) -> Result<Vec<Operation>> {
                     }
                     b"ID" | b"EI" => {
                         let operator = String::from_utf8_lossy(kw);
-                        return Err(Error::at(
+                        operands.clear();
+                        fault(Error::at(
                             ErrorKind::InvalidContent,
                             pos,
                             format!("{operator} without matching BI (8.9.7)"),
-                        ));
+                        ))?;
+                        continue;
                     }
                     b"BX" => compat_depth += 1,
                     b"EX" => {
@@ -181,7 +205,7 @@ pub fn parse_content(data: &[u8]) -> Result<Vec<Operation>> {
     if compat_depth != 0 {
         return Err(Error::at(ErrorKind::InvalidContent, data.len(), "BX without matching EX (Table 33)"));
     }
-    Ok(ops)
+    Ok(())
 }
 
 /// Checks that `q`/`Q` are balanced (8.4.2), `BT`/`ET` are paired and not
@@ -759,6 +783,22 @@ pub fn format_number(v: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn damaged_content_goes_on_after_wrong_operators() {
+        let names = |data: &[u8]| {
+            let (operations, error) = parse_damaged_content(data);
+            let names: Vec<String> = operations.iter().map(|o| o.operator_str().to_owned()).collect();
+            (names.join(" "), error.map(|e| e.message))
+        };
+        assert_eq!(names(b"q 1 w Q"), ("q w Q".into(), None));
+        let (found, error) = names(b"q 5 bogus 1 2 w EI 1 w Q 7");
+        assert_eq!(found, "q w Q");
+        assert!(error.unwrap().contains("bogus"));
+        let (found, error) = names(b"q 1 w (no end");
+        assert_eq!((found.as_str(), error.is_some()), ("q w", true));
+        assert!(parse_content(b"q 5 bogus Q").is_err());
+    }
 
     #[test]
     fn number_format() {

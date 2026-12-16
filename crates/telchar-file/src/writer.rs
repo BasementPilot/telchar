@@ -207,6 +207,11 @@ impl FileWriter {
         self.objects.into_iter().map(defined).collect()
     }
 
+    /// The objects that are defined.
+    pub(crate) fn into_defined(self) -> BTreeMap<u32, IndirectBody> {
+        self.objects.into_iter().filter_map(|(number, body)| Some((number, body?))).collect()
+    }
+
     /// Serializes the file.
     pub fn write(&self, trailer: &TrailerInfo) -> Result<Vec<u8>> {
         for id in [Some(trailer.root), trailer.info].into_iter().flatten() {

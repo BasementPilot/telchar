@@ -416,3 +416,19 @@ fn objects_at_or_above_size_are_missing() {
     assert_eq!(file.get(id(2, 0)).unwrap(), None);
     assert_eq!(file.object_ids().count(), 1);
 }
+
+#[test]
+fn files_in_memory() {
+    let mut writer = FileWriter::new(Version { major: 2, minor: 0 });
+    let root = writer.add(Dictionary::new().with("Type", Object::name("Catalog")));
+    let missing = writer.reserve();
+    let stream = writer.add(Stream::new(Dictionary::new(), b"data".to_vec()));
+    let file = PdfFile::from_writer(writer.clone(), root).unwrap();
+    assert_eq!(file.header_version(), Version { major: 2, minor: 0 });
+    assert_eq!(file.trailer().get("Root").and_then(Object::as_reference), Some(root));
+    let Some(telchar_syntax::IndirectBody::Stream(found)) = file.get(stream).unwrap() else { panic!() };
+    assert_eq!(found.data, b"data");
+    assert!(file.get(missing).unwrap().is_none());
+    assert!(file.get(id(99, 0)).unwrap().is_none());
+    assert_eq!(PdfFile::from_writer(writer, missing).unwrap_err().kind, ErrorKind::InvalidTrailer);
+}

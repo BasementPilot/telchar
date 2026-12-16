@@ -1,0 +1,869 @@
+//! From the operations of a content stream (ISO 32000-2 Annex A) to what
+//! they paint. Whatever is damaged or not possible is left out with a
+//! warning, and the rest goes on.
+
+use crate::canvas::{Area, Clip, Item, Picture, Shape};
+use crate::color::{self, Rgb};
+use crate::path::{Path, Point, Step};
+use crate::raster::Rule;
+use crate::stroke::{Cap, Join, Style};
+use crate::{RenderFont, Warning};
+use telchar_document::{
+    ColorSpace, DecodedImage, Document, DrawnFont, DrawnGlyph, Layers, Matrix, Operation, Rect, parse_damaged_content,
+};
+use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Object, ObjectId, Result, Stream};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::rc::Rc;
+
+/// How deep form XObjects can be nested.
+const MAX_DEPTH: usize = 28;
+/// How deep `q` can be nested.
+const MAX_STATES: usize = 10_000;
+const MAX_OPERATIONS: usize = 5_000_000;
+const MAX_ITEMS: usize = 2_000_000;
+/// The decoded images of a page together, in bytes.
+const MAX_IMAGES: usize = 1 << 30;
+const MAX_WARNINGS: usize = 100;
+
+const ONE: Matrix = Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 };
+
+fn bad(message: impl Into<String>) -> Error {
+    Error::new(ErrorKind::InvalidContent, message)
+}
+
+#[derive(Debug, Clone)]
+struct Color {
+    space: Rc<ColorSpace>,
+    /// `None` if nothing is painted: patterns, and the colourant `None`
+    /// (8.6.6.4).
+    rgb: Option<Rgb>,
+}
+
+#[derive(Debug, Clone)]
+struct TextState {
+    font: Option<Rc<LoadedFont>>,
+    size: f64,
+    character_spacing: f64,
+    word_spacing: f64,
+    scale: f64,
+    leading: f64,
+    rise: f64,
+    mode: i64,
+}
+
+/// The graphics state (8.4).
+#[derive(Debug, Clone)]
+struct State {
+    ctm: Matrix,
+    clip: Option<usize>,
+    fill: Color,
+    stroke: Color,
+    style: Rc<Style>,
+    adjusted: bool,
+    /// The opacity for filling and for lines.
+    alpha: [f64; 2],
+    /// The opacity of the groups around.
+    group: f64,
+    text: TextState,
+}
+
+impl State {
+    fn new(ctm: Matrix) -> Self {
+        let black = Color { space: Rc::new(ColorSpace::DeviceGray), rgb: Some([0; 3]) };
+        let style =
+            Style { width: 1.0, cap: Cap::Butt, join: Join::Miter, miter_limit: 10.0, dashes: Vec::new(), phase: 0.0 };
+        let text = TextState {
+            font: None,
+            size: 0.0,
+            character_spacing: 0.0,
+            word_spacing: 0.0,
+            scale: 1.0,
+            leading: 0.0,
+            rise: 0.0,
+            mode: 0,
+        };
+        Self {
+            ctm,
+            clip: None,
+            fill: black.clone(),
+            stroke: black,
+            style: Rc::new(style),
+            adjusted: false,
+            alpha: [1.0; 2],
+            group: 1.0,
+            text,
+        }
+    }
+}
+
+/// A font with the outlines that were necessary so far.
+#[derive(Debug)]
+struct LoadedFont {
+    font: DrawnFont,
+    outlines: RefCell<HashMap<u16, Rc<Path>>>,
+    /// The font of the caller that takes the place of one that is not
+    /// embedded.
+    substitute: Option<usize>,
+}
+
+/// A content stream while it is carried out.
+struct Run<'r> {
+    resources: &'r Dictionary,
+    state: State,
+    /// With the text matrices, inside of text objects.
+    stack: Vec<(State, Matrix, Matrix)>,
+    path: Path,
+    at: Point,
+    start: Point,
+    /// The clipping path operator before the next painting operator.
+    clip: Option<Rule>,
+    in_text: bool,
+    matrix: Matrix,
+    line: Matrix,
+    /// The glyphs that will clip (9.3.6).
+    text_clip: Option<Area>,
+    spaces: BTreeMap<Vec<u8>, Rc<ColorSpace>>,
+}
+
+pub(crate) struct Interpreter<'d, 'a> {
+    doc: &'d Document<'a>,
+    layers: Option<Layers>,
+    supplied: &'d [RenderFont],
+    pub(crate) picture: Picture,
+    pub(crate) warnings: Vec<Warning>,
+    fonts: BTreeMap<ObjectId, Option<Rc<LoadedFont>>>,
+    images: BTreeMap<ObjectId, Option<Rc<DecodedImage>>>,
+    image_bytes: usize,
+    active: BTreeSet<ObjectId>,
+    operations: usize,
+}
+
+/// The operands, which shall be numbers.
+fn numbers<const N: usize>(op: &Operation) -> Result<[f64; N]> {
+    let mut out = [0.0; N];
+    if op.operands.len() != N {
+        return Err(bad(format!("{} needs {N} operands (Annex A)", op.operator_str())));
+    }
+    for (value, o) in out.iter_mut().zip(&op.operands) {
+        *value = o.as_number().ok_or_else(|| bad(format!("{} needs numbers (Annex A)", op.operator_str())))?;
+    }
+    Ok(out)
+}
+
+fn name(op: &Operation) -> Result<&[u8]> {
+    let name = op.operands.last().and_then(Object::as_name);
+    Ok(name.ok_or_else(|| bad(format!("{} needs a name (Annex A)", op.operator_str())))?.as_bytes())
+}
+
+impl<'d, 'a> Interpreter<'d, 'a> {
+    pub(crate) fn new(doc: &'d Document<'a>, supplied: &'d [RenderFont]) -> Self {
+        let mut out = Self {
+            doc,
+            layers: None,
+            supplied,
+            picture: Picture::default(),
+            warnings: Vec::new(),
+            fonts: BTreeMap::new(),
+            images: BTreeMap::new(),
+            image_bytes: 0,
+            active: BTreeSet::new(),
+            operations: 0,
+        };
+        match doc.layers() {
+            Ok(layers) => out.layers = layers,
+            Err(error) => out.damaged(&error),
+        }
+        out
+    }
+
+    pub(crate) fn warn(&mut self, clause: &'static str, message: impl Into<String>) {
+        let warning = Warning { clause, message: message.into() };
+        if self.warnings.len() < MAX_WARNINGS && !self.warnings.contains(&warning) {
+            self.warnings.push(warning);
+        }
+    }
+
+    pub(crate) fn damaged(&mut self, error: &Error) {
+        self.warn(error.kind.clause(), error.message.clone());
+    }
+
+    /// The content of a page.
+    pub(crate) fn page(&mut self, data: &[u8], resources: &Dictionary) {
+        self.content(data, resources, State::new(ONE));
+    }
+
+    fn content(&mut self, data: &[u8], resources: &Dictionary, state: State) {
+        let (operations, error) = parse_damaged_content(data);
+        if let Some(error) = error {
+            self.damaged(&error);
+        }
+        let visible = self.layers.as_ref().map(|l| l.visible_operations(self.doc, resources, &operations)).transpose();
+        let visible = visible.unwrap_or_else(|error| {
+            self.damaged(&error);
+            None
+        });
+        let mut run = Run {
+            resources,
+            state,
+            stack: Vec::new(),
+            path: Path::default(),
+            at: (0.0, 0.0),
+            start: (0.0, 0.0),
+            clip: None,
+            in_text: false,
+            matrix: ONE,
+            line: ONE,
+            text_clip: None,
+            spaces: BTreeMap::new(),
+        };
+        for (i, operation) in operations.iter().enumerate() {
+            self.operations += 1;
+            if self.operations > MAX_OPERATIONS || self.picture.items.len() > MAX_ITEMS {
+                return self.warn("7.8.2", "the page has too many operations to be drawn completely");
+            }
+            let is_visible = visible.as_ref().is_none_or(|v| v.get(i).copied().unwrap_or(true));
+            if let Err(error) = self.operation(&mut run, operation, is_visible) {
+                self.damaged(&error);
+            }
+        }
+    }
+
+    fn operation(&mut self, run: &mut Run<'_>, op: &Operation, visible: bool) -> Result<()> {
+        let state = &mut run.state;
+        match op.operator.as_slice() {
+            b"q" => {
+                if run.stack.len() >= MAX_STATES {
+                    return Err(Error::new(ErrorKind::LimitExceeded, "graphics states are nested too deeply"));
+                }
+                run.stack.push((run.state.clone(), run.matrix, run.line));
+            }
+            b"Q" => {
+                let Some((state, matrix, line)) = run.stack.pop() else {
+                    return Err(bad("Q without q (8.4.2)"));
+                };
+                run.state = state;
+                if run.in_text {
+                    (run.matrix, run.line) = (matrix, line);
+                }
+            }
+            b"cm" => {
+                let [a, b, c, d, e, f] = numbers(op)?;
+                state.ctm = Matrix { a, b, c, d, e, f }.then(&state.ctm);
+            }
+            b"w" | b"J" | b"j" | b"M" => {
+                let [value] = numbers(op)?;
+                set_line(Rc::make_mut(&mut state.style), &op.operator, value)?;
+            }
+            b"d" => match op.operands.as_slice() {
+                [Object::Array(dashes), phase] => set_dashes(Rc::make_mut(&mut state.style), dashes, phase)?,
+                _ => return Err(bad("d needs an array and a number (Table 56)")),
+            },
+            b"gs" => self.graphics_state(run, name(op)?)?,
+            b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" => construct(run, op)?,
+            b"W" => run.clip = Some(Rule::NonZero),
+            b"W*" => run.clip = Some(Rule::EvenOdd),
+            b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"n" => {
+                self.paint(run, op.operator.as_slice(), visible);
+            }
+            b"g" | b"G" | b"rg" | b"RG" | b"k" | b"K" => {
+                let space = match op.operands.len() {
+                    1 => ColorSpace::DeviceGray,
+                    3 => ColorSpace::DeviceRgb,
+                    _ => ColorSpace::DeviceCmyk,
+                };
+                let values: Vec<f64> = op.operands.iter().filter_map(Object::as_number).collect();
+                let rgb = Some(color::rgb(&space, &values));
+                *color_of(state, op) = Color { space: Rc::new(space), rgb };
+            }
+            b"cs" | b"CS" => {
+                let space = self.color_space(run, name(op)?)?;
+                let rgb = self.rgb(&space, &color::initial(&space));
+                *color_of(&mut run.state, op) = Color { space, rgb };
+            }
+            b"sc" | b"scn" | b"SC" | b"SCN" => {
+                let space = Rc::clone(&color_of(state, op).space);
+                let values: Vec<f64> = op.operands.iter().filter_map(Object::as_number).collect();
+                if !matches!(*space, ColorSpace::Pattern(_)) && values.len() != space.components() {
+                    return Err(bad(format!("a colour in {} needs {} numbers", space.family(), space.components())));
+                }
+                let rgb = self.rgb(&space, &values);
+                color_of(&mut run.state, op).rgb = rgb;
+            }
+            b"sh" if visible => self.warn("8.7.4.2", "shadings are not drawn yet"),
+            b"Do" => self.x_object(run, name(op)?, visible)?,
+            b"BI" => {
+                if let Some(mut image) = op.inline_image().filter(|_| visible) {
+                    self.name_resource(run, &mut image)?;
+                    let image = Rc::new(self.doc.decoded_image(&image)?);
+                    self.image(run, &image);
+                }
+            }
+            b"BT" | b"ET" | b"Tc" | b"Tw" | b"Tz" | b"TL" | b"Ts" | b"Tr" | b"Tf" | b"Td" | b"TD" | b"Tm" | b"T*"
+            | b"Tj" | b"TJ" | b"'" | b"\"" => self.text(run, op, visible)?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// A category of resources (Table 34).
+    fn resource(&self, resources: &Dictionary, category: &str, name: &[u8]) -> Result<Object> {
+        let category = resources.get(category).map(|o| self.doc.file().resolve(o)).transpose()?;
+        let found = category.as_ref().and_then(Object::as_dictionary).and_then(|d| d.get_bytes(name)).cloned();
+        found.ok_or_else(|| bad(format!("the resource {} does not exist (7.8.3)", String::from_utf8_lossy(name))))
+    }
+
+    fn dictionary(&self, object: &Object) -> Result<Dictionary> {
+        match self.doc.file().resolve(object)? {
+            Object::Dictionary(dict) => Ok(dict),
+            _ => Err(bad("a resource shall be a dictionary (7.8.3)")),
+        }
+    }
+
+    fn entry(&self, dict: &Dictionary, key: &str) -> Result<Object> {
+        dict.get(key).map_or(Ok(Object::Null), |o| self.doc.file().resolve(o))
+    }
+
+    fn numbers(&self, dict: &Dictionary, key: &str) -> Result<Vec<f64>> {
+        let items = self.entry(dict, key)?;
+        let items = items.as_array().unwrap_or_default().iter();
+        Ok(items
+            .map(|o| Ok(self.doc.file().resolve(o)?.as_number()))
+            .collect::<Result<Option<_>>>()?
+            .unwrap_or_default())
+    }
+
+    // Graphics state
+
+    /// Parameter dictionaries (8.4.5).
+    fn graphics_state(&mut self, run: &mut Run<'_>, name: &[u8]) -> Result<()> {
+        let dict = self.dictionary(&self.resource(run.resources, "ExtGState", name)?)?;
+        let style = Rc::make_mut(&mut run.state.style);
+        for (key, operator) in [("LW", "w"), ("LC", "J"), ("LJ", "j"), ("ML", "M")] {
+            if let Some(value) = self.entry(&dict, key)?.as_number() {
+                set_line(style, operator.as_bytes(), value)?;
+            }
+        }
+        if let Object::Array(dash) = self.entry(&dict, "D")?
+            && let [lengths, phase] = dash.as_slice()
+            && let Object::Array(lengths) = self.doc.file().resolve(lengths)?
+        {
+            set_dashes(style, &lengths, &self.doc.file().resolve(phase)?)?;
+        }
+        if let Object::Array(font) = self.entry(&dict, "Font")?
+            && let [font, size] = font.as_slice()
+        {
+            run.state.text.size = self.doc.file().resolve(size)?.as_number().unwrap_or(0.0);
+            run.state.text.font = self.font(font)?;
+        }
+        if let Object::Boolean(adjusted) = self.entry(&dict, "SA")? {
+            run.state.adjusted = adjusted;
+        }
+        for (key, alpha) in ["ca", "CA"].into_iter().zip(&mut run.state.alpha) {
+            if let Some(value) = self.entry(&dict, key)?.as_number() {
+                *alpha = value.clamp(0.0, 1.0);
+            }
+        }
+        let is_normal = |o: &Object| o.as_name().is_some_and(|n| *n == "Normal" || *n == "Compatible");
+        match self.entry(&dict, "BM")? {
+            Object::Null => {}
+            Object::Array(modes) if modes.first().is_some_and(is_normal) => {}
+            mode if is_normal(&mode) => {}
+            _ => self.warn("11.3.5", "blend modes other than Normal are not drawn yet"),
+        }
+        if self.entry(&dict, "SMask")?.as_dictionary().is_some() {
+            self.warn("11.6.5.1", "soft masks of the graphics state are not drawn yet");
+        }
+        if [self.entry(&dict, "OP")?, self.entry(&dict, "op")?].contains(&Object::Boolean(true)) {
+            self.warn("8.6.7", "overprinting is not shown");
+        }
+        Ok(())
+    }
+
+    fn color_space(&mut self, run: &mut Run<'_>, name: &[u8]) -> Result<Rc<ColorSpace>> {
+        if let Some(space) = run.spaces.get(name) {
+            return Ok(Rc::clone(space));
+        }
+        let space = match name {
+            b"DeviceGray" => ColorSpace::DeviceGray,
+            b"DeviceRGB" => ColorSpace::DeviceRgb,
+            b"DeviceCMYK" => ColorSpace::DeviceCmyk,
+            b"Pattern" => ColorSpace::Pattern(None),
+            _ => self.doc.color_space(&self.resource(run.resources, "ColorSpace", name)?)?,
+        };
+        let space = Rc::new(space);
+        run.spaces.insert(name.to_vec(), Rc::clone(&space));
+        Ok(space)
+    }
+
+    fn rgb(&mut self, space: &ColorSpace, values: &[f64]) -> Option<Rgb> {
+        match space {
+            ColorSpace::Pattern(_) => return None,
+            ColorSpace::Separation { name, .. } if *name == "None" => return None,
+            ColorSpace::DeviceN(n) if n.names.iter().all(|name| *name == "None") => return None,
+            _ => {}
+        }
+        self.check_space(space);
+        Some(color::rgb(space, values))
+    }
+
+    fn check_space(&mut self, space: &ColorSpace) {
+        if !color::is_exact(space) {
+            self.warn("8.6.5", "CIE-based colours and ICC profiles are only converted approximately");
+        }
+    }
+
+    // Paths
+
+    fn add(&mut self, state: &State, shape: Shape, matrix: Matrix, stroke: bool) {
+        let color = if stroke { &state.stroke } else { &state.fill };
+        let Some(rgb) = color.rgb else {
+            if matches!(*color.space, ColorSpace::Pattern(_)) {
+                self.warn("8.7", "patterns are not drawn yet");
+            }
+            return;
+        };
+        let opacity = state.alpha[usize::from(stroke)] * state.group;
+        self.picture.items.push(Item { shape, matrix, color: rgb, opacity, clip: state.clip });
+    }
+
+    fn clip(&mut self, state: &mut State, area: Area) {
+        self.picture.clips.push(Clip { outer: state.clip, area });
+        state.clip = Some(self.picture.clips.len() - 1);
+    }
+
+    fn paint(&mut self, run: &mut Run<'_>, operator: &[u8], visible: bool) {
+        if matches!(operator, b"s" | b"b" | b"b*") {
+            run.path.steps.push(Step::Close);
+        }
+        let path = Rc::new(std::mem::take(&mut run.path));
+        let clip = run.clip.take();
+        if visible && !path.steps.is_empty() {
+            let rule = match operator {
+                b"f" | b"F" | b"B" | b"b" => Some(Rule::NonZero),
+                b"f*" | b"B*" | b"b*" => Some(Rule::EvenOdd),
+                _ => None,
+            };
+            let matrix = run.state.ctm;
+            if let Some(rule) = rule {
+                self.add(&run.state, Shape::Fill { path: Rc::clone(&path), rule }, matrix, false);
+            }
+            if matches!(operator, b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*") {
+                let (style, adjusted) = (Rc::clone(&run.state.style), run.state.adjusted);
+                self.add(&run.state, Shape::Stroke { path: Rc::clone(&path), style, adjusted }, matrix, true);
+            }
+        }
+        if let Some(rule) = clip {
+            let area = vec![(path, run.state.ctm, rule)];
+            self.clip(&mut run.state, area);
+        }
+    }
+
+    // External objects
+
+    fn x_object(&mut self, run: &mut Run<'_>, name: &[u8], visible: bool) -> Result<()> {
+        if !visible {
+            return Ok(());
+        }
+        let object = self.resource(run.resources, "XObject", name)?;
+        let id = object.as_reference().ok_or_else(|| bad("an XObject shall be a stream (8.8)"))?;
+        if let Some(image) = self.images.get(&id).cloned() {
+            if let Some(image) = image {
+                self.image(run, &image);
+            }
+            return Ok(());
+        }
+        let Some(IndirectBody::Stream(stream)) = self.doc.file().get(id)? else {
+            return Err(bad("an XObject shall be a stream (8.8)"));
+        };
+        let subtype = self.entry(&stream.dict, "Subtype")?;
+        match subtype.as_name().map(telchar_syntax::Name::as_bytes) {
+            Some(b"Image") => {
+                // Damaged images give only one warning.
+                self.images.insert(id, None);
+                let image = Rc::new(self.doc.decoded_image(&stream)?);
+                self.image_bytes += image.data.len();
+                if self.image_bytes > MAX_IMAGES {
+                    return Err(Error::new(ErrorKind::LimitExceeded, "the images of the page are too large together"));
+                }
+                self.images.insert(id, Some(Rc::clone(&image)));
+                self.image(run, &image);
+                Ok(())
+            }
+            Some(b"Form") => self.form(run, id, &stream),
+            _ => Err(bad("an XObject shall be an image or a form (8.8)")),
+        }
+    }
+
+    fn form(&mut self, run: &Run<'_>, id: ObjectId, form: &Stream) -> Result<()> {
+        if self.active.len() >= MAX_DEPTH {
+            return Err(Error::new(ErrorKind::LimitExceeded, "form XObjects are nested too deeply"));
+        }
+        let mut state = run.state.clone();
+        if let &[a, b, c, d, e, f] = self.numbers(&form.dict, "Matrix")?.as_slice() {
+            state.ctm = Matrix { a, b, c, d, e, f }.then(&state.ctm);
+        }
+        if let &[a, b, c, d] = self.numbers(&form.dict, "BBox")?.as_slice() {
+            let area = vec![(Rc::new(Path::rect(&Rect::new(a, b, c, d))), state.ctm, Rule::NonZero)];
+            self.clip(&mut state, area);
+        }
+        if self.entry(&form.dict, "Group")?.as_dictionary().is_some() {
+            if state.alpha[0] < 1.0 {
+                self.warn("11.4", "the objects of a transparency group are drawn one by one");
+            }
+            // The group as a whole has the opacity (11.6.6).
+            state.group *= state.alpha[0];
+            state.alpha = [1.0; 2];
+        }
+        // Old files let forms use the resources of the page.
+        let own = match self.entry(&form.dict, "Resources")? {
+            Object::Dictionary(own) => own,
+            _ => run.resources.clone(),
+        };
+        let data = self.doc.stream_data(form)?;
+        if !self.active.insert(id) {
+            return Err(bad(format!("the form XObject {id} contains itself (8.10.1)")));
+        }
+        self.content(&data, &own, state);
+        self.active.remove(&id);
+        Ok(())
+    }
+
+    /// The colour space of an inline image can be the name of a resource
+    /// (8.9.7).
+    fn name_resource(&self, run: &Run<'_>, image: &mut Stream) -> Result<()> {
+        if let Some(name) = image.dict.get_name("ColorSpace").cloned()
+            && !matches!(name.as_bytes(), b"DeviceGray" | b"DeviceRGB" | b"DeviceCMYK")
+        {
+            image.dict.set("ColorSpace", self.resource(run.resources, "ColorSpace", name.as_bytes())?);
+        }
+        Ok(())
+    }
+
+    fn image(&mut self, run: &Run<'_>, image: &Rc<DecodedImage>) {
+        let matrix = run.state.ctm;
+        match &image.color_space {
+            None => self.add(&run.state, Shape::Stencil(Rc::clone(image)), matrix, false),
+            Some(space) => {
+                self.check_space(space);
+                let opacity = run.state.alpha[0] * run.state.group;
+                let shape = Shape::Image(Rc::clone(image));
+                self.picture.items.push(Item { shape, matrix, color: [0; 3], opacity, clip: run.state.clip });
+            }
+        }
+    }
+
+    // Text
+
+    fn text(&mut self, run: &mut Run<'_>, op: &Operation, visible: bool) -> Result<()> {
+        let text = &mut run.state.text;
+        match op.operator.as_slice() {
+            b"BT" => {
+                run.in_text = true;
+                (run.matrix, run.line) = (ONE, ONE);
+            }
+            b"ET" => {
+                run.in_text = false;
+                if let Some(area) = run.text_clip.take() {
+                    self.clip(&mut run.state, area);
+                }
+            }
+            b"Tc" => [text.character_spacing] = numbers(op)?,
+            b"Tw" => [text.word_spacing] = numbers(op)?,
+            b"Tz" => {
+                let [percent] = numbers(op)?;
+                text.scale = percent / 100.0;
+            }
+            b"TL" => [text.leading] = numbers(op)?,
+            b"Ts" => [text.rise] = numbers(op)?,
+            b"Tr" => {
+                let [mode] = numbers(op)?;
+                text.mode = mode as i64;
+            }
+            b"Tf" => {
+                let [Object::Name(name), size] = op.operands.as_slice() else {
+                    return Err(bad("Tf needs a name and a number (Table 103)"));
+                };
+                text.size = size.as_number().unwrap_or(0.0);
+                text.font = None;
+                let font = self.resource(run.resources, "Font", name.as_bytes())?;
+                run.state.text.font = self.font(&font)?;
+            }
+            b"Td" | b"TD" => {
+                let [x, y] = numbers(op)?;
+                if op.operator == b"TD" {
+                    text.leading = -y;
+                }
+                next_line(run, x, y);
+            }
+            b"Tm" => {
+                let [a, b, c, d, e, f] = numbers(op)?;
+                run.line = Matrix { a, b, c, d, e, f };
+                run.matrix = run.line;
+            }
+            b"T*" => {
+                let leading = text.leading;
+                next_line(run, 0.0, -leading);
+            }
+            _ => {
+                if let (b"\"", [word, character, _]) = (op.operator.as_slice(), op.operands.as_slice()) {
+                    text.word_spacing = word.as_number().unwrap_or(0.0);
+                    text.character_spacing = character.as_number().unwrap_or(0.0);
+                }
+                if matches!(op.operator.as_slice(), b"'" | b"\"") {
+                    let leading = text.leading;
+                    next_line(run, 0.0, -leading);
+                }
+                match op.operands.last() {
+                    Some(Object::Array(items)) => self.show(run, items, visible)?,
+                    Some(item) => self.show(run, std::slice::from_ref(item), visible)?,
+                    None => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The font of a resource; `None` if it is damaged.
+    fn font(&mut self, object: &Object) -> Result<Option<Rc<LoadedFont>>> {
+        let id = object.as_reference();
+        if let Some(font) = id.and_then(|id| self.fonts.get(&id)) {
+            return Ok(font.clone());
+        }
+        if let Some(id) = id {
+            self.fonts.insert(id, None);
+        }
+        let font = DrawnFont::read(self.doc, &self.dictionary(object)?)?;
+        let mut substitute = None;
+        if font.is_type3() {
+            self.warn("9.6.4", "Type 3 fonts are not drawn yet, boxes show where the text is");
+        } else if !font.is_embedded() {
+            let is_named = |f: &RenderFont| f.name.as_ref().is_some_and(|n| n.eq_ignore_ascii_case(font.name()));
+            substitute = self.supplied.iter().position(is_named);
+            substitute = substitute.or_else(|| self.supplied.iter().position(|f| f.name.is_none()));
+            let what = if substitute.is_some() { "another font is used" } else { "boxes show where the text is" };
+            self.warn("9.9", format!("the font {} is not embedded, {what}", font.name()));
+        }
+        let font = Some(Rc::new(LoadedFont { font, outlines: RefCell::default(), substitute }));
+        if let Some(id) = id {
+            self.fonts.insert(id, font.clone());
+        }
+        Ok(font)
+    }
+
+    /// Shows strings, and moves the text matrix (9.4.4).
+    fn show(&mut self, run: &mut Run<'_>, items: &[Object], visible: bool) -> Result<()> {
+        let Some(font) = run.state.text.font.clone() else {
+            return Err(bad("text is shown without a font that can be read (9.3.1)"));
+        };
+        let is_vertical = font.font.is_vertical();
+        let text = run.state.text.clone();
+        let mut shown: Vec<(DrawnGlyph, Matrix)> = Vec::new();
+        let mut failure = None;
+        for item in items {
+            let mut advance = |by: f64| {
+                let (x, y) = if is_vertical { (0.0, by) } else { (by * text.scale, 0.0) };
+                run.matrix = Matrix::translate(x, y).then(&run.matrix);
+            };
+            if let Some(value) = item.as_number() {
+                advance(-value / 1000.0 * text.size);
+                continue;
+            }
+            let Object::String(string) = item else {
+                return Err(bad("TJ needs strings and numbers (Table 107)"));
+            };
+            let mut rest = string.as_bytes();
+            while !rest.is_empty() {
+                let glyph = match font.font.next(rest) {
+                    Ok(Some(glyph)) => glyph,
+                    Ok(None) => break,
+                    Err(error) => {
+                        failure = Some(error);
+                        break;
+                    }
+                };
+                rest = rest.get(glyph.length.max(1)..).unwrap_or_default();
+                let spacing = text.character_spacing + if glyph.is_space { text.word_spacing } else { 0.0 };
+                let by = glyph.advance * text.size + spacing;
+                let size = Matrix { a: text.size * text.scale, b: 0.0, c: 0.0, d: text.size, e: 0.0, f: text.rise };
+                let matrix = size.then(&run.matrix);
+                let (x, y) = if is_vertical { (0.0, by) } else { (by * text.scale, 0.0) };
+                run.matrix = Matrix::translate(x, y).then(&run.matrix);
+                shown.push((glyph, matrix));
+            }
+        }
+        if text.mode != 3 && (visible || text.mode >= 4) {
+            self.glyphs(run, &font, &shown, visible);
+        }
+        failure.map_or(Ok(()), Err)
+    }
+
+    /// Paints glyphs whose matrices are from glyph space to user space.
+    fn glyphs(&mut self, run: &mut Run<'_>, font: &LoadedFont, shown: &[(DrawnGlyph, Matrix)], visible: bool) {
+        if font.font.is_embedded() {
+            self.load_outlines(font, shown);
+        }
+        let mode = run.state.text.mode;
+        for (glyph, matrix) in shown {
+            let is_blank = glyph.text.as_ref().is_some_and(|t| t.chars().all(char::is_whitespace));
+            let drawn: Vec<(Rc<Path>, Matrix)> = match (glyph.glyph, font.substitute) {
+                // A space needs no box for missing glyphs.
+                (Some(0), _) if is_blank => Vec::new(),
+                (Some(number), _) => {
+                    let path = font.outlines.borrow().get(&number).cloned();
+                    path.map(|p| (p, Matrix::translate(-glyph.origin.0, -glyph.origin.1))).into_iter().collect()
+                }
+                (None, Some(index)) => self.substituted(index, glyph),
+                (None, None) => {
+                    if !is_blank && visible {
+                        self.mark(&run.state, glyph, matrix);
+                    }
+                    continue;
+                }
+            };
+            if mode >= 4 {
+                run.text_clip.get_or_insert_default();
+            }
+            for (path, position) in drawn.into_iter().filter(|(path, _)| !path.steps.is_empty()) {
+                let user = position.then(matrix);
+                let device = user.then(&run.state.ctm);
+                if visible && matches!(mode, 0 | 2 | 4 | 6) {
+                    let shape = Shape::Fill { path: Rc::clone(&path), rule: Rule::NonZero };
+                    self.add(&run.state, shape, device, false);
+                }
+                if visible && matches!(mode, 1 | 2 | 5 | 6) {
+                    // The line width is in user space.
+                    let path = Rc::new(path.transformed(&user));
+                    let (style, adjusted) = (Rc::clone(&run.state.style), run.state.adjusted);
+                    self.add(&run.state, Shape::Stroke { path, style, adjusted }, run.state.ctm, true);
+                }
+                if mode >= 4
+                    && let Some(area) = &mut run.text_clip
+                {
+                    area.push((path, device, Rule::NonZero));
+                }
+            }
+        }
+    }
+
+    fn load_outlines(&mut self, font: &LoadedFont, shown: &[(DrawnGlyph, Matrix)]) {
+        let mut outlines = font.outlines.borrow_mut();
+        let used: BTreeSet<u16> = shown.iter().filter_map(|(g, _)| g.glyph).collect();
+        let missing: Vec<u16> = used.into_iter().filter(|g| !outlines.contains_key(g)).collect();
+        if missing.is_empty() {
+            return;
+        }
+        for (glyph, outline) in missing.iter().zip(font.font.outlines(&missing)) {
+            if outline.is_none() {
+                self.warn("9.9", format!("a glyph of the font {} is damaged", font.font.name()));
+            }
+            outlines.insert(*glyph, Rc::new(outline.as_ref().map(Path::of_outline).unwrap_or_default()));
+        }
+    }
+
+    /// The characters of a glyph in a font that the caller has supplied. They
+    /// are narrowed if they are wider than the glyph.
+    fn substituted(&mut self, index: usize, glyph: &DrawnGlyph) -> Vec<(Rc<Path>, Matrix)> {
+        let font = &self.supplied[index].font;
+        let em = f64::from(font.metrics().units_per_em);
+        let mut width = 0.0;
+        let mut out = Vec::new();
+        for c in glyph.text.iter().flat_map(|t| t.chars()).filter(|c| !c.is_whitespace()) {
+            let number = font.glyph_index(c).unwrap_or(0);
+            if let Ok(outline) = font.outline(number) {
+                let position = Matrix { a: 1.0 / em, b: 0.0, c: 0.0, d: 1.0 / em, e: width, f: 0.0 };
+                out.push((Rc::new(Path::of_outline(&outline)), position));
+            }
+            width += f64::from(font.advance(number)) / em;
+        }
+        let is_vertical = glyph.origin != (0.0, 0.0);
+        let narrow = if is_vertical || width <= glyph.advance || width == 0.0 { 1.0 } else { glyph.advance / width };
+        let fitted = Matrix { a: narrow, b: 0.0, c: 0.0, d: 1.0, e: -glyph.origin.0, f: -glyph.origin.1 };
+        out.into_iter().map(|(path, position)| (path, position.then(&fitted))).collect()
+    }
+
+    /// A light box in place of a glyph whose shape is not known.
+    fn mark(&mut self, state: &State, glyph: &DrawnGlyph, matrix: &Matrix) {
+        let area = &glyph.area;
+        let (low, high) = if glyph.origin == (0.0, 0.0) { (0.0, 0.5) } else { (area.lly, area.ury) };
+        let space = area.width() * 0.05;
+        let rect = Rect { llx: area.llx + space, lly: low, urx: area.urx - space, ury: high };
+        let shape = Shape::Fill { path: Rc::new(Path::rect(&rect)), rule: Rule::NonZero };
+        let mut light = state.clone();
+        light.group *= 0.3;
+        self.add(&light, shape, matrix.then(&state.ctm), false);
+    }
+}
+
+fn color_of<'s>(state: &'s mut State, op: &Operation) -> &'s mut Color {
+    if op.operator[0].is_ascii_uppercase() { &mut state.stroke } else { &mut state.fill }
+}
+
+fn next_line(run: &mut Run<'_>, x: f64, y: f64) {
+    run.line = Matrix::translate(x, y).then(&run.line);
+    run.matrix = run.line;
+}
+
+fn set_line(style: &mut Style, operator: &[u8], value: f64) -> Result<()> {
+    match (operator, value as i64) {
+        (b"w", _) if value >= 0.0 => style.width = value,
+        (b"M", _) if value > 0.0 => style.miter_limit = value,
+        (b"J", 0) => style.cap = Cap::Butt,
+        (b"J", 1) => style.cap = Cap::Round,
+        (b"J", 2) => style.cap = Cap::Square,
+        (b"j", 0) => style.join = Join::Miter,
+        (b"j", 1) => style.join = Join::Round,
+        (b"j", 2) => style.join = Join::Bevel,
+        _ => return Err(bad(format!("{value} is not valid for {} (8.4.3)", String::from_utf8_lossy(operator)))),
+    }
+    Ok(())
+}
+
+fn set_dashes(style: &mut Style, dashes: &[Object], phase: &Object) -> Result<()> {
+    let lengths: Option<Vec<f64>> = dashes.iter().map(Object::as_number).collect();
+    let lengths = lengths.filter(|l| l.iter().all(|&v| v >= 0.0) && (l.is_empty() || l.iter().any(|&v| v > 0.0)));
+    style.dashes = lengths.ok_or_else(|| bad("the lengths of dashes shall not be negative or all 0 (8.4.3.6)"))?;
+    style.phase = phase.as_number().unwrap_or(0.0);
+    Ok(())
+}
+
+/// Path construction operators (Table 58).
+fn construct(run: &mut Run<'_>, op: &Operation) -> Result<()> {
+    let steps = &mut run.path.steps;
+    match op.operator.as_slice() {
+        b"m" => {
+            let [x, y] = numbers(op)?;
+            run.start = (x, y);
+            run.at = run.start;
+            steps.push(Step::Move(run.at));
+        }
+        b"re" => {
+            let [x, y, w, h] = numbers(op)?;
+            run.start = (x, y);
+            run.at = run.start;
+            run.path.add_rect(x, y, w, h);
+        }
+        b"h" => {
+            run.at = run.start;
+            steps.push(Step::Close);
+        }
+        _ if steps.is_empty() => return Err(bad("a path shall begin with m or re (8.5.2.1)")),
+        b"l" => {
+            let [x, y] = numbers(op)?;
+            run.at = (x, y);
+            steps.push(Step::Line(run.at));
+        }
+        kind => {
+            let (a, b, c) = if kind == b"c" {
+                let [a, b, c, d, e, f] = numbers(op)?;
+                ((a, b), (c, d), (e, f))
+            } else {
+                let [a, b, c, d] = numbers(op)?;
+                if kind == b"v" { (run.at, (a, b), (c, d)) } else { ((a, b), (c, d), (c, d)) }
+            };
+            run.at = c;
+            steps.push(Step::Curve(a, b, c));
+        }
+    }
+    Ok(())
+}

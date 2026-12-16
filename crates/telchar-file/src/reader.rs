@@ -3,6 +3,7 @@
 
 use crate::header::{Header, Version, parse_header, rfind};
 use crate::security::{Credential, EncryptionInfo, Security};
+use crate::writer::FileWriter;
 use crate::xref::{XrefEntry, XrefSection, XrefStreamLayout, parse_xref_section, parse_xref_stream_data};
 use telchar_filters::{DecodeLimits, decode_stream};
 use telchar_pki::envelope::Recipient;
@@ -68,6 +69,34 @@ pub struct PdfFile<'a> {
     limits: DecodeLimits,
     object_streams: RefCell<BTreeMap<u32, Rc<ObjectStream>>>,
     security: Option<Security>,
+    /// The objects of a file that was never written.
+    memory: Option<BTreeMap<u32, IndirectBody>>,
+}
+
+impl PdfFile<'static> {
+    /// The objects of a writer as a file that exists only in memory: they
+    /// can be read, but there are no bytes. Objects that are reserved but not
+    /// set are missing.
+    pub fn from_writer(writer: FileWriter, root: ObjectId) -> Result<Self> {
+        let version = writer.version();
+        let objects = writer.into_defined();
+        let missing = || Error::new(ErrorKind::InvalidTrailer, format!("the catalog {root} is not defined"));
+        let last = *objects.keys().next_back().filter(|_| objects.contains_key(&root.number)).ok_or_else(missing)?;
+        let entry = XrefEntry::InUse { offset: 0, generation: 0 };
+        let entries: XrefSection = objects.keys().map(|&number| (number, entry)).collect();
+        let trailer = Dictionary::new().with("Size", i64::from(last) + 1).with("Root", root);
+        Ok(Self {
+            input: &[],
+            header: Header { base: 0, version, end: 0, has_binary_comment: true },
+            startxref: 0,
+            xref: entries.clone(),
+            sections: vec![Section { offset: 0, kind: SectionKind::Table, entries, trailer, hybrid: None }],
+            limits: DecodeLimits::default(),
+            object_streams: RefCell::new(BTreeMap::new()),
+            security: None,
+            memory: Some(objects),
+        })
+    }
 }
 
 impl<'a> PdfFile<'a> {
@@ -181,6 +210,7 @@ impl<'a> PdfFile<'a> {
             limits,
             object_streams: RefCell::new(BTreeMap::new()),
             security: None,
+            memory: None,
         })
     }
 
@@ -358,6 +388,9 @@ impl<'a> PdfFile<'a> {
     }
 
     fn get_inner(&self, id: ObjectId, allow_stream_length_lookup: bool) -> Result<Option<IndirectBody>> {
+        if let Some(objects) = &self.memory {
+            return Ok(objects.get(&id.number).filter(|_| id.generation == 0).cloned());
+        }
         match self.entry_of(id) {
             Some(XrefEntry::InUse { offset, generation }) if generation == id.generation => {
                 let pos = usize::try_from(offset)

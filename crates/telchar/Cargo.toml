@@ -16,6 +16,7 @@ telchar-filters.workspace = true
 telchar-fonts.workspace = true
 telchar-images.workspace = true
 telchar-document.workspace = true
+telchar-render.workspace = true
 
 [lints]
 workspace = true

@@ -13,6 +13,7 @@ dependencies = [
  "telchar-fonts",
  "telchar-images",
  "telchar-pki",
+ "telchar-render",
  "telchar-syntax",
 ]
 
@@ -75,6 +76,17 @@ name = "telchar-pki"
 version = "0.1.0"
 dependencies = [
  "telchar-crypto",
+]
+
+[[package]]
+name = "telchar-render"
+version = "0.1.0"
+dependencies = [
+ "telchar-document",
+ "telchar-file",
+ "telchar-fonts",
+ "telchar-images",
+ "telchar-syntax",
 ]
 
 [[package]]

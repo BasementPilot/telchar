@@ -27,6 +27,7 @@ use crate::output_intent::OutputIntent;
 use crate::page_piece::PagePiece;
 use crate::part::Parts;
 use crate::presentation::{DocumentView, PageBox, PageView};
+use crate::reader::Document;
 use crate::requirement::Requirement;
 use crate::rich_media::RichMediaState;
 use crate::signature::FieldLock;
@@ -36,7 +37,7 @@ use crate::text::{EmbeddedFont, FontId, ShapedText};
 use crate::transparency::TransparencyGroup;
 use crate::type3::Type3Entry;
 use crate::xmp::Xmp;
-use telchar_file::{Encryption, FileWriter, IncrementalUpdate, TrailerInfo, Version, XrefMode};
+use telchar_file::{Encryption, FileWriter, IncrementalUpdate, PdfFile, TrailerInfo, Version, XrefMode};
 use telchar_filters::Jbig2Image;
 use telchar_filters::flate_stream;
 use telchar_fonts::{Font, Shaping};
@@ -562,6 +563,7 @@ impl PageBuilder {
 }
 
 /// A font of the document being built.
+#[derive(Clone)]
 enum FontEntry {
     Program(Box<EmbeddedFont>),
     Type3(Type3Entry),
@@ -1579,6 +1581,51 @@ impl DocumentBuilder {
         let root = self.writer.add(catalog);
         self.write_fonts()?;
         self.writer.write(&TrailerInfo { root, info: self.info })
+    }
+
+    /// A page as a document of its own that exists only in memory, with the
+    /// fonts, images, colour spaces and layers of this one, for example to
+    /// draw it. Nothing is written or compressed, and this document stays as
+    /// it is. Annotations, tags and everything else that does not belong to
+    /// the content are missing.
+    pub fn unwritten_page(&self, page: &PageBuilder) -> Result<Document<'static>> {
+        let mut copy = Self {
+            writer: self.writer.clone(),
+            fonts: self.fonts.clone(),
+            color_spaces: self.color_spaces.clone(),
+            profiles: self.profiles.clone(),
+            layers: self.layers.clone(),
+            compress: false,
+            ..Self::with_version(self.version())
+        };
+        copy.form.fonts = self.form.fonts.clone();
+        let data = page.content.clone().finish()?;
+        let contents = copy.add_stream(Dictionary::new(), &data);
+        let mut dict = Dictionary::new()
+            .with("Type", Object::name("Page"))
+            .with("MediaBox", page.media_box.to_object())
+            .with("Rotate", page.rotate)
+            .with("Resources", page.resources.to_dictionary())
+            .with("Contents", contents);
+        page.view.write_boxes(&mut dict);
+        if let Some(group) = &page.group {
+            dict.set("Group", group.write(&mut copy, true)?);
+        }
+        copy.write_fonts()?;
+        let (tree, id) = (copy.writer.reserve(), copy.writer.add(dict.clone()));
+        copy.writer.set(id, dict.with("Parent", tree))?;
+        let kids = Object::Array(vec![id.into()]);
+        copy.writer
+            .set(tree, Dictionary::new().with("Type", Object::name("Pages")).with("Kids", kids).with("Count", 1))?;
+        let mut catalog = Dictionary::new().with("Type", Object::name("Catalog")).with("Pages", tree);
+        if let Some(properties) = copy.layers.write()? {
+            catalog.set("OCProperties", properties);
+        }
+        if !self.output_intents.is_empty() {
+            catalog.set("OutputIntents", Object::Array(self.output_intents.iter().map(|&i| i.into()).collect()));
+        }
+        let root = copy.writer.add(catalog);
+        Document::from_file(PdfFile::from_writer(copy.writer, root)?)
     }
 
     /// Copies `object` and everything it refers to into an update of an

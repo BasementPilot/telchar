@@ -43,6 +43,12 @@
 //!                           removes what the redaction annotations mark and
 //!                           lists where the removed text still occurs (exit
 //!                           code 1 if it does)
+//! telchar render <file> [--page <number>] [--dpi <number> | --fit <width>x<height>]
+//!                 [--box media|crop|bleed|trim|art] [--transparent]
+//!                 [--font <file>] [--output <picture.png>]
+//!                           draws a page (the first one, 96 dpi) as PNG file
+//!                           and lists what it does not show exactly. The
+//!                           font is for text whose font is not embedded
 //! telchar signatures <file> [--trust <certificates.pem>]
 //!                           checks the signatures (exit code 1 unless all
 //!                           are valid and, with --trust, trusted)
@@ -60,11 +66,13 @@
 use telchar::document::{AllowedChanges, SignatureKind, SignatureReport, TimeSource, VerificationOptions};
 use telchar::document::{
     AnnotationInfo, ChoiceKind, CollectionFile, CollectionValue, Document, Fdf, FdfScripts, FieldInfo, FieldSelection,
-    FieldType, FieldValue, FileEntry, Measure, MediaInfo, MultimediaKind, NameTree, Permissions, PieceInfo, Redacted,
-    RedactionOptions, StructureKid, ViewInfo, WtpdfLevel, XmpProperty, XmpValue,
+    FieldType, FieldValue, FileEntry, Measure, MediaInfo, MultimediaKind, NameTree, PageBox, Permissions, PieceInfo,
+    Redacted, RedactionOptions, StructureKid, ViewInfo, WtpdfLevel, XmpProperty, XmpValue,
 };
 use telchar::file::{CryptMethod, Random, SecurityHandler};
+use telchar::fonts::Font;
 use telchar::pki::{Certificate, chain::Store, envelope::KeyRecipient, pkcs12::KeyStore};
+use telchar::render::{RenderFont, RenderOptions, Size, render_page};
 use telchar::syntax::{IndirectBody, Object, decode_text_string, to_vec};
 use std::io::Write;
 use std::process::ExitCode;
@@ -86,9 +94,12 @@ fn main() -> ExitCode {
     if flag("--decrypt") {
         redaction = redaction.decrypt();
     }
-    let mut options = [const { None }; 6];
+    let transparent = flag("--transparent");
+    let mut options = [const { None }; 10];
     for (name, value) in
-        ["--password", "--key", "--trust", "--extract", "--output", "--font"].into_iter().zip(&mut options)
+        ["--password", "--key", "--trust", "--extract", "--output", "--font", "--page", "--dpi", "--fit", "--box"]
+            .into_iter()
+            .zip(&mut options)
     {
         if let Some(at) = args.iter().position(|a| a == name) {
             if at + 1 >= args.len() {
@@ -99,11 +110,11 @@ fn main() -> ExitCode {
             args.remove(at);
         }
     }
-    let [password, key, trust, folder, output, font] = options;
+    let [password, key, trust, folder, output, font, page, dpi, fit, page_box] = options;
     let password = password.or_else(|| std::env::var("TELCHAR_PASSWORD").ok()).unwrap_or_default();
     let (Some(command), Some(path)) = (args.first(), args.get(1)) else {
         eprintln!(
-            "usage: telchar <info|check|wtpdf|pdfx|tags|pages|objects|metadata|names|files|collection|layers|parts|requirements|measures|annotations|media|actions|fields|fill|export|import|redact|signatures> <file.pdf> [<name>=<value>...|<data.fdf>] [--password <password>] [--key <file>] [--trust <certificates.pem>] [--extract <folder>] [--output <file.pdf>] [--font <file>]"
+            "usage: telchar <info|check|wtpdf|pdfx|tags|pages|objects|metadata|names|files|collection|layers|parts|requirements|measures|annotations|media|actions|fields|fill|export|import|redact|render|signatures> <file.pdf> [<name>=<value>...|<data.fdf>] [--password <password>] [--key <file>] [--trust <certificates.pem>] [--extract <folder>] [--output <file.pdf>] [--font <file>]"
         );
         return ExitCode::from(2);
     };
@@ -134,6 +145,13 @@ fn main() -> ExitCode {
     };
     let result = if command == "fill" {
         fill(&bytes, &access, &args[2..], output.as_deref(), font.as_deref())
+    } else if command == "render" {
+        let what = Picture { page, dpi, fit, page_box, transparent, font };
+        let result = render(&bytes, &access, &what, output.as_deref().unwrap_or("page.png")).unwrap_or_else(|e| {
+            eprintln!("error: {e}");
+            ExitCode::from(2)
+        });
+        Ok(result)
     } else if command == "redact" {
         redact(&bytes, &access, output.as_deref(), &redaction)
     } else if command == "export" {
@@ -150,6 +168,63 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// The options of the command `render`.
+struct Picture {
+    page: Option<String>,
+    dpi: Option<String>,
+    fit: Option<String>,
+    page_box: Option<String>,
+    transparent: bool,
+    font: Option<String>,
+}
+
+impl Picture {
+    fn options(&self) -> Result<RenderOptions, Box<dyn std::error::Error>> {
+        let mut options = RenderOptions::default();
+        match (&self.dpi, &self.fit) {
+            (Some(_), Some(_)) => return Err("--dpi and --fit exclude each other".into()),
+            (Some(dpi), None) => options.size = Size::Dpi(dpi.parse().map_err(|_| "--dpi needs a number")?),
+            (None, Some(fit)) => {
+                let size = fit.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
+                let (width, height) = size.ok_or("--fit needs a width and a height, such as 200x300")?;
+                options.size = Size::Fit { width, height };
+            }
+            (None, None) => {}
+        }
+        options.page_box = match self.page_box.as_deref() {
+            Some("media") => None,
+            None | Some("crop") => Some(PageBox::Crop),
+            Some("bleed") => Some(PageBox::Bleed),
+            Some("trim") => Some(PageBox::Trim),
+            Some("art") => Some(PageBox::Art),
+            Some(_) => return Err("--box needs media, crop, bleed, trim or art".into()),
+        };
+        if self.transparent {
+            options.background = [0; 4];
+        }
+        if let Some(path) = &self.font {
+            options.fonts.push(RenderFont { name: None, font: Font::parse(std::fs::read(path)?)? });
+        }
+        Ok(options)
+    }
+}
+
+fn render(bytes: &[u8], access: &Access, what: &Picture, output: &str) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let options = what.options()?;
+    let number: usize = what.page.as_deref().unwrap_or("1").parse().map_err(|_| "--page needs a number")?;
+    let doc = access.open(bytes)?;
+    let pages = doc.pages()?;
+    let page = number.checked_sub(1).and_then(|i| pages.get(i));
+    let page = page.ok_or_else(|| format!("there is no page {number}, the file has {}", pages.len()))?;
+    let picture = render_page(&doc, page, &options)?;
+    std::fs::write(output, picture.to_png()?)?;
+    println!("{output}: {} x {} pixels, {:.1} dpi", picture.width, picture.height, picture.dpi);
+    for warning in &picture.warnings {
+        println!("not exact: {}", printable(&warning.to_string()));
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 /// What files are opened with.

@@ -52,6 +52,9 @@ pub(crate) struct Glyph {
     pub(crate) length: usize,
     /// The displacement: to the right, or upwards in vertical writing.
     pub(crate) advance: f64,
+    /// The position vector of vertical writing (9.7.4.3): the current point
+    /// as seen from the origin of the glyph.
+    pub(crate) origin: (f64, f64),
     /// What the glyph covers, relative to the current point.
     pub(crate) area: Rect,
     /// Whether `area` is the box that a Type 3 font states. Other boxes have
@@ -195,6 +198,7 @@ impl GlyphFont {
                 Ok(Glyph {
                     length: 1,
                     advance,
+                    origin: (0.0, 0.0),
                     area,
                     is_exact: stated.is_some(),
                     is_space: code == 32,
@@ -207,8 +211,8 @@ impl GlyphFont {
                 let code = &string[..length];
                 let width = widths.get(&cid).copied().unwrap_or(*default) / 1000.0;
                 let (left, right) = across(width);
-                let (advance, area) = match vertical {
-                    None => (width, Rect { llx: left, lly: -descent, urx: right, ury: ascent }),
+                let (advance, origin, area) = match vertical {
+                    None => (width, (0.0, 0.0), Rect { llx: left, lly: -descent, urx: right, ury: ascent }),
                     Some((metrics, [origin, down])) => {
                         // By default, the glyph is centred (Table 115).
                         let metrics = metrics.get(&cid).copied().unwrap_or([*down, width * 500.0, *origin]);
@@ -219,12 +223,21 @@ impl GlyphFont {
                             urx: right - x,
                             ury: (-y + ascent).max(0.0),
                         };
-                        (down, area)
+                        (down, (x, y), area)
                     }
                 };
                 let of_cid = || texts.get(&u16::try_from(cid).ok()?);
                 let text = self.unicode.get(code).or_else(of_cid).cloned();
-                Ok(Glyph { length, advance, area, is_exact: false, is_space: code == b" ", text, cid: Some(cid) })
+                Ok(Glyph {
+                    length,
+                    advance,
+                    origin,
+                    area,
+                    is_exact: false,
+                    is_space: code == b" ",
+                    text,
+                    cid: Some(cid),
+                })
             }
         }
     }

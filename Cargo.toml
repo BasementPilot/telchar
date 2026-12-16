@@ -9,6 +9,7 @@ members = [
     "crates/telchar-fonts",
     "crates/telchar-images",
     "crates/telchar-document",
+    "crates/telchar-render",
     "crates/telchar",
     "crates/telchar-cli",
 ]
@@ -32,6 +33,7 @@ telchar-filters = { path = "crates/telchar-filters" }
 telchar-fonts = { path = "crates/telchar-fonts" }
 telchar-images = { path = "crates/telchar-images" }
 telchar-document = { path = "crates/telchar-document" }
+telchar-render = { path = "crates/telchar-render" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
