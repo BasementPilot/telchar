@@ -5,6 +5,7 @@
 //! telchar check <file>     conformance diagnostics (exit code 1 if any)
 //! telchar wtpdf <file>     check, plus the machine-checkable rules of
 //!                           Well-Tagged PDF 1.0 for accessibility
+//! telchar pdfx <file>      the known rules of PDF/X-4 for print production
 //! telchar tags <file>      the structure tree (tagged PDF)
 //! telchar pages <file>     page boxes and rotation
 //! telchar objects <file>   every indirect object
@@ -102,7 +103,7 @@ fn main() -> ExitCode {
     let password = password.or_else(|| std::env::var("TELCHAR_PASSWORD").ok()).unwrap_or_default();
     let (Some(command), Some(path)) = (args.first(), args.get(1)) else {
         eprintln!(
-            "usage: telchar <info|check|wtpdf|tags|pages|objects|metadata|names|files|collection|layers|parts|requirements|measures|annotations|media|actions|fields|fill|export|import|redact|signatures> <file.pdf> [<name>=<value>...|<data.fdf>] [--password <password>] [--key <file>] [--trust <certificates.pem>] [--extract <folder>] [--output <file.pdf>] [--font <file>]"
+            "usage: telchar <info|check|wtpdf|pdfx|tags|pages|objects|metadata|names|files|collection|layers|parts|requirements|measures|annotations|media|actions|fields|fill|export|import|redact|signatures> <file.pdf> [<name>=<value>...|<data.fdf>] [--password <password>] [--key <file>] [--trust <certificates.pem>] [--extract <folder>] [--output <file.pdf>] [--font <file>]"
         );
         return ExitCode::from(2);
     };
@@ -682,6 +683,20 @@ fn run(
             } else {
                 Ok(ExitCode::from(1))
             }
+        }
+        "pdfx" => {
+            let report = doc.check_pdfx();
+            for d in &report.problems {
+                println!("{d}");
+            }
+            for d in &report.unsettled {
+                println!("not settled without ISO 15930-7: {d}");
+            }
+            if report.is_empty() {
+                println!("no problems found");
+                println!("note: the rules come from public sources, not from the text of ISO 15930-7");
+            }
+            Ok(if report.problems.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(1) })
         }
         "tags" => {
             let Some(tree) = doc.structure()? else {

@@ -83,6 +83,8 @@ pub mod output_intent;
 pub mod page_piece;
 pub mod part;
 pub mod pattern;
+pub mod pdfx;
+mod pdfx_content;
 pub mod presentation;
 pub mod presentation_check;
 pub mod production;
@@ -213,6 +215,7 @@ pub use output_intent::{OutputIntent, OutputIntentSubtype, ProfileReference, Spe
 pub use page_piece::{PagePiece, PieceInfo};
 pub use part::{DocumentPart, PartId, PartInfo, PartTree, PartValue};
 pub use pattern::{TilingPattern, TilingType};
+pub use pdfx::PdfxReport;
 pub use presentation::{
     Article, ArticleId, Duplex, Guideline, Motion, PageBox, PageLayout, PageMode, PresentationStep, PrintScaling,
     ReadingDirection, Transition, TransitionStyle, ViewerPreferences,

@@ -314,7 +314,7 @@ impl Document<'_> {
     }
 }
 
-fn is_embedded(descriptor: &Dictionary) -> bool {
+pub(crate) fn is_embedded(descriptor: &Dictionary) -> bool {
     ["FontFile", "FontFile2", "FontFile3"].iter().any(|key| descriptor.contains_key(key))
 }
 

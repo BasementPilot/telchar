@@ -617,6 +617,8 @@ pub struct DocumentBuilder {
     catalog: Dictionary,
     info: Option<ObjectId>,
     no_producer: bool,
+    /// Whether the file has to follow the rules of PDF/X-4.
+    pub(crate) pdfx: bool,
     outline: Vec<OutlineItem>,
     named_destinations: std::collections::BTreeMap<Vec<u8>, NamedDestination>,
     page_labels: Vec<(usize, PageLabel)>,
@@ -674,6 +676,7 @@ impl DocumentBuilder {
             catalog: Dictionary::new(),
             info: None,
             no_producer: false,
+            pdfx: false,
             compress: true,
             kerning: true,
             fonts: Vec::new(),
@@ -1465,7 +1468,13 @@ impl DocumentBuilder {
     }
 
     /// Writes the document, which shall have at least one page.
-    pub fn finish(mut self) -> Result<Vec<u8>> {
+    pub fn finish(self) -> Result<Vec<u8>> {
+        let pdfx = self.pdfx;
+        let bytes = self.write_file()?;
+        if pdfx { crate::pdfx::complete(bytes) } else { Ok(bytes) }
+    }
+
+    fn write_file(mut self) -> Result<Vec<u8>> {
         if self.pages.is_empty() {
             return Err(err("a document shall have at least one page (Table 30, with errata)"));
         }
