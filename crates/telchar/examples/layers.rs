@@ -19,7 +19,7 @@ fn main() -> telchar::Result<()> {
     let language =
         |tag: &str, preferred| LayerUsage { language: Some((tag.into(), preferred)), ..LayerUsage::default() };
     let english = doc.add_layer(Layer::new("English").with_usage(language("en", true)))?;
-    let german = doc.add_layer(Layer::new("Deutsch").hidden().with_usage(language("de", false)))?;
+    let german = doc.add_layer(Layer::new("Deutsch").hidden().with_usage(language("de", true)))?;
     let print = LayerUsage { print: Some(true), view: Some(false), ..LayerUsage::default() };
     let draft = doc.add_layer(Layer::new("Draft mark").hidden().with_usage(print))?;
     let zoom = LayerUsage { zoom: Some((Some(2.0), None)), ..LayerUsage::default() };

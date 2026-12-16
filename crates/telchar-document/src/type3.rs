@@ -209,6 +209,11 @@ fn initial_state(doc: &DocumentBuilder, operations: &[Operation], resources: &Di
         // glyphs with these operators elsewhere.
         out.push_str("BT\n0 Tc 0 Tw 100 Tz 0 TL 0 Tr 0 Ts\nET\n");
     }
+    if operations.iter().any(paints_inline_picture) {
+        // Without effect, but Acrobat paints inline images black in glyphs
+        // that have no colour operator.
+        out.push_str("q 0 g Q\n");
+    }
     out
 }
 

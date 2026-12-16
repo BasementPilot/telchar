@@ -9,7 +9,7 @@
 
 use telchar::document::{
     AlternateImage, DocumentBuilder, FillRule, ImageOptions, ImageSource, InlineImage, PageBuilder, Rect,
-    RenderingIntent, ResourceKind, TilingPattern, Type3Font, Type3Glyph,
+    RenderingIntent, ResourceKind, TilingPattern, TransparencyGroup, Type3Font, Type3Glyph,
 };
 use telchar::images::{ColorSpace, Image};
 
@@ -43,6 +43,8 @@ fn main() -> telchar::Result<()> {
     let font = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/fonts/Inter-Regular.ttf");
     let inter = doc.add_font(std::fs::read(font)?)?;
     let mut page = PageBuilder::new(Rect::from_size(540.0, HEIGHT));
+    // The images are blended in the colour space of the screen.
+    page.set_group(TransparencyGroup::isolated(telchar::document::ColorSpace::DeviceRgb));
     page.content().fill_gray(0.7).rect(0.0, 0.0, 540.0, HEIGHT).fill(FillRule::NonZero).fill_gray(0.0);
 
     let default = ImageOptions::default;

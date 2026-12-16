@@ -173,4 +173,5 @@ UTF-8 with `\n` line endings.
   `cargo run -p telchar --example tagged -- <declared.pdf>`, then
   `verapdf -f wt1a <declared.pdf>` and `-f wt1r`
 - Examples: `crates/telchar/examples/` -> `examples/output/`
+- Behaviour of viewers (Acrobat Reader), open tests: `docs/viewers.md`
 - Next tasks: `docs/implementation-plan.md`

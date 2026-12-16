@@ -286,6 +286,9 @@ impl Operation {
 /// images of at most 4096 bytes that are used once; for others there is
 /// [`DocumentBuilder::add_image`].
 ///
+/// Adobe Acrobat reports an error on pages with inline images of 16 bits per
+/// component, although the standard allows them: use `add_image` for these.
+///
 /// [`DocumentBuilder::add_image`]: crate::DocumentBuilder::add_image
 #[derive(Debug, Clone, PartialEq)]
 pub struct InlineImage {

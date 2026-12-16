@@ -7,7 +7,7 @@
 #![allow(clippy::unwrap_used, missing_docs)]
 
 use telchar::document::{
-    ColorSpace, DocumentBuilder, FillRule, ImageSource, InlineImage, PageBuilder, Rect, StencilMask,
+    ColorSpace, DocumentBuilder, FillRule, ImageSource, InlineImage, PageBuilder, Rect, StencilMask, TransparencyGroup,
 };
 
 pub const PNGS: [&str; 19] = [
@@ -35,8 +35,7 @@ pub const PNGS: [&str; 19] = [
 pub const JPEGS: [&str; 6] = ["gray.jpg", "rgb.jpg", "cmyk.jpg", "progressive.jpg", "icc.jpg", "plain_rgb.jpg"];
 
 /// Images that are also written inline; the first one as a stencil mask.
-pub const INLINE: [&str; 7] =
-    ["gray1.png", "rgb8.png", "rgb16.png", "palette2.png", "gray4.png", "rgb.jpg", "progressive.jpg"];
+pub const INLINE: [&str; 6] = ["gray1.png", "rgb8.png", "palette2.png", "gray4.png", "rgb.jpg", "progressive.jpg"];
 
 /// The lower left corner of tile `i`.
 fn tile(i: usize) -> (f64, f64) {
@@ -57,6 +56,8 @@ fn main() -> telchar::Result<()> {
     let mut doc = DocumentBuilder::new();
     let inter = doc.add_font(std::fs::read(format!("{root}/fonts/Inter-Regular.ttf"))?)?;
     let mut page = PageBuilder::new(Rect::from_size(4.0 * 130.0 + 20.0, HEIGHT));
+    // The images are blended in the colour space of the screen.
+    page.set_group(TransparencyGroup::isolated(ColorSpace::DeviceRgb));
     // Checkerboard background in 4 pt squares: grey 0.8 / 0.6.
     let c = page.content();
     c.fill_gray(0.8).rect(0.0, 0.0, 540.0, HEIGHT).fill(FillRule::NonZero).fill_gray(0.6);

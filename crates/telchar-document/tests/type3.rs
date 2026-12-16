@@ -432,6 +432,36 @@ fn diagnostics() {
     assert!(found.is_empty(), "{found:?}");
 }
 
+/// Acrobat paints inline images black in glyphs without a colour operator.
+#[test]
+fn inline_images_in_colored_glyphs() {
+    let gray = ImageSource::from_bytes(include_bytes!("../../../tests/fixtures/images/gray1.png")).unwrap();
+    let ImageSource::Raw(black) = &gray else { panic!() };
+    let mask = StencilMask::from_image(black).unwrap();
+    for (inline, expected) in [(InlineImage::new(&gray).unwrap(), true), (InlineImage::stencil(&mask).unwrap(), false)]
+    {
+        let mut doc = DocumentBuilder::new();
+        let mut font = Type3Font::new("X", 9.0);
+        let mut glyph = Type3Glyph::colored(9.0, Rect::from_size(9.0, 9.0));
+        glyph.content().draw_inline_image(&inline, 0.0, 0.0, 9.0, 9.0);
+        font.add_glyph('x', glyph).unwrap();
+        let font = doc.add_type3_font(font).unwrap();
+        let mut first = page();
+        first.draw_text(&mut doc, font, 9.0, 9.0, 9.0, "x").unwrap();
+        doc.add_page(first).unwrap();
+        let bytes = finish(doc);
+        let read = Document::open(&bytes).unwrap();
+        let id = font_of(&read).get_dictionary("CharProcs").unwrap().get_reference("uni0078").unwrap();
+        assert!(read.file().get(id).unwrap().is_some());
+        let data = decode_stream(&match read.file().get(id).unwrap() {
+            Some(IndirectBody::Stream(s)) => s,
+            other => panic!("{other:?}"),
+        })
+        .unwrap();
+        assert_eq!(data.starts_with(b"9 0 d0\nq 0 g Q\n"), expected);
+    }
+}
+
 /// `d0` and `d1` mean nothing on a page, and a font must not use itself.
 #[test]
 fn misplaced_operators() {

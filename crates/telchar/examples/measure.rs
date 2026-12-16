@@ -106,7 +106,7 @@ fn map(doc: &mut DocumentBuilder, font: FontId) -> telchar::Result<()> {
     page.draw_text(doc, font, 20.0, 60.0, 770.0, "An invented island at a real place")?;
     let region = Rect::new(80.0, 240.0, 500.0, 700.0);
     let (south, north, west, east) = (54.40, 54.44, 12.00, 12.063);
-    let measure = GeoMeasure::new(CoordinateSystem::geographic(4326))
+    let measure = GeoMeasure::new(CoordinateSystem::wgs84())
         .with_point((0.0, 0.0), (south, west))
         .with_point((0.0, 1.0), (north, west))
         .with_point((1.0, 1.0), (north, east))

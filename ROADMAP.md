@@ -47,4 +47,4 @@ clause-level status.
 | M36 | Changing existing files: form fields on templates, pages made from templates, also those of form data; collections, attached files, viewports, document parts and requirements of existing files; hybrid-reference files; all hint tables of linearized files | 7.5.8.4, 12.3.5, 12.7.7, 12.7.8, 12.9, 12.11, 14.12, Annex F | Done |
 | M37 | Fonts: Type 1, CFF and CFF2, instances of variable fonts, simple fonts, shaping with ligatures and Arabic forms, all predefined and embedded CMaps, diagnostics of Type 3 glyphs and of fonts in WTPDF | 9.2–9.10, 14.8.2.5.3 | Done |
 | M38 | Multimedia and 3D: renditions and screen annotations, 3D artwork with views, measurements and comments, rich media, their actions | 12.5.6.18, 12.5.6.24, 12.5.6.25, 12.6.4, 12.10, 13 | Done, not tested in a viewer |
-| M39 | The remaining tests, listed in docs/implementation-plan.md | 7–14 | Planned |
+| M39 | The remaining tests, listed in docs/implementation-plan.md | 7–14 | Begun, see docs/viewers.md |

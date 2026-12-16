@@ -86,7 +86,9 @@ fn main() -> telchar::Result<()> {
         let w = tagged(&mut doc, &mut p, reference, f, 12.0, LEFT, y, label)?;
         // Dot leaders are artifacts (WTPDF 8.2.5.8).
         p.content().begin_artifact(&Artifact::layout());
-        p.draw_text(&mut doc, f, 12.0, LEFT + w + 6.0, y, &" .".repeat(64))?;
+        let start = LEFT + w + 6.0;
+        let count = ((494.0 - start) / doc.measure(f, " .", 12.0)?) as usize;
+        p.draw_text(&mut doc, f, 12.0, start, y, &" .".repeat(count))?;
         p.content().end_marked_content();
         tagged(&mut doc, &mut p, reference, f, 12.0, 500.0, y, page)?;
         let link = Link::new(Rect::new(LEFT - 2.0, y - 4.0, 510.0, y + 13.0), Target::element(target))

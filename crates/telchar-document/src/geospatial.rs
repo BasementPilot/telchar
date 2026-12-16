@@ -5,7 +5,7 @@
 //! use telchar_document::{CoordinateSystem, GeoMeasure};
 //!
 //! // Latitude and longitude of three corners of a map, WGS 84.
-//! let map = GeoMeasure::new(CoordinateSystem::geographic(4326))
+//! let map = GeoMeasure::new(CoordinateSystem::wgs84())
 //!     .with_point((0.0, 0.0), (52.50, 13.30))
 //!     .with_point((1.0, 0.0), (52.50, 13.50))
 //!     .with_point((0.0, 1.0), (52.60, 13.30));
@@ -32,15 +32,29 @@ pub struct CoordinateSystem {
 }
 
 impl CoordinateSystem {
-    /// A geographic coordinate system by its EPSG code, for example 4326
-    /// for WGS 84.
+    /// WGS 84, the coordinate system of satellite navigation, as Well Known
+    /// Text. Viewers understand it more often than the EPSG code 4326.
+    #[must_use]
+    pub fn wgs84() -> Self {
+        Self::geographic_wkt(
+            r#"GEOGCS["WGS 84",DATUM["WGS_1984",SPHEROID["WGS 84",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]"#,
+        )
+    }
+
+    /// A geographic coordinate system by its EPSG code, for example 4258
+    /// for ETRS89.
+    ///
+    /// Adobe Acrobat recognises such a map but shows every position as 0, 0
+    /// and wrong distances. It needs the description as text: see
+    /// [`wgs84`](Self::wgs84) and [`geographic_wkt`](Self::geographic_wkt).
     #[must_use]
     pub fn geographic(epsg: u32) -> Self {
         Self { projected: false, epsg: Some(epsg), wkt: None }
     }
 
     /// A projected coordinate system by its EPSG code, for example 25832
-    /// for UTM zone 32N with ETRS89.
+    /// for UTM zone 32N with ETRS89. [`wkt`](Self::wkt) can be set as well,
+    /// for viewers that do not know the codes.
     #[must_use]
     pub fn projected(epsg: u32) -> Self {
         Self { projected: true, epsg: Some(epsg), wkt: None }

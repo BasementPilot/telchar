@@ -7,7 +7,7 @@
 use crate::extension::IsoExtension;
 use crate::header::Version;
 use crate::linearized::check_linearization;
-use crate::reader::PdfFile;
+use crate::reader::{PdfFile, SectionKind};
 use crate::xref::XrefEntry;
 use telchar_syntax::{ErrorKind, MAX_GENERATION, Object};
 
@@ -122,9 +122,17 @@ pub fn check_file(file: &PdfFile<'_>) -> Vec<Diagnostic> {
         }
     }
 
-    // 7.5.4: object 0 heads the free list with generation 65535.
+    // 7.5.4: object 0 heads the free list, in a table with generation 65535.
+    // In a stream, the default of the generation is 0 (Table 18).
+    let in_table = file
+        .sections()
+        .iter()
+        .find(|s| s.entries.contains_key(&0) || s.hybrid.as_ref().is_some_and(|h| h.contains_key(&0)))
+        .is_some_and(|s| s.kind == SectionKind::Table && s.entries.contains_key(&0));
     match file.xref().get(&0) {
         Some(XrefEntry::Free { generation: MAX_GENERATION, .. }) => {}
+        Some(XrefEntry::Free { .. }) if !in_table => {}
+        Some(_) if !in_table => push("7.5.8.3", "entry 0 shall be free".into()),
         Some(_) => push("7.5.4", "entry 0 shall be free with generation number 65535".into()),
         None => push("7.5.4", "there is no entry for object number 0".into()),
     }

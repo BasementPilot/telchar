@@ -117,6 +117,11 @@ pub struct TextField {
     /// [`DocumentBuilder::add_field_font`](crate::DocumentBuilder::add_field_font).
     /// Bold and italic text without a font for it gets a thicker or slanted
     /// variant of another one.
+    ///
+    /// When a user edits the field, the viewer needs the font, too. Adobe
+    /// Acrobat drops bold and italic if it does not know the family with
+    /// these styles, for example because it is not installed. Text in
+    /// Helvetica keeps them.
     pub rich: Option<RichText>,
 }
 

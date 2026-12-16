@@ -200,6 +200,10 @@ impl PageBuilder {
 
     /// Sets the attributes of the page group, in particular the colour space
     /// in which the page is composited (11.4.7).
+    ///
+    /// A page with transparency should have a group with a colour space.
+    /// Without it, viewers choose the space: Adobe Acrobat may blend in CMYK,
+    /// which makes RGB colours on the whole page duller.
     pub fn set_group(&mut self, group: TransparencyGroup) -> &mut Self {
         self.group = Some(group);
         self

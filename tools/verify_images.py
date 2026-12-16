@@ -26,7 +26,7 @@ PNGS = ["gray1", "gray2", "gray4", "gray8", "gray16", "rgb8", "rgb16", "rgba8", 
 JPEGS = ["gray.jpg", "rgb.jpg", "cmyk.jpg", "progressive.jpg", "icc.jpg", "plain_rgb.jpg"]
 W, H, S = 13, 9, 8
 HEIGHT = 920
-INLINE = ["gray1.png", "rgb8.png", "rgb16.png", "palette2.png", "gray4.png", "rgb.jpg", "progressive.jpg"]
+INLINE = ["gray1.png", "rgb8.png", "palette2.png", "gray4.png", "rgb.jpg", "progressive.jpg"]
 FIXTURES = "tests/fixtures/images/"
 
 
@@ -81,7 +81,7 @@ def read_inline():
         # MuPDF does not write the key Length of PDF 2.0.
         others = [line for line in problems if "Length (L) is required" not in line]
         # It loses the palette ("/CS/"), which it cannot read itself afterwards.
-        assert len(others) == 1 and "inline image 4: the colour space  is not" in others[0], others
+        assert len(others) == 1 and "inline image 3: the colour space  is not" in others[0], others
         print(f"Telchar reads the {len(INLINE)} inline images that MuPDF wrote")
 
 

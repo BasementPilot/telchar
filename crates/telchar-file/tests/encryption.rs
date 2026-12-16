@@ -106,6 +106,7 @@ fn exceptions() {
     let dict = file.get_dictionary(id).unwrap();
     assert_eq!(dict.get_integer("V"), Some(5));
     assert_eq!(dict.get_integer("P"), Some(-4));
+    assert_eq!(dict.get_integer("Length"), Some(256), "Acrobat needs it");
     for (key, length) in [("O", 48), ("U", 48), ("OE", 32), ("UE", 32), ("Perms", 16)] {
         assert!(matches!(dict.get(key), Some(Object::String(s)) if s.as_bytes().len() == length), "{key}");
     }

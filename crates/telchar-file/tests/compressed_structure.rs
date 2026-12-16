@@ -449,3 +449,45 @@ fn hybrid_files_keep_what_pages_need() {
     let empty = b"%PDF-1.4\nxref\ntrailer\n<<>>\nstartxref\n9\n%%EOF\n";
     assert!(matches!(PdfFile::parse(empty).unwrap_err().kind, ErrorKind::InvalidXref));
 }
+
+/// A file whose only section is a cross-reference stream with this entry for
+/// object 0 (fields of 1, 2 and 2 bytes).
+fn with_entry_0(entry: [u8; 5]) -> Vec<u8> {
+    let mut out = b"%PDF-2.0\n%\xE2\xE3\xCF\xD3\n".to_vec();
+    let mut offsets = Vec::new();
+    for body in ["<</Type /Catalog /Pages 2 0 R>>", "<</Type /Pages /Kids [] /Count 0>>"] {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj {body} endobj\n", offsets.len()).as_bytes());
+    }
+    let start = out.len();
+    offsets.push(start);
+    let mut data = entry.to_vec();
+    for offset in offsets {
+        data.push(1);
+        data.extend_from_slice(&u16::try_from(offset).unwrap().to_be_bytes());
+        data.extend_from_slice(&[0, 0]);
+    }
+    out.extend_from_slice(
+        format!(
+            "3 0 obj <</Type /XRef /Size 4 /W [1 2 2] /Root 1 0 R /ID [<00000000000000000000000000000000> <00000000000000000000000000000000>] /Length {}>>\nstream\n",
+            data.len()
+        )
+        .as_bytes(),
+    );
+    out.extend_from_slice(&data);
+    out.extend_from_slice(format!("\nendstream\nendobj\nstartxref\n{start}\n%%EOF\n").as_bytes());
+    out
+}
+
+#[test]
+fn entry_0_of_a_stream_needs_no_generation() {
+    // Table 18: the default of the generation is 0. Acrobat writes it so.
+    for entry in [[0, 0, 0, 0, 0], [0, 0, 0, 255, 255]] {
+        let bytes = with_entry_0(entry);
+        let problems = check_file(&PdfFile::parse(&bytes).unwrap());
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+    let bytes = with_entry_0([1, 0, 15, 0, 0]);
+    let problems = check_file(&PdfFile::parse(&bytes).unwrap());
+    assert!(problems.iter().any(|p| p.clause == "7.5.8.3" && p.message.contains("entry 0")), "{problems:?}");
+}

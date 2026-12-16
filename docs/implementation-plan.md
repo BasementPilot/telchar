@@ -59,6 +59,9 @@ A milestone can be split into several commits.
 |---|---|---|---|---|
 | M39 | Tests that no program here could do | 7.5.8.4, 12.2–12.10, 13, 14.12, ISO/TS 32003, 32004 | Layers by zoom and language, `ListMode`, `BM`, rollover and down appearances, also of buttons; sending and importing form data; portfolios, presentation steps, remote targets, measures, maps and printing of watermarks in a viewer; AES-GCM and integrity protection in a second reader; editing rich text; alternate images when printing; renditions, 3D views, comments and measurements on them, the handedness of cameras and rich media, with a real U3D or PRC model; canonical equivalence of folder names | Acrobat Reader |
 
+M39 has begun: what Acrobat Reader confirmed, what it does differently and what is still open is in
+[viewers.md](viewers.md).
+
 After that: PDF/A-4 and PDF/UA-2 identification schemas, checked with veraPDF.
 
 ### Left out on purpose

@@ -202,7 +202,9 @@ pub struct LayerUsage {
     /// such as `Artwork` or `Technical`.
     pub creator: Option<(String, String)>,
     /// The language (BCP 47) of the content, and whether it is preferred if
-    /// the language of the reader matches only in part.
+    /// the language of the reader matches only in part: "de" for a reader
+    /// with "de-DE", which is the usual case. A document in several
+    /// languages should therefore mark one layer of each as preferred.
     pub language: Option<(String, bool)>,
     /// The state when the document is converted to a format without layers.
     pub export: Option<bool>,

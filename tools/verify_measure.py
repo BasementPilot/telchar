@@ -91,7 +91,7 @@ assert abs((box[3] - box[1]) * float(diagram["/Measure"]["/Y"][0]["/C"]) - 30) <
 # The map: labels are where the positions say.
 (viewport,) = island["/VP"]
 measure = viewport["/Measure"]
-assert measure["/Subtype"] == "/GEO" and measure["/GCS"]["/Type"] == "/GEOGCS" and measure["/GCS"]["/EPSG"] == 4326
+assert measure["/Subtype"] == "/GEO" and measure["/GCS"]["/Type"] == "/GEOGCS" and measure["/GCS"]["/WKT"].startswith('GEOGCS["WGS 84"')
 assert list(measure["/PDU"]) == ["/KM", "/SQKM", "/DEG"]
 corners = dict(zip(pairs(measure["/LPTS"]), pairs(measure["/GPTS"])))
 south, west = corners[(0.0, 0.0)]

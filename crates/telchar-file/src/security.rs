@@ -436,7 +436,13 @@ impl Encryption {
             // and supports no other event (7.6.4.1).
             filter.set("AuthEvent", Object::name("DocOpen"));
             filter.set("Length", 32);
-            (Dictionary::new().with("Filter", Object::name("Standard")).with("R", revision), "StdCF")
+            let mut dict = Dictionary::new().with("Filter", Object::name("Standard")).with("R", revision);
+            if self.algorithm == EncryptionAlgorithm::Aes256Cbc {
+                // Table 20 has this entry only for V 2 and 3, but without it
+                // Acrobat cannot decrypt the file.
+                dict.set("Length", 256);
+            }
+            (dict, "StdCF")
         } else {
             filter.set("AuthEvent", Object::name(if self.only_files { "EFOpen" } else { "DocOpen" }));
             filter.set("Length", 256);
