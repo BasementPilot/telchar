@@ -67,3 +67,38 @@ fn info_diagnostics() {
     assert!(clauses.contains(&"7.9.4"), "{diags:?}");
     assert!(clauses.contains(&"14.3.3"), "{diags:?}");
 }
+
+#[test]
+fn producer_by_default() {
+    let file = |version: Version, change: &dyn Fn(&mut DocumentBuilder)| {
+        let mut doc = DocumentBuilder::with_version(version);
+        change(&mut doc);
+        doc.add_page(PageBuilder::new(Rect::from_size(10.0, 10.0))).unwrap();
+        doc.finish().unwrap()
+    };
+    let producer = |bytes: &[u8]| {
+        let doc = Document::open(bytes).unwrap();
+        assert_eq!(doc.check(), vec![]);
+        doc.metadata().unwrap().producer
+    };
+    let ours = Some(telchar_document::metadata::PRODUCER.to_owned());
+    assert!(ours.as_deref().unwrap().starts_with("Telchar "));
+    let old = Version { major: 1, minor: 3 };
+    for version in [old, Version::PDF_1_7, Version::PDF_2_0] {
+        let bytes = file(version, &|_| ());
+        assert_eq!(producer(&bytes), ours, "{version:?}");
+        // Metadata streams are newer than PDF 1.3, and PDF 2.0 deprecates the
+        // entry of the information dictionary.
+        let text = String::from_utf8_lossy(&bytes);
+        assert_eq!(text.contains("/Metadata"), version != old);
+        assert_eq!(text.contains("/Producer"), version == old);
+        assert_eq!(producer(&file(version, &|doc| doc.omit_producer())), None);
+    }
+    // What the caller sets is not replaced.
+    let own = |doc: &mut DocumentBuilder| {
+        doc.set_metadata(&Metadata { producer: Some("Own".into()), ..Metadata::default() }).unwrap();
+    };
+    assert_eq!(producer(&file(Version::PDF_2_0, &own)).as_deref(), Some("Own"));
+    let info = |doc: &mut DocumentBuilder| doc.set_info(Dictionary::new().with("Producer", PdfString::literal("Info")));
+    assert_eq!(producer(&file(Version::PDF_1_7, &info)).as_deref(), Some("Info"));
+}

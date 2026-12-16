@@ -616,6 +616,7 @@ pub struct DocumentBuilder {
     pub(crate) names: Names,
     catalog: Dictionary,
     info: Option<ObjectId>,
+    no_producer: bool,
     outline: Vec<OutlineItem>,
     named_destinations: std::collections::BTreeMap<Vec<u8>, NamedDestination>,
     page_labels: Vec<(usize, PageLabel)>,
@@ -672,6 +673,7 @@ impl DocumentBuilder {
             names: Names::default(),
             catalog: Dictionary::new(),
             info: None,
+            no_producer: false,
             compress: true,
             kerning: true,
             fonts: Vec::new(),
@@ -1338,6 +1340,9 @@ impl DocumentBuilder {
     /// catalog (14.3.2), the catalog `Lang` entry, and an information
     /// dictionary holding only CreationDate and ModDate (14.3.3), and before
     /// PDF 2.0 `Trapped`.
+    ///
+    /// Without this, the metadata only name Telchar as the producer, see
+    /// [`DocumentBuilder::omit_producer`].
     pub fn set_metadata(&mut self, metadata: &crate::metadata::Metadata) -> Result<()> {
         if let Some(language) = &metadata.language {
             crate::language::require_identifier(language)?;
@@ -1360,6 +1365,27 @@ impl DocumentBuilder {
             self.set_info(info);
         }
         Ok(())
+    }
+
+    /// Leaves out the name of the producer, which documents without other
+    /// metadata have otherwise.
+    pub fn omit_producer(&mut self) {
+        self.no_producer = true;
+    }
+
+    /// Names Telchar as the producer if the document has neither metadata
+    /// nor an information dictionary.
+    fn write_producer(&mut self) -> Result<()> {
+        if self.no_producer || self.info.is_some() || self.catalog.contains_key("Metadata") {
+            return Ok(());
+        }
+        if self.version() < (Version { major: 1, minor: 4 }) {
+            // Metadata streams are newer (14.3.2).
+            let producer = telchar_syntax::encode_text_string(crate::metadata::PRODUCER);
+            self.set_info(Dictionary::new().with("Producer", Object::String(producer)));
+            return Ok(());
+        }
+        self.set_metadata(&crate::metadata::Metadata::default())
     }
 
     /// Sets the (deprecated in PDF 2.0, 14.3.3) document information dictionary.
@@ -1537,6 +1563,7 @@ impl DocumentBuilder {
             }
             catalog.set("OutputIntents", Object::Array(self.output_intents.iter().map(|&i| i.into()).collect()));
         }
+        self.write_producer()?;
         for (k, v) in self.catalog.iter() {
             catalog.insert(k.clone(), v.clone());
         }

@@ -354,6 +354,7 @@ fn builder_compression_switch() {
     let make = |compress: bool| {
         let mut doc = DocumentBuilder::new();
         doc.set_compress(compress);
+        doc.omit_producer();
         let mut p = PageBuilder::new(Rect::a4());
         for i in 0..200 {
             p.content().rect(f64::from(i), 0.0, 1.0, 1.0).fill(FillRule::NonZero);
