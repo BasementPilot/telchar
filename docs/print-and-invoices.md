@@ -18,7 +18,7 @@ Last checked against the code on 2026-12-17.
 | A4 PDF/A-3 and PDF/A-4f: writing and checking (first half of M48) | ZUGFeRD | done (M48, ADR 0036) | — |
 | Z1 Reading invoices | ZUGFeRD | done (M49, ADR 0037) | A1 |
 | Z2 Writing invoices | ZUGFeRD | done (M49) | A4 |
-| Z3 Checking invoices | ZUGFeRD | done (M49); a free validator for the whole file was not used | Z1, A4 |
+| Z3 Checking invoices | ZUGFeRD | done (M49), compared with Mustang | Z1, A4 |
 
 Recommended order: A1, Z1 (useful alone, small), A2, A3, A4, Z2, Z3. X2 is independent of these.
 PDF/A-4, 4e, PDF/UA-2 and the older levels are **not** needed for ZUGFeRD and come after it.
@@ -206,7 +206,7 @@ Document in the API that MINIMUM and BASIC WL are no electronic invoices under G
 - `tools/verify_invoice.py`: veraPDF for PDF/A; pypdf extracts the XML and it has the same bytes; the metadata are compared
   with the table; with `spec/`, all 65 samples are read and their XML equals what pypdf extracts.
 - The XML of our example is checked with the XSD and the Schematron of its profile in `spec/zugferd/Schema/`.
-- A free validator for the whole file, such as Mustang (Java). Downloading it needs the permission of the user.
+- Mustang (Java), a validator for the whole file: the example, and files with the XML of each profile.
 - CONFORMANCE.md, ROADMAP.md, CHANGELOG.md, AGENTS.md ("Where things are"), and an ADR for PDF/A and invoices.
 
 ### Not needed for ZUGFeRD

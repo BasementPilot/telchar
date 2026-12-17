@@ -31,4 +31,12 @@ there can change which value belongs to a key.
 **How it was tested:** `tools/verify_invoice.py`. pypdf extracts the XML of the example and of all 65 samples with the same
 bytes and metadata; veraPDF accepts the example as PDF/A-3u; its XML follows the schema and the Schematron rules of EN
 16931, and one with a wrong sum does not. The samples are not in the repository, as their terms of use were not examined.
-A validator for the whole file, such as Mustang, was not used.
+
+Mustang 2.27 (December 2026), a validator for the whole file, accepts the example, all 65 samples, and new files of Telchar as
+PDF/A-3u with the XML of each of the samples. With faults in the metadata, it reports nothing that `check_invoice` does not
+report; that a version outside the list of codes is a problem and not a warning was learned from it. It does not
+notice some that `check_invoice` does: another profile in the metadata than in the XML, a relationship that the
+profile does not permit, and another namespace.
+
+**PDF/A-3 is the safe choice.** The specification permits PDF/A-4f (BR-HYBRID-02), and veraPDF accepts our files, but Mustang
+rejects every file that is not PDF/A-3. Receivers with such programs could refuse a correct invoice.

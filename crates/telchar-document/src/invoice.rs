@@ -256,6 +256,8 @@ impl DocumentBuilder {
     ///
     /// The document shall be one of [`DocumentBuilder::pdf_a`] for PDF/A-3 or
     /// PDF/A-4f, and shall show the same invoice on its pages, as text.
+    /// PDF/A-3 is the better choice if the receiver is not known: the
+    /// specification permits PDF/A-4f, but some programs reject it.
     /// [`DocumentBuilder::finish`] examines the file with
     /// [`Document::check_invoice`], too.
     pub fn set_invoice(&mut self, invoice: &Invoice) -> Result<()> {
@@ -516,10 +518,12 @@ impl Document<'_> {
             // That of XRechnung is compared with the XML.
             Some(_) if !is_old && profile == Some(InvoiceProfile::XRechnung) => {}
             Some("1.0") if !is_old => {}
-            Some(other) => {
+            // Older values of the list of codes are still read (BR-HYBRID-09).
+            Some(other) if is_old || ["1p0", "2p0", "2p1", "2p2"].contains(&other) => {
                 let right = if is_old { "2p0" } else { "1.0" };
                 warn(METADATA, format!("{expected}:Version is {other:?}, not {right}"));
             }
+            Some(other) => push(METADATA, format!("{expected}:Version is {other:?}, not 1.0")),
         }
     }
 

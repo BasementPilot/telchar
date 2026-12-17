@@ -12,8 +12,16 @@
 3. For all samples in spec/zugferd/ and the given files, `telchar invoice`
    finds the same XML and profile as pypdf. The samples have no problems.
 
+4. If Mustang is there, the validator of mustangproject.org for the whole file:
+   it accepts the example, and files with the XML of one sample for each
+   profile. It finds a wrong sum and wrong metadata, and `telchar invoice`
+   reports the same metadata. PDF/A-4f, which the specification permits
+   (BR-HYBRID-02), is the one thing that Mustang 2.27 rejects.
+
 veraPDF is looked for in the variable VERAPDF, by default
-~/verapdf/verapdf.bat or the program on the path.
+~/verapdf/verapdf.bat or the program on the path, and Mustang in MUSTANG, by
+default target/mustang/Mustang-CLI-*.jar. Download:
+https://github.com/ZUGFeRD/mustangproject/releases (2.27.0 was used).
 """
 import glob
 import os
@@ -30,6 +38,7 @@ from pdfminer.high_level import extract_text
 TOOL = os.path.abspath("target/debug/telchar" + (".exe" if os.name == "nt" else ""))
 HOME = os.path.expanduser("~/verapdf/verapdf.bat")
 VERAPDF = os.environ.get("VERAPDF") or (HOME if os.path.exists(HOME) else shutil.which("verapdf"))
+MUSTANG = os.environ.get("MUSTANG") or next(iter(glob.glob("target/mustang/Mustang-CLI-*.jar")), None)
 EXAMPLE = "examples/output/invoice.pdf"
 SCHEMA = "spec/zugferd/Schema/3_Factur-X_1.10.0_EN16931"
 FX = "{urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#}"
@@ -123,6 +132,55 @@ def samples(paths, folder):
     print(f"{len(paths)} other files: {profiles}")
 
 
+def mustang(path):
+    """Whether Mustang accepts the PDF file and the XML, and why not."""
+    run = subprocess.run(["java", "-jar", MUSTANG, "--no-notices", "--disable-file-logging", "--action", "validate",
+                          "--source", path], capture_output=True, timeout=600)
+    # The file names are in the encoding of the system.
+    report = ET.fromstring(re.sub(rb"^<\?xml[^>]*\?>", b"", run.stdout.strip()).decode("cp1252"))
+    valid = [report.find(f"{part}/summary").get("status") == "valid" for part in ("pdf", "xml")]
+    errors = [" ".join("".join(e.itertext()).split()) for e in report.iter("error", "exception")]
+    return valid, errors
+
+
+def whole_files(folder):
+    assert mustang(EXAMPLE) == ([True, True], []), mustang(EXAMPLE)
+    # Faults in the metadata, without a change of the length.
+    data = open(EXAMPLE, "rb").read()
+    for right, wrong in [(b">EN 16931<", b">NONSENSE<"), (b"Version>1.0<", b"Version>9.9<"),
+                         (b">INVOICE<", b">INVOIXE<"), (b"FileName>factur-x", b"FileName>faktur-x")]:
+        assert right in data, right
+        path = os.path.join(folder, "wrong.pdf")
+        with open(path, "wb") as f:
+            f.write(data.replace(right, wrong))
+        valid, errors = mustang(path)
+        assert valid == [False, True] and errors, (wrong, errors)
+        assert any(m.startswith("problem: ") for m in ours(path, folder)[1]), wrong
+
+    # New files with the XML of other programs.
+    inputs = os.path.join(folder, "xml")
+    os.mkdir(inputs)
+    xml = next(iter(read(EXAMPLE)[1].values()))["/EF"]["/F"].get_data()
+    with open(os.path.join(inputs, "sum.xml"), "wb") as f:
+        f.write(re.sub(rb"(<ram:GrandTotalAmount>)[^<]*", rb"\g<1>1.00", xml))
+    for path in sorted(glob.glob("spec/zugferd/Examples/**/*_fx.pdf", recursive=True)):
+        facts, files = read(path)
+        (file,) = [f for f in files.values() if f["/F"] in NAMES]
+        with open(os.path.join(inputs, facts["ConformanceLevel"].replace(" ", "") + ".xml"), "wb") as f:
+            f.write(file["/EF"]["/F"].get_data())
+    subprocess.run(["cargo", "run", "-q", "-p", "telchar-document", "--example", "invoice_files", "--", inputs],
+                   check=True, stdin=subprocess.DEVNULL)
+    names = sorted(name[:-4] for name in os.listdir(inputs) if name.endswith(".xml"))
+    for name in names:
+        is_right = name != "sum"
+        valid, errors = mustang(os.path.join(inputs, name + "-a3.pdf"))
+        assert valid == [True, is_right] and bool(errors) != is_right, (name, errors)
+        valid, errors = mustang(os.path.join(inputs, name + "-a4.pdf"))
+        assert valid == [False, is_right] and "Not a PDF/A-3" in errors, (name, errors)
+        assert len(errors) == 1 or not is_right, (name, errors)
+    print(f"Mustang accepts the example and new files with the profiles {[n for n in names if n != 'sum']}")
+
+
 def main():
     assert VERAPDF, "veraPDF was not found"
     with tempfile.TemporaryDirectory() as folder:
@@ -130,6 +188,10 @@ def main():
         paths = sorted(glob.glob("spec/zugferd/Examples/**/*_fx.pdf", recursive=True)) + sys.argv[1:]
         if paths:
             samples(paths, folder)
+        if MUSTANG:
+            whole_files(folder)
+        else:
+            print("Mustang is not here: the files were not checked with it")
     print("invoice ok")
 
 
