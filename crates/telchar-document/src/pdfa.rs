@@ -24,6 +24,8 @@ use std::collections::BTreeSet;
 /// The namespace of the identification.
 pub(crate) const PDFA_ID: &str = "http://www.aiim.org/pdfa/ns/id/";
 
+pub(crate) const TEXT: &str = "PDF/A text";
+pub(crate) const PRIVATE_USE: &str = "ActualText shall not contain private use characters";
 const STRUCTURE: &str = "PDF/A file structure";
 const IDENTIFICATION: &str = "PDF/A identification";
 const METADATA: &str = "PDF/A metadata";
@@ -658,7 +660,7 @@ impl Document<'_> {
             && let Ok(text) = telchar_syntax::decode_text_string(text.as_bytes())
             && has_private_use(&text.text)
         {
-            found.at("PDF/A text", place, "ActualText shall not contain private use characters");
+            found.at(TEXT, place, PRIVATE_USE);
         }
         let has_name = |dict: &Dictionary| {
             let name = dict.get_name("S");

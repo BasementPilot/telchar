@@ -11,10 +11,13 @@ rules in XSLT; they belong to the application or to a crate above Telchar.
 
 **The XML names its profile, the application does not.** `Invoice::new` reads the identifier of the specification
 (BT-24), from which follow file name, version, conformance level and relationship. Two places that could contradict
-each other become one. XML without a known identifier is refused.
+each other become one. XML without a known identifier is refused. The only other data that are read are the countries
+of the seller and the buyer (BT-40, BT-55).
 
-**`set_invoice` needs the mode PDF/A-3 or PDF/A-4f**, and `finish` checks the file with `check_invoice`, where warnings
-count as errors too: our own files have no reason for any.
+**`set_invoice` needs the mode PDF/A-3 or PDF/A-4f**, and `finish` checks the file by the rules of `check_invoice`, where
+warnings count as errors too: our own files have no reason for any. Two messages are not faults of the file and do not stop it:
+that MINIMUM and BASIC WL are no electronic invoices in Germany (they are still permitted as a help for booking), and
+how another form of the invoice should be named.
 
 **Reading is tolerant, but does not guess.** Without metadata, files with a prescribed name are taken. Two different
 candidates are an error that names both: the wrong one would be paid. The same file that is listed twice, as in all
@@ -22,7 +25,16 @@ candidates are an error that names both: the wrong one would be paid. The same f
 the XML and is not recognized.
 
 **Problems and warnings are separate.** A problem breaks a rule of the specification for the PDF file; a warning names
-what receivers can live with, such as a missing date or an additional attachment of an unusual type.
+what receivers can live with, such as a missing date. Attached files of other types than the permitted ones, such as PNG
+(two of the samples), are problems (BR-HYBRID-19), as are content that is not of the stated type, and another file with
+the name of an invoice.
+
+**Countries change rules.** Between German parties, only the relationship `Alternative` is permitted, and faults of the
+metadata and pages without text are warnings, as BR-FX-DE-03 demands for a transition period. Files that Telchar writes
+do not use this exception. Between French parties, the profile XRECHNUNG is not permitted.
+
+**Pages need text that can be seen** (BR-HYBRID-21). Text of the rendering modes 3 and 7 does not count, so a scan with
+invisible recognized text is a problem. Whether the text is the invoice cannot be told.
 
 **Name trees in the wrong order** (12 of the 65 samples) are read for attached files and collections, in the order of the
 file. `Document::check` still reports them (7.9.6). The trees of structure and page labels stay strict, as a wrong order

@@ -6,10 +6,10 @@ use crate::content_use::{CMYK, Devices, GRAY, NONE, Visitor, profile_devices};
 use crate::field_font::FontReader;
 use crate::font_check::{FontRule, FontRules, UnicodeRule, Uses};
 use crate::font_program::{FontProgram, embedded};
-use crate::pdfa::{Findings, PdfaLevel};
+use crate::pdfa::{Findings, PRIVATE_USE, PdfaLevel, TEXT, has_private_use};
 use crate::reader::{Document, PageInfo};
 use telchar_fonts::embedded::EmbeddedProgram;
-use telchar_syntax::{Dictionary, IndirectBody, Name, Object, ObjectId, Result};
+use telchar_syntax::{Dictionary, IndirectBody, Name, Object, ObjectId, Result, decode_text_string};
 use std::collections::BTreeSet;
 
 const COLOR: &str = "PDF/A colour";
@@ -406,6 +406,13 @@ impl Visitor for Rules<'_, '_> {
         }
     }
 
+    fn group(&mut self, place: &str, devices: Devices, blending: Option<&ColorSpace>) {
+        for name in self.unfit(devices, blending).names() {
+            let message = format!("a transparency group blends in {name}, which does not fit the output intent");
+            self.found.at(COLOR, place, message);
+        }
+    }
+
     fn chosen(&mut self, place: &str, devices: Devices, blending: Option<&ColorSpace>) {
         for name in self.unfit(devices, blending).names() {
             self.chosen.insert((place.to_owned(), name));
@@ -476,10 +483,10 @@ impl Visitor for Rules<'_, '_> {
         self.intent(place, self.get(dict, "Intent").as_ref());
         if let Some(id) = id {
             self.jpeg2000(place, id, dict);
-            if let Some(mask) = dict.get_reference("SMask")
-                && let Ok(Some(dict)) = self.doc.file().stream_dictionary(mask)
-            {
-                self.image(place, Some(mask), &dict);
+            for mask in ["SMask", "Mask"].iter().filter_map(|key| dict.get_reference(key)) {
+                if let Ok(Some(dict)) = self.doc.file().stream_dictionary(mask) {
+                    self.image(place, Some(mask), &dict);
+                }
             }
         }
     }
@@ -495,6 +502,15 @@ impl Visitor for Rules<'_, '_> {
         match operation.operator.as_slice() {
             b"q" if self.level.part() == 3 && depth >= 28 => {
                 self.found.at(LIMITS, place, "q is nested more than 28 times");
+            }
+            b"BDC" | b"DP" if self.level.part() == 4 => {
+                // Property lists in the resources are objects of the file.
+                if let Some(Object::Dictionary(list)) = operation.operands.get(1)
+                    && let Some(Object::String(text)) = list.get("ActualText")
+                    && decode_text_string(text.as_bytes()).is_ok_and(|t| has_private_use(&t.text))
+                {
+                    self.found.at(TEXT, place, PRIVATE_USE);
+                }
             }
             b"ri" => self.intent(place, operation.operands.first()),
             b"BI" => {

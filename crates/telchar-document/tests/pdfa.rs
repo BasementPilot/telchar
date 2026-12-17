@@ -516,6 +516,12 @@ fn graphics_rules() {
             "only in the resources around",
         );
     }
+    // The page itself needs the resources, not only the node above it.
+    let above = [("/Type/Pages", "/Type/Pages/Resources<</ExtGState<</E<<>>>>>>"), ("/Resources<</XO", "/Other<</XO")];
+    for number in [3, 4] {
+        uses(number, PAINT, &above, "/E (ExtGState) is only in the resources around");
+        fine(number, "0 0 9 9 re f", &above);
+    }
     uses(3, PAINT, &[("/E<<>>", "/E<</HTP[0 0]>>")], "shall not have the entry HTP");
     uses(4, PAINT, &[("/E<<>>", "/E<</HTO[0 0]>>")], "shall not have the entry HTO");
     uses(3, "/Strange ri 0 0 9 9 re f", &[], "the rendering intent is not one");
@@ -541,6 +547,14 @@ fn image_rules() {
             uses(number, "/X Do", &[image, (gray, &format!("{gray}{entries}"))], expected);
         }
         uses(number, "/X Do", &[image, (gray, "/ImageMask true/BitsPerComponent 2")], "BitsPerComponent");
+        let masked = format!("{gray}/Mask 15 0 R");
+        let mask = |bits: u8| {
+            format!(
+                "<</Type/XObject/Subtype/Image/Width 1/Height 1/ImageMask true/BitsPerComponent {bits}>>\nstream\n0"
+            )
+        };
+        fine(number, "/X Do", &[image, (gray, &masked), ("", &mask(1))]);
+        uses(number, "/X Do", &[image, (gray, &masked), ("", &mask(8))], "BitsPerComponent");
         fine(number, "BI /W 1 /H 1 /BPC 8 /CS /G /F /AHx ID 00> EI", &[]);
         uses(number, "BI /W 1 /H 1 /BPC 8 /CS /G /I true ID 0 EI", &[], "shall not be interpolated");
         uses(number, "BI /W 1 /H 1 /BPC 8 /CS /G /F /LZW ID \u{1}\u{2} EI", &[], "a filter that is not permitted");
@@ -561,7 +575,20 @@ fn transparency_rules() {
         fine(number, paint, &[gray, state]);
         let group = ("/MediaBox", "/Group<</S/Transparency/CS[/ICCBased 7 0 R]>>/MediaBox");
         fine(number, paint, &[gray, intent, state, group]);
+        // The space of a group is a colour like others.
+        let group = |space: &str| format!("[0 0 9 9]/Group<</S/Transparency/CS{space}>>/Resources");
+        let form = "[0 0 9 9]/Resources";
+        fine(number, "/X Do", &[(form, &group("/DeviceRGB"))]);
+        uses(number, "/X Do", &[(form, &group("/DeviceCMYK"))], "a transparency group blends in DeviceCMYK");
+        let page = "/MediaBox[0 0 200 200]/Group<</S/Transparency/CS/DeviceCMYK>>";
+        let messages = content(number, "0 0 9 9 re f", &[("/MediaBox[0 0 200 200]", page)]);
+        assert!(messages.iter().any(|m| m.contains("blends in DeviceCMYK")), "{messages:?}");
     }
+    // In PDF/A-4, the space of the group around stands for device colours.
+    let outer = ("/MediaBox", "/Group<</S/Transparency/CS[/ICCBased 10 0 R]>>/MediaBox");
+    let inner = ("", "<</Type/XObject/Subtype/Form/BBox[0 0 9 9]/Resources<<>>>>\nstream\n1 0 0 0 k 0 0 9 9 re f");
+    uses(3, "/X Do", &[outer, ("/X 8 0 R", "/X 15 0 R"), inner], "DeviceCMYK");
+    fine(4, "/X Do", &[outer, ("/X 8 0 R", "/X 15 0 R"), inner]);
 }
 
 const FONT: &str = "/Type/Font/Subtype/TrueType/BaseFont/Inter/FirstChar 65/LastChar 65/Widths[WIDTH]/Encoding\
@@ -807,6 +834,12 @@ fn rules_of_part_4() {
     clean(4, &[("/Type/Catalog", "/Type/Catalog/Version/2.0")]);
     part(4, &[("", "<</ActualText<FEFFE000>>>")], "private use characters");
     clean(3, &[("", "<</ActualText<FEFFE000>>>")]);
+    // Also in the property lists of content.
+    for operators in ["/Span<</ActualText<FEFFE000>>>BDC EMC", "/Span<</ActualText<FEFFE000>>>DP"] {
+        uses(4, operators, &[], "private use characters");
+        fine(3, operators, &[]);
+    }
+    fine(4, "/Span<</ActualText(a)>>BDC EMC", &[]);
 }
 
 #[test]

@@ -80,7 +80,7 @@ impl Visitor for Rules<'_, '_> {
         }
     }
 
-    fn group(&mut self, place: &str, devices: Devices) {
+    fn group(&mut self, place: &str, devices: Devices, _: Option<&ColorSpace>) {
         let Some(allowed) = self.allowed else { return };
         for name in devices.without(allowed).names() {
             let message = format!("{place}: a transparency group blends in {name}, unlike the output intent");

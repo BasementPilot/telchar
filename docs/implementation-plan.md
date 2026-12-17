@@ -132,8 +132,9 @@ ISO 14289-2.
 ### Done: M49, electronic invoices (ADR 0037)
 
 `DocumentBuilder::set_invoice`, `Document::invoice` and `check_invoice`, the command `invoice` and the example
-`invoice.pdf`. All 65 samples of ZUGFeRD 2.6 are read without a message, also the 12 whose attached files are in the wrong
-order. Mustang, a validator for the whole file, accepts the example and files with all profiles as PDF/A-3; it rejects PDF/A-4f,
+`invoice.pdf`. All 65 samples of ZUGFeRD 2.6 are read, also the 12 whose attached files are in the wrong order; the only
+problems are PNG files attached to two of them. Rules of Germany and France, text on the pages and other attached files
+are checked as well. Mustang, a validator for the whole file, accepts the example and files with all profiles as PDF/A-3; it rejects PDF/A-4f,
 which the specification permits.
 
 ### Done: M50, pages and text of existing files (ADR 0038, 0039)

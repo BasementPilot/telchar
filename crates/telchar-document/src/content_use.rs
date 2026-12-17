@@ -30,8 +30,9 @@ pub(crate) trait Visitor {
     /// space replaces. `blending` is the CIE-based space of the group around.
     fn devices(&mut self, _place: &str, _devices: Devices, _blending: Option<&ColorSpace>, _what: &str) {}
 
-    /// The device colour spaces of a transparency group.
-    fn group(&mut self, _place: &str, _devices: Devices) {}
+    /// The device colour spaces of a transparency group. `blending` is the
+    /// CIE-based space of the group around it.
+    fn group(&mut self, _place: &str, _devices: Devices, _blending: Option<&ColorSpace>) {}
 
     /// A colour space with which something is painted.
     fn space(&mut self, _place: &str, _space: &ColorSpace, _blending: Option<&ColorSpace>) {}
@@ -226,7 +227,11 @@ impl Walk<'_, '_> {
         let mut state = State::new(Paint::device(self.mapped(GRAY, &resources)));
         self.group(&page.dict, &resources, &mut state);
         match self.doc.page_content(page) {
-            Ok(data) => self.content(&data, &Scope { own: Some(resources.clone()), around: resources }, state),
+            Ok(data) => {
+                // Inherited ones are not those of the page itself.
+                let own = page.dict.contains_key("Resources").then(|| resources.clone());
+                self.content(&data, &Scope { own, around: resources }, state);
+            }
             Err(e) => self.visitor.unreadable(&self.place, "the content", &e.message),
         }
         self.finish();
@@ -273,7 +278,7 @@ impl Walk<'_, '_> {
         self.visitor.transparency(&self.place);
         let Some(space) = group.get("CS") else { return };
         let (devices, read) = self.devices(space, resources);
-        self.visitor.group(&self.place, devices);
+        self.visitor.group(&self.place, devices, state.blending());
         if let Some(read) = read {
             self.visitor.space(&self.place, &read, None);
             state.blending = Some(Shared(read));

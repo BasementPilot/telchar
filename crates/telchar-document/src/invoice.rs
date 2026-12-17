@@ -9,6 +9,7 @@
 
 use crate::attachment::{AttachedFile, FileEntry, Relationship};
 use crate::builder::DocumentBuilder;
+use crate::content_use::Visitor;
 use crate::metadata::Metadata;
 use crate::pdfa::PdfaLevel;
 use crate::reader::Document;
@@ -17,7 +18,8 @@ use crate::xml::{Token, XmlReader};
 use crate::xmp::{Xmp, XmpProperty, XmpValue};
 use crate::xmp_schema::{EXTENSION, SCHEMA, XmpCategory, XmpSchema};
 use telchar_file::Diagnostic;
-use telchar_syntax::{Object, PdfDate, Result};
+use telchar_syntax::{Dictionary, Object, ObjectId, PdfDate, Result};
+use std::collections::BTreeSet;
 
 /// The namespace of the metadata. The number sign belongs to it.
 pub(crate) const FACTUR_X: &str = "urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#";
@@ -30,6 +32,7 @@ const CONTAINER: &str = "ZUGFeRD file";
 const METADATA: &str = "ZUGFeRD metadata";
 const ATTACHMENT: &str = "ZUGFeRD attachment";
 const CONTENT: &str = "ZUGFeRD XML";
+const PAGES: &str = "ZUGFeRD pages";
 const CLAUSE: &str = "14.13";
 
 /// How much of an invoice the XML contains.
@@ -131,6 +134,7 @@ pub struct Invoice {
     profile: InvoiceProfile,
     version: String,
     relationship: Relationship,
+    is_german: bool,
 }
 
 impl Invoice {
@@ -138,7 +142,9 @@ impl Invoice {
     /// states its profile itself. `modified` is when it was last changed.
     pub fn new(xml: impl Into<Vec<u8>>, modified: PdfDate) -> Result<Self> {
         let xml = xml.into();
-        let guideline = guideline(&xml)?.ok_or_else(|| err("the XML of the invoice does not state its profile"))?;
+        let content = Content::read(&xml)?;
+        let is_german = content.is_between("DE");
+        let guideline = content.guideline.ok_or_else(|| err("the XML of the invoice does not state its profile"))?;
         let (profile, version) = InvoiceProfile::from_guideline(&guideline)
             .ok_or_else(|| err(format!("the XML of the invoice states the unknown profile {guideline:?}")))?;
         let version = version.unwrap_or("1.0").to_owned();
@@ -146,7 +152,7 @@ impl Invoice {
             InvoiceProfile::Minimum | InvoiceProfile::BasicWl => Relationship::Data,
             _ => Relationship::Alternative,
         };
-        Ok(Self { xml, modified, profile, version, relationship })
+        Ok(Self { xml, modified, profile, version, relationship, is_german })
     }
 
     /// The profile that the XML states.
@@ -157,11 +163,11 @@ impl Invoice {
 
     /// Sets how the XML relates to the pages. France permits `Source` and
     /// `Data` for the profiles BASIC, EN 16931 and EXTENDED; the default
-    /// `Alternative` is right everywhere.
+    /// `Alternative` is right everywhere, and the only one for an invoice
+    /// between German parties.
     pub fn with_relationship(mut self, relationship: Relationship) -> Result<Self> {
-        if !self.profile.permits(&relationship) {
-            let (profile, name) = (self.profile, relationship.name());
-            return Err(err(format!("the relationship {name} is not permitted for the profile {profile}")));
+        if let Some(message) = unfit_relationship(self.profile, &relationship, self.is_german) {
+            return Err(err(message));
         }
         self.relationship = relationship;
         Ok(self)
@@ -222,32 +228,83 @@ fn decode(xml: &[u8]) -> Result<String> {
     }
 }
 
-/// The identifier of the specification that an invoice follows (BT-24).
-/// `None` if there is none; other documents than invoices are errors.
-fn guideline(xml: &[u8]) -> Result<Option<String>> {
-    const PATH: [&str; 4] =
-        ["CrossIndustryInvoice", "ExchangedDocumentContext", "GuidelineSpecifiedDocumentContextParameter", "ID"];
-    let text = decode(xml)?;
-    let mut reader = XmlReader::new(&text, "the invoice", CLAUSE);
-    let mut open: Vec<String> = Vec::new();
-    let mut found: Option<String> = None;
-    // The whole text is read, so that damaged files are noticed.
-    while let Some(token) = reader.next()? {
-        match token {
-            Token::Start(name, _) => {
-                if open.is_empty() && name != PATH[0] {
-                    return Err(err(format!("the XML is no Cross Industry Invoice, but {name:?}")));
+/// What is read of the XML. Missing and empty values are `None`.
+#[derive(Default)]
+struct Content {
+    /// The identifier of the specification that the invoice follows (BT-24).
+    guideline: Option<String>,
+    /// The countries of the seller (BT-40) and the buyer (BT-55).
+    seller: Option<String>,
+    buyer: Option<String>,
+}
+
+impl Content {
+    /// Other documents than invoices are errors.
+    fn read(xml: &[u8]) -> Result<Self> {
+        const ROOT: &str = "CrossIndustryInvoice";
+        let text = decode(xml)?;
+        let mut reader = XmlReader::new(&text, "the invoice", CLAUSE);
+        let mut open: Vec<String> = Vec::new();
+        let mut out = Self::default();
+        // The whole text is read, so that damaged files are noticed.
+        while let Some(token) = reader.next()? {
+            match token {
+                Token::Start(name, _) => {
+                    if open.is_empty() && name != ROOT {
+                        return Err(err(format!("the XML is no Cross Industry Invoice, but {name:?}")));
+                    }
+                    open.push(name);
                 }
-                open.push(name);
+                Token::End => {
+                    open.pop();
+                }
+                Token::Text(text) => {
+                    let path: Vec<&str> = open.iter().skip(1).map(String::as_str).collect();
+                    let field = match path.as_slice() {
+                        ["ExchangedDocumentContext", "GuidelineSpecifiedDocumentContextParameter", "ID"] => {
+                            &mut out.guideline
+                        }
+                        [
+                            "SupplyChainTradeTransaction",
+                            "ApplicableHeaderTradeAgreement",
+                            party @ ("SellerTradeParty" | "BuyerTradeParty"),
+                            "PostalTradeAddress",
+                            "CountryID",
+                        ] => {
+                            if *party == "SellerTradeParty" {
+                                &mut out.seller
+                            } else {
+                                &mut out.buyer
+                            }
+                        }
+                        _ => continue,
+                    };
+                    field.get_or_insert_default().push_str(&text);
+                }
             }
-            Token::End => {
-                open.pop();
-            }
-            Token::Text(text) if open == PATH => found.get_or_insert_default().push_str(&text),
-            Token::Text(_) => {}
         }
+        for field in [&mut out.guideline, &mut out.seller, &mut out.buyer] {
+            *field = field.take().map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
+        }
+        Ok(out)
     }
-    Ok(found.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty()))
+
+    /// Whether both parties are in the country.
+    fn is_between(&self, country: &str) -> bool {
+        [&self.seller, &self.buyer].iter().all(|c| c.as_deref() == Some(country))
+    }
+}
+
+/// Why a relationship is not permitted (6.2.2, BR-HYBRID-11).
+fn unfit_relationship(profile: InvoiceProfile, relationship: &Relationship, is_german: bool) -> Option<String> {
+    let found = relationship.name();
+    if !profile.permits(relationship) {
+        return Some(format!("the relationship {found} is not permitted for the profile {profile}"));
+    }
+    let is_small = matches!(profile, InvoiceProfile::Minimum | InvoiceProfile::BasicWl);
+    (is_german && !is_small && *relationship != Relationship::Alternative).then(|| {
+        format!("the relationship shall be Alternative for the profile {profile} between German parties, not {found}")
+    })
 }
 
 impl DocumentBuilder {
@@ -258,8 +315,11 @@ impl DocumentBuilder {
     /// PDF/A-4f, and shall show the same invoice on its pages, as text.
     /// PDF/A-3 is the better choice if the receiver is not known: the
     /// specification permits PDF/A-4f, but some programs reject it.
-    /// [`DocumentBuilder::finish`] examines the file with
-    /// [`Document::check_invoice`], too.
+    /// [`DocumentBuilder::finish`] examines the file by the rules of
+    /// [`Document::check_invoice`], too, and refuses what is a warning there
+    /// for existing files. Only that a profile is no electronic invoice in
+    /// Germany, and how other forms of the invoice should be named, is left
+    /// to `check_invoice`.
     pub fn set_invoice(&mut self, invoice: &Invoice) -> Result<()> {
         if !matches!(self.pdfa, Some(PdfaLevel::A3b | PdfaLevel::A3u | PdfaLevel::A4f)) {
             return Err(err("an electronic invoice shall be a PDF/A-3 or PDF/A-4f file, see DocumentBuilder::pdf_a"));
@@ -285,7 +345,7 @@ impl DocumentBuilder {
 
 /// Checks a file of [`DocumentBuilder::set_invoice`].
 pub(crate) fn require(bytes: &[u8]) -> Result<()> {
-    let report = Document::open(bytes)?.check_invoice();
+    let report = Document::open(bytes)?.examine_invoice(true);
     let all = report.problems.iter().chain(&report.warnings);
     let messages: Vec<String> = all.map(|d| format!("{}: {}", d.clause, d.message)).collect();
     if messages.is_empty() { Ok(()) } else { Err(err(messages.join("; "))) }
@@ -376,7 +436,7 @@ impl Document<'_> {
         };
         let in_metadata = stated.as_ref().and_then(|s| InvoiceProfile::from_name(s.level.as_deref()?));
         let in_xml = || {
-            let text = guideline(&xml).ok().flatten()?;
+            let text = Content::read(&xml).ok()?.guideline?;
             Some(InvoiceProfile::from_guideline(&text)?.0)
         };
         let profile = in_metadata.or_else(in_xml);
@@ -409,10 +469,21 @@ impl Document<'_> {
     ///
     /// The metadata shall claim PDF/A-3 or PDF/A-4f; whether that is true is
     /// the question of [`Document::check_pdfa`]. Of the XML, only the profile
-    /// is read: the schemas and business rules need another program. Whether
-    /// the pages show the same invoice cannot be checked either.
+    /// and the countries of the parties are read: the schemas and business
+    /// rules need another program. Whether the pages show the same invoice
+    /// cannot be checked either, only that they show text.
+    ///
+    /// Between German parties, faults of the metadata and pages without text
+    /// are warnings, as the specification demands for a transition period
+    /// (BR-FX-DE-03).
     #[must_use]
     pub fn check_invoice(&self) -> InvoiceReport {
+        self.examine_invoice(false)
+    }
+
+    /// `is_new`: for a file that Telchar writes, without weaker rules and
+    /// without hints that are no faults of the file.
+    fn examine_invoice(&self, is_new: bool) -> InvoiceReport {
         let mut report = InvoiceReport::default();
         let InvoiceReport { problems, warnings } = &mut report;
         let mut push = |clause: &'static str, message: String| problems.push(Diagnostic { clause, message });
@@ -445,26 +516,90 @@ impl Document<'_> {
         };
         let name = stated.as_ref().and_then(|s| s.file_name.as_deref());
         let found = primary(&files, name);
+        let mut is_german = false;
         match found.as_slice() {
             [] => push(ATTACHMENT, format!("the invoice {} is not attached", name.unwrap_or("factur-x.xml"))),
-            [file] => self.check_invoice_file(file, stated.as_ref(), &mut push, &mut warn),
+            [file] => {
+                let content = self.check_invoice_file(file, stated.as_ref(), &mut push, &mut warn);
+                let level = stated.as_ref().and_then(|s| InvoiceProfile::from_name(s.level.as_deref()?));
+                if let Some(content) = content {
+                    let in_xml = content.guideline.as_deref().and_then(InvoiceProfile::from_guideline);
+                    if let Some(profile) = level.or(in_xml.map(|(profile, _)| profile)) {
+                        national_rules(profile, &content, is_new, &mut push, &mut warn);
+                    }
+                    is_german = content.is_between("DE");
+                }
+            }
             several => push(ATTACHMENT, ambiguous(several)),
         }
-        let others = files.iter().filter(|f| !found.iter().any(|p| std::ptr::eq(*p, *f)));
-        for other in others.filter(|f| f.entry.stream.is_some()) {
-            let (name, media_type) = (&other.entry.name, other.entry.media_type.as_deref().unwrap_or_default());
-            match FORMATS.iter().find(|(known, _)| *known == media_type) {
-                None => {
-                    warn(ATTACHMENT, format!("files of the type {media_type:?} such as {name:?} are not permitted"))
-                }
-                Some((_, starts)) => match self.file_data(&other.entry) {
-                    Ok(Some(data)) if starts.is_empty() || starts.iter().any(|s| data.starts_with(s)) => {}
-                    Ok(_) => warn(ATTACHMENT, format!("the content of {name:?} is not of the type {media_type}")),
-                    Err(e) => push(ATTACHMENT, format!("the file {name:?} cannot be read: {}", e.message)),
-                },
+        let found: Vec<ObjectId> = found.iter().filter_map(|f| f.entry.stream).collect();
+        self.check_other_files(&files, &found, is_new, &mut push, &mut warn);
+        if let Ok(pages) = self.pages() {
+            let mut text = VisibleText::default();
+            self.visit_content(&pages, true, &mut text);
+            if !text.is_shown && !text.is_unreadable {
+                // BR-HYBRID-21.
+                push(PAGES, "the pages show no text; the invoice shall not only be a picture".into());
             }
         }
+        if is_german && !is_new {
+            // BR-FX-DE-03.
+            let is_weaker = |d: &Diagnostic| [METADATA, PAGES].contains(&d.clause);
+            let (mut weaker, problems): (Vec<_>, _) = report.problems.into_iter().partition(is_weaker);
+            weaker.append(&mut report.warnings);
+            report = InvoiceReport { problems, warnings: weaker };
+        }
         report
+    }
+
+    /// All embedded files except for the invoice (6.4, BR-HYBRID-16, 19, 20).
+    fn check_other_files(
+        &self,
+        files: &[Candidate],
+        invoices: &[ObjectId],
+        is_new: bool,
+        push: &mut dyn FnMut(&'static str, String),
+        warn: &mut dyn FnMut(&'static str, String),
+    ) {
+        let mut others: Vec<FileEntry> = files.iter().map(|f| f.entry.clone()).collect();
+        for page in self.pages().unwrap_or_default() {
+            let annotations = self.file_annotations(&page).map(|list| list.into_iter().map(|(_, f)| f).collect());
+            for list in [self.associated_files(&page.dict), annotations] {
+                match list {
+                    Ok(list) => others.extend(list),
+                    Err(e) => push(ATTACHMENT, format!("the files of a page cannot be read: {}", e.message)),
+                }
+            }
+        }
+        let mut seen: BTreeSet<ObjectId> = invoices.iter().copied().collect();
+        for entry in others {
+            if entry.stream.is_none_or(|id| !seen.insert(id)) {
+                continue;
+            }
+            let name = &entry.name;
+            if FILE_NAMES.iter().any(|known| known.eq_ignore_ascii_case(name)) {
+                push(ATTACHMENT, format!("another file has the name of an invoice, {name:?}"));
+            }
+            let data = match self.file_data(&entry) {
+                Ok(data) => data.unwrap_or_default(),
+                Err(e) => {
+                    push(ATTACHMENT, format!("the file {name:?} cannot be read: {}", e.message));
+                    continue;
+                }
+            };
+            let media_type = entry.media_type.as_deref().unwrap_or_default();
+            match fits(media_type, name, &data) {
+                None => {
+                    push(ATTACHMENT, format!("files of the type {media_type:?} such as {name:?} are not permitted"));
+                }
+                Some(false) => push(ATTACHMENT, format!("the content of {name:?} is not of the type {media_type}")),
+                Some(true) => {}
+            }
+            if let Some(expected) = other_form(&data).filter(|expected| expected != name && !is_new) {
+                let what = "is an invoice, too. If it is the same one, its name shall be";
+                warn(ATTACHMENT, format!("{name:?} {what} {expected}"));
+            }
+        }
     }
 
     fn check_invoice_metadata(
@@ -533,7 +668,7 @@ impl Document<'_> {
         stated: Option<&Stated>,
         push: &mut dyn FnMut(&'static str, String),
         warn: &mut dyn FnMut(&'static str, String),
-    ) {
+    ) -> Option<Content> {
         let (entry, name) = (&file.entry, &file.entry.name);
         if !file.is_attached {
             push(ATTACHMENT, format!("{name} shall be in the list of attached files (EmbeddedFiles)"));
@@ -548,7 +683,7 @@ impl Document<'_> {
             && f.as_bytes() != expected.as_bytes()
         {
             let f = String::from_utf8_lossy(f.as_bytes()).into_owned();
-            push(ATTACHMENT, format!("F of the attached file is {f:?}, unlike {expected:?} in the metadata"));
+            push(METADATA, format!("F of the attached file is {f:?}, unlike {expected:?} in the metadata"));
         }
         if !matches!(entry.media_type.as_deref(), Some("text/xml" | "application/xml")) {
             let found = entry.media_type.as_deref().unwrap_or("missing");
@@ -560,19 +695,29 @@ impl Document<'_> {
         let in_metadata = stated.and_then(|s| InvoiceProfile::from_name(s.level.as_deref()?));
         let xml = match self.file_data(entry) {
             Ok(Some(xml)) => xml,
-            Ok(None) => return push(ATTACHMENT, format!("{name} is not embedded")),
-            Err(e) => return push(ATTACHMENT, format!("{name} cannot be read: {}", e.message)),
+            Ok(None) => {
+                push(ATTACHMENT, format!("{name} is not embedded"));
+                return None;
+            }
+            Err(e) => {
+                push(ATTACHMENT, format!("{name} cannot be read: {}", e.message));
+                return None;
+            }
         };
-        let in_xml = match guideline(&xml) {
+        let content = match Content::read(&xml) {
+            Ok(content) => Some(content),
             Err(e) => {
                 push(CONTENT, format!("{name}: {}", e.message));
                 None
             }
-            Ok(None) => {
+        };
+        let in_xml = match content.as_ref().map(|c| c.guideline.as_deref()) {
+            None => None,
+            Some(None) => {
                 push(CONTENT, format!("{name} does not state its profile"));
                 None
             }
-            Ok(Some(text)) => match InvoiceProfile::from_guideline(&text) {
+            Some(Some(text)) => match InvoiceProfile::from_guideline(text) {
                 None => {
                     warn(CONTENT, format!("{name} states the unknown profile {text:?}"));
                     None
@@ -591,33 +736,97 @@ impl Document<'_> {
                 }
             },
         };
+        let is_german = content.as_ref().is_some_and(|c| c.is_between("DE"));
         if let Some(profile) = in_metadata.or(in_xml)
-            && !profile.permits(&entry.relationship)
+            && let Some(message) = unfit_relationship(profile, &entry.relationship, is_german)
         {
-            let found = entry.relationship.name();
-            push(ATTACHMENT, format!("the relationship {found} is not permitted for the profile {profile}"));
+            push(ATTACHMENT, message);
         }
+        content
     }
 }
 
-/// Media types of other attached files, and how their content begins, if
-/// that can be told.
-const FORMATS: [(&str, &[&[u8]]); 13] = [
-    ("application/pdf", &[b"%PDF-"]),
-    ("text/plain", &[]),
-    ("image/gif", &[b"GIF8"]),
-    ("image/tiff", &[b"II*\0", b"MM\0*"]),
-    ("image/jpeg", &[b"\xFF\xD8\xFF"]),
-    ("text/csv", &[]),
-    ("text/xml", &[]),
-    ("application/xml", &[]),
-    ("application/json", &[]),
-    ("application/vnd.ms-excel", &[b"\xD0\xCF\x11\xE0"]),
-    ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", &[b"PK"]),
-    ("application/vnd.oasis.opendocument.spreadsheet", &[b"PK"]),
-    // EDIFACT as an additional representation.
-    ("application/EDIFACT", &[]),
-];
+/// Rules of single countries. `is_new` as in [`Document::examine_invoice`].
+fn national_rules(
+    profile: InvoiceProfile,
+    content: &Content,
+    is_new: bool,
+    push: &mut dyn FnMut(&'static str, String),
+    warn: &mut dyn FnMut(&'static str, String),
+) {
+    // BR-HYBRID-DE-01 and 02. MINIMUM need not state the country of the buyer.
+    let is_german = content.seller.as_deref() == Some("DE") && content.buyer.as_deref().is_none_or(|b| b == "DE");
+    if !is_new && is_german && matches!(profile, InvoiceProfile::Minimum | InvoiceProfile::BasicWl) {
+        let what = "this is no electronic invoice under the German VAT law";
+        warn(CONTENT, format!("with the profile {profile}, {what}"));
+    }
+    // BR-HYBRID-FR-01.
+    if profile == InvoiceProfile::XRechnung && content.is_between("FR") {
+        push(CONTENT, "the profile XRECHNUNG shall not be used between French parties".into());
+    }
+}
+
+/// Whether the content of another attached file is of its type; `None` if the
+/// type is not permitted (6.4). Text, CSV and JSON have no mark.
+fn fits(media_type: &str, name: &str, data: &[u8]) -> Option<bool> {
+    let starts = |marks: &[&[u8]]| Some(marks.iter().any(|mark| data.starts_with(mark)));
+    let essence = media_type.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+    match essence.as_str() {
+        // Readers accept other bytes before the header.
+        "application/pdf" => Some(data.windows(5).take(1024).any(|w| w == b"%PDF-")),
+        "text/plain" | "text/csv" | "application/json" => {
+            Some(!data.contains(&0) || data.starts_with(&[0xFE, 0xFF]) || data.starts_with(&[0xFF, 0xFE]))
+        }
+        // In any encoding: after the byte order mark and white space.
+        "text/xml" | "application/xml" => {
+            let is_before = |b: &&u8| matches!(b, 0 | 0xEF | 0xBB | 0xBF | 0xFE | 0xFF) || b.is_ascii_whitespace();
+            Some(data.iter().find(|b| !is_before(b)) == Some(&b'<'))
+        }
+        "image/gif" => starts(&[b"GIF87a", b"GIF89a"]),
+        "image/tiff" => starts(&[b"II*\0", b"MM\0*"]),
+        "image/jpeg" => starts(&[b"\xFF\xD8\xFF"]),
+        "application/vnd.ms-excel" => starts(&[b"\xD0\xCF\x11\xE0"]),
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        | "application/vnd.oasis.opendocument.spreadsheet" => starts(&[b"PK\x03\x04"]),
+        // Only as another form of the invoice.
+        "application/edifact" if name == EDIFACT => Some(true),
+        _ => None,
+    }
+}
+
+const EDIFACT: &str = "factur-xedifact.edi";
+
+/// The name for an invoice of the formats EDIFACT or UBL.
+fn other_form(data: &[u8]) -> Option<&'static str> {
+    let head = String::from_utf8_lossy(&data[..data.len().min(4096)]);
+    let head = head.trim_start_matches('\u{FEFF}').trim_start();
+    if ["UNA", "UNB+"].iter().any(|mark| head.starts_with(mark)) && head.contains("INVOIC") {
+        return Some(EDIFACT);
+    }
+    let is_ubl = ["Invoice-2", "CreditNote-2"]
+        .iter()
+        .any(|name| head.contains(&format!("urn:oasis:names:specification:ubl:schema:xsd:{name}")));
+    (head.starts_with('<') && is_ubl).then_some("factur-xubl.xml")
+}
+
+/// Whether the pages show text that can be seen.
+#[derive(Default)]
+struct VisibleText {
+    is_shown: bool,
+    is_unreadable: bool,
+}
+
+impl Visitor for VisibleText {
+    fn text(&mut self, _: &str, _: Option<ObjectId>, _: &Dictionary, mode: i64, strings: &[Object]) {
+        // Neither invisible text nor text that only clips (9.3.6).
+        let is_text = |o: &Object| matches!(o, Object::String(s) if !s.as_bytes().is_empty());
+        self.is_shown |= !matches!(mode, 3 | 7) && strings.iter().any(is_text);
+    }
+
+    fn unreadable(&mut self, _: &str, _: &str, _: &str) {
+        self.is_unreadable = true;
+    }
+}
 
 /// The files that can be the invoice: those with the name, and others with
 /// one of the prescribed names.

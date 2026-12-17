@@ -10,7 +10,8 @@
    the schema and the business rules of its profile, and an XML with a wrong
    sum does not. The rules are XSLT 2, for which veraPDF contains Saxon.
 3. For all samples in spec/zugferd/ and the given files, `telchar invoice`
-   finds the same XML and profile as pypdf. The samples have no problems.
+   finds the same XML and profile as pypdf. The samples have no problems but
+   attached files of the type PNG.
 
 4. If Mustang is there, the validator of mustangproject.org for the whole file:
    it accepts the example, and files with the XML of one sample for each
@@ -125,8 +126,12 @@ def samples(paths, folder):
         lines, messages, found = ours(path, folder)
         assert found == file["/EF"]["/F"].get_data(), path
         assert re.match(rf"{facts['ConformanceLevel']} {re.escape(facts['Version'])}: {file['/F']}", lines[0]), lines
-        # Two of them have attached pictures in the format PNG.
-        other = [m for m in messages if "image/png" not in m]
+        # Two of them have attached pictures in the format PNG. The two small
+        # profiles are no electronic invoices in Germany.
+        is_small = facts["ConformanceLevel"] in ("MINIMUM", "BASIC WL")
+        notes = [m for m in messages if "German VAT law" in m]
+        assert bool(notes) == is_small, (path, messages)
+        other = [m for m in messages if m not in notes and "image/png" not in m]
         assert not other, (path, other)
         profiles[facts["ConformanceLevel"]] = profiles.get(facts["ConformanceLevel"], 0) + 1
     print(f"{len(paths)} other files: {profiles}")
@@ -155,7 +160,9 @@ def whole_files(folder):
             f.write(data.replace(right, wrong))
         valid, errors = mustang(path)
         assert valid == [False, True] and errors, (wrong, errors)
-        assert any(m.startswith("problem: ") for m in ours(path, folder)[1]), wrong
+        # Between German parties, these are warnings (BR-FX-DE-03).
+        messages = ours(path, folder)[1]
+        assert any(m.startswith("warning: ZUGFeRD metadata: ") for m in messages), (wrong, messages)
 
     # New files with the XML of other programs.
     inputs = os.path.join(folder, "xml")

@@ -31,7 +31,24 @@ fn date() -> PdfDate {
     PdfDate::utc(2026, 12, 17, 12, 0, 0).unwrap()
 }
 
-/// As much of an invoice as is read.
+/// An invoice with the countries of the seller and the buyer.
+fn between(guideline: &str, seller: &str, buyer: &str) -> String {
+    let party = |role: &str, country: &str| {
+        format!(
+            "<ram:{role}TradeParty><ram:PostalTradeAddress><ram:CountryID>{country}</ram:CountryID>\
+             </ram:PostalTradeAddress></ram:{role}TradeParty>"
+        )
+    };
+    let parties = format!(
+        "<rsm:SupplyChainTradeTransaction><ram:ApplicableHeaderTradeAgreement>{}{}</ram:ApplicableHeaderTradeAgreement>\
+         </rsm:SupplyChainTradeTransaction></rsm:CrossIndustryInvoice>",
+        party("Seller", seller),
+        party("Buyer", buyer)
+    );
+    xml(guideline).replace("</rsm:CrossIndustryInvoice>", &parties)
+}
+
+/// As much of an invoice as is read, without countries.
 fn xml(guideline: &str) -> String {
     format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- made by a test -->\n\
@@ -48,8 +65,13 @@ fn builder(level: PdfaLevel) -> DocumentBuilder {
     DocumentBuilder::pdf_a(level, &metadata, Some(&OutputIntent::srgb().unwrap())).unwrap()
 }
 
+/// With a page that shows text.
 fn finish(mut doc: DocumentBuilder) -> Result<Vec<u8>, String> {
-    doc.add_page(PageBuilder::new(Rect::from_size(99.0, 99.0))).unwrap();
+    let font = include_bytes!("../../../tests/fixtures/fonts/Inter-Regular.ttf");
+    let font = doc.add_font(font.to_vec()).unwrap();
+    let mut page = PageBuilder::new(Rect::from_size(99.0, 99.0));
+    page.draw_text(&mut doc, font, 9.0, 9.0, 9.0, "Rechnung").unwrap();
+    doc.add_page(page).unwrap();
     doc.finish().map_err(|e| e.message)
 }
 
@@ -176,6 +198,17 @@ fn other_attached_files() {
             "\u{89}PNG",
             Some("files of the type \"image/png\" such as \"a.png\" are not permitted"),
         ),
+        ("b.pdf", "Application/PDF", "\n%PDF-1.7", None),
+        ("a.gif", "image/gif", "GIF89a", None),
+        ("b.gif", "image/gif", "GIF80a", Some("the content of \"b.gif\"")),
+        ("a.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "PK\u{3}\u{4}", None),
+        ("a.json", "application/json", "{}", None),
+        ("a.txt", "text/plain", "a\0b", Some("the content of \"a.txt\" is not of the type text/plain")),
+        ("a.xml", "text/xml", "\u{FEFF}\n<a/>", None),
+        ("b.xml", "application/xml", "a", Some("the content of \"b.xml\" is not of the type application/xml")),
+        ("factur-xedifact.edi", "application/EDIFACT", EDIFACT, None),
+        ("a.edi", "application/EDIFACT", EDIFACT, Some("files of the type \"application/EDIFACT\"")),
+        ("Factur-X.xml", "text/xml", "<a/>", Some("another file has the name of an invoice, \"Factur-X.xml\"")),
         ("a.pdf", "application/pdf", "text", Some("the content of \"a.pdf\" is not of the type application/pdf")),
         ("factur-xubl.xml", "text/xml", "<Invoice/>", None),
         ("xrechnung.xml", "text/xml", "<Invoice/>", Some("there shall be one invoice, but there are 2")),
@@ -197,15 +230,20 @@ fn other_attached_files() {
     }
 }
 
+const EDIFACT: &str = "UNA:+.? 'UNB+UNOC:3+1+2'UNH+1+INVOIC:D:96A:UN'";
+const UBL: &str = "<Invoice xmlns=\"urn:oasis:names:specification:ubl:schema:xsd:Invoice-2\"/>";
+
 /// The objects of a file with an invoice, from 1.
-const OBJECTS: [&str; 7] = [
+const OBJECTS: [&str; 8] = [
     "<</Type/Catalog/Pages 2 0 R/Metadata 4 0 R/AF[5 0 R]/Names<</EmbeddedFiles<</Names[(factur-x.xml)5 0 R]>>>>>>",
     "<</Type/Pages/Kids[3 0 R]/Count 1>>",
-    "<</Type/Page/Parent 2 0 R/Resources << >> /MediaBox[0 0 9 9]>>",
+    "<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]/Contents 8 0 R\
+     /Resources<</Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>>>>>",
     "<</Type/Metadata/Subtype/XML>>\nstream\nMETADATA",
     "<</Type/Filespec/F(factur-x.xml)/UF(factur-x.xml)/AFRelationship/Alternative/EF<</F 6 0 R/UF 6 0 R>>>>",
     "<</Type/EmbeddedFile/Subtype/text#2Fxml/Params<</ModDate(D:20261217120000Z)>>>>\nstream\nXML",
     "<</Type/Filespec/F(factur-x.xml)/UF(factur-x.xml)/AFRelationship/Alternative/EF<</F 6 0 R/UF 6 0 R>>>>",
+    "<<>>\nstream\nBT /F 9 Tf (a) Tj ET",
 ];
 
 /// The metadata that Telchar writes.
@@ -218,6 +256,11 @@ fn packet() -> String {
 
 /// The file with replaced texts, also in the metadata and the XML.
 fn altered(changes: &[(&str, &str)]) -> Vec<u8> {
+    altered_with(&xml(EN), &[], changes)
+}
+
+/// `more`: objects from number 9 on.
+fn altered_with(invoice: &str, more: &[&str], changes: &[(&str, &str)]) -> Vec<u8> {
     let mut used = vec![false; changes.len()];
     let mut replace = |text: String| {
         changes.iter().zip(&mut used).fold(text, |text, ((from, to), used)| {
@@ -226,14 +269,15 @@ fn altered(changes: &[(&str, &str)]) -> Vec<u8> {
         })
     };
     let mut writer = FileWriter::new(Version { major: 1, minor: 7 });
-    for object in OBJECTS {
-        let object = replace(object.to_owned());
+    for object in OBJECTS.iter().chain(more) {
+        let object = replace((*object).to_owned());
         let (dict, data) = object.split_once("\nstream\n").unwrap_or((&object, ""));
         let parsed = parse_object(dict.as_bytes()).unwrap();
         if object.contains("\nstream\n") {
             let data = match data {
                 "METADATA" => replace(packet()),
-                _ => replace(xml(EN)),
+                "XML" => replace(invoice.to_owned()),
+                other => other.to_owned(),
             };
             writer.add(Stream::new(parsed.as_dictionary().unwrap().clone(), data.into_bytes()));
         } else {
@@ -245,13 +289,23 @@ fn altered(changes: &[(&str, &str)]) -> Vec<u8> {
 }
 
 fn messages(changes: &[(&str, &str)]) -> Vec<String> {
-    let bytes = altered(changes);
-    let doc = Document::open(&bytes).unwrap();
+    report(&altered(changes))
+}
+
+fn report(bytes: &[u8]) -> Vec<String> {
+    let doc = Document::open(bytes).unwrap();
     let report = doc.check_invoice();
     let label = |kind: &str, list: &[telchar_file::Diagnostic]| {
         list.iter().map(|d| format!("{kind}: {}", d.message)).collect::<Vec<_>>()
     };
     [label("problem", &report.problems), label("warning", &report.warnings)].concat()
+}
+
+#[test]
+fn messages_name_their_document() {
+    let bytes = altered(&[("<fx:Version>1.0<", "<fx:Version>9<")]);
+    let report = Document::open(&bytes).unwrap().check_invoice();
+    assert_eq!(report.problems[0].to_string(), "ZUGFeRD metadata: fx:Version is \"9\", not 1.0");
 }
 
 #[test]
@@ -297,6 +351,127 @@ fn rules() {
         found.len() == 1 && found[0].contains("the prefix of the metadata about the invoice shall be fx"),
         "{found:?}"
     );
+}
+
+#[track_caller]
+fn only(found: &[String], expected: &str) {
+    assert!(found.len() == 1 && found[0].starts_with(expected), "{expected}: {found:#?}");
+}
+
+const XRECHNUNG: &str = PROFILES[5].0;
+
+#[test]
+fn rules_of_countries() {
+    let german = between(EN, "DE", "DE");
+    let relationship = |to| [("/AFRelationship/Alternative", to)];
+    assert_eq!(report(&altered_with(&german, &[], &[])), Vec::<String>::new());
+    // Germany only permits Alternative; others permit Data and Source, too.
+    for to in ["/AFRelationship/Data", "/AFRelationship/Source"] {
+        let found = report(&altered_with(&german, &[], &relationship(to)));
+        only(&found, "problem: the relationship shall be Alternative for the profile EN 16931 between German parties");
+        for (seller, buyer) in [("FR", "FR"), ("DE", "FR"), ("FR", "DE")] {
+            let bytes = altered_with(&between(EN, seller, buyer), &[], &relationship(to));
+            assert_eq!(report(&bytes), Vec::<String>::new());
+        }
+    }
+    let invoice = |text: String| Invoice::new(text, date()).unwrap();
+    let error = invoice(german.clone()).with_relationship(Relationship::Data).unwrap_err().message;
+    assert!(error.contains("between German parties, not Data"), "{error}");
+    assert!(invoice(between(EN, "DE", "AT")).with_relationship(Relationship::Data).is_ok());
+
+    // Faults of the metadata, and pages without text, are warnings there.
+    let version = [("<fx:Version>1.0<", "<fx:Version>9<")];
+    let name = [("/F(factur-x.xml)", "/F(Factur-X.xml)")];
+    let no_text = [("(a) Tj", "")];
+    for (changes, expected) in [
+        (&version, "fx:Version is \"9\", not 1.0"),
+        (&name, "F of the attached file is"),
+        (&no_text, "the pages show no text"),
+    ] {
+        only(&report(&altered_with(&german, &[], changes)), &format!("warning: {expected}"));
+        only(&report(&altered_with(&between(EN, "DE", "AT"), &[], changes)), &format!("problem: {expected}"));
+    }
+    let type_of_file = [("text#2Fxml", "text#2Fplain")];
+    only(&report(&altered_with(&german, &[], &type_of_file)), "problem: the media type");
+
+    // New files follow the rules without exception.
+    let mut doc = builder(PdfaLevel::A3b);
+    doc.set_invoice(&invoice(german)).unwrap();
+    doc.add_page(PageBuilder::new(Rect::from_size(9.0, 9.0))).unwrap();
+    assert!(doc.finish().unwrap_err().message.contains("the pages show no text"));
+}
+
+#[test]
+fn profiles_of_countries() {
+    let file = |text: String| {
+        let mut doc = builder(PdfaLevel::A3b);
+        doc.set_invoice(&Invoice::new(text, date()).unwrap()).unwrap();
+        finish(doc)
+    };
+    for (guideline, profile, _) in &PROFILES[..2] {
+        let expected = format!("warning: with the profile {profile}, this is no electronic invoice");
+        only(&report(&file(between(guideline, "DE", "DE")).unwrap()), &expected);
+        // MINIMUM does not state the country of the buyer.
+        only(&report(&file(between(guideline, "DE", "")).unwrap()), &expected);
+        for (seller, buyer) in [("DE", "FR"), ("FR", "FR"), ("", "DE")] {
+            assert_eq!(report(&file(between(guideline, seller, buyer)).unwrap()), Vec::<String>::new());
+        }
+    }
+    assert!(file(between(XRECHNUNG, "DE", "DE")).is_ok());
+    assert!(file(between(XRECHNUNG, "DE", "FR")).is_ok());
+    let error = file(between(XRECHNUNG, "FR", "FR")).unwrap_err();
+    assert!(error.contains("XRECHNUNG shall not be used between French parties"), "{error}");
+}
+
+#[test]
+fn pages_without_text() {
+    let expected = "problem: the pages show no text";
+    for (from, to) in [
+        ("(a) Tj", ""),
+        ("(a) Tj", "() Tj"),
+        ("(a) Tj", "3 Tr (a) Tj"),
+        ("(a) Tj", "7 Tr (a) Tj"),
+        ("/Contents 8 0 R", ""),
+    ] {
+        only(&messages(&[(from, to)]), expected);
+    }
+    for (from, to) in [("(a) Tj", "[5 (a)] TJ"), ("(a) Tj", "3 Tr (a) Tj 0 Tr (b) Tj")] {
+        assert_eq!(messages(&[(from, to)]), Vec::<String>::new());
+    }
+    // What cannot be read is not reported as missing.
+    let bytes = altered(&[("<<>>\nstream", "<</Filter/FlateDecode>>\nstream")]);
+    assert_eq!(report(&bytes), Vec::<String>::new());
+}
+
+#[test]
+fn other_files_of_existing_documents() {
+    // In the list of the document, of a page, and in an annotation.
+    let file = "<</Type/Filespec/F(NAME)/UF(NAME)/AFRelationship/Supplement/EF<</F 10 0 R>>>>";
+    let document = ("/AF[5 0 R]", "/AF[5 0 R 9 0 R]");
+    let page = ("/MediaBox", "/AF[9 0 R]/MediaBox");
+    let annotation = ("/MediaBox", "/Annots[<</Type/Annot/Subtype/FileAttachment/Rect[0 0 9 9]/FS 9 0 R>>]/MediaBox");
+    for place in [document, page, annotation] {
+        for (name, media_type, data, expected) in [
+            ("a.png", "image#2Fpng", "\u{89}PNG", Some("problem: files of the type \"image/png\"")),
+            ("a.pdf", "application#2Fpdf", "text", Some("problem: the content of \"a.pdf\"")),
+            ("a.csv", "text#2Fcsv", "1;2", None),
+            (
+                "a.xml",
+                "text#2Fxml",
+                UBL,
+                Some("warning: \"a.xml\" is an invoice, too. If it is the same one, its name"),
+            ),
+            ("factur-xubl.xml", "text#2Fxml", UBL, None),
+            ("a.txt", "text#2Fplain", EDIFACT, Some("warning: \"a.txt\" is an invoice, too.")),
+        ] {
+            let stream = format!("<</Type/EmbeddedFile/Subtype/{media_type}>>\nstream\n{data}");
+            let found = report(&altered_with(&xml(EN), &[&file.replace("NAME", name), &stream], &[place]));
+            match expected {
+                Some(expected) => only(&found, expected),
+                None => assert_eq!(found, Vec::<String>::new(), "{name}"),
+            }
+        }
+    }
 }
 
 #[test]

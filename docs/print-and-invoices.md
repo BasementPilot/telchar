@@ -184,8 +184,10 @@ own for the profile EN 16931. Do not copy a sample into the repository: the term
 
 `Document::check_invoice`, also used by `finish`. Errors: not PDF/A-3 or 4f by its own metadata, wrong namespace or
 prefix, unknown value of type, profile or file name, name different from `F`, not exactly one primary file, file
-missing in `AF` or `EmbeddedFiles`, relationship not permitted for the profile. Warnings: `Version` other than in the
-table, profile of the metadata different from that in the XML, other formats of attachments.
+missing in `AF` or `EmbeddedFiles`, relationship not permitted for the profile or between German parties, XRECHNUNG
+between French parties, other formats of attachments, pages without visible text. Warnings: an older `Version`, profile of
+the metadata different from that in the XML, MINIMUM and BASIC WL in Germany. Between German parties, errors of the
+metadata and pages without text are warnings (BR-FX-DE-03).
 
 The profile in the XML is the text of `GuidelineSpecifiedDocumentContextParameter/ID`; the reader in `xml` suffices:
 
