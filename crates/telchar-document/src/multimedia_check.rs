@@ -1484,14 +1484,13 @@ impl Checker<'_, '_, '_> {
 
     fn projection(&mut self, dict: &Dictionary) -> Result<()> {
         let is_perspective = dict.get_name("Subtype").is_some_and(|s| *s == "P");
-        let is_explicit = dict.get_name("CS").is_some_and(|s| *s == "XNF");
         let near = self.get(dict, "N")?.and_then(|v| v.as_number());
         if is_perspective && !dict.contains_key("FOV") {
             self.wrong(&PROJECTION, "of a perspective shall have the field of view FOV");
         }
-        // N only has a meaning with explicit planes.
-        if is_perspective && is_explicit && !near.is_some_and(|n| n > 0.0) {
-            self.wrong(&PROJECTION, "of a perspective with explicit planes shall have a positive N");
+        // Also with CS ANF, where its value has no meaning.
+        if is_perspective && !near.is_some_and(|n| n > 0.0) {
+            self.wrong(&PROJECTION, "of a perspective shall have a positive N");
         }
         let size = self.get(dict, "PS")?;
         let valid = match &size {

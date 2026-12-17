@@ -870,6 +870,19 @@ impl<'d, 'a> Inserter<'d, 'a> {
                 }
             }
             self.adopt_font(source, &source_form, &mut dict)?;
+            if kind != b"Btn" {
+                // Only what differs from the field.
+                let above = self.completed(parent)?;
+                if dict.get("DA") == above.get("DA") {
+                    dict.remove(b"DA");
+                }
+                let inherited = above.get("Q").or(self.form.get("Q")).and_then(Object::as_integer).unwrap_or(0);
+                if dict.get_integer("Q").unwrap_or(0) == inherited {
+                    dict.remove(b"Q");
+                } else if !dict.contains_key("Q") {
+                    dict.set("Q", 0);
+                }
+            }
             dict.set("Parent", parent);
             let kids = self.extended(&self.current(parent)?, "Kids", widget)?;
             self.change(parent, |d| d.set("Kids", kids))?;
@@ -943,6 +956,12 @@ impl<'d, 'a> Inserter<'d, 'a> {
         let field = self.update.allocate();
         let mut dict = Dictionary::new();
         for key in FIELD_KEYS {
+            if let Some(value) = widget.remove(key.as_bytes()) {
+                dict.set(key, value);
+            }
+        }
+        // Attributes of the field, which its widgets inherit (Table 228).
+        for key in ["DA", "Q"] {
             if let Some(value) = widget.remove(key.as_bytes()) {
                 dict.set(key, value);
             }

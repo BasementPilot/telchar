@@ -78,6 +78,8 @@ fn font_dictionaries_follow_clause_9() {
         let (file_dict, program) = stream_data(&d, fd.get("FontFile2").unwrap());
         assert_eq!(file_dict.get_integer("Length1"), Some(program.len() as i64));
         let embedded = Font::parse(program).unwrap();
+        // An integer, as before PDF 2.0.
+        assert_eq!(cid.get_integer("DW"), Some((f64::from(embedded.advance(0)) * 1000.0 / 2048.0).round() as i64));
         // W widths (9.7.4.3) agree with the embedded program's hmtx.
         let w = cid.get_array("W").unwrap();
         let mut checked = 0;

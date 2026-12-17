@@ -54,7 +54,7 @@ clause-level status.
 | M43 | Colour conversion with ICC profiles for previews | 8.6, 10.3, 10.4 | Done (ADR 0034) |
 | M44 | Rendering shadings, patterns, Type 3 glyphs, transparency | 8.7, 9.6.4, 11 | Done (ADR 0034) |
 | M45 | Proofs: annotations, layers, overprinting, separations | 8.6.7, 8.11, 10.8, 12.5 | Done (ADR 0034) |
-| M46 | Own files checked against the Arlington PDF Model | 7–14 | Planned |
+| M46 | Own files checked against the Arlington PDF Model | 7–14 | Done |
 | M47 | Converting RGB colours and images to CMYK | 8.6, 10.3 | Planned |
 | M48 | PDF/A-3, PDF/A-4 and PDF/UA-2: writing and checking | ISO 19005, ISO 14289-2 | Planned |
 | M49 | ZUGFeRD / Factur-X: electronic invoices | 14.13, ISO 19005-3 | Planned |

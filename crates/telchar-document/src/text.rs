@@ -486,7 +486,8 @@ impl EmbeddedFont {
                     .with("Supplement", 0),
             )
             .with("FontDescriptor", descriptor_id)
-            .with("DW", crate::geometry::number(self.glyph_width(0)))
+            // An integer before PDF 2.0. W has every glyph that is shown.
+            .with("DW", crate::geometry::number(self.glyph_width(0).round()))
             .with("W", self.widths_array());
         self.set_vertical_metrics(&mut cid_font)?;
         if !cff && self.aliases.is_empty() {

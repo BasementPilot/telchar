@@ -3,9 +3,10 @@
 //! pages that form data describe (12.7.8.3.3).
 
 use telchar_document::{
-    Action, CheckBox, ChoiceField, ChoiceKind, ChoiceOption, Document, DocumentBuilder, DocumentPart, Encryption, Fdf,
-    FdfPage, FdfTemplate, Field, FieldEvent, FieldFont, FieldId, FieldKind, FieldSelection, FieldValue, FillRule,
-    FontId, PageBuilder, PageTemplate, Rect, RichText, SubmitFormat, SubmitOptions, TextField, TextStyle, Widget,
+    Action, Alignment, CheckBox, ChoiceField, ChoiceKind, ChoiceOption, Document, DocumentBuilder, DocumentPart,
+    Encryption, Fdf, FdfPage, FdfTemplate, Field, FieldEvent, FieldFont, FieldId, FieldKind, FieldSelection,
+    FieldValue, FillRule, FontId, PageBuilder, PageTemplate, Rect, RichText, SubmitFormat, SubmitOptions, TextField,
+    TextStyle, Widget,
 };
 use telchar_file::{Access, IncrementalUpdate, Permissions};
 use telchar_syntax::{Dictionary, ErrorKind, IndirectBody, Object, ObjectId};
@@ -223,6 +224,43 @@ fn renamed_fields() {
     // Inserted before it later, the name with the page number is in use.
     let again = new.instantiate_template("Row 1.a", 0).unwrap();
     assert!(names(&Document::open(&again).unwrap()).contains(&"P1_Row 1_a_2.person.name".to_owned()));
+}
+
+/// The field has what all its widgets share (Table 228); a widget only
+/// repeats what differs.
+#[test]
+fn further_widgets_inherit_the_look_of_the_text() {
+    let build = |sizes: [f64; 2], alignments: [Alignment; 2]| {
+        let (mut doc, font) = builder(INTER);
+        let [style, other] = [0, 1].map(|i| TextStyle { alignment: alignments[i], ..TextStyle::new(font, sizes[i]) });
+        let text = |style| Field::text("a", TextField { value: "Text".into(), ..TextField::new(style) });
+        let field = doc.add_field(text(style)).unwrap();
+        let mut first = page(0.5);
+        first.add_widget(&mut doc, field, Widget::new(row(0))).unwrap();
+        doc.add_page(first).unwrap();
+        let field = doc.add_template_field(text(other)).unwrap();
+        let mut template = page(0.7);
+        template.add_widget(&mut doc, field, Widget::new(row(1))).unwrap();
+        doc.add_template("T", template).unwrap();
+        let bytes = doc.finish().unwrap();
+        let doc = Document::open(&bytes).unwrap();
+        let inserted = doc.insert_pages(1, &[vec![PageTemplate::new("T").rename(false)]]).unwrap().bytes;
+        assert_eq!(messages(&inserted), NONE);
+        let doc = Document::open(&inserted).unwrap();
+        let form = doc.form().unwrap().unwrap();
+        let field = form.field("a").unwrap();
+        let widgets = field.widgets.iter().map(|w| doc.file().get_dictionary(*w).unwrap()).collect::<Vec<_>>();
+        let look = |d: &Dictionary| (d.contains_key("DA"), d.get_integer("Q"));
+        let parent = doc.file().get_dictionary(widgets[0].get_reference("Parent").unwrap()).unwrap();
+        (look(&parent), look(&widgets[0]), look(&widgets[1]))
+    };
+    let (left, right) = (Alignment::Left, Alignment::Right);
+    let none = (false, None);
+    assert_eq!(build([9.0, 9.0], [left, left]), ((true, None), none, none));
+    assert_eq!(build([9.0, 9.0], [right, right]), ((true, Some(2)), none, none));
+    assert_eq!(build([9.0, 8.0], [left, right]), ((true, None), none, (true, Some(2))));
+    // Without Q, the widget would be aligned like the field.
+    assert_eq!(build([9.0, 9.0], [right, left]), ((true, Some(2)), none, (false, Some(0))));
 }
 
 #[test]

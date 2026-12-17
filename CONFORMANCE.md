@@ -18,7 +18,10 @@ Signatures and time-stamps are verified with OpenSSL and the Python package
 `cryptography`, MAC tokens with a separate implementation, all in
 `tools/verify_signatures.py`. Linearized files are checked by
 `tools/verify_linearization.py`, which was written from Annex F because no
-independent validator was available.
+independent validator was available. The objects of all examples except the one
+encrypted for recipients are checked against the Arlington PDF Model
+(`tools/verify_arlington.py`); messages that are not followed are listed there
+with the clause that decides.
 
 ## Coverage matrix
 

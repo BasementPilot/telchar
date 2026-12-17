@@ -10,7 +10,8 @@ lead to them. All widgets of such a field are on one template. `check` examines 
 
 **A page gets copies.** If the form has a field of the same name, the new ones are placed below a new field
 `P<page>_<template>`, which is the naming that 12.7.7 describes. With `rename(false)`, the widgets belong to the existing
-field and show its value, provided that type, options and flags agree. Signature fields never get a second widget, and one
+field and show its value, provided that type, options and flags agree. `DA` and `Q` stay with the field (Table 228); a
+widget has its own only where they differ. Signature fields never get a second widget, and one
 that is signed is not copied: the signature would not fit the new file. A field that could not be read afterwards is
 refused, because it would make the whole form unreadable.
 

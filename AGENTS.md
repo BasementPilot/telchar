@@ -177,6 +177,8 @@ UTF-8 with `\n` line endings.
 - WTPDF validation with veraPDF (development only, installed outside the repository):
   `cargo run -p telchar --example tagged -- <declared.pdf>`, then
   `verapdf -f wt1a <declared.pdf>` and `-f wt1r`
+- All objects of the examples against the Arlington PDF Model (veraPDF build for it in `target/arlington`, see the first
+  lines of the tool): `python -I tools/verify_arlington.py [<file.pdf>...]`; what is not followed is explained there
 - Examples: `crates/telchar/examples/` -> `examples/output/`
 - Behaviour of viewers (Acrobat Reader), what could not be tested: `docs/viewers.md`
 - Next tasks: `docs/implementation-plan.md`

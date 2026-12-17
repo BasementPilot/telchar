@@ -152,6 +152,9 @@ pub enum Camera {
     Node(String),
 }
 
+/// `N` of perspectives without explicit planes, where its value is ignored.
+const UNUSED_NEAR: f64 = 0.01;
+
 /// The range of distances from the camera in which objects are drawn (`CS`,
 /// Table 316).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -322,10 +325,17 @@ impl Projection3D {
                 (d, clipping)
             }
         };
+        let is_perspective = matches!(self, Self::Perspective { .. });
         match clipping {
-            Clipping::Automatic => d.set("CS", Object::name("ANF")),
+            Clipping::Automatic => {
+                d.set("CS", Object::name("ANF"));
+                if is_perspective {
+                    // Table 316 requires N of every perspective, although it
+                    // only has a meaning with explicit planes.
+                    d.set("N", number(UNUSED_NEAR));
+                }
+            }
             Clipping::Range { near, far } => {
-                let is_perspective = matches!(self, Self::Perspective { .. });
                 if !near.is_finite() || near < 0.0 || is_perspective && near == 0.0 {
                     return Err(err("the near plane shall be in front of the camera (N, Table 316)"));
                 }
