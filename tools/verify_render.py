@@ -37,7 +37,7 @@ HARMLESS = ("[12.5]",)
 # Where both others are wrong. The second glyph of this font is the one of the
 # example in 9.6.4: its uncoloured outline has the current stroke colour. MuPDF
 # and PDFium paint it with the colour for filling, the engine of Windows black.
-EXPLAINED = {"type3.pdf": (0.75, 110)}
+EXPLAINED = {"type3.pdf": (0.9, 110)}
 
 
 def own(path, page, dpi, folder):
