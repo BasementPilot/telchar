@@ -71,6 +71,7 @@ pub mod image;
 mod image_check;
 mod image_color;
 mod inline_image;
+pub mod invoice;
 mod jpeg2000;
 pub mod language;
 pub mod marked;
@@ -206,6 +207,7 @@ pub use halftone::{
 pub use icc::{IccClass, IccColorSpace, IccProfile, ToneCurve};
 pub use image::{AlternateImage, ImageOptions, ImageSource};
 pub use inline_image::InlineImage;
+pub use invoice::{Invoice, InvoiceFile, InvoiceProfile, InvoiceReport};
 pub use language::{MultiLanguageText, is_language_identifier, is_language_tag};
 pub use marked::{Artifact, ArtifactSubtype, ArtifactType, Edge, SpanProperties};
 pub use measure::{

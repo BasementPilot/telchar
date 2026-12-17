@@ -241,8 +241,8 @@ impl Document<'_> {
             let checked = matches!(tree, NameTree::Destinations | NameTree::Scripts);
             let entries = match entries {
                 Ok(entries) if !checked => entries,
-                // Reported with the attachments.
-                Err(_) if checked || tree == NameTree::EmbeddedFiles => continue,
+                // Other errors are reported with the attachments.
+                Err(_) if checked || (tree == NameTree::EmbeddedFiles && self.attachments().is_err()) => continue,
                 Err(e) => {
                     push("7.9.6", format!("{key}: {}", e.message));
                     continue;

@@ -630,6 +630,8 @@ pub struct DocumentBuilder {
     pub(crate) pdfa: Option<PdfaLevel>,
     /// Whether the file has to follow the rules of PDF/UA-2.
     pub(crate) pdfua: bool,
+    /// The electronic invoice that is attached.
+    pub(crate) invoice: Option<crate::invoice::Invoice>,
     outline: Vec<OutlineItem>,
     named_destinations: std::collections::BTreeMap<Vec<u8>, NamedDestination>,
     page_labels: Vec<(usize, PageLabel)>,
@@ -690,6 +692,7 @@ impl DocumentBuilder {
             pdfx: false,
             pdfa: None,
             pdfua: false,
+            invoice: None,
             metadata: None,
             compress: true,
             kerning: true,
@@ -1368,6 +1371,8 @@ impl DocumentBuilder {
             crate::language::require_identifier(language)?;
         }
         let stated = metadata;
+        let with_invoice = self.invoice.as_ref().map(|invoice| invoice.identified(metadata)).transpose()?;
+        let metadata = with_invoice.as_ref().unwrap_or(metadata);
         let accessible = self.pdfua.then(|| crate::pdfua::identified(metadata)).transpose()?;
         let metadata = accessible.as_ref().unwrap_or(metadata);
         let identified = self.pdfa.map(|level| crate::pdfa::identified(metadata, level)).transpose()?;
@@ -1498,7 +1503,7 @@ impl DocumentBuilder {
 
     /// Writes the document, which shall have at least one page.
     pub fn finish(self) -> Result<Vec<u8>> {
-        let (pdfx, pdfa, pdfua) = (self.pdfx, self.pdfa, self.pdfua);
+        let (pdfx, pdfa, pdfua, has_invoice) = (self.pdfx, self.pdfa, self.pdfua, self.invoice.is_some());
         let mut bytes = self.write_file()?;
         if pdfx {
             bytes = crate::pdfx::complete(bytes)?;
@@ -1508,6 +1513,9 @@ impl DocumentBuilder {
         }
         if pdfua {
             crate::pdfua::require(&bytes)?;
+        }
+        if has_invoice {
+            crate::invoice::require(&bytes)?;
         }
         Ok(bytes)
     }

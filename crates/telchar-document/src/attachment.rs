@@ -27,7 +27,7 @@ use crate::collection::CollectionItem;
 use crate::content::{ContentBuilder, FillRule, LineCap, LineJoin};
 use crate::geometry::Rect;
 use crate::graphics::FormBuilder;
-use crate::navigation::{read_tree, uri_ascii};
+use crate::navigation::{uri_ascii, walk_unsorted};
 use crate::optional::OptionalContent;
 use crate::presentation_check::is_thumbnail;
 use crate::reader::{Document, PageInfo};
@@ -631,13 +631,14 @@ pub struct FileEntry {
 
 impl Document<'_> {
     /// The files in the `EmbeddedFiles` name tree (7.11.4) with their names
-    /// there, which can differ from the file names.
+    /// there, which can differ from the file names. Wrongly sorted trees are
+    /// read as well, in the order of the file.
     pub fn attachments(&self) -> Result<Vec<(String, FileEntry)>> {
         let names = self.catalog().get("Names").map(|n| self.file().resolve(n)).transpose()?;
         let Some(Object::Dictionary(names)) = names else { return Ok(Vec::new()) };
         let Some(tree) = names.get("EmbeddedFiles") else { return Ok(Vec::new()) };
         let mut out = Vec::new();
-        for (key, value) in read_tree(self.file(), tree, false)? {
+        for (key, value) in walk_unsorted(self.file(), tree, false, &mut |_| {})? {
             let Object::String(key) = key else { continue };
             out.push((decode_text_string(key.as_bytes())?.text, self.file_entry(&value)?));
         }

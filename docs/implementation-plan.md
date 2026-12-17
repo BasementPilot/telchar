@@ -55,7 +55,7 @@ Every limitation in CONFORMANCE.md belongs to a milestone here or to "Left out o
 below. A milestone that closes a gap removes it from the matrix; one that finds a new gap adds it to both.
 A milestone can be split into several commits.
 
-All milestones up to M39 are done, M40 and M48 as far as the sources allow, and M41 to M47. What Acrobat Reader confirmed, what it does differently and what could not be tested is in
+All milestones up to M39 are done, M40 and M48 as far as the sources allow, and M41 to M47 and M49. What Acrobat Reader confirmed, what it does differently and what could not be tested is in
 [viewers.md](viewers.md).
 
 ### Done: M41 to M45, images of pages (ADR 0034)
@@ -129,7 +129,13 @@ compensation and, if wanted, with black ink only for grays. The results agree wi
 examples (`tools/verify_pdfa.py`). Missing for a claim of conformance: the texts of ISO 19005-3, ISO 19005-4 and
 ISO 14289-2.
 
-### Next: M49 and M50, from a comparison with OpenPDF 4
+### Done: M49, electronic invoices (ADR 0037)
+
+`DocumentBuilder::set_invoice`, `Document::invoice` and `check_invoice`, the command `invoice` and the example
+`invoice.pdf`. All 65 samples of ZUGFeRD 2.6 are read without a message, also the 12 whose attached files are in the wrong
+order. Missing: a run of a free validator for the whole file, such as Mustang, which would have to be downloaded.
+
+### Next: M50, from a comparison with OpenPDF 4
 
 OpenPDF (Java) was built and run in December 2026. Of 16 files that it wrote as PDF/X-4, the 7 sound ones had no
 messages from `telchar pdfx`, and all 9 that break a rule had; OpenPDF itself refused one file. What it can do and Telchar
@@ -137,19 +143,9 @@ cannot is the source of this list. Its code is under the LGPL and MPL and is not
 
 | | Content | Done when |
 |---|---|---|
-| M49 | **ZUGFeRD / Factur-X.** Electronic invoices: a PDF/A-3 file, or PDF/A-4f, which ZUGFeRD 2.6 permits too, with the XML of the invoice attached as associated file, its relationship, and the XMP entries for profile, version and file name with their extension schema. Finding and extracting the XML of existing invoices. The application brings the XML: Telchar neither makes it nor checks its amounts. Needs M48 | veraPDF accepts the files as PDF/A-3 and PDF/A-4f; a free validator for ZUGFeRD accepts it with a sample invoice; invoices of other programs are read, among them all 65 samples of ZUGFeRD 2.6 (local tests) |
 | M50 | **Pages and text of existing files.** Merging, splitting and reordering, with resources, links, outlines, layers, fields and structure; text of a page with positions (9.10) | Compared with pypdf, qpdf, MuPDF and pdfminer |
 
 **What to build for PDF/X-4 and ZUGFeRD, step by step, and what is not needed:** [print-and-invoices.md](print-and-invoices.md).
-
-Found with the samples of ZUGFeRD 2.6 (`spec/zugferd/`), all of which veraPDF accepts as PDF/A-3, to be solved in M49:
-
-- In 12 of the 65 invoices the name tree of the attached files is not sorted (7.9.6). `Document::check` reports that
-  rightly, but listing the files stops with an error. It shall return the files and report the fault.
-- All 65 name each attached file twice in `AF` of the catalog. The XML of such a file is one invoice, not two.
-
-Before M49: which texts are available (the ZUGFeRD specification is in
-`spec/zugferd/`) and under which terms, also for using its samples as fixtures. Without a text, the same holds as for PDF/X-4: no claim of conformance.
 
 Without a date: PDF/X-6; XFDF; barcodes; GIF, BMP and TIFF as input; Brotli and encryption for recipients with ML-KEM, both
 outside of ISO 32000-2. Tables, page layout and HTML belong to a layout engine.

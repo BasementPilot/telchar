@@ -661,6 +661,30 @@ pub(crate) fn walk_tree(
     number_tree: bool,
     report: &mut dyn FnMut(String),
 ) -> Result<Vec<(Object, Object)>> {
+    let out = walk_unsorted(file, root, number_tree, report)?;
+    let bad = |m: &str| Error::new(ErrorKind::InvalidDocument, m);
+    // Keys sorted ascending: bytes for name trees, integers for number trees.
+    for w in out.windows(2) {
+        let ordered = match (&w[0].0, &w[1].0) {
+            (Object::Integer(a), Object::Integer(b)) if number_tree => a < b,
+            (Object::String(a), Object::String(b)) if !number_tree => a.as_bytes() < b.as_bytes(),
+            _ => return Err(bad("tree keys have the wrong type")),
+        };
+        if !ordered {
+            return Err(bad("tree keys shall be sorted and unique"));
+        }
+    }
+    Ok(out)
+}
+
+/// The entries of a tree whose keys can be in a wrong order or repeated, as
+/// some programs write them, in the order of the file.
+pub(crate) fn walk_unsorted(
+    file: &PdfFile<'_>,
+    root: &Object,
+    number_tree: bool,
+    report: &mut dyn FnMut(String),
+) -> Result<Vec<(Object, Object)>> {
     enum Step {
         Node(Object, bool),
         /// The limits of a node whose first entry has the given index.
@@ -727,17 +751,6 @@ pub(crate) fn walk_tree(
                 stack.extend(kids.into_iter().rev().map(|k| Step::Node(k, false)));
             }
             _ => return Err(bad(format!("a tree node shall have exactly one of {key} and Kids"))),
-        }
-    }
-    // Keys sorted ascending: bytes for name trees, integers for number trees.
-    for w in out.windows(2) {
-        let ordered = match (&w[0].0, &w[1].0) {
-            (Object::Integer(a), Object::Integer(b)) if number_tree => a < b,
-            (Object::String(a), Object::String(b)) if !number_tree => a.as_bytes() < b.as_bytes(),
-            _ => return Err(bad("tree keys have the wrong type".into())),
-        };
-        if !ordered {
-            return Err(bad("tree keys shall be sorted and unique".into()));
         }
     }
     Ok(out)

@@ -15,7 +15,7 @@ use crate::metadata::Metadata;
 use crate::output_intent::{OutputIntent, OutputIntentSubtype};
 use crate::pdfa_content::Target;
 use crate::reader::{Document, PageInfo};
-use crate::xmp::{Xmp, XmpProperty, XmpValue};
+use crate::xmp::{Xmp, XmpProperty};
 use crate::xmp_schema::{self, Schemas, XmpSchema};
 use telchar_file::{Diagnostic, Version};
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result};
@@ -171,14 +171,7 @@ pub(crate) fn identified(metadata: &Metadata, level: PdfaLevel) -> Result<Metada
     if missing.is_empty() {
         return Ok(metadata);
     }
-    let container = XmpSchema::container(&missing);
-    match metadata.properties.iter_mut().find(|p| p.is(xmp_schema::EXTENSION, "schemas")) {
-        None => metadata.properties.push(container),
-        Some(own) => match (&mut own.value, container.value) {
-            (XmpValue::Bag(items), XmpValue::Bag(added)) => items.extend(added),
-            _ => return Err(err("pdfaExtension:schemas shall be a bag")),
-        },
-    }
+    xmp_schema::describe(&mut metadata, &missing)?;
     Ok(metadata)
 }
 

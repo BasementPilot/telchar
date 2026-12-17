@@ -9,6 +9,10 @@
 //! telchar pdfa <file> [--level 3b|3u|4|4e|4f]
 //!                           the rules of PDF/A for long-term preservation, for
 //!                           the level that the file claims or another one
+//! telchar invoice <file> [--output <file.xml>]
+//!                           the electronic invoice (ZUGFeRD, Factur-X) with
+//!                           its profile, and the rules for the PDF file;
+//!                           writes the XML, whose amounts are not checked
 //! telchar pdfua <file>     the machine-checkable rules of PDF/UA-2 for
 //!                           accessibility
 //! telchar tags <file>      the structure tree (tagged PDF)
@@ -138,7 +142,7 @@ fn main() -> ExitCode {
     let password = password.or_else(|| std::env::var("TELCHAR_PASSWORD").ok()).unwrap_or_default();
     let (Some(command), Some(path)) = (args.first(), args.get(1)) else {
         eprintln!(
-            "usage: telchar <info|check|wtpdf|pdfx|pdfa|pdfua|tags|pages|objects|metadata|names|files|collection|layers|parts|requirements|measures|annotations|media|actions|fields|fill|export|import|redact|render|signatures> <file.pdf> [<name>=<value>...|<data.fdf>] [--password <password>] [--key <file>] [--trust <certificates.pem>] [--extract <folder>] [--output <file.pdf>] [--font <file>]"
+            "usage: telchar <info|check|wtpdf|pdfx|pdfa|invoice|pdfua|tags|pages|objects|metadata|names|files|collection|layers|parts|requirements|measures|annotations|media|actions|fields|fill|export|import|redact|render|signatures> <file.pdf> [<name>=<value>...|<data.fdf>] [--password <password>] [--key <file>] [--trust <certificates.pem>] [--extract <folder>] [--output <file.pdf>] [--font <file>]"
         );
         return ExitCode::from(2);
     };
@@ -184,6 +188,8 @@ fn main() -> ExitCode {
         redact(&bytes, &access, output.as_deref(), &redaction)
     } else if command == "pdfa" {
         pdfa(&bytes, &access, level.as_deref())
+    } else if command == "invoice" {
+        invoice(&bytes, &access, output.as_deref())
     } else if command == "export" {
         export(&bytes, &access, output.as_deref())
     } else if command == "import" {
@@ -218,6 +224,29 @@ fn pdfa(bytes: &[u8], access: &Access, level: Option<&str>) -> telchar::Result<E
         println!("note: the rules are those of veraPDF, not from the text of ISO 19005");
     }
     Ok(if problems.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(1) })
+}
+
+/// Finds the electronic invoice, writes its XML and checks the file.
+fn invoice(bytes: &[u8], access: &Access, output: Option<&str>) -> telchar::Result<ExitCode> {
+    let doc = access.open(bytes)?;
+    let Some(invoice) = doc.invoice()? else {
+        println!("no electronic invoice");
+        return Ok(ExitCode::from(1));
+    };
+    let profile = invoice.profile.map_or("unknown profile", |p| p.name());
+    let version = invoice.version.as_deref().unwrap_or("without version");
+    println!("{profile} {version}: {}, {} bytes", invoice.file.name, invoice.xml.len());
+    if let Some(output) = output {
+        if let Err(e) = std::fs::write(output, &invoice.xml) {
+            eprintln!("error: cannot write {output}: {e}");
+            return Ok(ExitCode::from(2));
+        }
+        println!("{output}");
+    }
+    let report = doc.check_invoice();
+    report.problems.iter().for_each(|d| println!("problem: {d}"));
+    report.warnings.iter().for_each(|d| println!("warning: {d}"));
+    Ok(if report.problems.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(1) })
 }
 
 /// The options of the command `render`.

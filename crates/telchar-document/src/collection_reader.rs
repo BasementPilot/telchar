@@ -6,7 +6,7 @@ use crate::collection::{
     CollectionColors, CollectionField, CollectionFieldKind, CollectionItem, CollectionLayout, CollectionSplit,
     CollectionValue, CollectionView, is_file_name, is_filter_version, normalize_case, split_folder,
 };
-use crate::navigation::read_tree;
+use crate::navigation::walk_unsorted;
 use crate::presentation_check::is_thumbnail;
 use crate::reader::Document;
 use crate::structure::err;
@@ -471,7 +471,8 @@ impl Document<'_> {
         push: &mut Push<'_>,
     ) -> Result<Vec<CollectionFile>> {
         let names = self.resolved_dictionary(self.catalog(), "Names")?.unwrap_or_default();
-        let tree = names.get("EmbeddedFiles").map(|tree| read_tree(self.file(), tree, false)).transpose()?;
+        let tree =
+            names.get("EmbeddedFiles").map(|tree| walk_unsorted(self.file(), tree, false, &mut |_| {})).transpose()?;
         let mut used: BTreeSet<(Option<usize>, String)> = BTreeSet::new();
         for folder in folders.iter().skip(1) {
             if !used.insert((folder.parent, normalize_case(&folder.name))) {

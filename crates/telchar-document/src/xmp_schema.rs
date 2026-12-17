@@ -4,8 +4,10 @@
 //!
 //! The names of types are compared without regard to upper and lower case.
 
+use crate::metadata::Metadata;
+use crate::structure::err;
 use crate::xmp::{Xmp, XmpItem, XmpProperty, XmpValue, namespace};
-use telchar_syntax::PdfDate;
+use telchar_syntax::{PdfDate, Result};
 use std::collections::BTreeMap;
 
 pub(crate) const EXTENSION: &str = "http://www.aiim.org/pdfa/ns/extension/";
@@ -75,6 +77,19 @@ pub struct XmpSchema {
     pub properties: Vec<XmpPropertyDescription>,
     /// Types of values that are structures of their own.
     pub types: Vec<XmpTypeDescription>,
+}
+
+/// Adds descriptions of properties to metadata.
+pub(crate) fn describe(metadata: &mut Metadata, schemas: &[XmpSchema]) -> Result<()> {
+    let container = XmpSchema::container(schemas);
+    match metadata.properties.iter_mut().find(|p| p.is(EXTENSION, "schemas")) {
+        None => metadata.properties.push(container),
+        Some(own) => match (&mut own.value, container.value) {
+            (XmpValue::Bag(items), XmpValue::Bag(added)) => items.extend(added),
+            _ => return Err(err("pdfaExtension:schemas shall be a bag")),
+        },
+    }
+    Ok(())
 }
 
 fn known(uri: &str, name: &str, value: impl Into<XmpValue>) -> XmpProperty {
