@@ -9,12 +9,10 @@ publish.workspace = true
 
 [dependencies]
 telchar-syntax.workspace = true
+telchar-file.workspace = true
 telchar-fonts.workspace = true
 telchar-images.workspace = true
 telchar-document.workspace = true
-
-[dev-dependencies]
-telchar-file.workspace = true
 
 [lints]
 workspace = true

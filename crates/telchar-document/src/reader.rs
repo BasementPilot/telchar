@@ -2,12 +2,14 @@
 //! inherited attributes (7.7.3.4) and page content (7.8.2).
 
 use crate::content::{check_mark_nesting, check_nesting, parse_content};
+use crate::drawing::DrawnFont;
 use crate::geometry::Rect;
 use crate::type3_check::sets_glyph_metrics;
 use telchar_file::pki::envelope::Recipient;
 use telchar_file::{Diagnostic, PdfFile, Version, check_file};
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// Upper bound on page tree nodes visited, guarding against malicious files.
 const MAX_PAGE_TREE_NODES: usize = 10_000_000;
@@ -64,6 +66,8 @@ pub struct Document<'a> {
     file: PdfFile<'a>,
     catalog_id: ObjectId,
     catalog: Dictionary,
+    /// Fonts of a page that is not written, without objects.
+    fonts: BTreeMap<ObjectId, Arc<DrawnFont>>,
 }
 
 #[derive(Clone)]
@@ -97,7 +101,18 @@ impl<'a> Document<'a> {
     pub fn from_file(file: PdfFile<'a>) -> Result<Self> {
         let catalog_id = file.root()?;
         let catalog = file.get_dictionary(catalog_id)?;
-        Ok(Self { file, catalog_id, catalog })
+        Ok(Self { file, catalog_id, catalog, fonts: BTreeMap::new() })
+    }
+
+    pub(crate) fn with_fonts(self, fonts: BTreeMap<ObjectId, Arc<DrawnFont>>) -> Self {
+        Self { fonts, ..self }
+    }
+
+    /// A font of [`crate::DocumentBuilder::unwritten_page`], whose objects do not
+    /// exist. It is the same one as long as no further glyphs are used.
+    #[must_use]
+    pub fn unwritten_font(&self, id: ObjectId) -> Option<&Arc<DrawnFont>> {
+        self.fonts.get(&id)
     }
 
     /// The underlying file.

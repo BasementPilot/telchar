@@ -68,7 +68,7 @@ pub(super) fn decode_halftone(
         out.data.fill(1);
     }
     let (width, height) = (params.grid.0 as usize, params.grid.1 as usize);
-    let cells = width.checked_mul(height).filter(|cells| *cells <= 1 << 32);
+    let cells = width.checked_mul(height).filter(|cells| *cells <= 1 << 31);
     let cells = cells.ok_or_else(|| Error::new(ErrorKind::LimitExceeded, "a halftone region is too large"))?;
     budget.take(cells.saturating_mul(4))?;
     let place = |index: usize| {

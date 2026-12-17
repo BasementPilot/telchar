@@ -420,15 +420,53 @@ fn objects_at_or_above_size_are_missing() {
 #[test]
 fn files_in_memory() {
     let mut writer = FileWriter::new(Version { major: 2, minor: 0 });
-    let root = writer.add(Dictionary::new().with("Type", Object::name("Catalog")));
-    let missing = writer.reserve();
     let stream = writer.add(Stream::new(Dictionary::new(), b"data".to_vec()));
-    let file = PdfFile::from_writer(writer.clone(), root).unwrap();
+    let (first, second) = (writer.reserve(), writer.reserve());
+    let mut added = writer.addition();
+    let root = added.add(Dictionary::new().with("Type", Object::name("Catalog")));
+    let seven = || Object::from(7);
+    added.set(first, seven()).unwrap();
+    assert!(added.set(id(99, 0), seven()).is_err() && added.set(id(0, 0), seven()).is_err());
+    assert!(added.write(&TrailerInfo { root, info: None }).is_err());
+    let file = PdfFile::from_writers(&writer, added.clone(), root).unwrap();
     assert_eq!(file.header_version(), Version { major: 2, minor: 0 });
     assert_eq!(file.trailer().get("Root").and_then(Object::as_reference), Some(root));
     let Some(telchar_syntax::IndirectBody::Stream(found)) = file.get(stream).unwrap() else { panic!() };
     assert_eq!(found.data, b"data");
-    assert!(file.get(missing).unwrap().is_none());
-    assert!(file.get(id(99, 0)).unwrap().is_none());
-    assert_eq!(PdfFile::from_writer(writer, missing).unwrap_err().kind, ErrorKind::InvalidTrailer);
+    assert_eq!(file.get(first).unwrap(), Some(seven().into()));
+    assert!(file.get(second).unwrap().is_none() && file.get(id(99, 0)).unwrap().is_none());
+    assert_eq!(PdfFile::from_writers(&writer, added, second).unwrap_err().kind, ErrorKind::InvalidTrailer);
+}
+
+#[test]
+fn keys_of_objects() {
+    let mut writer = FileWriter::new(Version { major: 2, minor: 0 });
+    let (one, two) = (writer.add(Object::from(1)), writer.reserve());
+    let keys = |writer: &FileWriter| {
+        let mut added = writer.addition();
+        let root = added.add(Dictionary::new());
+        let file = PdfFile::from_writers(writer, added, root).unwrap();
+        assert!(file.object_key(root).is_none());
+        (file.object_key(one), file.object_key(two))
+    };
+    let first = keys(&writer);
+    assert!(first.0.is_some() && first.1.is_none());
+    // Further objects change nothing, but values for those that others can
+    // refer to do.
+    writer.add(Object::from(5));
+    assert_eq!(keys(&writer), first);
+    writer.set(two, Object::from(2)).unwrap();
+    let second = keys(&writer);
+    assert!(second.0.is_some() && second.0 != first.0);
+    assert!(second.1.is_some() && second.1 != second.0);
+    assert_ne!(keys(&writer.clone()), second);
+    writer.set(two, Object::from(3)).unwrap();
+    assert_ne!(keys(&writer), second);
+    let third = keys(&writer);
+    writer.get_mut(one).unwrap();
+    assert_ne!(keys(&writer).1, third.1);
+    let bytes = minimal_file();
+    let (a, b) = (PdfFile::parse(&bytes).unwrap(), PdfFile::parse(&bytes).unwrap());
+    assert_eq!(a.object_key(one), a.object_key(one));
+    assert_ne!(a.object_key(one), b.object_key(one));
 }

@@ -3,6 +3,7 @@
 use crate::extension::IsoExtension;
 use crate::header::{Version, write_header};
 use crate::hybrid::hidden_objects;
+use crate::identity::Identity;
 use crate::integrity::{Gap, MacKeys, UnsignedFile, attached_to, write_open};
 use crate::linearized;
 use crate::reader::{PdfFile, SectionKind};
@@ -66,6 +67,11 @@ pub struct FileWriter {
     encryption: Option<Encryption>,
     linearized: bool,
     hint_overflow: bool,
+    /// Renewed whenever an object changes to which others can already
+    /// refer.
+    pub(crate) identity: Identity,
+    /// The first number that does not belong to another writer.
+    first: u32,
 }
 
 impl FileWriter {
@@ -81,7 +87,20 @@ impl FileWriter {
             encryption: None,
             linearized: false,
             hint_overflow: false,
+            identity: Identity::default(),
+            first: 1,
         }
+    }
+
+    /// An empty writer for further objects, which can refer to those of this
+    /// one, for [`crate::PdfFile::from_writers`]. It can also define objects
+    /// that are only reserved here. It cannot write a file.
+    #[must_use]
+    pub fn addition(&self) -> Self {
+        let mut out = Self::new(self.version);
+        out.next_number = self.next_number;
+        out.first = self.next_number;
+        out
     }
 
     /// The header version.
@@ -160,6 +179,11 @@ impl FileWriter {
         match self.objects.get_mut(&id.number) {
             Some(slot) => {
                 *slot = Some(body.into());
+                self.identity = Identity::default();
+                Ok(())
+            }
+            None if (1..self.first).contains(&id.number) => {
+                self.objects.insert(id.number, Some(body.into()));
                 Ok(())
             }
             None => Err(Error::new(ErrorKind::InvalidObjectNumber, format!("object {id} was not reserved"))),
@@ -181,6 +205,7 @@ impl FileWriter {
 
     /// A defined object, to be changed.
     pub fn get_mut(&mut self, id: ObjectId) -> Option<&mut IndirectBody> {
+        self.identity = Identity::default();
         self.objects.get_mut(&id.number).filter(|_| id.generation == 0)?.as_mut()
     }
 
@@ -207,13 +232,16 @@ impl FileWriter {
         self.objects.into_iter().map(defined).collect()
     }
 
-    /// The objects that are defined.
-    pub(crate) fn into_defined(self) -> BTreeMap<u32, IndirectBody> {
-        self.objects.into_iter().filter_map(|(number, body)| Some((number, body?))).collect()
+    /// The numbers of the objects that are defined.
+    pub(crate) fn defined(&self) -> impl Iterator<Item = u32> {
+        self.objects.iter().filter_map(|(&number, body)| body.as_ref().map(|_| number))
     }
 
     /// Serializes the file.
     pub fn write(&self, trailer: &TrailerInfo) -> Result<Vec<u8>> {
+        if self.first != 1 {
+            return Err(Error::new(ErrorKind::InvalidDocument, "an addition to another writer cannot be a file"));
+        }
         for id in [Some(trailer.root), trailer.info].into_iter().flatten() {
             if !matches!(self.objects.get(&id.number), Some(Some(_))) || id.generation != 0 {
                 return Err(Error::new(ErrorKind::InvalidTrailer, format!("trailer refers to undefined object {id}")));

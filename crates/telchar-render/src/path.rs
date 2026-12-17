@@ -1,7 +1,10 @@
 //! Paths (ISO 32000-2 8.5.2), and lines in place of their curves.
 
+use crate::changes::{hash_numbers, hash_of};
 use telchar_document::{Matrix, Rect};
 use telchar_fonts::{Outline, Segment};
+use std::hash::Hasher;
+use std::rc::Rc;
 
 pub(crate) type Point = (f64, f64);
 
@@ -21,6 +24,24 @@ pub(crate) struct Path {
     pub(crate) steps: Vec<Step>,
 }
 
+/// A path that many items can have, with what is calculated only once.
+#[derive(Debug)]
+pub(crate) struct SharedPath {
+    path: Path,
+    /// Equal paths have the same.
+    pub(crate) hash: u64,
+    /// Around all points. `None` if there are none.
+    pub(crate) extent: Option<[f64; 4]>,
+}
+
+impl std::ops::Deref for SharedPath {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.path
+    }
+}
+
 /// A subpath of straight lines.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Polyline {
@@ -38,6 +59,32 @@ impl Polyline {
 }
 
 impl Path {
+    pub(crate) fn shared(self) -> Rc<SharedPath> {
+        let mut points: Vec<Point> = Vec::with_capacity(self.steps.len());
+        let hash = hash_of(|to| {
+            for step in &self.steps {
+                let start = points.len();
+                match *step {
+                    Step::Move(p) => points.push(p),
+                    Step::Line(p) => points.push(p),
+                    Step::Curve(a, b, c) => points.extend([a, b, c]),
+                    Step::Close => {}
+                }
+                to.write_u8(match step {
+                    Step::Move(_) => 0,
+                    Step::Line(_) => 1,
+                    Step::Curve(..) => 2,
+                    Step::Close => 3,
+                });
+                points[start..].iter().for_each(|&(x, y)| hash_numbers(&[x, y], to));
+            }
+        });
+        // NaN would not be in the extent.
+        let is_finite = points.iter().all(|p| p.0.is_finite() && p.1.is_finite());
+        let extent = if is_finite { extent(&points) } else { Some([f64::NAN; 4]) };
+        Rc::new(SharedPath { path: self, hash, extent })
+    }
+
     pub(crate) fn rect(r: &Rect) -> Self {
         let mut out = Self::default();
         out.add_rect(r.llx, r.lly, r.width(), r.height());

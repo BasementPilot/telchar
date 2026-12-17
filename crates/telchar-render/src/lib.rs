@@ -20,25 +20,29 @@
 //! # Ok::<(), telchar_syntax::Error>(())
 //! ```
 //!
+//! [`Preview`] is for pages that change, such as in an editor: it paints only
+//! what is different.
+//!
 //! What cannot be drawn exactly is in [`Rendering::warnings`]. Shadings,
 //! patterns, Type 3 fonts, transparency groups, ICC profiles and annotations
 //! are not finished yet.
 #![forbid(unsafe_code)]
 
 mod canvas;
+mod changes;
 mod color;
 mod image;
 mod interpret;
 mod path;
+mod preview;
 mod raster;
 mod stroke;
 
-use canvas::Canvas;
 use telchar_document::{Document, DocumentBuilder, Matrix, PageBox, PageBuilder, PageInfo, Rect};
 use telchar_fonts::Font;
 use telchar_images::{PngColor, encode_png};
-use telchar_syntax::{Error, ErrorKind, Object, Result};
-use interpret::Interpreter;
+use telchar_syntax::{Error, ErrorKind, Result};
+pub use preview::{PixelArea, Preview};
 
 /// How large a picture is.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -146,6 +150,16 @@ impl Rendering {
         pixel.copied().unwrap_or_default()
     }
 
+    /// The pixels of a part of the picture, in rows; what is outside of the
+    /// picture is left out.
+    #[must_use]
+    pub fn part(&self, area: PixelArea) -> Vec<u8> {
+        let (width, pixels) = (self.width as usize, self.pixels.as_chunks::<4>().0);
+        let (left, right) = (area.x as usize, (area.x as usize).saturating_add(area.width as usize).min(width));
+        let rows = pixels.chunks(width.max(1)).skip(area.y as usize).take(area.height as usize);
+        rows.filter_map(|row| row.get(left..right)).flatten().flatten().copied().collect()
+    }
+
     /// The picture as a PNG file.
     pub fn to_png(&self) -> Result<Vec<u8>> {
         let pixels = self.pixels.as_chunks::<4>().0;
@@ -160,40 +174,22 @@ impl Rendering {
 
 /// Draws a page of a file. Damaged parts are left out with a warning.
 pub fn render_page(doc: &Document<'_>, page: &PageInfo, options: &RenderOptions) -> Result<Rendering> {
-    let frame = Frame::new(doc, page, options)?;
-    let mut interpreter = Interpreter::new(doc, &options.fonts);
-    match doc.page_content(page) {
-        Ok(data) => interpreter.page(&data, &page.resources),
-        Err(error) => interpreter.damaged(&error),
-    }
-    let annotations = page.dict.get("Annots").map(|a| doc.file().resolve(a));
-    if matches!(annotations, Some(Ok(Object::Array(items))) if !items.is_empty()) {
-        interpreter.warn("12.5", "annotations and form fields are not drawn yet");
-    }
-    let mut canvas = Canvas::new(frame.width, frame.height, options.background, options.max_work);
-    if !canvas.paint(&interpreter.picture, &frame.view) {
-        interpreter.warn("10.7", "the page is too complex to be drawn completely");
-    }
-    Ok(Rendering {
-        width: frame.width,
-        height: frame.height,
-        pixels: canvas.finish(),
-        dpi: frame.dpi,
-        warnings: interpreter.warnings,
-    })
+    let mut preview = Preview::new(options.clone());
+    preview.draw_page(doc, page)?;
+    Ok(preview.into_picture())
 }
 
 /// Draws a page that is not written yet, with the fonts, images and layers of
 /// its document. The picture is the same as that of the page in the finished
 /// file. Neither the page nor the document changes.
 pub fn render_unwritten(doc: &DocumentBuilder, page: &PageBuilder, options: &RenderOptions) -> Result<Rendering> {
-    let doc = doc.unwritten_page(page)?;
-    let pages = doc.pages()?;
-    let page = pages.first().ok_or_else(|| Error::new(ErrorKind::InvalidDocument, "the page is missing"))?;
-    render_page(&doc, page, options)
+    let mut preview = Preview::new(options.clone());
+    preview.draw_unwritten(doc, page)?;
+    Ok(preview.into_picture())
 }
 
 /// The size of the picture, and where the page is in it.
+#[derive(Debug, PartialEq)]
 struct Frame {
     width: u32,
     height: u32,

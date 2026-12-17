@@ -13,6 +13,7 @@ use crate::attributes::Attributes;
 use crate::collection::CollectionParts;
 use crate::color::{ColorSpace, EmbeddedColorSpace};
 use crate::content::ContentBuilder;
+use crate::drawing::DrawnFont;
 use crate::form::{FieldId, Widget};
 use crate::form_writer::{FormState, PlacedId};
 use crate::function::Function;
@@ -43,6 +44,8 @@ use telchar_filters::flate_stream;
 use telchar_fonts::{Font, Shaping};
 use telchar_images::StencilMask;
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, PdfDate, Result, Stream};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// Maximum number of kids per page tree node; larger documents get a
 /// balanced multi-level tree (7.7.3.1 NOTE).
@@ -563,7 +566,6 @@ impl PageBuilder {
 }
 
 /// A font of the document being built.
-#[derive(Clone)]
 enum FontEntry {
     Program(Box<EmbeddedFont>),
     Type3(Type3Entry),
@@ -1585,20 +1587,20 @@ impl DocumentBuilder {
 
     /// A page as a document of its own that exists only in memory, with the
     /// fonts, images, colour spaces and layers of this one, for example to
-    /// draw it. Nothing is written or compressed, and this document stays as
-    /// it is. Annotations, tags and everything else that does not belong to
-    /// the content are missing.
-    pub fn unwritten_page(&self, page: &PageBuilder) -> Result<Document<'static>> {
-        let mut copy = Self {
-            writer: self.writer.clone(),
-            fonts: self.fonts.clone(),
-            color_spaces: self.color_spaces.clone(),
-            profiles: self.profiles.clone(),
-            layers: self.layers.clone(),
-            compress: false,
-            ..Self::with_version(self.version())
-        };
-        copy.form.fonts = self.form.fonts.clone();
+    /// draw it. Nothing is written or copied, and this document stays as it
+    /// is. Annotations, tags and everything else that does not belong to the
+    /// content are missing. Fonts with a font program are only in
+    /// [`Document::unwritten_font`].
+    pub fn unwritten_page(&self, page: &PageBuilder) -> Result<Document<'_>> {
+        let mut copy = self.addition();
+        copy.layers = self.layers.clone();
+        let mut fonts = BTreeMap::new();
+        for font in &self.fonts {
+            match font {
+                FontEntry::Program(font) => fonts.extend(self.drawn_font(font)?.iter().cloned()),
+                FontEntry::Type3(font) => font.clone().write(&mut copy)?,
+            }
+        }
         let data = page.content.clone().finish()?;
         let contents = copy.add_stream(Dictionary::new(), &data);
         let mut dict = Dictionary::new()
@@ -1611,7 +1613,6 @@ impl DocumentBuilder {
         if let Some(group) = &page.group {
             dict.set("Group", group.write(&mut copy, true)?);
         }
-        copy.write_fonts()?;
         let (tree, id) = (copy.writer.reserve(), copy.writer.add(dict.clone()));
         copy.writer.set(id, dict.with("Parent", tree))?;
         let kids = Object::Array(vec![id.into()]);
@@ -1625,7 +1626,7 @@ impl DocumentBuilder {
             catalog.set("OutputIntents", Object::Array(self.output_intents.iter().map(|&i| i.into()).collect()));
         }
         let root = copy.writer.add(catalog);
-        Document::from_file(PdfFile::from_writer(copy.writer, root)?)
+        Ok(Document::from_file(PdfFile::from_writers(&self.writer, copy.writer, root)?)?.with_fonts(fonts))
     }
 
     /// Copies `object` and everything it refers to into an update of an
@@ -2006,25 +2007,50 @@ impl DocumentBuilder {
                     continue;
                 }
             };
-            if let Some(simple) = f.as_simple() {
-                simple.write(self, f.id, &mut tags)?;
-                continue;
-            }
-            let mut salt = 0u64;
-            let mut tag = f.subset_tag(salt);
-            // Different subsets in one file need different tags (9.9.2).
-            while tags.contains(&tag) {
-                salt += 1;
-                tag = f.subset_tag(salt);
-            }
-            tags.push(tag.clone());
-            let writer = &mut self.writer;
-            for (id, dict) in f.finish(&tag, self.compress, |body| writer.add(body))? {
-                self.writer.set(id, dict)?;
-            }
+            self.write_font(&f, &mut tags)?;
         }
         let fonts = std::mem::take(&mut self.form.fonts);
         fonts.iter().try_for_each(|f| f.write(self, &mut tags))
+    }
+
+    fn write_font(&mut self, f: &EmbeddedFont, tags: &mut Vec<String>) -> Result<()> {
+        if let Some(simple) = f.as_simple() {
+            return simple.write(self, f.id, tags);
+        }
+        let mut salt = 0u64;
+        let mut tag = f.subset_tag(salt);
+        // Different subsets in one file need different tags (9.9.2).
+        while tags.contains(&tag) {
+            salt += 1;
+            tag = f.subset_tag(salt);
+        }
+        tags.push(tag.clone());
+        let writer = &mut self.writer;
+        for (id, dict) in f.finish(&tag, self.compress, |body| writer.add(body))? {
+            self.writer.set(id, dict)?;
+        }
+        Ok(())
+    }
+
+    /// A builder for objects that are added to those of this one only in
+    /// memory.
+    fn addition(&self) -> Self {
+        Self { writer: self.writer.addition(), compress: false, ..Self::with_version(self.version()) }
+    }
+
+    /// The font as it is drawn from the finished file. It is kept until
+    /// further glyphs are used.
+    fn drawn_font<'f>(&self, font: &'f EmbeddedFont) -> Result<&'f [(ObjectId, Arc<DrawnFont>)]> {
+        if let Some(fonts) = font.drawn.get() {
+            return Ok(fonts);
+        }
+        let mut addition = self.addition();
+        addition.write_font(font, &mut Vec::new())?;
+        let root = addition.writer.add(Dictionary::new());
+        let doc = Document::from_file(PdfFile::from_writers(&self.writer, addition.writer, root)?)?;
+        let read = |id| Ok((id, Arc::new(DrawnFont::read(&doc, &doc.file().get_dictionary(id)?)?)));
+        let fonts = font.ids().map(read).collect::<Result<Vec<_>>>()?;
+        Ok(font.drawn.get_or_init(|| fonts))
     }
 
     /// Builds a balanced page tree bottom-up and returns the root node.

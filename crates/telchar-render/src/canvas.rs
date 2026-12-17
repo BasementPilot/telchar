@@ -2,11 +2,11 @@
 
 use crate::color::Rgb;
 use crate::image::{Kind, Raster, colors, mask};
-use crate::path::{Path, Point, extent, scale_of};
+use crate::path::{Point, SharedPath, extent, scale_of};
 use crate::raster::{Pixels, Row, Rule, fill, fill_pixels, upright_rectangle};
 use crate::stroke::{Style, stroke};
 use telchar_document::{DecodedImage, Matrix};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
 
 /// How far lines may be away from curves, in pixels.
@@ -15,23 +15,33 @@ const TOLERANCE: f64 = 0.1;
 const THINNEST_LINE: f64 = 0.125;
 /// How many clipping paths are kept.
 const CLIPS: usize = 32;
+/// The bytes of all images that are kept in the resolution of the picture.
+const MAX_RASTERS: usize = 1 << 28;
 
 /// What is painted.
 #[derive(Debug, Clone)]
 pub(crate) enum Shape {
     Fill {
-        path: Rc<Path>,
+        path: Rc<SharedPath>,
         rule: Rule,
     },
     Stroke {
-        path: Rc<Path>,
+        path: Rc<SharedPath>,
         style: Rc<Style>,
         /// Whether thin lines are at least one pixel wide (10.7.5).
         adjusted: bool,
     },
-    Image(Rc<DecodedImage>),
+    Image(Rc<SharedImage>),
     /// The samples say where to paint with the current colour.
-    Stencil(Rc<DecodedImage>),
+    Stencil(Rc<SharedImage>),
+}
+
+/// An image that many items can have.
+#[derive(Debug)]
+pub(crate) struct SharedImage {
+    pub(crate) image: DecodedImage,
+    /// Other images have other numbers.
+    pub(crate) number: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -45,9 +55,19 @@ pub(crate) struct Item {
     pub(crate) clip: Option<usize>,
 }
 
+impl Item {
+    /// The number of its image.
+    fn image(&self) -> Option<u64> {
+        match &self.shape {
+            Shape::Image(image) | Shape::Stencil(image) => Some(image.number),
+            _ => None,
+        }
+    }
+}
+
 /// An area of default user space: all of these paths together. The glyphs of
 /// text are separate (9.3.6).
-pub(crate) type Area = Vec<(Rc<Path>, Matrix, Rule)>;
+pub(crate) type Area = Vec<(Rc<SharedPath>, Matrix, Rule)>;
 
 /// The intersection of another clipping path with an area (8.5.4).
 #[derive(Debug, Clone)]
@@ -84,10 +104,12 @@ pub(crate) struct Canvas {
     all: Pixels,
     /// Red, green, blue and opacity; the colours are multiplied with it.
     data: Vec<[u8; 4]>,
+    /// What is painted at the moment.
+    region: Pixels,
     masks: BTreeMap<usize, Rc<Mask>>,
     recent: VecDeque<usize>,
     /// How many pixels may still be painted.
-    work: u64,
+    pub(crate) work: u64,
 }
 
 /// The product of two parts of 255.
@@ -100,35 +122,63 @@ fn part(v: f64) -> u8 {
 }
 
 impl Canvas {
-    pub(crate) fn new(width: u32, height: u32, [r, g, b, a]: [u8; 4], work: u64) -> Self {
-        let all = Pixels { left: 0, top: 0, right: width as i32, bottom: height as i32 };
-        let data = vec![[r, g, b, 255].map(|v| times(v, a)); all.width() * all.height()];
-        Self { all, data, masks: BTreeMap::new(), recent: VecDeque::new(), work }
+    /// A canvas that is transparent.
+    pub(crate) fn new(all: Pixels) -> Self {
+        let data = vec![[0; 4]; all.width() * all.height()];
+        Self { all, data, region: all, masks: BTreeMap::new(), recent: VecDeque::new(), work: u64::MAX }
     }
 
-    /// The pixels with colours that are not multiplied with the opacity.
-    pub(crate) fn finish(self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.data.len() * 4);
-        for [r, g, b, a] in self.data {
-            let of = |v: u8| (u32::from(v) * 255 + u32::from(a) / 2).checked_div(u32::from(a)).unwrap_or(0).min(255);
-            out.extend(if a == 255 { [r, g, b, a] } else { [of(r) as u8, of(g) as u8, of(b) as u8, a] });
+    fn rows(&self, region: Pixels) -> impl Iterator<Item = std::ops::Range<usize>> + use<> {
+        let (width, first, length) = (self.all.width(), region.left as usize, region.width());
+        (region.top as usize..region.bottom as usize).map(move |y| y * width + first..y * width + first + length)
+    }
+
+    /// Paints nothing but the background into a part of the canvas.
+    pub(crate) fn clear(&mut self, region: Pixels, [r, g, b, a]: [u8; 4]) {
+        let background = [r, g, b, 255].map(|v| times(v, a));
+        self.rows(region).for_each(|row| self.data[row].fill(background));
+    }
+
+    /// Copies a part of the canvas into a picture of the same size. There,
+    /// the colours are not multiplied with the opacity.
+    pub(crate) fn copy(&self, region: Pixels, to: &mut [u8]) {
+        let (to, _) = to.as_chunks_mut::<4>();
+        for row in self.rows(region) {
+            for (out, &[r, g, b, a]) in to[row.clone()].iter_mut().zip(&self.data[row]) {
+                let of =
+                    |v: u8| (u32::from(v) * 255 + u32::from(a) / 2).checked_div(u32::from(a)).unwrap_or(0).min(255);
+                *out = if a == 255 { [r, g, b, a] } else { [of(r) as u8, of(g) as u8, of(b) as u8, a] };
+            }
         }
-        out
     }
 
-    /// Paints the items. `view` is from default user space to pixels.
+    /// Paints what touches a part of the canvas. `view` is from default user
+    /// space to pixels, and `boxes` are the pixels that the items can touch.
     /// Returns whether everything was painted.
-    pub(crate) fn paint(&mut self, picture: &Picture, view: &Matrix) -> bool {
-        let mut clip = (None, Rc::new(Mask { area: self.all, coverage: None }));
-        for item in &picture.items {
+    pub(crate) fn paint(
+        &mut self,
+        picture: &Picture,
+        boxes: &[Pixels],
+        view: &Matrix,
+        region: Pixels,
+        rasters: &mut Rasters,
+    ) -> bool {
+        self.region = region;
+        self.masks.clear();
+        self.recent.clear();
+        let mut clip = (None, Rc::new(Mask { area: region, coverage: None }));
+        for (item, area) in picture.items.iter().zip(boxes) {
+            if item.opacity <= 0.0 || area.intersection(&region).is_empty() {
+                continue;
+            }
             if self.work == 0 {
                 return false;
             }
             if clip.0 != item.clip {
                 clip = (item.clip, self.mask(picture, item.clip, view));
             }
-            if !clip.1.area.is_empty() && item.opacity > 0.0 {
-                self.item(item, &clip.1, &item.matrix.then(view));
+            if !clip.1.area.is_empty() {
+                self.item(item, &clip.1, &item.matrix.then(view), rasters);
             }
         }
         true
@@ -138,7 +188,7 @@ impl Canvas {
         let mut missing = Vec::new();
         let mut at = clip;
         let mut mask = loop {
-            let Some(index) = at else { break Rc::new(Mask { area: self.all, coverage: None }) };
+            let Some(index) = at else { break Rc::new(Mask { area: self.region, coverage: None }) };
             if let Some(mask) = self.masks.get(&index) {
                 break Rc::clone(mask);
             }
@@ -192,7 +242,7 @@ impl Canvas {
         Mask { area, coverage: Some(coverage) }
     }
 
-    fn item(&mut self, item: &Item, clip: &Mask, matrix: &Matrix) {
+    fn item(&mut self, item: &Item, clip: &Mask, matrix: &Matrix, rasters: &mut Rasters) {
         match &item.shape {
             Shape::Fill { path, rule } => {
                 let polygons = path.transformed(matrix).polygons(TOLERANCE);
@@ -217,8 +267,7 @@ impl Canvas {
                 }
                 self.polygons(&polygons, Rule::NonZero, clip, item);
             }
-            Shape::Image(image) => self.image(image, false, clip, matrix, item),
-            Shape::Stencil(image) => self.image(image, true, clip, matrix, item),
+            Shape::Image(image) | Shape::Stencil(image) => self.image(image, clip, matrix, item, rasters),
         }
     }
 
@@ -252,7 +301,7 @@ impl Canvas {
     }
 
     /// Paints an image into the unit square of `matrix` (8.9.5.1).
-    fn image(&mut self, image: &DecodedImage, is_stencil: bool, clip: &Mask, matrix: &Matrix, item: &Item) {
+    fn image(&mut self, image: &SharedImage, clip: &Mask, matrix: &Matrix, item: &Item, rasters: &mut Rasters) {
         let (matrix, is_whole) = fitted(matrix);
         let Some(inverse) = matrix.inverse() else { return };
         let corners = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].map(|(x, y)| matrix.apply(x, y));
@@ -263,18 +312,13 @@ impl Canvas {
         }
         let length = |x: f64, y: f64| x.hypot(y).ceil().clamp(1.0, 1e6) as usize;
         let size = [length(matrix.a, matrix.b), length(matrix.c, matrix.d)];
-        self.work = self.work.saturating_sub(u64::from(image.width) * u64::from(image.height));
-        let source = if is_stencil {
-            let [r, g, b] = item.color;
-            Source { colors: None, plain: [r, g, b, 255], mask: Some(mask(image, Kind::Stencil, size)) }
-        } else {
-            let kind = |is_soft: bool| if is_soft { Kind::Soft } else { Kind::Stencil };
-            let mask = image.mask.as_ref().map(|m| mask(&m.image, kind(m.is_soft), size));
-            Source { colors: Some(colors(image, size)), plain: [0; 4], mask }
-        };
+        let is_stencil = matches!(item.shape, Shape::Stencil(_));
+        let raster = rasters.get(image, is_stencil, size, &mut self.work);
+        let [r, g, b] = item.color;
+        let plain = [r, g, b, 255];
         let color = |x: i32, y: i32| {
             let (u, v) = inverse.apply(f64::from(x) + 0.5, f64::from(y) + 0.5);
-            source.at(u, 1.0 - v)
+            raster.at(u, 1.0 - v, plain)
         };
         let mut paint = |row: Row<'_>| self.row(&row, clip, color, part(item.opacity));
         if is_whole {
@@ -285,19 +329,72 @@ impl Canvas {
     }
 }
 
-struct Source {
+/// An image in the resolution of the picture.
+struct ImageRaster {
+    /// Stencil masks have none.
     colors: Option<Raster<4>>,
-    plain: [u8; 4],
     mask: Option<Raster<1>>,
 }
 
-impl Source {
-    fn at(&self, x: f64, y: f64) -> [u8; 4] {
-        let color = self.colors.as_ref().map_or(self.plain, |c| c.at(x, y));
+impl ImageRaster {
+    fn new(image: &DecodedImage, is_stencil: bool, size: [usize; 2]) -> Self {
+        if is_stencil {
+            return Self { colors: None, mask: Some(mask(image, Kind::Stencil, size)) };
+        }
+        let kind = |is_soft: bool| if is_soft { Kind::Soft } else { Kind::Stencil };
+        let mask = image.mask.as_ref().map(|m| mask(&m.image, kind(m.is_soft), size));
+        Self { colors: Some(colors(image, size)), mask }
+    }
+
+    /// `plain` is the colour of stencil masks.
+    fn at(&self, x: f64, y: f64, plain: [u8; 4]) -> [u8; 4] {
+        let color = self.colors.as_ref().map_or(plain, |c| c.at(x, y));
         self.mask.as_ref().map_or(color, |mask| {
             let [part] = mask.at(x, y);
             color.map(|v| times(v, part))
         })
+    }
+
+    fn bytes(&self) -> usize {
+        self.colors.as_ref().map_or(0, Raster::bytes) + self.mask.as_ref().map_or(0, Raster::bytes)
+    }
+}
+
+/// The number of an image, whether it is a stencil mask, and the size.
+type RasterKey = (u64, bool, [usize; 2]);
+
+/// Images in the sizes that are needed, as long as they are in the picture.
+#[derive(Default)]
+pub(crate) struct Rasters {
+    kept: HashMap<RasterKey, Rc<ImageRaster>>,
+    bytes: usize,
+}
+
+impl Rasters {
+    fn get(&mut self, shared: &SharedImage, is_stencil: bool, size: [usize; 2], work: &mut u64) -> Rc<ImageRaster> {
+        let image = &shared.image;
+        // More pixels than samples make no difference.
+        let mask = image.mask.as_ref().map_or((0, 0), |m| (m.image.width, m.image.height));
+        let most = [image.width.max(mask.0), image.height.max(mask.1)];
+        let size = [size[0].min(most[0] as usize), size[1].min(most[1] as usize)];
+        let key = (shared.number, is_stencil, size);
+        if let Some(raster) = self.kept.get(&key) {
+            return Rc::clone(raster);
+        }
+        *work = work.saturating_sub(u64::from(image.width) * u64::from(image.height));
+        let raster = Rc::new(ImageRaster::new(image, is_stencil, size));
+        if self.bytes + raster.bytes() <= MAX_RASTERS {
+            self.bytes += raster.bytes();
+            self.kept.insert(key, Rc::clone(&raster));
+        }
+        raster
+    }
+
+    /// Forgets what is not in the picture any more.
+    pub(crate) fn keep(&mut self, picture: &Picture) {
+        let numbers: BTreeSet<u64> = picture.items.iter().filter_map(Item::image).collect();
+        self.kept.retain(|(number, ..), _| numbers.contains(number));
+        self.bytes = self.kept.values().map(|raster| raster.bytes()).sum();
     }
 }
 
@@ -329,14 +426,15 @@ fn fitted(m: &Matrix) -> (Matrix, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::path::Step;
+    use crate::changes::Layout;
+    use crate::path::{Path, Step};
 
     const ONE: Matrix = Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 };
 
-    fn rect(x: f64, y: f64, w: f64, h: f64) -> Rc<Path> {
+    fn rect(x: f64, y: f64, w: f64, h: f64) -> Rc<SharedPath> {
         let mut path = Path::default();
         path.add_rect(x, y, w, h);
-        Rc::new(path)
+        path.shared()
     }
 
     fn item(x: f64, y: f64, w: f64, h: f64, color: Rgb) -> Item {
@@ -344,10 +442,22 @@ mod tests {
         Item { shape, matrix: ONE, color, opacity: 1.0, clip: None }
     }
 
+    fn canvas(picture: &Picture, background: [u8; 4], work: u64) -> (bool, Vec<u8>) {
+        let all = Pixels { left: 0, top: 0, right: 4, bottom: 2 };
+        let mut canvas = Canvas::new(all);
+        canvas.work = work;
+        canvas.clear(all, background);
+        let boxes = Layout::new(picture, &ONE, all).boxes;
+        let is_complete = canvas.paint(picture, &boxes, &ONE, all, &mut Rasters::default());
+        let mut out = vec![0; 32];
+        canvas.copy(all, &mut out);
+        (is_complete, out)
+    }
+
     fn painted(item: Item, clips: Vec<Clip>, background: [u8; 4]) -> Vec<[u8; 4]> {
-        let mut canvas = Canvas::new(4, 2, background, u64::MAX);
-        assert!(canvas.paint(&Picture { items: vec![item], clips }, &ONE));
-        canvas.finish().as_chunks::<4>().0.to_vec()
+        let (is_complete, out) = canvas(&Picture { items: vec![item], clips }, background, u64::MAX);
+        assert!(is_complete);
+        out.as_chunks::<4>().0.to_vec()
     }
 
     #[test]
@@ -372,7 +482,7 @@ mod tests {
         let wedge = Path { steps: vec![Step::Move((0.0, 0.0)), Step::Line((2.0, 0.0)), Step::Line((0.0, 2.0))] };
         let clips = vec![
             Clip { outer: None, area: vec![(rect(0.0, 0.0, 1.5, 0.5), ONE, Rule::NonZero)] },
-            Clip { outer: Some(0), area: vec![(Rc::new(wedge), ONE, Rule::NonZero)] },
+            Clip { outer: Some(0), area: vec![(wedge.shared(), ONE, Rule::NonZero)] },
         ];
         let out = painted(Item { clip: Some(1), ..green.clone() }, clips, [0; 4]);
         let parts: Vec<u8> = out.iter().map(|p| p[3]).collect();
@@ -397,7 +507,7 @@ mod tests {
     fn the_work_is_limited() {
         let items = vec![item(0.0, 0.0, 4.0, 2.0, [0; 3]); 10];
         let picture = Picture { items, clips: Vec::new() };
-        assert!(!Canvas::new(4, 2, [0; 4], 20).paint(&picture, &ONE));
-        assert!(Canvas::new(4, 2, [0; 4], 100).paint(&picture, &ONE));
+        assert!(!canvas(&picture, [0; 4], 20).0);
+        assert!(canvas(&picture, [0; 4], 100).0);
     }
 }

@@ -2,19 +2,23 @@
 //! they paint. Whatever is damaged or not possible is left out with a
 //! warning, and the rest goes on.
 
-use crate::canvas::{Area, Clip, Item, Picture, Shape};
+use crate::canvas::{Area, Clip, Item, Picture, Shape, SharedImage};
+use crate::changes::hash_of;
 use crate::color::{self, Rgb};
-use crate::path::{Path, Point, Step};
+use crate::path::{Path, Point, SharedPath, Step};
 use crate::raster::Rule;
 use crate::stroke::{Cap, Join, Style};
 use crate::{RenderFont, Warning};
 use telchar_document::{
     ColorSpace, DecodedImage, Document, DrawnFont, DrawnGlyph, Layers, Matrix, Operation, Rect, parse_damaged_content,
 };
+use telchar_file::ObjectKey;
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Object, ObjectId, Result, Stream};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::Hash;
 use std::rc::Rc;
+use std::sync::Arc;
 
 /// How deep form XObjects can be nested.
 const MAX_DEPTH: usize = 28;
@@ -100,11 +104,54 @@ impl State {
 /// A font with the outlines that were necessary so far.
 #[derive(Debug)]
 struct LoadedFont {
-    font: DrawnFont,
-    outlines: RefCell<HashMap<u16, Rc<Path>>>,
+    font: Arc<DrawnFont>,
+    /// `None` if a glyph is damaged.
+    outlines: RefCell<HashMap<u16, Option<Rc<SharedPath>>>>,
     /// The font of the caller that takes the place of one that is not
     /// embedded.
     substitute: Option<usize>,
+}
+
+/// How to recognize a font.
+enum FontKey {
+    Object(ObjectKey),
+    /// A font of a page that is not written.
+    Unwritten(Arc<DrawnFont>),
+}
+
+impl PartialEq for FontKey {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Object(a), Self::Object(b)) => a == b,
+            (Self::Unwritten(a), Self::Unwritten(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+/// What one picture has read and the next one can use again. Whatever it
+/// does not use is forgotten.
+#[derive(Default)]
+pub(crate) struct Cache {
+    fonts: Vec<(FontKey, Rc<LoadedFont>)>,
+    images: HashMap<ObjectKey, Rc<SharedImage>>,
+    /// Images without a key, such as inline images, by a hash of their
+    /// samples.
+    others: HashMap<u64, Rc<SharedImage>>,
+    last_number: u64,
+}
+
+impl Cache {
+    /// Other options can have other fonts in place of those that are not
+    /// embedded.
+    pub(crate) fn forget_fonts(&mut self) {
+        self.fonts.clear();
+    }
+
+    fn number(&mut self, image: DecodedImage) -> Rc<SharedImage> {
+        self.last_number += 1;
+        Rc::new(SharedImage { image, number: self.last_number })
+    }
 }
 
 /// A content stream while it is carried out.
@@ -126,14 +173,18 @@ struct Run<'r> {
     spaces: BTreeMap<Vec<u8>, Rc<ColorSpace>>,
 }
 
-pub(crate) struct Interpreter<'d, 'a> {
+pub(crate) struct Interpreter<'d, 'a, 'c> {
     doc: &'d Document<'a>,
     layers: Option<Layers>,
     supplied: &'d [RenderFont],
-    pub(crate) picture: Picture,
-    pub(crate) warnings: Vec<Warning>,
+    /// From the last picture.
+    last: Cache,
+    /// For the next one.
+    cache: &'c mut Cache,
+    picture: Picture,
+    warnings: Vec<Warning>,
     fonts: BTreeMap<ObjectId, Option<Rc<LoadedFont>>>,
-    images: BTreeMap<ObjectId, Option<Rc<DecodedImage>>>,
+    images: BTreeMap<ObjectId, Option<Rc<SharedImage>>>,
     image_bytes: usize,
     active: BTreeSet<ObjectId>,
     operations: usize,
@@ -156,12 +207,16 @@ fn name(op: &Operation) -> Result<&[u8]> {
     Ok(name.ok_or_else(|| bad(format!("{} needs a name (Annex A)", op.operator_str())))?.as_bytes())
 }
 
-impl<'d, 'a> Interpreter<'d, 'a> {
-    pub(crate) fn new(doc: &'d Document<'a>, supplied: &'d [RenderFont]) -> Self {
+impl<'d, 'a, 'c> Interpreter<'d, 'a, 'c> {
+    pub(crate) fn new(doc: &'d Document<'a>, supplied: &'d [RenderFont], cache: &'c mut Cache) -> Self {
+        let last = std::mem::take(cache);
+        cache.last_number = last.last_number;
         let mut out = Self {
             doc,
             layers: None,
             supplied,
+            last,
+            cache,
             picture: Picture::default(),
             warnings: Vec::new(),
             fonts: BTreeMap::new(),
@@ -186,6 +241,10 @@ impl<'d, 'a> Interpreter<'d, 'a> {
 
     pub(crate) fn damaged(&mut self, error: &Error) {
         self.warn(error.kind.clause(), error.message.clone());
+    }
+
+    pub(crate) fn finish(self) -> (Picture, Vec<Warning>) {
+        (self.picture, self.warnings)
     }
 
     /// The content of a page.
@@ -295,7 +354,8 @@ impl<'d, 'a> Interpreter<'d, 'a> {
             b"BI" => {
                 if let Some(mut image) = op.inline_image().filter(|_| visible) {
                     self.name_resource(run, &mut image)?;
-                    let image = Rc::new(self.doc.decoded_image(&image)?);
+                    let image = self.doc.decoded_image(&image)?;
+                    let image = self.other_image(image);
                     self.image(run, &image);
                 }
             }
@@ -436,7 +496,7 @@ impl<'d, 'a> Interpreter<'d, 'a> {
         if matches!(operator, b"s" | b"b" | b"b*") {
             run.path.steps.push(Step::Close);
         }
-        let path = Rc::new(std::mem::take(&mut run.path));
+        let path = std::mem::take(&mut run.path).shared();
         let clip = run.clip.take();
         if visible && !path.steps.is_empty() {
             let rule = match operator {
@@ -473,6 +533,10 @@ impl<'d, 'a> Interpreter<'d, 'a> {
             }
             return Ok(());
         }
+        let key = self.doc.file().object_key(id);
+        if let Some(image) = key.as_ref().and_then(|key| self.last.images.get(key)).cloned() {
+            return self.add_image(run, id, key, image);
+        }
         let Some(IndirectBody::Stream(stream)) = self.doc.file().get(id)? else {
             return Err(bad("an XObject shall be a stream (8.8)"));
         };
@@ -481,18 +545,40 @@ impl<'d, 'a> Interpreter<'d, 'a> {
             Some(b"Image") => {
                 // Damaged images give only one warning.
                 self.images.insert(id, None);
-                let image = Rc::new(self.doc.decoded_image(&stream)?);
-                self.image_bytes += image.data.len();
-                if self.image_bytes > MAX_IMAGES {
-                    return Err(Error::new(ErrorKind::LimitExceeded, "the images of the page are too large together"));
-                }
-                self.images.insert(id, Some(Rc::clone(&image)));
-                self.image(run, &image);
-                Ok(())
+                let image = self.doc.decoded_image(&stream)?;
+                let image = if key.is_some() { self.cache.number(image) } else { self.other_image(image) };
+                self.add_image(run, id, key, image)
             }
             Some(b"Form") => self.form(run, id, &stream),
             _ => Err(bad("an XObject shall be an image or a form (8.8)")),
         }
+    }
+
+    /// Paints an image object for the first time on this page.
+    fn add_image(&mut self, run: &Run<'_>, id: ObjectId, key: Option<ObjectKey>, image: Rc<SharedImage>) -> Result<()> {
+        self.images.insert(id, None);
+        self.image_bytes += image.image.data.len();
+        if self.image_bytes > MAX_IMAGES {
+            return Err(Error::new(ErrorKind::LimitExceeded, "the images of the page are too large together"));
+        }
+        self.images.insert(id, Some(Rc::clone(&image)));
+        if let Some(key) = key {
+            self.cache.images.insert(key, Rc::clone(&image));
+        }
+        self.image(run, &image);
+        Ok(())
+    }
+
+    /// An image without a key. It is compared with those of the last picture.
+    fn other_image(&mut self, image: DecodedImage) -> Rc<SharedImage> {
+        let hash = hash_of(|to| (image.width, image.height, &image.data).hash(to));
+        let same = [&self.cache.others, &self.last.others].into_iter().find_map(|images| {
+            let found = images.get(&hash).filter(|old| old.image == image);
+            found.cloned()
+        });
+        let shared = same.unwrap_or_else(|| self.cache.number(image));
+        self.cache.others.insert(hash, Rc::clone(&shared));
+        shared
     }
 
     fn form(&mut self, run: &Run<'_>, id: ObjectId, form: &Stream) -> Result<()> {
@@ -504,7 +590,7 @@ impl<'d, 'a> Interpreter<'d, 'a> {
             state.ctm = Matrix { a, b, c, d, e, f }.then(&state.ctm);
         }
         if let &[a, b, c, d] = self.numbers(&form.dict, "BBox")?.as_slice() {
-            let area = vec![(Rc::new(Path::rect(&Rect::new(a, b, c, d))), state.ctm, Rule::NonZero)];
+            let area = vec![(Path::rect(&Rect::new(a, b, c, d)).shared(), state.ctm, Rule::NonZero)];
             self.clip(&mut state, area);
         }
         if self.entry(&form.dict, "Group")?.as_dictionary().is_some() {
@@ -540,9 +626,9 @@ impl<'d, 'a> Interpreter<'d, 'a> {
         Ok(())
     }
 
-    fn image(&mut self, run: &Run<'_>, image: &Rc<DecodedImage>) {
+    fn image(&mut self, run: &Run<'_>, image: &Rc<SharedImage>) {
         let matrix = run.state.ctm;
-        match &image.color_space {
+        match &image.image.color_space {
             None => self.add(&run.state, Shape::Stencil(Rc::clone(image)), matrix, false),
             Some(space) => {
                 self.check_space(space);
@@ -633,22 +719,44 @@ impl<'d, 'a> Interpreter<'d, 'a> {
         if let Some(id) = id {
             self.fonts.insert(id, None);
         }
-        let font = DrawnFont::read(self.doc, &self.dictionary(object)?)?;
-        let mut substitute = None;
-        if font.is_type3() {
+        let unwritten = id.and_then(|id| self.doc.unwritten_font(id)).map(Arc::clone);
+        let key = match &unwritten {
+            Some(font) => Some(FontKey::Unwritten(Arc::clone(font))),
+            None => id.and_then(|id| self.doc.file().object_key(id)).map(FontKey::Object),
+        };
+        let known = key.as_ref().and_then(|key| self.last.fonts.iter().find(|(old, _)| old == key));
+        let font = match known {
+            Some((_, font)) => Rc::clone(font),
+            None => {
+                let font = match unwritten {
+                    Some(font) => font,
+                    None => Arc::new(DrawnFont::read(self.doc, &self.dictionary(object)?)?),
+                };
+                let substitute = if font.is_embedded() || font.is_type3() { None } else { self.substitute(&font) };
+                Rc::new(LoadedFont { font, outlines: RefCell::default(), substitute })
+            }
+        };
+        if font.font.is_type3() {
             self.warn("9.6.4", "Type 3 fonts are not drawn yet, boxes show where the text is");
-        } else if !font.is_embedded() {
-            let is_named = |f: &RenderFont| f.name.as_ref().is_some_and(|n| n.eq_ignore_ascii_case(font.name()));
-            substitute = self.supplied.iter().position(is_named);
-            substitute = substitute.or_else(|| self.supplied.iter().position(|f| f.name.is_none()));
-            let what = if substitute.is_some() { "another font is used" } else { "boxes show where the text is" };
-            self.warn("9.9", format!("the font {} is not embedded, {what}", font.name()));
+        } else if !font.font.is_embedded() {
+            let is_boxes = font.substitute.is_none();
+            let what = if is_boxes { "boxes show where the text is" } else { "another font is used" };
+            self.warn("9.9", format!("the font {} is not embedded, {what}", font.font.name()));
         }
-        let font = Some(Rc::new(LoadedFont { font, outlines: RefCell::default(), substitute }));
+        if let Some(key) = key {
+            self.cache.fonts.push((key, Rc::clone(&font)));
+        }
         if let Some(id) = id {
-            self.fonts.insert(id, font.clone());
+            self.fonts.insert(id, Some(Rc::clone(&font)));
         }
-        Ok(font)
+        Ok(Some(font))
+    }
+
+    /// The font of the caller in place of one that is not embedded.
+    fn substitute(&self, font: &DrawnFont) -> Option<usize> {
+        let is_named = |f: &RenderFont| f.name.as_ref().is_some_and(|n| n.eq_ignore_ascii_case(font.name()));
+        let named = self.supplied.iter().position(is_named);
+        named.or_else(|| self.supplied.iter().position(|f| f.name.is_none()))
     }
 
     /// Shows strings, and moves the text matrix (9.4.4).
@@ -701,16 +809,19 @@ impl<'d, 'a> Interpreter<'d, 'a> {
     /// Paints glyphs whose matrices are from glyph space to user space.
     fn glyphs(&mut self, run: &mut Run<'_>, font: &LoadedFont, shown: &[(DrawnGlyph, Matrix)], visible: bool) {
         if font.font.is_embedded() {
-            self.load_outlines(font, shown);
+            load_outlines(font, shown);
         }
         let mode = run.state.text.mode;
         for (glyph, matrix) in shown {
             let is_blank = glyph.text.as_ref().is_some_and(|t| t.chars().all(char::is_whitespace));
-            let drawn: Vec<(Rc<Path>, Matrix)> = match (glyph.glyph, font.substitute) {
+            let drawn: Vec<(Rc<SharedPath>, Matrix)> = match (glyph.glyph, font.substitute) {
                 // A space needs no box for missing glyphs.
                 (Some(0), _) if is_blank => Vec::new(),
                 (Some(number), _) => {
-                    let path = font.outlines.borrow().get(&number).cloned();
+                    let path = font.outlines.borrow().get(&number).cloned().flatten();
+                    if path.is_none() {
+                        self.warn("9.9", format!("a glyph of the font {} is damaged", font.font.name()));
+                    }
                     path.map(|p| (p, Matrix::translate(-glyph.origin.0, -glyph.origin.1))).into_iter().collect()
                 }
                 (None, Some(index)) => self.substituted(index, glyph),
@@ -733,7 +844,7 @@ impl<'d, 'a> Interpreter<'d, 'a> {
                 }
                 if visible && matches!(mode, 1 | 2 | 5 | 6) {
                     // The line width is in user space.
-                    let path = Rc::new(path.transformed(&user));
+                    let path = path.transformed(&user).shared();
                     let (style, adjusted) = (Rc::clone(&run.state.style), run.state.adjusted);
                     self.add(&run.state, Shape::Stroke { path, style, adjusted }, run.state.ctm, true);
                 }
@@ -746,24 +857,9 @@ impl<'d, 'a> Interpreter<'d, 'a> {
         }
     }
 
-    fn load_outlines(&mut self, font: &LoadedFont, shown: &[(DrawnGlyph, Matrix)]) {
-        let mut outlines = font.outlines.borrow_mut();
-        let used: BTreeSet<u16> = shown.iter().filter_map(|(g, _)| g.glyph).collect();
-        let missing: Vec<u16> = used.into_iter().filter(|g| !outlines.contains_key(g)).collect();
-        if missing.is_empty() {
-            return;
-        }
-        for (glyph, outline) in missing.iter().zip(font.font.outlines(&missing)) {
-            if outline.is_none() {
-                self.warn("9.9", format!("a glyph of the font {} is damaged", font.font.name()));
-            }
-            outlines.insert(*glyph, Rc::new(outline.as_ref().map(Path::of_outline).unwrap_or_default()));
-        }
-    }
-
     /// The characters of a glyph in a font that the caller has supplied. They
     /// are narrowed if they are wider than the glyph.
-    fn substituted(&mut self, index: usize, glyph: &DrawnGlyph) -> Vec<(Rc<Path>, Matrix)> {
+    fn substituted(&mut self, index: usize, glyph: &DrawnGlyph) -> Vec<(Rc<SharedPath>, Matrix)> {
         let font = &self.supplied[index].font;
         let em = f64::from(font.metrics().units_per_em);
         let mut width = 0.0;
@@ -772,7 +868,7 @@ impl<'d, 'a> Interpreter<'d, 'a> {
             let number = font.glyph_index(c).unwrap_or(0);
             if let Ok(outline) = font.outline(number) {
                 let position = Matrix { a: 1.0 / em, b: 0.0, c: 0.0, d: 1.0 / em, e: width, f: 0.0 };
-                out.push((Rc::new(Path::of_outline(&outline)), position));
+                out.push((Path::of_outline(&outline).shared(), position));
             }
             width += f64::from(font.advance(number)) / em;
         }
@@ -788,7 +884,7 @@ impl<'d, 'a> Interpreter<'d, 'a> {
         let (low, high) = if glyph.origin == (0.0, 0.0) { (0.0, 0.5) } else { (area.lly, area.ury) };
         let space = area.width() * 0.05;
         let rect = Rect { llx: area.llx + space, lly: low, urx: area.urx - space, ury: high };
-        let shape = Shape::Fill { path: Rc::new(Path::rect(&rect)), rule: Rule::NonZero };
+        let shape = Shape::Fill { path: Path::rect(&rect).shared(), rule: Rule::NonZero };
         let mut light = state.clone();
         light.group *= 0.3;
         self.add(&light, shape, matrix.then(&state.ctm), false);
@@ -866,4 +962,15 @@ fn construct(run: &mut Run<'_>, op: &Operation) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Reads the outlines that are missing for some glyphs, all at once.
+fn load_outlines(font: &LoadedFont, shown: &[(DrawnGlyph, Matrix)]) {
+    let mut outlines = font.outlines.borrow_mut();
+    let used: BTreeSet<u16> = shown.iter().filter_map(|(g, _)| g.glyph).collect();
+    let missing: Vec<u16> = used.into_iter().filter(|g| !outlines.contains_key(g)).collect();
+    if !missing.is_empty() {
+        let found = font.font.outlines(&missing);
+        outlines.extend(missing.into_iter().zip(found.iter().map(|o| Some(Path::of_outline(o.as_ref()?).shared()))));
+    }
 }

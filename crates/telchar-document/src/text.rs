@@ -4,6 +4,7 @@
 //! (9.10.3) and the text operators (9.3, 9.4).
 
 use crate::content::ContentBuilder;
+use crate::drawing::DrawnFont;
 use crate::marked::SpanProperties;
 use crate::simple_font::{SimpleFont, free_code};
 use telchar_filters::flate_stream;
@@ -12,6 +13,7 @@ use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, O
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::ops::Range;
+use std::sync::{Arc, OnceLock};
 
 /// A font registered with a [`crate::DocumentBuilder`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -112,6 +114,9 @@ pub(crate) struct EmbeddedFont {
     vertical: BTreeSet<u16>,
     /// The metadata stream of the font program.
     pub(crate) metadata: Option<ObjectId>,
+    /// The font for drawing pages that are not written, until further
+    /// glyphs are used.
+    pub(crate) drawn: OnceLock<Vec<(ObjectId, Arc<DrawnFont>)>>,
 }
 
 impl EmbeddedFont {
@@ -131,7 +136,13 @@ impl EmbeddedFont {
             vertical_id: None,
             vertical: BTreeSet::new(),
             metadata: None,
+            drawn: OnceLock::new(),
         })
+    }
+
+    /// The font dictionaries.
+    pub(crate) fn ids(&self) -> impl Iterator<Item = ObjectId> {
+        std::iter::once(self.id).chain(self.vertical_id)
     }
 
     /// A font with codes of one byte (see [`crate::simple_font`]).
@@ -160,6 +171,9 @@ impl EmbeddedFont {
 
     /// The Type 0 font dictionary for vertical writing.
     pub(crate) fn vertical_id(&mut self, reserve: impl FnOnce() -> ObjectId) -> ObjectId {
+        if self.vertical_id.is_none() {
+            self.drawn = OnceLock::new();
+        }
         *self.vertical_id.get_or_insert_with(reserve)
     }
 
@@ -181,12 +195,12 @@ impl EmbeddedFont {
                 )
             })?;
             self.aliases.insert(what.clone(), code);
-            self.used.insert(code, what);
+            self.assign(code, what);
             return Ok(code);
         }
         match self.used.get(&g) {
             None => {
-                self.used.insert(g, what);
+                self.assign(g, what);
                 return Ok(g);
             }
             Some(existing) if *existing == what => return Ok(g),
@@ -204,8 +218,19 @@ impl EmbeddedFont {
         let code =
             code.ok_or_else(|| Error::new(ErrorKind::LimitExceeded, "no free character codes left in the font"))?;
         self.aliases.insert(what.clone(), code);
-        self.used.insert(code, what);
+        self.assign(code, what);
         Ok(code)
+    }
+
+    fn assign(&mut self, code: u16, what: (u16, String)) {
+        self.used.insert(code, what);
+        self.drawn = OnceLock::new();
+    }
+
+    fn use_vertically(&mut self, code: u16) {
+        if self.vertical.insert(code) {
+            self.drawn = OnceLock::new();
+        }
     }
 
     /// The used glyphs, without duplicates.
@@ -246,7 +271,7 @@ impl EmbeddedFont {
         for c in text.chars() {
             let g = self.font.vertical_form(self.glyph(c)?);
             let code = self.code_for(g, c.encode_utf8(&mut [0; 4]))?;
-            self.vertical.insert(code);
+            self.use_vertically(code);
             codes.push(code);
             glyphs.push(g);
         }
@@ -294,7 +319,7 @@ impl EmbeddedFont {
             let mut add = |g: u16, part: &str| -> Result<()> {
                 let code = self.code_for(g, part)?;
                 if vertical {
-                    self.vertical.insert(code);
+                    self.use_vertically(code);
                 }
                 glyphs.push(g);
                 codes.push(code);

@@ -94,6 +94,10 @@ impl<const N: usize> Reducer<N> {
 }
 
 impl<const N: usize> Raster<N> {
+    pub(crate) fn bytes(&self) -> usize {
+        self.data.len() * N
+    }
+
     /// The value at a position from (0, 0), the upper left corner, to (1, 1).
     pub(crate) fn at(&self, x: f64, y: f64) -> [u8; N] {
         let axis = |v: f64, length: usize, smooth: bool| {

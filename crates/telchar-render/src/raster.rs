@@ -11,6 +11,9 @@ const ROWS: usize = 16;
 const THINNEST: f64 = 1.0 / ROWS as f64;
 /// Larger coordinates are far outside of every picture.
 const FAR: f64 = 1e7;
+/// A whole pixel in a thin row. Sums of whole numbers do not depend on where
+/// they begin, so that parts of a picture are the same as the whole.
+const WHOLE: i32 = 4096;
 
 /// Whole pixels: the first ones, and the ones behind the last ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,13 +99,14 @@ pub(crate) fn fill(polygons: &[Vec<Point>], rule: Rule, bounds: Pixels, paint: &
     if area[2] - area[0] < THINNEST || area[3] - area[1] < THINNEST {
         return fill_pixels(inside, paint);
     }
+    const FULL: i32 = WHOLE * ROWS as i32;
     let edges = edges(polygons, inside);
     let (left, width) = (f64::from(inside.left), inside.width());
     let mut next = 0;
     let mut active: Vec<usize> = Vec::new();
     let mut crossings: Vec<(f64, i32)> = Vec::new();
     // How much the covered part grows from pixel to pixel.
-    let mut growth = vec![0f32; width + 2];
+    let mut growth = vec![0i32; width + 2];
     let mut coverage = vec![0u8; width];
     for y in inside.top..inside.bottom {
         let (top, bottom) = (f64::from(y), f64::from(y + 1));
@@ -136,9 +140,10 @@ pub(crate) fn fill(polygons: &[Vec<Point>], rule: Rule, bounds: Pixels, paint: &
                     (false, true) => start = x,
                     (true, false) if x > start => {
                         touched = (touched.0.min(start as usize), touched.1.max(x.ceil() as usize));
-                        for (x, sign) in [(start, 1.0), (x, -1.0)] {
-                            let (pixel, part) = (x as usize, (x - x.floor()) as f32);
-                            growth[pixel] += sign * (1.0 - part);
+                        for (x, sign) in [(start, 1), (x, -1)] {
+                            let pixel = x as usize;
+                            let part = ((x - pixel as f64) * f64::from(WHOLE) + 0.5) as i32;
+                            growth[pixel] += sign * (WHOLE - part);
                             growth[pixel + 1] += sign * part;
                         }
                     }
@@ -148,12 +153,12 @@ pub(crate) fn fill(polygons: &[Vec<Point>], rule: Rule, bounds: Pixels, paint: &
         }
         let (from, to) = (touched.0, touched.1.min(width));
         if from < to {
-            let mut sum = 0.0;
+            let mut sum = 0;
             for x in from..to {
                 sum += growth[x];
-                coverage[x] = (sum * (255.0 / ROWS as f32) + 0.5) as u8;
+                coverage[x] = ((sum * 255 + FULL / 2) / FULL) as u8;
             }
-            growth[from..to + 2].fill(0.0);
+            growth[from..to + 2].fill(0);
             paint(Row { y, x: inside.left + from as i32, coverage: &coverage[from..to] });
         }
     }

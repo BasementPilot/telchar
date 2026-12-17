@@ -2,6 +2,7 @@
 //! (ISO 32000-2 7.5.4 to 7.5.8).
 
 use crate::header::{Header, Version, parse_header, rfind};
+use crate::identity::{Identity, ObjectKey};
 use crate::security::{Credential, EncryptionInfo, Security};
 use crate::writer::FileWriter;
 use crate::xref::{XrefEntry, XrefSection, XrefStreamLayout, parse_xref_section, parse_xref_stream_data};
@@ -70,36 +71,56 @@ pub struct PdfFile<'a> {
     object_streams: RefCell<BTreeMap<u32, Rc<ObjectStream>>>,
     security: Option<Security>,
     /// The objects of a file that was never written.
-    memory: Option<BTreeMap<u32, IndirectBody>>,
+    memory: Option<Memory<'a>>,
+    identity: Identity,
 }
 
-impl PdfFile<'static> {
-    /// The objects of a writer as a file that exists only in memory: they
-    /// can be read, but there are no bytes. Objects that are reserved but not
-    /// set are missing.
-    pub fn from_writer(writer: FileWriter, root: ObjectId) -> Result<Self> {
-        let version = writer.version();
-        let objects = writer.into_defined();
-        let missing = || Error::new(ErrorKind::InvalidTrailer, format!("the catalog {root} is not defined"));
-        let last = *objects.keys().next_back().filter(|_| objects.contains_key(&root.number)).ok_or_else(missing)?;
+/// The objects of a file that was never written: those of `added` hide those
+/// of `base`.
+#[derive(Debug, Clone)]
+struct Memory<'a> {
+    base: &'a FileWriter,
+    added: FileWriter,
+}
+
+impl<'a> PdfFile<'a> {
+    /// The objects of a writer and of its [`FileWriter::addition`] as a file
+    /// that exists only in memory: they can be read, but there are no bytes.
+    /// Objects that are reserved but not set are missing.
+    pub fn from_writers(base: &'a FileWriter, added: FileWriter, root: ObjectId) -> Result<Self> {
         let entry = XrefEntry::InUse { offset: 0, generation: 0 };
-        let entries: XrefSection = objects.keys().map(|&number| (number, entry)).collect();
+        let entries: XrefSection = base.defined().chain(added.defined()).map(|number| (number, entry)).collect();
+        let missing = || Error::new(ErrorKind::InvalidTrailer, format!("the catalog {root} is not defined"));
+        let last = *entries.keys().next_back().filter(|_| entries.contains_key(&root.number)).ok_or_else(missing)?;
         let trailer = Dictionary::new().with("Size", i64::from(last) + 1).with("Root", root);
         Ok(Self {
             input: &[],
-            header: Header { base: 0, version, end: 0, has_binary_comment: true },
+            header: Header { base: 0, version: base.version(), end: 0, has_binary_comment: true },
             startxref: 0,
             xref: entries.clone(),
             sections: vec![Section { offset: 0, kind: SectionKind::Table, entries, trailer, hybrid: None }],
             limits: DecodeLimits::default(),
             object_streams: RefCell::new(BTreeMap::new()),
             security: None,
-            memory: Some(objects),
+            memory: Some(Memory { base, added }),
+            identity: Identity::default(),
         })
     }
-}
 
-impl<'a> PdfFile<'a> {
+    /// A key for results that a program has calculated from an object: see
+    /// [`ObjectKey`]. `None` for objects that belong only to this file in
+    /// memory, and not to the writer behind it.
+    #[must_use]
+    pub fn object_key(&self, id: ObjectId) -> Option<ObjectKey> {
+        match &self.memory {
+            None => Some(self.identity.key(id.number)),
+            Some(memory) => {
+                memory.base.get(id).filter(|_| memory.added.get(id).is_none())?;
+                Some(memory.base.identity.key(id.number))
+            }
+        }
+    }
+
     /// Parses the header, `startxref`, and every cross-reference section and
     /// trailer reachable through `Prev` (tables, streams and hybrid files).
     ///
@@ -211,6 +232,7 @@ impl<'a> PdfFile<'a> {
             object_streams: RefCell::new(BTreeMap::new()),
             security: None,
             memory: None,
+            identity: Identity::default(),
         })
     }
 
@@ -388,8 +410,8 @@ impl<'a> PdfFile<'a> {
     }
 
     fn get_inner(&self, id: ObjectId, allow_stream_length_lookup: bool) -> Result<Option<IndirectBody>> {
-        if let Some(objects) = &self.memory {
-            return Ok(objects.get(&id.number).filter(|_| id.generation == 0).cloned());
+        if let Some(memory) = &self.memory {
+            return Ok(memory.added.get(id).or_else(|| memory.base.get(id)).cloned());
         }
         match self.entry_of(id) {
             Some(XrefEntry::InUse { offset, generation }) if generation == id.generation => {
