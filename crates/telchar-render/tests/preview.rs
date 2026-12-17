@@ -3,8 +3,9 @@
 //! as if the whole page was painted.
 
 use telchar_document::{
-    Document, DocumentBuilder, FillRule, FontId, ImageSource, Layer, LayerId, LineCap, LineJoin, Matrix, PageBuilder,
-    Rect,
+    BlendMode, ColorSpace, Document, DocumentBuilder, ExtGState, FillRule, FontId, FormBuilder, Function, ImageSource,
+    Layer, LayerId, LineCap, LineJoin, Matrix, PageBuilder, Rect, ResourceKind, Shading, SoftMask, TilingPattern,
+    TransparencyGroup, Type3Font, Type3Glyph,
 };
 use telchar_file::{FileWriter, TrailerInfo, Version};
 use telchar_fonts::Font;
@@ -36,6 +37,97 @@ struct Parts {
     fonts: [FontId; 2],
     images: Vec<ObjectId>,
     layers: [LayerId; 2],
+    special: Option<Special>,
+}
+
+/// What needs more than opaque colours.
+struct Special {
+    states: Vec<ObjectId>,
+    shadings: Vec<ObjectId>,
+    patterns: Vec<ObjectId>,
+    forms: Vec<ObjectId>,
+    font: FontId,
+}
+
+fn special(doc: &mut DocumentBuilder) -> Special {
+    let mut state = |state: ExtGState| doc.add_ext_gstate(&state).unwrap();
+    let half = state(ExtGState { fill_alpha: Some(0.5), stroke_alpha: Some(0.3), ..ExtGState::default() });
+    let multiply = state(ExtGState { blend_mode: Some(BlendMode::Multiply), ..ExtGState::default() });
+    let hue = state(ExtGState { blend_mode: Some(BlendMode::Hue), fill_alpha: Some(0.7), ..ExtGState::default() });
+    let gradient = || Function::linear(&[1.0, 0.0, 0.0], &[0.0, 0.5, 1.0]);
+    let axial = Shading::axial(ColorSpace::DeviceRgb, (50.0, 20.0), (200.0, 90.0), gradient());
+    let radial = Shading::radial(ColorSpace::DeviceRgb, (90.0, 90.0, 5.0), (150.0, 80.0, 70.0), gradient());
+    let shadings = vec![
+        doc.add_shading(&axial).unwrap(),
+        doc.add_shading(&radial.clone().with_extend(false, true)).unwrap(),
+        doc.add_shading(&radial.with_extend(false, false)).unwrap(),
+    ];
+    let mut tiles = TilingPattern::colored(Rect::from_size(9.0, 7.0), 11.3, 7.0);
+    tiles.set_matrix(Matrix::rotate(0.3));
+    let name = tiles.resources().add(ResourceKind::ExtGState, half);
+    tiles.content().fill_rgb(0.0, 0.6, 0.0).ellipse(4.0, 3.0, 4.0, 3.0).fill(FillRule::NonZero);
+    tiles.content().graphics_state(&name).rect(3.0, 1.0, 6.0, 5.0).fill(FillRule::NonZero);
+    let patterns = vec![doc.add_tiling_pattern(tiles).unwrap(), doc.add_shading_pattern(&axial, None).unwrap()];
+    let groups = [
+        TransparencyGroup::default(),
+        TransparencyGroup { knockout: true, ..TransparencyGroup::default() },
+        TransparencyGroup::isolated(ColorSpace::DeviceRgb),
+        TransparencyGroup::isolated(ColorSpace::DeviceCmyk),
+    ];
+    let forms: Vec<ObjectId> = groups
+        .into_iter()
+        .map(|group| {
+            let mut form = FormBuilder::new(Rect::from_size(120.0, 90.0));
+            form.set_group(group);
+            let [multiply, half] = [multiply, half].map(|id| form.resources().add(ResourceKind::ExtGState, id));
+            let content = form.content();
+            content.fill_rgb(0.9, 0.7, 0.2).rect(5.0, 5.0, 70.0, 60.0).fill(FillRule::NonZero);
+            content.graphics_state(&multiply).fill_rgb(0.2, 0.7, 0.9).ellipse(60.0, 50.0, 40.0, 30.0);
+            content.fill(FillRule::NonZero).graphics_state(&half).line_width(9.0);
+            content.rect(40.0, 10.0, 60.0, 50.0).fill_stroke(FillRule::NonZero);
+            doc.add_form(form).unwrap()
+        })
+        .collect();
+    let mut states = vec![half, multiply, hue];
+    let masks = [
+        SoftMask::Alpha { group: forms[2], transfer: None },
+        SoftMask::Luminosity { group: forms[2], backdrop: Some(vec![0.5, 0.5, 0.5]), transfer: None },
+    ];
+    for mask in masks {
+        states.push(doc.add_ext_gstate(&ExtGState { soft_mask: Some(mask), ..ExtGState::default() }).unwrap());
+    }
+    let mut font = Type3Font::new("Squares", 1000.0);
+    let mut glyph = Type3Glyph::uncolored(800.0, Rect::from_size(700.0, 700.0));
+    glyph.content().rect(0.0, 0.0, 700.0, 700.0).fill(FillRule::NonZero);
+    font.add_glyph('A', glyph).unwrap();
+    let mut glyph = Type3Glyph::colored(800.0, Rect::from_size(700.0, 700.0));
+    glyph.content().fill_rgb(0.5, 0.0, 0.5).ellipse(350.0, 350.0, 350.0, 300.0).fill(FillRule::NonZero);
+    font.add_glyph('B', glyph).unwrap();
+    Special { states, shadings, patterns, forms, font: doc.add_type3_font(font).unwrap() }
+}
+
+/// Like [`draw`], with shadings, patterns, groups and Type 3 glyphs.
+fn draw_special(parts: &mut Parts, page: &mut PageBuilder, r: &mut Random, [x, y, width, height]: [f64; 4]) {
+    let special = parts.special.as_ref().unwrap();
+    match r.next(5) {
+        0 => {
+            let name = page.resources().add(ResourceKind::Shading, special.shadings[r.next(special.shadings.len())]);
+            page.content().rect(x, y, width, height).clip(FillRule::NonZero).end_path().shade(&name);
+        }
+        1 | 2 => {
+            let name = page.resources().add(ResourceKind::Pattern, special.patterns[r.next(special.patterns.len())]);
+            page.content().fill_pattern(&name).stroke_pattern(&name).rect(x, y, width, height);
+            page.content().fill_stroke(FillRule::NonZero);
+        }
+        3 => {
+            let name = page.add_xobject(special.forms[r.next(special.forms.len())]);
+            page.content().transform(Matrix::translate(x, y)).draw_xobject(&name);
+        }
+        _ => {
+            let font = special.font;
+            page.draw_text(&mut parts.doc, font, r.between(5.0, 40.0), x, y, "ABBA").unwrap();
+        }
+    }
 }
 
 fn image(doc: &mut DocumentBuilder, random: &mut Random) -> ObjectId {
@@ -50,7 +142,7 @@ fn parts(random: &mut Random) -> Parts {
     let fonts = [doc.add_font(INTER).unwrap(), doc.add_font(CFF).unwrap()];
     let layers = [doc.add_layer(Layer::new("Shown")).unwrap(), doc.add_layer(Layer::new("Hidden").hidden()).unwrap()];
     let images = (0..3).map(|_| image(&mut doc, random)).collect();
-    Parts { doc, fonts, images, layers }
+    Parts { doc, fonts, images, layers, special: None }
 }
 
 /// Something on the page; the number decides what it is and where.
@@ -93,6 +185,18 @@ fn draw(parts: &mut Parts, page: &mut PageBuilder, seed: u64) {
     if r.next(3) == 0 {
         content.dash(&[r.between(0.5, 9.0), r.between(0.5, 4.0)], 1.0);
     }
+    if let Some(special) = &parts.special
+        && r.next(2) == 0
+    {
+        let name = page.resources().add(ResourceKind::ExtGState, special.states[r.next(special.states.len())]);
+        page.content().graphics_state(&name);
+    }
+    if parts.special.is_some() && r.next(2) == 0 {
+        draw_special(parts, page, r, [x, y, width, height]);
+        page.content().restore();
+        return;
+    }
+    let content = page.content();
     match r.next(8) {
         0 => {
             content.rect(x, y, width, height).fill(FillRule::NonZero);
@@ -152,10 +256,19 @@ fn is_same_outside(before: &[u8], after: &[u8], width: u32, areas: &[PixelArea])
 
 #[test]
 fn changes_give_the_same_pixels_as_painting_everything() {
-    let random = &mut Random(0x5EED_CAFE);
+    follow(&mut Random(0x5EED_CAFE), 12, false);
+}
+
+#[test]
+fn changes_with_transparency() {
+    follow(&mut Random(0x00C0_FFEE), 6, true);
+}
+
+fn follow(random: &mut Random, rounds: usize, is_special: bool) {
     let (mut partly, mut changed) = (0, 0);
-    for round in 0..12 {
+    for round in 0..rounds {
         let mut parts = parts(random);
+        parts.special = is_special.then(|| special(&mut parts.doc));
         let options = RenderOptions {
             size: Size::Dpi([50.0, 96.0, 144.0][round % 3]),
             rotate: [0, 90, 180][random.next(3)],
@@ -169,6 +282,7 @@ fn changes_give_the_same_pixels_as_painting_everything() {
             let before = preview.picture().pixels.clone();
             let areas = preview.draw_unwritten(&parts.doc, &page).unwrap();
             let expected = render_unwritten(&parts.doc, &page, &options).unwrap();
+            assert!(expected.warnings.is_empty(), "{:?}", expected.warnings);
             assert!(*preview.picture() == expected, "round {round}, step {step}: {seeds:?}, {areas:?}");
             if step > 0 {
                 assert!(is_same_outside(&before, &expected.pixels, expected.width, &areas), "{round}, {step}");
@@ -184,7 +298,7 @@ fn changes_give_the_same_pixels_as_painting_everything() {
             (0..1 + random.next(2)).for_each(|_| change(&mut seeds, random));
         }
     }
-    assert!(changed > 100 && partly * 2 > changed, "{partly} of {changed}");
+    assert!(changed > rounds as u32 * 9 && partly * 2 > changed, "{partly} of {changed}");
 }
 
 #[test]

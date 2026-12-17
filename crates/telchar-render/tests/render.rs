@@ -416,7 +416,7 @@ fn what_is_missing_is_in_the_warnings() {
                      /Pattern<</P 5 0 R>>/Shading<</S 5 0 R>>>>/Annots[<</Subtype/Square/Rect[0 0 1 1]>>]";
     let data = b"/G gs /S sh /Pattern cs /P scn 0 0 5 5 re f";
     let picture = drawn(&file(resources, data, &[("<<>>", Some(b""))]), &plain());
-    assert_eq!(clauses(&picture), ["11.3.5", "11.6.5.1", "8.6.7", "8.7.4.2", "8.7", "12.5"]);
+    assert_eq!(clauses(&picture), ["8.6.7", "7.8.2", "7.8.2", "12.5"]);
     // The pattern does not become a wrong colour.
     assert_eq!(picture.pixel(2, 7), WHITE);
 }

@@ -23,20 +23,23 @@
 //! [`Preview`] is for pages that change, such as in an editor: it paints only
 //! what is different.
 //!
-//! What cannot be drawn exactly is in [`Rendering::warnings`]. Shadings,
-//! patterns, Type 3 fonts, transparency groups and annotations are not finished
-//! yet.
+//! What cannot be drawn exactly is in [`Rendering::warnings`].
+//! Overprinting and annotations are not finished yet.
 #![forbid(unsafe_code)]
 
+mod blend;
 mod canvas;
 mod changes;
 mod color;
 mod icc;
 mod image;
 mod interpret;
+mod layer;
 mod path;
+mod picture;
 mod preview;
 mod raster;
+mod shade;
 mod stroke;
 
 use telchar_document::{Document, DocumentBuilder, IccProfile, Matrix, PageBox, PageBuilder, PageInfo, Rect};

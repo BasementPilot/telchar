@@ -52,7 +52,7 @@ clause-level status.
 | M41 | Images of pages as PNG in any resolution: `telchar-render` | 8, 9, 10.7 | Done (ADR 0034); what is not drawn yet is in the warnings and in M44 and M45 |
 | M42 | Painting only what has changed, fast enough for typing in a browser (WebAssembly) | — | Done (ADR 0034) |
 | M43 | Colour conversion with ICC profiles for previews | 8.6, 10.3, 10.4 | Done (ADR 0034) |
-| M44 | Rendering shadings, patterns, transparency | 8.7, 11 | Planned (ADR 0034) |
+| M44 | Rendering shadings, patterns, Type 3 glyphs, transparency | 8.7, 9.6.4, 11 | Done (ADR 0034) |
 | M45 | Proofs: annotations, layers, overprinting, separations | 8.6.7, 8.11, 10.8, 12.5 | Planned (ADR 0034) |
 | M46 | Own files checked against the Arlington PDF Model | 7–14 | Planned |
 | M47 | Converting RGB colours and images to CMYK | 8.6, 10.3 | Planned |

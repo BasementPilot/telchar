@@ -3,8 +3,8 @@
 //! painted there, in its order. What is painted in tiles with the same number
 //! is the same.
 
-use crate::canvas::{Clip, Item, Picture, Shape};
 use crate::path::{extent, scale_of};
+use crate::picture::{Clip, Item, Paint, Picture, Shape};
 use crate::raster::{Pixels, Rule};
 use telchar_document::Matrix;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -30,8 +30,40 @@ pub(crate) fn hash_numbers(numbers: &[f64], to: &mut DefaultHasher) {
     numbers.iter().for_each(|v| to.write_u64(v.to_bits()));
 }
 
-fn hash_matrix(m: &Matrix, to: &mut DefaultHasher) {
+pub(crate) fn hash_matrix(m: &Matrix, to: &mut DefaultHasher) {
     hash_numbers(&[m.a, m.b, m.c, m.d, m.e, m.f], to);
+}
+
+/// The pixels that an item can touch at most, and those of the items in a
+/// group.
+#[derive(Debug, Clone)]
+pub(crate) struct Place {
+    pub(crate) area: Pixels,
+    pub(crate) inner: Vec<Place>,
+}
+
+/// Where the items of a picture are.
+pub(crate) fn places(picture: &Picture, view: &Matrix, all: Pixels) -> Vec<Place> {
+    places_of(&picture.items, &clips(&picture.clips, view, all), view, all)
+}
+
+fn places_of(items: &[Item], clips: &[(u64, Pixels)], view: &Matrix, all: Pixels) -> Vec<Place> {
+    let place = |item: &Item| {
+        let outer = item.clip.map_or(all, |clip| clips[clip].1);
+        if let Shape::Group(group) = &item.shape {
+            let inner = places_of(&group.items, clips, view, outer);
+            return Place { area: around_all(&inner), inner };
+        }
+        let area = around(item, &item.matrix.then(view)).map_or(outer, |area| area.intersection(&outer));
+        Place { area, inner: Vec::new() }
+    };
+    items.iter().map(place).collect()
+}
+
+/// The pixels that contain all of these places.
+pub(crate) fn around_all(places: &[Place]) -> Pixels {
+    let areas = places.iter().map(|place| place.area).filter(|area| !area.is_empty());
+    areas.reduce(|a, b| union(&a, &b)).unwrap_or(Pixels::NONE)
 }
 
 /// Where everything is.
@@ -42,8 +74,9 @@ pub(crate) struct Layout {
     columns: usize,
     /// In rows; `None` if there is too much to tell.
     tiles: Option<Vec<u64>>,
-    /// What each item can touch at most.
-    pub(crate) boxes: Vec<Pixels>,
+    /// How often an item was in a tile.
+    entries: usize,
+    pub(crate) places: Vec<Place>,
 }
 
 impl Layout {
@@ -52,32 +85,37 @@ impl Layout {
         let count = |length: i32| (length as usize).div_ceil(side as usize);
         let (columns, rows) = (count(all.right), count(all.bottom));
         let clips = clips(&picture.clips, view, all);
-        let boxes: Vec<Pixels> = picture
-            .items
-            .iter()
-            .map(|item| {
-                let outer = item.clip.map_or(all, |clip| clips[clip].1);
-                around(item, &item.matrix.then(view)).map_or(outer, |area| area.intersection(&outer))
-            })
-            .collect();
-        let mut tiles = vec![0u64; columns * rows];
-        let mut entries = 0;
-        for (item, area) in picture.items.iter().zip(&boxes).filter(|(_, area)| !area.is_empty()) {
+        let places = places_of(&picture.items, &clips, view, all);
+        let mut out = Self { side, columns, tiles: Some(vec![0u64; columns * rows]), entries: 0, places: Vec::new() };
+        out.enter(&picture.items, &places, &clips, 0);
+        out.places = places;
+        out
+    }
+
+    /// Puts items into the tiles. `group` stands for the groups around.
+    fn enter(&mut self, items: &[Item], places: &[Place], clips: &[(u64, Pixels)], group: u64) {
+        let side = self.side;
+        for (item, place) in items.iter().zip(places).filter(|(_, place)| !place.area.is_empty()) {
+            let area = place.area;
             let (left, right) = ((area.left / side) as usize, ((area.right - 1) / side) as usize);
             let (top, bottom) = ((area.top / side) as usize, ((area.bottom - 1) / side) as usize);
-            entries += (right - left + 1) * (bottom - top + 1);
-            if entries > MOST_ENTRIES {
-                return Self { side, columns, tiles: None, boxes };
-            }
-            let number = number(item, item.clip.map_or(0, |clip| clips[clip].0));
+            self.entries += (right - left + 1) * (bottom - top + 1);
+            let Some(tiles) = self.tiles.as_mut().filter(|_| self.entries <= MOST_ENTRIES) else {
+                self.tiles = None;
+                return;
+            };
+            let number = number(item, item.clip.map_or(0, |clip| clips[clip].0), group);
             for row in top..=bottom {
-                for tile in &mut tiles[row * columns + left..=row * columns + right] {
+                for tile in &mut tiles[row * self.columns + left..=row * self.columns + right] {
                     // Another order gives another number.
                     *tile = (tile.rotate_left(5) ^ number).wrapping_mul(0x9E37_79B9_7F4A_7C15);
                 }
             }
+            // Only what is at the same pixels matters, also in a group.
+            if let Shape::Group(group) = &item.shape {
+                self.enter(&group.items, &place.inner, clips, number);
+            }
         }
-        Self { side, columns, tiles: Some(tiles), boxes }
     }
 
     /// The areas where another picture of the same size can have other
@@ -163,13 +201,24 @@ fn clips(clips: &[Clip], view: &Matrix, all: Pixels) -> Vec<(u64, Pixels)> {
     out
 }
 
-/// A number for everything that decides how an item looks.
-fn number(item: &Item, clip: u64) -> u64 {
+/// A number for everything that decides how an item looks, except for the
+/// items of a group.
+fn number(item: &Item, clip: u64, group: u64) -> u64 {
     hash_of(|to| {
-        to.write_u64(clip);
+        (clip, group).hash(to);
         hash_matrix(&item.matrix, to);
         hash_numbers(&[item.opacity], to);
-        to.write(&item.color);
+        match &item.paint {
+            Paint::Flat(ink) => ink.iter().for_each(|v| to.write_u32(v.to_bits())),
+            Paint::Shading(shade, matrix) => {
+                (1u8, shade.hash).hash(to);
+                hash_matrix(matrix, to);
+            }
+            Paint::Tiling(tiling) => (2u8, tiling.hash).hash(to),
+        }
+        if let Some(effect) = &item.effect {
+            (effect.mode, effect.is_shape, effect.keeps, effect.mask.as_ref().map(|mask| mask.hash)).hash(to);
+        }
         match &item.shape {
             Shape::Fill { path, rule } => {
                 to.write_u8(u8::from(*rule == Rule::EvenOdd));
@@ -184,8 +233,33 @@ fn number(item: &Item, clip: u64) -> u64 {
             }
             Shape::Image(image, converter) => (4u8, image.number, converter.key).hash(to),
             Shape::Stencil(image) => (5u8, image.number).hash(to),
+            Shape::All => to.write_u8(6),
+            Shape::Group(group) => {
+                let converter = group.converter.as_ref().map(|c| c.key);
+                (7u8, group.isolated, group.knockout, group.blending.number, converter).hash(to);
+            }
         }
     })
+}
+
+impl Picture {
+    /// A number for everything that decides how the picture looks.
+    pub(crate) fn hash(&self) -> u64 {
+        fn of_items(items: &[Item], clips: &[(u64, Pixels)], to: &mut DefaultHasher) {
+            to.write_usize(items.len());
+            for item in items {
+                to.write_u64(number(item, item.clip.map_or(0, |clip| clips[clip].0), 0));
+                if let Shape::Group(group) = &item.shape {
+                    of_items(&group.items, clips, to);
+                }
+            }
+        }
+        let clips = clips(&self.clips, &Matrix::IDENTITY, Pixels::NONE);
+        hash_of(|to| {
+            self.blending.number.hash(to);
+            of_items(&self.items, &clips, to);
+        })
+    }
 }
 
 /// The pixels that an item can touch. `None` if it cannot be told.
@@ -202,6 +276,7 @@ fn around(item: &Item, matrix: &Matrix) -> Option<Pixels> {
         }
         // They can be moved to whole pixels.
         Shape::Image(..) | Shape::Stencil(_) => touched([0.0, 0.0, 1.0, 1.0], matrix, 1.0),
+        Shape::All | Shape::Group(_) => None,
     }
 }
 

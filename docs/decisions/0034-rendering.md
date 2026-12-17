@@ -1,6 +1,6 @@
 # ADR 0034: Rendering pages to images
 
-Date: 2026-12-16. Status: accepted; M41 to M43 are implemented, M44 and M45 are not. Replaces the decision in the implementation plan to
+Date: 2026-12-16. Status: accepted; M41 to M44 are implemented, M45 is not. Replaces the decision in the implementation plan to
 leave rendering to viewers. Extends ADR 0001.
 
 ## Goal
@@ -83,6 +83,33 @@ with as many components, with a warning. Large images use tables that are prepar
 these are not close enough to the exact calculation, they are not used. The picture itself is always sRGB; what a press
 would print on paper (a proof with the paper colour) is not simulated.
 
+**Groups are layers.** A page without transparency is painted directly into bytes, as before, because that is what an
+editor shows most of the time. As soon as one item needs the formulas of clause 11, the page, each group and each soft
+mask is a layer of numbers with 32 bits, with a colour and an opacity for each pixel, and with a shape where a knockout
+group is around (11.4.6). The result of a group leaves out its backdrop (11.4.8). Where the standard leaves something
+open, or viewers do not follow it:
+
+- Blending takes place in the space of the group (11.3.4). An isolated group with a space of its own has a layer in that
+  space, so half of cyan over yellow is mixed as inks if it says DeviceCMYK. The space of the page is the one of its
+  `Group`; without one, sRGB.
+- Device colours in a group mean the CIE-based space of the nearest group around that has as many components (11.7.2),
+  before the output intents count. MuPDF and the reference pictures of the Altona test page of 2011 treat DeviceGray in
+  a group with a gray profile differently; PDF 2.0 is explicit.
+- `B` and related operators paint one object (11.7.4.4): the stroke replaces the area under it. Glyphs of a text object
+  do the same unless `TK` is false (9.3.8).
+- Outside of the group of a luminosity mask, `BC` counts (11.6.5.1), also outside of its bounding box.
+
+**Shadings are evaluated for each pixel,** meshes as triangles, patches divided until they are flat. Functions of one
+variable become a table with 1024 colours. Edges of types 1 and 4 to 7 are not smoothed, because files put several of
+them beside each other and the page would shine through between them.
+
+**Tiling patterns** with few tiles paint each of them; with many, one cell is painted into an image and repeated. Edges of
+the tiles join, also if their steps are no whole pixels.
+
+**The glyph descriptions of Type 3 fonts** are interpreted like forms. In those with `d1`, operators for colour are
+ignored (Table 111), and strokes have the current stroke colour, as in the example of 9.6.4. MuPDF and PDFium fill and
+stroke them with the fill colour.
+
 **Damaged pages are drawn as far as possible:** operators that do not exist are skipped, objects that cannot be read are
 left out, each with a warning. Only a size that makes no sense is an error.
 
@@ -117,6 +144,14 @@ profile has version 4, as its own for sRGB has.
 
 An image of 12 million samples takes about 0.5 s (RGB) and 1.2 s (CMYK) when it is drawn first (x86-64), and nothing
 when it stays on the page. The times for text have not changed.
+
+## Comparisons
+
+`tools/verify_render.py --all` compares all examples with MuPDF and PDFium at 24, 96 and 200 dpi. Local tests, whose
+files may not be distributed: the patches for transparency, shadings, soft masks and layers of the Ghent output suite
+5.0 look as their descriptions demand; two (13.0, 17.2) need the colours of the press, because the screen cannot show
+them (M45). On the Altona test page (PDF/X-4), only patches with overprinting differ from their references. That page has
+190 million image samples and takes 15 s, MuPDF 21 s.
 
 ## Alternatives
 

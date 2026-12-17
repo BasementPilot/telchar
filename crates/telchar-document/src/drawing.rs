@@ -6,13 +6,13 @@ use crate::color::ColorSpace;
 use crate::field_font::FontReader;
 use crate::font_program::{FontProgram, Selected, embedded};
 use crate::geometry::Rect;
-use crate::glyph_font::GlyphFont;
+use crate::glyph_font::{GlyphDescriptions, GlyphFont};
 use crate::reader::Document;
 use crate::redact_image::{Samples, color_space, plain_image, size};
 use crate::rewrite::Rewrite;
 use crate::structure::err;
 use telchar_fonts::{EmbeddedOutlines, Outline};
-use telchar_images::row_bytes;
+use telchar_images::{read_sample, row_bytes};
 use telchar_syntax::{Dictionary, Error, ErrorKind, Object, Result, Stream};
 
 /// The largest image that is decoded, in bytes.
@@ -46,7 +46,8 @@ pub struct DrawnGlyph {
     /// The characters, if they are known.
     pub text: Option<String>,
     /// The number of the glyph in the embedded font program; 0 if the
-    /// program does not have it. `None` without a program.
+    /// program does not have it. The character code of Type 3 fonts. `None`
+    /// without a program, or without a description.
     pub glyph: Option<u16>,
 }
 
@@ -83,6 +84,12 @@ impl DrawnFont {
         self.is_type3
     }
 
+    /// The glyphs of a Type 3 font.
+    #[must_use]
+    pub fn descriptions(&self) -> Option<&GlyphDescriptions> {
+        self.glyphs.descriptions()
+    }
+
     /// Whether text goes from top to bottom.
     #[must_use]
     pub fn is_vertical(&self) -> bool {
@@ -112,7 +119,10 @@ impl DrawnFont {
             area: glyph.area,
             is_space: glyph.is_space,
             text: glyph.text,
-            glyph: self.outlines.as_ref().map(|_| selected),
+            glyph: match self.descriptions() {
+                Some(glyphs) => string.first().filter(|&&code| glyphs.content(code).is_some()).map(|&c| c.into()),
+                None => self.outlines.as_ref().map(|_| selected),
+            },
         }))
     }
 
@@ -150,6 +160,30 @@ pub struct DecodedImage {
     pub color_key: Option<Vec<[u16; 2]>>,
     /// What else is transparent.
     pub mask: Option<Box<DecodedMask>>,
+}
+
+impl DecodedImage {
+    /// Colours in place of the indices of an Indexed space.
+    fn expand(&mut self) {
+        let Some(ColorSpace::Indexed { base, lookup }) = &self.color_space else { return };
+        let count = base.components();
+        let last = (lookup.len() / count.max(1)).saturating_sub(1);
+        let greatest = f64::from((1u32 << self.bits) - 1);
+        let [low, high] = self.decode.as_ref().and_then(|d| d.first()).copied().unwrap_or([0.0, greatest]);
+        let length = row_bytes(self.width, 1, self.bits);
+        let mut data = Vec::with_capacity(self.width as usize * self.height as usize * count);
+        for row in self.data.chunks_exact(length.max(1)) {
+            for x in 0..self.width as usize {
+                let index = low + f64::from(read_sample(row, x, self.bits)) / greatest * (high - low);
+                let at = (index.max(0.0) as usize).min(last) * count;
+                data.extend(lookup.get(at..at + count).unwrap_or(&[]));
+            }
+        }
+        if data.len() == self.width as usize * self.height as usize * count {
+            (self.data, self.components, self.bits, self.decode) = (data, count, 8, None);
+            self.color_space = Some(ColorSpace::clone(base));
+        }
+    }
 }
 
 /// The mask of an image.
@@ -190,7 +224,12 @@ impl Document<'_> {
         // A soft mask overrides the entry Mask (Table 87).
         let soft = objects.stream(dict.get("SMask").unwrap_or(&Object::Null))?;
         if let Some((_, soft)) = soft {
-            let matte = objects.numbers(&soft.dict, "Matte")?.filter(|m| m.len() == components);
+            let matte = objects.numbers(&soft.dict, "Matte")?;
+            if matte.is_some() {
+                // It has the components of the base space (Table 144).
+                image.expand();
+            }
+            let matte = matte.filter(|m| m.len() == image.components);
             let soft = plain_image(&mut objects, &soft)?;
             let image_of_mask = samples(&objects, &soft, 1, None)?;
             image.mask = Some(Box::new(DecodedMask { image: image_of_mask, is_soft: true, matte }));

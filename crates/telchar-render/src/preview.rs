@@ -1,7 +1,8 @@
 //! A picture that follows a page while it changes.
 
-use crate::canvas::{Canvas, Rasters};
+use crate::canvas::Canvas;
 use crate::changes::Layout;
+use crate::image::Rasters;
 use crate::interpret::{Cache, Interpreter};
 use crate::raster::Pixels;
 use crate::{Frame, RenderOptions, Rendering};
@@ -54,6 +55,8 @@ pub struct Preview {
     frame: Option<Frame>,
     /// What is in the canvas. `None` if it is not complete.
     layout: Option<Layout>,
+    /// Whether it was painted without groups, and where colours were mixed.
+    way: Option<(bool, u64)>,
     cache: Cache,
     rasters: Rasters,
 }
@@ -76,6 +79,7 @@ impl Preview {
             canvas: None,
             frame: None,
             layout: None,
+            way: None,
             cache: Cache::default(),
             rasters: Rasters::default(),
         }
@@ -132,17 +136,22 @@ impl Preview {
         let layout = Layout::new(&picture, &frame.view, all);
 
         let is_same_frame = self.frame.as_ref() == Some(&frame);
-        let last = self.layout.take().filter(|_| is_same_frame);
+        // Bytes and more exact numbers are not rounded in the same way.
+        let way = (picture.is_simple(), picture.blending.number);
+        let is_same_way = self.way.replace(way) == Some(way);
+        let last = self.layout.take().filter(|_| is_same_frame && is_same_way);
         let areas = last.and_then(|last| last.changes(&layout, all));
         let areas = areas.unwrap_or_else(|| vec![all]);
         let mut canvas = self.canvas.take().filter(|_| is_same_frame).unwrap_or_else(|| Canvas::new(all));
-        canvas.work = self.options.max_work;
+        let mut work = self.options.max_work;
         let mut is_complete = true;
         for area in &areas {
             canvas.clear(*area, self.options.background);
-            is_complete &= canvas.paint(&picture, &layout.boxes, &frame.view, *area, &mut self.rasters);
+            is_complete &= canvas.paint(&picture, &layout.places, &frame.view, *area, &mut self.rasters, &mut work);
         }
-        self.rasters.keep(&picture);
+        let mut images = std::collections::BTreeSet::new();
+        picture.images(&mut images);
+        self.rasters.keep(&images);
         if !is_complete {
             let message = "the page is too complex to be drawn completely".to_owned();
             warnings.push(crate::Warning { clause: "10.7", message });

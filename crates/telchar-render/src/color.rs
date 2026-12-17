@@ -1,16 +1,22 @@
 //! Colours as sRGB (ISO 32000-2 8.6, 10.3). A colour space becomes a
 //! [`Converter`] once, with everything else that colours depend on: the
-//! rendering intent, black point compensation, the default colour spaces and
-//! the output intent. Where none of them says what a device colour means, it
+//! rendering intent, black point compensation, the default colour spaces, the
+//! output intent, and the space in which colours are mixed. Where none of them says what a device colour means, it
 //! is converted as 10.4.2 states.
 
-use crate::icc::{D50, Fast, Matrix3, Transform, Xyz, apply, srgb_of, xyz_of_lab};
+use crate::blend::luminosity;
+use crate::icc::{D50, Fast, Grid, Matrix3, Reverse, Transform, Xyz, apply, srgb_of, xyz_of_lab, xyz_of_srgb};
+use crate::layer::MAX_CHANNELS;
 use telchar_document::{ColorSpace, DecodedImage, Function, IccColorSpace, IccProfile, RenderingIntent};
 use telchar_images::read_sample;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::OnceLock;
 
-pub(crate) type Rgb = [u8; 3];
+/// Bytes of 0 and 255 are 0 and 1.
+pub(crate) fn part(v: f32) -> u8 {
+    (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+}
 
 /// A colour space with a number that no other one has.
 #[derive(Debug)]
@@ -37,12 +43,128 @@ pub(crate) struct Look {
 }
 
 /// The number of a space, and what else its colours depend on.
-pub(crate) type ConverterKey = (u64, Look, [u64; 6]);
+pub(crate) type ConverterKey = (u64, Look, [u64; 6], u64);
+
+/// The number of sRGB as the space where colours are mixed, which is also
+/// DeviceRGB if nothing says what that is.
+const SRGB: u64 = 3;
+
+/// The space where the colours of a page or group are mixed (11.3.4).
+#[derive(Debug, Clone)]
+pub(crate) struct Blending {
+    /// A device space stands for itself only if nothing says what it means.
+    pub(crate) space: Rc<Space>,
+    /// The channels of the process colour.
+    pub(crate) process: usize,
+    /// Other spaces have other numbers.
+    pub(crate) number: u64,
+}
+
+impl Blending {
+    pub(crate) fn srgb() -> Self {
+        let space = Rc::new(Space { space: ColorSpace::DeviceRgb, number: SRGB });
+        Self { space, process: 3, number: SRGB }
+    }
+
+    fn of(space: &Rc<Space>) -> Self {
+        Self { space: Rc::clone(space), process: space.space.components(), number: space.number }
+    }
+
+    /// Whether the colours are those of the picture.
+    pub(crate) fn is_srgb(&self) -> bool {
+        self.number == SRGB
+    }
+
+    /// The luminosity of a colour in a device space (11.5.3).
+    pub(crate) fn luminosity(color: &[f32]) -> f32 {
+        match color {
+            [gray] => *gray,
+            [r, g, b] => luminosity([*r, *g, *b]),
+            // What the inks take away.
+            [c, m, y, k, ..] => (luminosity([*c, *m, *y]) + k - 1.0).max(0.0),
+            _ => 0.0,
+        }
+    }
+}
+
+/// What a conversion ends with.
+#[derive(Debug, Clone)]
+enum Goal {
+    Gray,
+    Rgb,
+    Cmyk,
+    Profile(Rc<Reverse>, usize),
+}
+
+/// A colour on its way.
+#[derive(Debug, Clone, Copy)]
+enum Tone {
+    /// Values of the goal.
+    Direct([f64; 4]),
+    Gray(f64),
+    Rgb([f64; 3]),
+    /// Like `Rgb`, but these are no device colours.
+    Srgb([f64; 3]),
+    Cmyk([f64; 4]),
+    Xyz(Xyz),
+}
+
+/// 10.4.2.5
+fn rgb_of_cmyk([c, m, y, k]: [f64; 4]) -> [f64; 3] {
+    [c, m, y].map(|v| 1.0 - (v + k).min(1.0))
+}
+
+impl Goal {
+    /// The values of the process colours; those of inks say how much of it
+    /// there is.
+    fn reach(&self, tone: Tone) -> [f64; 4] {
+        let three = |[r, g, b]: [f64; 3]| [r, g, b, 0.0];
+        let one = |v: f64| [v, 0.0, 0.0, 0.0];
+        match (self, tone) {
+            (_, Tone::Direct(values)) => values,
+            (Self::Rgb, Tone::Gray(v)) => three([v; 3]),
+            (Self::Rgb, Tone::Rgb(v) | Tone::Srgb(v)) => three(v),
+            (Self::Rgb, Tone::Cmyk(v)) => three(rgb_of_cmyk(v)),
+            (Self::Rgb, Tone::Xyz(v)) => three(srgb_of(v)),
+            // 10.4.2.2, 10.4.2.3
+            (Self::Gray, Tone::Gray(v)) => one(v),
+            (Self::Gray, Tone::Rgb([r, g, b]) | Tone::Srgb([r, g, b])) => one(0.3 * r + 0.59 * g + 0.11 * b),
+            (Self::Gray, Tone::Cmyk([c, m, y, k])) => one(1.0 - (0.3 * c + 0.59 * m + 0.11 * y + k).min(1.0)),
+            (Self::Gray | Self::Cmyk, Tone::Xyz(v)) => self.reach(Tone::Srgb(srgb_of(v).map(|v| v.clamp(0.0, 1.0)))),
+            (Self::Cmyk | Self::Profile(_, 4), Tone::Cmyk(v)) => v,
+            (Self::Cmyk | Self::Profile(_, 4), Tone::Gray(v)) => [0.0, 0.0, 0.0, 1.0 - v],
+            // 10.4.2.4, with all of the black that is possible.
+            (Self::Cmyk, Tone::Rgb(v) | Tone::Srgb(v)) => {
+                let k = 1.0 - v[0].max(v[1]).max(v[2]);
+                [1.0 - v[0] - k, 1.0 - v[1] - k, 1.0 - v[2] - k, k]
+            }
+            // Device colours are those of the space around them (11.7.2).
+            (Self::Profile(_, 3), Tone::Rgb(v)) => three(v),
+            (Self::Profile(_, 3), Tone::Gray(v)) => three([v; 3]),
+            (Self::Profile(_, 3), Tone::Cmyk(v)) => three(rgb_of_cmyk(v)),
+            (Self::Profile(_, 1), Tone::Gray(v)) => one(v),
+            (Self::Profile(..), Tone::Cmyk(v)) => self.reach(Tone::Srgb(rgb_of_cmyk(v))),
+            (Self::Profile(..), Tone::Gray(v)) => self.reach(Tone::Srgb([v; 3])),
+            (Self::Profile(reverse, _), Tone::Rgb(v) | Tone::Srgb(v)) => reverse.device(xyz_of_srgb(v)),
+            (Self::Profile(reverse, _), Tone::Xyz(v)) => reverse.device(v),
+        }
+    }
+
+    fn process(&self) -> usize {
+        match self {
+            Self::Gray => 1,
+            Self::Rgb => 3,
+            Self::Cmyk => 4,
+            Self::Profile(_, count) => *count,
+        }
+    }
+}
 
 /// A profile and what was made of it.
 struct Known {
     profile: IccProfile,
     made: Vec<(Look, Option<Rc<Transform>>)>,
+    reversed: Vec<(Look, Option<Rc<Reverse>>)>,
 }
 
 /// All conversions of a picture, and those of the last one.
@@ -55,46 +177,122 @@ pub(crate) struct Converters {
     is_exact: bool,
 }
 
+/// What is the same for all steps of a conversion.
+struct Task<'t> {
+    devices: &'t Devices,
+    look: Look,
+    blending: &'t Blending,
+}
+
 impl Converters {
     /// Begins another picture, and forgets what the last one did not use.
     pub(crate) fn begin(&mut self) {
         self.last = std::mem::take(&mut self.made);
-        let is_used = |transform: &Option<Rc<Transform>>| transform.as_ref().is_some_and(|t| Rc::strong_count(t) > 1);
-        self.known.retain(|known| known.made.iter().any(|(_, transform)| is_used(transform)));
+        fn is_used<T>(made: &[(Look, Option<Rc<T>>)]) -> bool {
+            made.iter().any(|(_, made)| made.as_ref().is_some_and(|made| Rc::strong_count(made) > 1))
+        }
+        self.known.retain(|known| is_used(&known.made) || is_used(&known.reversed));
+    }
+
+    /// The space where colours are mixed. Device spaces stand for what the
+    /// output intent says. `None` if colours cannot be converted to it
+    /// (11.3.4).
+    pub(crate) fn blending(&mut self, space: &Rc<Space>, devices: &Devices) -> Option<Blending> {
+        let index = match &space.space {
+            ColorSpace::DeviceGray => 0,
+            ColorSpace::DeviceRgb => 1,
+            ColorSpace::DeviceCmyk => 2,
+            ColorSpace::IccBased(profile)
+                if profile.color_space() == IccColorSpace::Rgb
+                    && self.transform(profile, LIKE_GROUPS).is_some_and(|transform| is_srgb(&transform)) =>
+            {
+                return Some(Blending::srgb());
+            }
+            _ => return self.goal(space, LIKE_GROUPS).map(|_| Blending::of(space)),
+        };
+        match &devices.output[index] {
+            Some(output) => self.blending(output, &Devices::default()),
+            None => Some(Blending::of(space)),
+        }
+    }
+
+    /// `None` if a space cannot be the goal.
+    fn goal(&mut self, space: &Space, look: Look) -> Option<Goal> {
+        Some(match &space.space {
+            ColorSpace::DeviceGray => Goal::Gray,
+            ColorSpace::DeviceRgb => Goal::Rgb,
+            ColorSpace::DeviceCmyk => Goal::Cmyk,
+            ColorSpace::CalGray { gamma, .. } => Goal::Profile(Rc::new(Reverse::of_gray(*gamma)), 1),
+            ColorSpace::CalRgb { white_point, gamma, matrix, .. } => {
+                let (matrix, adaptation) = (rows(matrix), adaptation(white_point));
+                let columns = [0, 1, 2].map(|c| apply(&adaptation, [0, 1, 2].map(|row: usize| matrix[row][c])));
+                let matrix = [0, 1, 2].map(|row| [0, 1, 2].map(|c: usize| columns[c][row]));
+                Goal::Profile(Rc::new(Reverse::of_rgb(*gamma, &matrix)?), 3)
+            }
+            ColorSpace::IccBased(profile) => {
+                let at = self.known(profile);
+                let known = &mut self.known[at];
+                let found = known.reversed.iter().find(|(old, _)| *old == look).map(|(_, made)| made.clone());
+                let reverse = found.unwrap_or_else(|| {
+                    let made = Reverse::new(profile, look.intent, look.compensates).map(Rc::new);
+                    known.reversed.push((look, made.clone()));
+                    made
+                });
+                Goal::Profile(reverse?, profile.components())
+            }
+            _ => return None,
+        })
     }
 
     /// `number` stands for the space.
-    pub(crate) fn get(&mut self, space: &ColorSpace, number: u64, devices: &Devices, look: Look) -> Rc<Converter> {
+    pub(crate) fn get(
+        &mut self,
+        space: &ColorSpace,
+        number: u64,
+        devices: &Devices,
+        look: Look,
+        blending: &Blending,
+    ) -> Rc<Converter> {
         let of = |spaces: &[Option<Rc<Space>>; 3]| [0, 1, 2].map(|i| spaces[i].as_ref().map_or(0, |s| s.number));
         let ([a, b, c], [d, e, f]) = (of(&devices.defaults), of(&devices.output));
-        let key = (number, look, [a, b, c, d, e, f]);
+        let key = (number, look, [a, b, c, d, e, f], blending.number);
         if let Some(found) = self.made.get(&key) {
             return Rc::clone(found);
         }
         let converter = self.last.remove(&key).unwrap_or_else(|| {
             self.is_exact = true;
-            let node = self.node(space, devices, true, look);
-            Rc::new(Converter { node, is_exact: self.is_exact, key })
+            // It was possible when the blending space was chosen.
+            let goal = self.goal(&blending.space, look).unwrap_or(Goal::Rgb);
+            let node = self.node(space, true, &Task { devices, look, blending });
+            Rc::new(Converter { node, goal, is_exact: self.is_exact, key, quick: OnceLock::new() })
         });
         self.made.insert(key, Rc::clone(&converter));
         converter
     }
 
-    fn node(&mut self, space: &ColorSpace, devices: &Devices, defaults: bool, look: Look) -> Node {
+    /// From a space where colours are mixed to another one.
+    pub(crate) fn between(&mut self, from: &Blending, to: &Blending, look: Look) -> Option<Rc<Converter>> {
+        let none = Devices::default();
+        (from.number != to.number).then(|| self.get(&from.space.space, from.space.number, &none, look, to))
+    }
+
+    fn node(&mut self, space: &ColorSpace, defaults: bool, task: &Task<'_>) -> Node {
+        if !space.is_device() && *space == task.blending.space.space {
+            return Node::Direct;
+        }
         match space {
-            ColorSpace::DeviceGray => self.device(0, devices, defaults, look),
-            ColorSpace::DeviceRgb => self.device(1, devices, defaults, look),
-            ColorSpace::DeviceCmyk => self.device(2, devices, defaults, look),
+            ColorSpace::DeviceGray => self.device(0, defaults, task),
+            ColorSpace::DeviceRgb => self.device(1, defaults, task),
+            ColorSpace::DeviceCmyk => self.device(2, defaults, task),
             ColorSpace::CalGray { gamma, .. } => Node::CalGray(*gamma),
-            ColorSpace::CalRgb { white_point, gamma, matrix: m, .. } => {
-                let matrix = [0, 1, 2].map(|row| [m[row], m[row + 3], m[row + 6]]);
-                Node::CalRgb(*gamma, matrix, adaptation(white_point))
+            ColorSpace::CalRgb { white_point, gamma, matrix, .. } => {
+                Node::CalRgb(*gamma, rows(matrix), adaptation(white_point))
             }
             ColorSpace::Lab { range, .. } => Node::Lab(*range),
-            ColorSpace::IccBased(profile) => match self.transform(profile, look) {
+            ColorSpace::IccBased(profile) => match self.transform(profile, task.look) {
                 Some(transform) => {
                     let is_plain = profile.color_space() == IccColorSpace::Rgb && is_srgb(&transform);
-                    if is_plain { Node::Rgb } else { Node::Icc(transform) }
+                    if is_plain { Node::Srgb } else { Node::Icc(transform) }
                 }
                 None => {
                     self.is_exact = false;
@@ -104,58 +302,71 @@ impl Converters {
                         IccColorSpace::Cmyk => ColorSpace::DeviceCmyk,
                         IccColorSpace::Lab => ColorSpace::lab(D50),
                     };
-                    self.node(profile.alternate().unwrap_or(&same), devices, defaults, look)
+                    self.node(profile.alternate().unwrap_or(&same), defaults, task)
                 }
             },
             ColorSpace::Indexed { base, lookup } => {
                 let ranges = base.ranges();
-                let node = self.node(base, devices, defaults, look);
+                let node = self.node(base, defaults, task);
                 let color = |entry: &[u8]| {
                     let values = entry.iter().zip(&ranges);
                     let values = values.map(|(&v, [low, high])| low + f64::from(v) / 255.0 * (high - low));
-                    node.color(&values.collect::<Vec<_>>())
+                    node.tone(&values.collect::<Vec<_>>())
                 };
                 Node::Indexed(lookup.chunks_exact(ranges.len().max(1)).map(color).collect())
             }
             ColorSpace::Separation { alternate, tint, .. } => {
-                Node::Tint(tint.clone(), 1, Box::new(self.node(alternate, devices, defaults, look)))
+                Node::Tint(tint.clone(), 1, Box::new(self.node(alternate, defaults, task)))
             }
             ColorSpace::DeviceN(n) => {
-                let alternate = Box::new(self.node(&n.alternate, devices, defaults, look));
+                let alternate = Box::new(self.node(&n.alternate, defaults, task));
                 Node::Tint(n.tint.clone(), n.names.len(), alternate)
             }
             ColorSpace::Pattern(_) => Node::Pattern,
         }
     }
 
-    fn device(&mut self, index: usize, devices: &Devices, defaults: bool, look: Look) -> Node {
-        if let Some(space) = devices.defaults[index].as_ref().filter(|_| defaults) {
+    fn device(&mut self, index: usize, defaults: bool, task: &Task<'_>) -> Node {
+        if let Some(space) = task.devices.defaults[index].as_ref().filter(|_| defaults) {
             // It can be based on the same device space.
-            return self.node(&space.space, devices, false, look);
+            return self.node(&space.space, false, task);
+        }
+        // Inside of a group, device colours with as many components are those
+        // of the group (11.7.2).
+        let blending = &task.blending.space.space;
+        if !blending.is_device() && blending.components() == [1, 3, 4][index] {
+            return Node::Direct;
         }
         let none = Devices::default();
-        if let Some(output) = &devices.output[index] {
-            return self.node(&output.space, &none, false, look);
+        let output = &task.devices.output;
+        let task = Task { devices: &none, ..*task };
+        if let Some(output) = &output[index] {
+            return self.node(&output.space, false, &task);
         }
-        match (index, &devices.output) {
+        match (index, output) {
             // For a press, gray is black ink (10.4.2.3).
-            (0, [_, _, Some(cmyk)]) => Node::Black(Box::new(self.node(&cmyk.space, &none, false, look))),
-            (0, [_, Some(rgb), _]) => Node::Equal(Box::new(self.node(&rgb.space, &none, false, look))),
+            (0, [_, _, Some(cmyk)]) => Node::Black(Box::new(self.node(&cmyk.space, false, &task))),
+            (0, [_, Some(rgb), _]) => Node::Equal(Box::new(self.node(&rgb.space, false, &task))),
             (0, _) => Node::Gray,
             (1, _) => Node::Rgb,
             _ => Node::Cmyk,
         }
     }
 
-    /// The same profile can have been read several times.
-    fn transform(&mut self, profile: &IccProfile, look: Look) -> Option<Rc<Transform>> {
+    /// The position of a profile. The same one can have been read several
+    /// times.
+    fn known(&mut self, profile: &IccProfile) -> usize {
         let is_same = |known: &Known| std::ptr::eq(known.profile.data(), profile.data());
         let found = self.known.iter().position(is_same);
         let found = found.or_else(|| self.known.iter().position(|known| known.profile.data() == profile.data()));
-        let at = found.unwrap_or(self.known.len());
-        if found.is_none() {
-            self.known.push(Known { profile: profile.clone(), made: Vec::new() });
-        }
+        found.unwrap_or_else(|| {
+            self.known.push(Known { profile: profile.clone(), made: Vec::new(), reversed: Vec::new() });
+            self.known.len() - 1
+        })
+    }
+
+    fn transform(&mut self, profile: &IccProfile, look: Look) -> Option<Rc<Transform>> {
+        let at = self.known(profile);
         let known = &mut self.known[at];
         if let Some((_, transform)) = known.made.iter().find(|(old, _)| *old == look) {
             return transform.clone();
@@ -164,6 +375,14 @@ impl Converters {
         known.made.push((look, transform.clone()));
         transform
     }
+}
+
+/// What decides whether a space can be used for a group at all.
+const LIKE_GROUPS: Look = Look { intent: RenderingIntent::RelativeColorimetric, compensates: true };
+
+/// `Matrix` of CalRGB, which is written in columns.
+fn rows(m: &[f64; 9]) -> Matrix3 {
+    [0, 1, 2].map(|row| [m[row], m[row + 3], m[row + 6]])
 }
 
 /// Whether a transformation changes nothing that can be seen.
@@ -200,10 +419,14 @@ pub(crate) fn initial(space: &ColorSpace) -> Vec<f64> {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum Node {
+    /// The space is that of the goal.
+    Direct,
     Gray,
     Rgb,
+    /// A profile of sRGB.
+    Srgb,
     Cmyk,
     /// Gray as black ink.
     Black(Box<Node>),
@@ -215,58 +438,181 @@ enum Node {
     /// With the ranges of a* and b*.
     Lab([[f64; 2]; 2]),
     Icc(Rc<Transform>),
-    Indexed(Vec<[f64; 3]>),
+    Indexed(Vec<Tone>),
     Tint(Function, usize, Box<Node>),
     Pattern,
 }
 
 impl Node {
-    fn color(&self, values: &[f64]) -> [f64; 3] {
+    fn tone(&self, values: &[f64]) -> Tone {
         let v = |i: usize| values.get(i).copied().unwrap_or(0.0);
         let unit = |i: usize| v(i).clamp(0.0, 1.0);
         match self {
-            Self::Gray => [unit(0); 3],
-            Self::Rgb => [unit(0), unit(1), unit(2)],
-            // 10.4.2.5
-            Self::Cmyk => [0, 1, 2].map(|i| 1.0 - (unit(i) + unit(3)).min(1.0)),
-            Self::Black(cmyk) => cmyk.color(&[0.0, 0.0, 0.0, 1.0 - unit(0)]),
-            Self::Equal(rgb) => rgb.color(&[unit(0); 3]),
-            Self::CalGray(gamma) => srgb_of(D50.map(|white| white * unit(0).powf(*gamma))),
+            Self::Direct => Tone::Direct([unit(0), unit(1), unit(2), unit(3)]),
+            Self::Gray => Tone::Gray(unit(0)),
+            Self::Rgb => Tone::Rgb([unit(0), unit(1), unit(2)]),
+            Self::Srgb => Tone::Srgb([unit(0), unit(1), unit(2)]),
+            Self::Cmyk => Tone::Cmyk([unit(0), unit(1), unit(2), unit(3)]),
+            Self::Black(cmyk) => cmyk.tone(&[0.0, 0.0, 0.0, 1.0 - unit(0)]),
+            Self::Equal(rgb) => rgb.tone(&[unit(0); 3]),
+            Self::CalGray(gamma) => Tone::Xyz(D50.map(|white| white * unit(0).powf(*gamma))),
             Self::CalRgb(gamma, matrix, adaptation) => {
                 let light = [0, 1, 2].map(|i| unit(i).powf(gamma[i]));
-                srgb_of(apply(adaptation, apply(matrix, light)))
+                Tone::Xyz(apply(adaptation, apply(matrix, light)))
             }
             // Both are relative to their white (8.6.5.4).
             Self::Lab([a, b]) => {
-                srgb_of(xyz_of_lab([v(0).clamp(0.0, 100.0), v(1).max(a[0]).min(a[1]), v(2).max(b[0]).min(b[1])]))
+                let lab = [v(0).clamp(0.0, 100.0), v(1).max(a[0]).min(a[1]), v(2).max(b[0]).min(b[1])];
+                Tone::Xyz(xyz_of_lab(lab))
             }
-            Self::Icc(transform) => transform.srgb(values),
+            Self::Icc(transform) => Tone::Xyz(transform.xyz(values)),
             Self::Indexed(colors) => {
                 let last = colors.len().saturating_sub(1);
-                colors.get((v(0).max(0.0) as usize).min(last)).copied().unwrap_or_default()
+                colors.get((v(0).max(0.0) as usize).min(last)).copied().unwrap_or(Tone::Gray(0.0))
             }
             Self::Tint(function, count, alternate) => {
                 let values: Vec<f64> = (0..*count).map(unit).collect();
-                function.eval(&values).map_or([0.5; 3], |values| alternate.color(&values))
+                function.eval(&values).map_or(Tone::Gray(0.5), |values| alternate.tone(&values))
             }
             // Nobody asks for the colour of a pattern.
-            Self::Pattern => [0.5; 3],
+            Self::Pattern => Tone::Gray(0.5),
         }
     }
 }
 
-/// From the colours of a space to sRGB.
+/// From the colours of a space to those that are mixed.
 #[derive(Debug)]
 pub(crate) struct Converter {
     node: Node,
+    goal: Goal,
     /// Whether all profiles could be used.
     pub(crate) is_exact: bool,
     pub(crate) key: ConverterKey,
+    quick: OnceLock<Quick>,
+}
+
+/// How to convert many colours of a space where colours are mixed. Which way
+/// it is does not depend on how many they are, so that a part of a picture
+/// looks like the whole.
+#[derive(Debug)]
+enum Quick {
+    Exact,
+    Fast,
+    Link(Link),
 }
 
 impl Converter {
-    pub(crate) fn rgb(&self, values: &[f64]) -> Rgb {
-        self.node.color(values).map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)
+    /// How many values the colours have.
+    pub(crate) fn channels(&self) -> usize {
+        self.goal.process()
+    }
+
+    /// The colour, additive: 1 is the most light, also for inks.
+    pub(crate) fn color(&self, values: &[f64], out: &mut [f32]) {
+        let process = self.channels();
+        let color = self.goal.reach(self.node.tone(values));
+        for (out, v) in out.iter_mut().zip(color).take(process) {
+            let v = v.clamp(0.0, 1.0);
+            *out = if process == 4 { 1.0 - v } else { v } as f32;
+        }
+    }
+
+    pub(crate) fn ink(&self, values: &[f64]) -> Rc<[f32]> {
+        let mut out = vec![0.0; self.channels()];
+        self.color(values, &mut out);
+        out.into()
+    }
+
+    /// The same for colours of a space where colours are mixed.
+    pub(crate) fn mixed(&self, color: &[f32], out: &mut [f32]) {
+        let mut values = [0.0; 4];
+        let is_ink = color.len() == 4;
+        values.iter_mut().zip(color).for_each(|(v, &c)| *v = f64::from(if is_ink { 1.0 - c } else { c }));
+        self.color(&values[..color.len().min(4)], out);
+    }
+
+    fn quick(&self, inputs: usize) -> &Quick {
+        self.quick.get_or_init(|| {
+            if let (Node::Icc(transform), Goal::Rgb) = (&self.node, &self.goal)
+                && transform.fast().is_some()
+            {
+                return Quick::Fast;
+            }
+            let is_costly = matches!(self.node, Node::Icc(_)) || matches!(self.goal, Goal::Profile(..));
+            let link = is_costly.then(|| Link::new(self, &vec![[0.0, 1.0]; inputs])).flatten();
+            link.filter(|link| link.is_like(self, inputs)).map_or(Quick::Exact, Quick::Link)
+        })
+    }
+
+    /// Like [`Self::mixed`], for many colours.
+    pub(crate) fn mixed_quickly(&self, color: &[f32], out: &mut [f32]) {
+        let mut values = [0.0; 4];
+        let is_ink = color.len() == 4;
+        values.iter_mut().zip(color).for_each(|(v, &c)| *v = if is_ink { 1.0 - c } else { c });
+        match (self.quick(color.len()), &self.node) {
+            (Quick::Fast, Node::Icc(transform)) if let Some(fast) = transform.fast() => {
+                let inputs: [f32; 4] = std::array::from_fn(|i| transform.curve(i, f64::from(values[i])));
+                out.iter_mut().zip(fast.color(&inputs)).for_each(|(out, v)| *out = v / 255.0);
+            }
+            (Quick::Link(link), _) => out.iter_mut().zip(link.at(&values)).for_each(|(out, v)| *out = v),
+            _ => self.mixed(color, out),
+        }
+    }
+
+    /// Y of XYZ for a colour of a space where colours are mixed (11.5.3).
+    pub(crate) fn light(&self, color: &[f32]) -> f32 {
+        let is_ink = color.len() == 4;
+        let values: Vec<f64> = color.iter().map(|&c| f64::from(if is_ink { 1.0 - c } else { c })).collect();
+        match self.node.tone(&values) {
+            Tone::Xyz(v) => v[1] as f32,
+            Tone::Srgb(v) => xyz_of_srgb(v)[1] as f32,
+            _ => Blending::luminosity(color),
+        }
+    }
+}
+
+/// Colours between the points of a grid, for conversions that take long.
+#[derive(Debug)]
+pub(crate) struct Link {
+    grid: Grid<4>,
+}
+
+impl Link {
+    /// The colours for parts of the ranges.
+    pub(crate) fn new(converter: &Converter, ranges: &[[f64; 2]]) -> Option<Self> {
+        let points = match ranges.len() {
+            3 => 33usize,
+            4 => 17,
+            _ => return None,
+        };
+        let count = points.pow(ranges.len() as u32);
+        let node = |mut at: usize| {
+            let mut values = vec![0.0; ranges.len()];
+            for (value, [low, high]) in values.iter_mut().zip(ranges).rev() {
+                *value = low + (at % points) as f64 / (points - 1) as f64 * (high - low);
+                at /= points;
+            }
+            let mut color = [0.0; 4];
+            converter.color(&values, &mut color[..converter.channels()]);
+            color
+        };
+        Some(Self { grid: Grid::new(vec![points; ranges.len()], (0..count).map(node).collect())? })
+    }
+
+    pub(crate) fn at(&self, parts: &[f32]) -> [f32; 4] {
+        self.grid.at(parts)
+    }
+
+    /// Whether there is no difference that can be seen, if all ranges are
+    /// from 0 to 1.
+    fn is_like(&self, converter: &Converter, inputs: usize) -> bool {
+        (0..500u32).all(|i| {
+            let parts = [101, 211, 307, 401].map(|factor| (i * factor % 499) as f32 / 498.0);
+            let mut exact = [0.0; 4];
+            let values = parts.map(f64::from);
+            converter.color(&values[..inputs], &mut exact[..converter.channels()]);
+            self.at(&parts[..inputs]).iter().zip(exact).all(|(a, b)| (a - b).abs() < 2.5 / 255.0)
+        })
     }
 }
 
@@ -275,100 +621,164 @@ const MANY: usize = 50_000;
 /// How many colours of an image are remembered: a power of 2.
 const REMEMBERED: usize = 1 << 12;
 
+/// With fewer pixels than this, a [`Link`] takes longer.
+pub(crate) const VERY_MANY: usize = 200_000;
+
+/// How the colours of an image are found.
+enum Way<'i> {
+    /// The colours of all values, if there is one component.
+    Table(Vec<u8>),
+    /// For profiles: the first step for all values of each component.
+    Fast(&'i Fast, Vec<Vec<f32>>),
+    Link(Link),
+    /// One by one. Some are remembered, at places that depend on the samples.
+    Single(Vec<Option<u64>>, Vec<u8>),
+}
+
 /// The samples of an image as colours.
 pub(crate) struct Samples<'i> {
     image: &'i DecodedImage,
     converter: &'i Converter,
     ranges: Vec<[f64; 2]>,
-    /// The colours of all values, if there is one component.
-    table: Vec<Rgb>,
-    /// For profiles: the first step for all values of each component.
-    fast: Option<(&'i Fast, Vec<Vec<f32>>)>,
-    /// Colours that were calculated, at places that depend on the samples.
-    known: Vec<Option<(u64, Rgb)>>,
+    channels: usize,
+    way: Way<'i>,
 }
+
+/// For each three channels: the colours of some pixels, with their opacity.
+pub(crate) type Chunks = Vec<Vec<[u8; 4]>>;
 
 impl<'i> Samples<'i> {
     pub(crate) fn new(image: &'i DecodedImage, converter: &'i Converter) -> Self {
         let space = image.color_space.as_ref().unwrap_or(&ColorSpace::DeviceGray);
         let ranges = image.decode.clone().unwrap_or_else(|| usual_decode(space, image.bits));
-        let mut out = Self { image, converter, ranges, table: Vec::new(), fast: None, known: Vec::new() };
         // 16 bits are more than a picture shows.
         let greatest = (1u16 << image.bits.min(8)) - 1;
         let parts = || (0..=greatest).map(|v| f64::from(v) / f64::from(greatest));
+        let pixels = image.width as usize * image.height as usize;
+        let channels = converter.channels();
+        let mut out = Self { image, converter, ranges, channels, way: Way::Single(Vec::new(), Vec::new()) };
         if image.components == 1 {
-            out.table = parts().map(|part| out.color(&[part])).collect();
-        } else if let Node::Icc(transform) = &converter.node
-            && image.width as usize * image.height as usize > MANY
+            let mut table = vec![0; (usize::from(greatest) + 1) * channels];
+            parts().zip(table.chunks_exact_mut(channels)).for_each(|(part, color)| out.color(&[part], color));
+            out.way = Way::Table(table);
+        } else if let (Node::Icc(transform), Goal::Rgb) = (&converter.node, &converter.goal)
+            && pixels > MANY
             && let Some(fast) = transform.fast()
         {
             let table = |(c, [low, high]): (usize, &[f64; 2])| {
                 parts().map(|part| transform.curve(c, low + part * (high - low))).collect()
             };
-            out.fast = Some((fast, out.ranges.iter().enumerate().map(table).collect()));
+            out.way = Way::Fast(fast, out.ranges.iter().enumerate().map(table).collect());
+        } else if pixels > VERY_MANY
+            && !matches!(converter.node, Node::Direct)
+            && let Some(link) = Link::new(converter, &out.ranges)
+        {
+            out.way = Way::Link(link);
         }
         out
     }
 
     /// The colour for samples as parts of the greatest value.
-    fn color(&self, parts: &[f64]) -> Rgb {
+    fn color(&self, parts: &[f64], out: &mut [u8]) {
         let values: Vec<f64> = parts.iter().zip(&self.ranges).map(|(p, [low, high])| low + p * (high - low)).collect();
-        self.converter.rgb(&values)
+        self.convert(&values, out);
     }
 
-    fn pixel(&mut self, values: &[u16]) -> Rgb {
-        let index = |v: u16| usize::from(if self.image.bits == 16 { v >> 8 } else { v });
-        if let [value] = values {
-            return self.table[index(*value)];
-        }
-        if let Some((fast, tables)) = &self.fast {
-            let mut inputs = [0f32; 4];
-            for ((input, table), &value) in inputs.iter_mut().zip(tables).zip(values) {
-                *input = table[index(value)];
+    fn convert(&self, values: &[f64], out: &mut [u8]) {
+        let mut color = [0.0; MAX_CHANNELS];
+        self.converter.color(values, &mut color[..self.channels]);
+        out.iter_mut().zip(color).for_each(|(out, v)| *out = part(v));
+    }
+
+    fn pixel(&mut self, values: &[u16], out: &mut [u8]) {
+        let bits = self.image.bits;
+        let index = |v: u16| usize::from(if bits == 16 { v >> 8 } else { v });
+        let greatest = f64::from((1u32 << bits) - 1);
+        let channels = self.channels;
+        match &mut self.way {
+            Way::Table(table) => {
+                let at = index(values[0]) * channels;
+                out.copy_from_slice(&table[at..at + channels]);
             }
-            return fast.srgb(&inputs);
+            Way::Fast(fast, tables) => {
+                let mut inputs = [0f32; 4];
+                for ((input, table), &value) in inputs.iter_mut().zip(tables).zip(values) {
+                    *input = table[index(value)];
+                }
+                out.copy_from_slice(&fast.srgb(&inputs));
+            }
+            Way::Link(link) => {
+                let mut inputs = [0f32; 4];
+                inputs.iter_mut().zip(values).for_each(|(input, &v)| *input = f32::from(v) / greatest as f32);
+                out.iter_mut().zip(link.at(&inputs)).for_each(|(out, v)| *out = part(v));
+            }
+            Way::Single(keys, colors) => {
+                // Colours with more components are not remembered.
+                let key = (values.len() <= 4).then(|| values.iter().fold(0u64, |key, &v| key << 16 | u64::from(v)));
+                let at = key.map_or(0, |key| (key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 52) as usize % REMEMBERED);
+                if key.is_some() {
+                    keys.resize(REMEMBERED, None);
+                    colors.resize(REMEMBERED * channels, 0);
+                    if keys[at] == key {
+                        return out.copy_from_slice(&colors[at * channels..(at + 1) * channels]);
+                    }
+                }
+                let parts: Vec<f64> = values.iter().map(|&v| f64::from(v) / greatest).collect();
+                self.color(&parts, out);
+                if let (Some(_), Way::Single(keys, colors)) = (key, &mut self.way) {
+                    keys[at] = key;
+                    colors[at * channels..(at + 1) * channels].copy_from_slice(out);
+                }
+            }
         }
-        // Colours with more components are not remembered.
-        let key = (values.len() <= 4).then(|| values.iter().fold(0u64, |key, &v| key << 16 | u64::from(v)));
-        let at = key.map_or(0, |key| (key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 52) as usize % REMEMBERED);
-        if let (Some(key), Some(Some((known, color)))) = (key, self.known.get(at))
-            && *known == key
-        {
-            return *color;
-        }
+    }
+
+    /// The original colour of a pixel that was mixed with a matte colour
+    /// (11.6.5.2).
+    fn unmixed(&self, values: &[u16], matte: &[f64], opacity: f64, out: &mut [u8]) {
         let greatest = f64::from((1u32 << self.image.bits) - 1);
-        let parts: Vec<f64> = values.iter().map(|&v| f64::from(v) / greatest).collect();
-        let color = self.color(&parts);
-        if let Some(key) = key {
-            self.known.resize(REMEMBERED, None);
-            self.known[at] = Some((key, color));
-        }
-        color
+        let values = values.iter().zip(&self.ranges).zip(matte).map(|((&v, &[low, high]), m)| {
+            let mixed = low + f64::from(v) / greatest * (high - low);
+            (m + (mixed - m) / opacity).max(low.min(high)).min(low.max(high))
+        });
+        self.convert(&values.collect::<Vec<_>>(), out);
     }
 
     /// The colours of a row. Samples that the colour key hides are
-    /// transparent.
-    pub(crate) fn row(&mut self, y: u32, out: &mut Vec<[u8; 4]>) {
-        out.clear();
+    /// transparent. `matte` are the matte colour and the opacities.
+    pub(crate) fn row(&mut self, y: u32, matte: Option<(&[f64], &[[u8; 1]])>, out: &mut Chunks) {
+        out.iter_mut().for_each(Vec::clear);
         let image = self.image;
         let line = row_of(image, y);
         let (width, n) = (image.width as usize, image.components);
-        let is_plain = matches!(self.converter.node, Node::Rgb) && image.decode.is_none() && image.bits == 8;
+        let is_plain = matches!((&self.converter.node, &self.converter.goal), (Node::Rgb | Node::Srgb, Goal::Rgb));
+        let is_plain = is_plain && image.decode.is_none() && image.bits == 8 && matte.is_none();
         if is_plain && image.color_key.is_none() {
-            out.extend(line.as_chunks::<3>().0.iter().take(width).map(|&[r, g, b]| [r, g, b, 255]));
+            out[0].extend(line.as_chunks::<3>().0.iter().take(width).map(|&[r, g, b]| [r, g, b, 255]));
             return;
         }
         let mut values = vec![0u16; n];
+        let mut color = [0; MAX_CHANNELS];
+        let color = &mut color[..self.channels];
         for x in 0..width {
             for (c, value) in values.iter_mut().enumerate() {
                 *value = read_sample(line, x * n + c, image.bits);
             }
-            let [r, g, b] = self.pixel(&values);
+            match matte.and_then(|(matte, opacities)| Some((matte, *opacities.get(x)?))) {
+                Some((_, [0])) => color.fill(0),
+                Some((matte, [opacity])) if opacity < 255 => {
+                    self.unmixed(&values, matte, f64::from(opacity) / 255.0, color);
+                }
+                _ => self.pixel(&values, color),
+            }
             let is_hidden = image
                 .color_key
                 .as_ref()
                 .is_some_and(|key| key.iter().zip(&values).all(|([low, high], value)| (low..=high).contains(&value)));
-            out.push(if is_hidden { [0; 4] } else { [r, g, b, 255] });
+            for (out, three) in out.iter_mut().zip(color.chunks(3)) {
+                let at = |i: usize| three.get(i).copied().unwrap_or(0);
+                out.push(if is_hidden { [0; 4] } else { [at(0), at(1), at(2), 255] });
+            }
         }
     }
 }
@@ -396,12 +806,19 @@ pub(crate) mod tests {
     const LOOK: Look = Look { intent: RenderingIntent::RelativeColorimetric, compensates: true };
 
     /// Without default colour spaces and output intents.
+    type Rgb = [u8; 3];
+
     pub(crate) fn converter(space: &ColorSpace) -> Rc<Converter> {
-        Converters::default().get(space, 1, &Devices::default(), LOOK)
+        Converters::default().get(space, 1, &Devices::default(), LOOK, &Blending::srgb())
+    }
+
+    fn bytes(converter: &Converter, values: &[f64]) -> Rgb {
+        let ink = converter.ink(values);
+        [ink[0], ink[1], ink[2]].map(part)
     }
 
     fn rgb(space: &ColorSpace, values: &[f64]) -> Rgb {
-        converter(space).rgb(values)
+        bytes(&converter(space), values)
     }
 
     #[test]
@@ -449,8 +866,9 @@ pub(crate) mod tests {
         let profile = ColorSpace::IccBased(IccProfile::parse(CMYK).unwrap());
         let mut all = Converters::default();
         let press = Devices { output: [None, None, space(profile.clone(), 7)], ..Devices::default() };
+        let srgb = Blending::srgb();
         let mut color = |device: &ColorSpace, devices: &Devices, values: &[f64]| {
-            all.get(device, 1 + device.components() as u64, devices, LOOK).rgb(values)
+            bytes(&all.get(device, 10 + device.components() as u64, devices, LOOK, &srgb), values)
         };
         let ink = color(&ColorSpace::DeviceCmyk, &press, &[0.0, 0.0, 0.0, 0.7]);
         assert_eq!(ink, rgb(&profile, &[0.0, 0.0, 0.0, 0.7]));
@@ -465,7 +883,7 @@ pub(crate) mod tests {
         let both = Devices { defaults: [space(gray, 8), None, None], ..press };
         assert_eq!(color(&ColorSpace::DeviceGray, &both, &[0.7]), ink);
         let table = ColorSpace::Indexed { base: Box::new(ColorSpace::DeviceGray), lookup: vec![0, 255] };
-        assert_eq!(all.get(&table, 20, &both, LOOK).rgb(&[0.0]), [255; 3]);
+        assert_eq!(bytes(&all.get(&table, 20, &both, LOOK, &srgb), &[0.0]), [255; 3]);
     }
 
     #[test]
@@ -477,17 +895,17 @@ pub(crate) mod tests {
             Node::Icc(transform) => Rc::as_ptr(transform),
             _ => panic!("no profile"),
         };
-        let first = transform(&all.get(&space(), 1, &none, LOOK));
-        assert_eq!(transform(&all.get(&space(), 2, &none, LOOK)), first);
+        let first = transform(&all.get(&space(), 1, &none, LOOK, &Blending::srgb()));
+        assert_eq!(transform(&all.get(&space(), 2, &none, LOOK, &Blending::srgb())), first);
         // Also if only the conversion itself was used in between.
         for _ in 0..3 {
             all.begin();
-            assert_eq!(transform(&all.get(&space(), 1, &none, LOOK)), first);
+            assert_eq!(transform(&all.get(&space(), 1, &none, LOOK, &Blending::srgb())), first);
         }
-        assert_eq!(transform(&all.get(&space(), 3, &none, LOOK)), first);
+        assert_eq!(transform(&all.get(&space(), 3, &none, LOOK, &Blending::srgb())), first);
         all.begin();
         all.begin();
         assert!(all.made.is_empty() && all.last.is_empty() && all.known.is_empty());
-        assert!(matches!(converter(&ColorSpace::srgb().unwrap()).node, Node::Rgb));
+        assert!(matches!(converter(&ColorSpace::srgb().unwrap()).node, Node::Srgb));
     }
 }

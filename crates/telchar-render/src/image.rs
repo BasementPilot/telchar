@@ -3,9 +3,18 @@
 //! averaged: the standard describes to pick one of them, which makes small
 //! pictures illegible, and leaves the method to the program (10.7.1).
 
-use crate::color::{Converter, Samples, row_of};
-use telchar_document::DecodedImage;
+use crate::color::{Chunks, Converter, ConverterKey, Samples, row_of};
+use crate::layer::{Cover, Source};
+use crate::path::{Point, extent};
+use crate::picture::SharedImage;
+use crate::raster::Pixels;
+use telchar_document::{DecodedImage, Matrix};
 use telchar_images::read_sample;
+use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
+
+/// The bytes of all images that are kept in the resolution of the picture.
+const MAX_RASTERS: usize = 1 << 28;
 
 /// Samples from 0 to 255; colours are multiplied with their opacity.
 #[derive(Debug, Clone, PartialEq)]
@@ -127,30 +136,26 @@ impl<const N: usize> Raster<N> {
     }
 }
 
-/// The colours of an image for at most `size` pixels.
-pub(crate) fn colors(image: &DecodedImage, converter: &Converter, size: [usize; 2]) -> Raster<4> {
-    let mut reducer = Reducer::new([image.width, image.height], size);
+/// The colours of an image for at most `size` pixels, three channels in each
+/// raster.
+pub(crate) fn colors(image: &DecodedImage, converter: &Converter, size: [usize; 2]) -> Vec<Raster<4>> {
+    let count = converter.channels().div_ceil(3);
+    let mut reducers: Vec<_> = (0..count).map(|_| Reducer::new([image.width, image.height], size)).collect();
     let mut samples = Samples::new(image, converter);
     let matte = image.mask.as_ref().and_then(|m| Some((&m.image, m.matte.as_ref()?)));
     // It only makes sense if every sample has its own opacity (11.6.5.2).
     let matte = matte.filter(|(mask, _)| (mask.width, mask.height) == (image.width, image.height));
-    let matte = matte.map(|(mask, matte)| (mask, converter.rgb(matte).map(f32::from)));
-    let mut row = Vec::with_capacity(image.width as usize);
+    let mut rows: Chunks = vec![Vec::with_capacity(image.width as usize); count];
     let mut opacity = Vec::new();
     for y in 0..image.height {
-        samples.row(y, &mut row);
-        if let Some((mask, matte)) = &matte {
+        let matte = matte.map(|(mask, matte)| {
             opacities(mask, y, Kind::Soft, &mut opacity);
-            for (color, &[alpha]) in row.iter_mut().zip(&opacity) {
-                let part = f32::from(alpha) / 255.0;
-                for (c, m) in color.iter_mut().zip(matte) {
-                    *c = if alpha == 0 { 0 } else { (m + (f32::from(*c) - m) / part + 0.5) as u8 };
-                }
-            }
-        }
-        reducer.add(&row);
+            (matte.as_slice(), opacity.as_slice())
+        });
+        samples.row(y, matte, &mut rows);
+        reducers.iter_mut().zip(&rows).for_each(|(reducer, row)| reducer.add(row));
     }
-    reducer.finish(image.interpolate)
+    reducers.into_iter().map(|reducer| reducer.finish(image.interpolate)).collect()
 }
 
 /// What the samples of a mask are.
@@ -191,6 +196,185 @@ pub(crate) fn mask(image: &DecodedImage, kind: Kind, size: [usize; 2]) -> Raster
     reducer.finish(image.interpolate)
 }
 
+/// An image in the resolution of the picture.
+pub(crate) struct ImageRaster {
+    /// Stencil masks have none.
+    colors: Vec<Raster<4>>,
+    mask: Option<Raster<1>>,
+    /// Whether the mask is opacity, and not shape (11.6.4.2).
+    is_soft: bool,
+}
+
+impl ImageRaster {
+    fn new(image: &DecodedImage, converter: Option<&Converter>, size: [usize; 2]) -> Self {
+        let Some(converter) = converter else {
+            return Self { colors: Vec::new(), mask: Some(mask(image, Kind::Stencil, size)), is_soft: false };
+        };
+        let kind = |is_soft: bool| if is_soft { Kind::Soft } else { Kind::Stencil };
+        let is_soft = image.mask.as_ref().is_some_and(|m| m.is_soft);
+        let mask = image.mask.as_ref().map(|m| mask(&m.image, kind(m.is_soft), size));
+        Self { colors: colors(image, converter, size), mask, is_soft }
+    }
+
+    fn opacity(&self, x: f64, y: f64) -> u8 {
+        self.mask.as_ref().map_or(255, |mask| mask.at(x, y)[0])
+    }
+
+    fn bytes(&self) -> usize {
+        self.colors.iter().map(Raster::bytes).sum::<usize>() + self.mask.as_ref().map_or(0, Raster::bytes)
+    }
+}
+
+/// The number of an image, its colours if it is no stencil mask, and the size.
+type RasterKey = (u64, Option<ConverterKey>, [usize; 2]);
+
+/// Images in the sizes that are needed, as long as they are in the picture.
+#[derive(Default)]
+pub(crate) struct Rasters {
+    kept: HashMap<RasterKey, Rc<ImageRaster>>,
+    bytes: usize,
+}
+
+impl Rasters {
+    /// `work` becomes less by the samples that are read.
+    fn get(
+        &mut self,
+        shared: &SharedImage,
+        converter: Option<&Converter>,
+        size: [usize; 2],
+        work: &mut u64,
+    ) -> Rc<ImageRaster> {
+        let image = &shared.image;
+        // More pixels than samples make no difference.
+        let mask = image.mask.as_ref().map_or((0, 0), |m| (m.image.width, m.image.height));
+        let most = [image.width.max(mask.0), image.height.max(mask.1)];
+        let size = [size[0].min(most[0] as usize), size[1].min(most[1] as usize)];
+        let key = (shared.number, converter.map(|c| c.key), size);
+        if let Some(raster) = self.kept.get(&key) {
+            return Rc::clone(raster);
+        }
+        *work = work.saturating_sub(u64::from(image.width) * u64::from(image.height));
+        let raster = Rc::new(ImageRaster::new(image, converter, size));
+        if self.bytes + raster.bytes() <= MAX_RASTERS {
+            self.bytes += raster.bytes();
+            self.kept.insert(key, Rc::clone(&raster));
+        }
+        raster
+    }
+
+    /// Forgets all but the images with these numbers.
+    pub(crate) fn keep(&mut self, numbers: &BTreeSet<u64>) {
+        self.kept.retain(|(number, ..), _| numbers.contains(number));
+        self.bytes = self.kept.values().map(|raster| raster.bytes()).sum();
+    }
+}
+
+/// An image in the unit square of a matrix (8.9.5.1).
+pub(crate) struct PlacedImage {
+    raster: Rc<ImageRaster>,
+    inverse: Matrix,
+    /// The pixels that it touches.
+    pub(crate) area: Pixels,
+    /// Its corners, if it does not cover whole pixels.
+    pub(crate) corners: Option<Vec<Point>>,
+}
+
+impl PlacedImage {
+    /// `None` if nothing is in `bounds`.
+    pub(crate) fn new(
+        image: &SharedImage,
+        converter: Option<&Converter>,
+        matrix: &Matrix,
+        bounds: Pixels,
+        rasters: &mut Rasters,
+        work: &mut u64,
+    ) -> Option<Self> {
+        let (matrix, is_whole) = fitted(matrix);
+        let inverse = matrix.inverse()?;
+        let corners = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].map(|(x, y)| matrix.apply(x, y));
+        let around = extent(&corners).filter(|e| e.iter().all(|v| v.is_finite()))?;
+        let area = Pixels::around(around).intersection(&bounds);
+        if area.is_empty() {
+            return None;
+        }
+        let length = |x: f64, y: f64| x.hypot(y).ceil().clamp(1.0, 1e6) as usize;
+        let size = [length(matrix.a, matrix.b), length(matrix.c, matrix.d)];
+        let raster = rasters.get(image, converter, size, work);
+        Some(Self { raster, inverse, area, corners: (!is_whole).then(|| corners.to_vec()) })
+    }
+
+    fn position(&self, x: i32, y: i32) -> (f64, f64) {
+        let (u, v) = self.inverse.apply(f64::from(x) + 0.5, f64::from(y) + 0.5);
+        (u, 1.0 - v)
+    }
+
+    /// The opacity of a stencil mask.
+    pub(crate) fn opacity(&self, x: i32, y: i32) -> u8 {
+        let (u, v) = self.position(x, y);
+        self.raster.opacity(u, v)
+    }
+
+    /// The first three channels, multiplied with the opacity.
+    pub(crate) fn rgb(&self, x: i32, y: i32) -> [u8; 4] {
+        let (u, v) = self.position(x, y);
+        let color = self.raster.colors.first().map_or([0; 4], |c| c.at(u, v));
+        match &self.raster.mask {
+            Some(_) => {
+                let part = self.raster.opacity(u, v);
+                color.map(|v| times(v, part))
+            }
+            None => color,
+        }
+    }
+}
+
+impl Source for PlacedImage {
+    fn at(&self, x: i32, y: i32, color: &mut [f32]) -> Cover {
+        let (u, v) = self.position(x, y);
+        let mut shape = 0;
+        for (out, raster) in color.chunks_mut(3).zip(&self.raster.colors) {
+            let pixel = raster.at(u, v);
+            shape = pixel[3];
+            if shape > 0 {
+                out.iter_mut().zip(pixel).for_each(|(out, v)| *out = f32::from(v) / f32::from(shape));
+            }
+        }
+        let shape = f32::from(shape) / 255.0;
+        let alpha = shape * f32::from(self.raster.opacity(u, v)) / 255.0;
+        [if self.raster.is_soft { shape } else { alpha }, alpha]
+    }
+}
+
+/// The product of two parts of 255.
+pub(crate) fn times(a: u8, b: u8) -> u8 {
+    ((u32::from(a) * u32::from(b) + 127) / 255) as u8
+}
+
+/// The matrix of an image so that it covers whole pixels, if it is upright:
+/// those whose centres are inside (10.7.4), but at least one.
+fn fitted(m: &Matrix) -> (Matrix, bool) {
+    let small = |v: f64| v.abs() < 1e-3;
+    // The position and the length of a side.
+    let fit = |from: f64, by: f64| {
+        let (low, high) = (from.min(from + by), from.max(from + by));
+        let (mut first, mut end) = ((low - 1e-6).round(), (high - 1e-6).round());
+        if end <= first {
+            first = low.floor();
+            end = first + 1.0;
+        }
+        if by < 0.0 { (end, first - end) } else { (first, end - first) }
+    };
+    if small(m.b) && small(m.c) {
+        let ((e, a), (f, d)) = (fit(m.e, m.a), fit(m.f, m.d));
+        (Matrix { a, b: 0.0, c: 0.0, d, e, f }, true)
+    } else if small(m.a) && small(m.d) {
+        let ((e, c), (f, b)) = (fit(m.e, m.c), fit(m.f, m.b));
+        (Matrix { a: 0.0, b, c, d: 0.0, e, f }, true)
+    } else {
+        (*m, false)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,7 +398,8 @@ mod tests {
     }
 
     fn converted(image: &DecodedImage, size: [usize; 2]) -> Raster<4> {
-        colors(image, &converter(image.color_space.as_ref().unwrap()), size)
+        let converter = converter(image.color_space.as_ref().unwrap());
+        colors(image, &converter, size).remove(0)
     }
 
     #[test]
@@ -262,5 +447,15 @@ mod tests {
         let mask = DecodedMask { image: image(2, 1, 1, 8, vec![128, 0]), is_soft: true, matte: Some(vec![0.0]) };
         let mixed = DecodedImage { mask: Some(Box::new(mask)), ..image(2, 1, 1, 8, vec![50, 0]) };
         assert_eq!(converted(&mixed, [2, 1]).data, [[100, 100, 100, 255], [0, 0, 0, 255]]);
+    }
+
+    #[test]
+    fn images_cover_whole_pixels_10_7_4() {
+        let m = |a, b, c, d, e, f| Matrix { a, b, c, d, e, f };
+        assert_eq!(fitted(&m(2.2, 0.0, 0.0, -3.0, 1.4, 5.6)), (m(3.0, 0.0, 0.0, -3.0, 1.0, 6.0), true));
+        // Thin ones do not disappear.
+        assert_eq!(fitted(&m(0.1, 0.0, 0.0, 4.0, 1.2, 0.0)).0, m(1.0, 0.0, 0.0, 4.0, 1.0, 0.0));
+        assert_eq!(fitted(&m(0.0, 2.0, -3.0, 0.0, 4.0, 1.0)).0, m(0.0, 2.0, -3.0, 0.0, 4.0, 1.0));
+        assert!(!fitted(&m(1.0, 1.0, -1.0, 1.0, 0.0, 0.0)).1);
     }
 }

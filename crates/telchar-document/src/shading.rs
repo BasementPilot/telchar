@@ -30,6 +30,21 @@ impl From<Vec<Function>> for ColorFunction {
 }
 
 impl ColorFunction {
+    /// The colour components for a point of the domain.
+    pub fn eval(&self, inputs: &[f64]) -> Result<Vec<f64>> {
+        let mut out = Vec::new();
+        for function in &self.0 {
+            out.extend(function.eval(inputs)?);
+        }
+        Ok(out)
+    }
+
+    /// The domain of the first function.
+    #[must_use]
+    pub fn domain(&self) -> Vec<[f64; 2]> {
+        self.0.first().map(Function::domain).unwrap_or_default()
+    }
+
     /// Checks the functions for a colour space with `components` and returns
     /// their common domain, that of the first function.
     fn check(&self, inputs: usize, components: usize) -> Result<Vec<[f64; 2]>> {

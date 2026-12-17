@@ -102,6 +102,7 @@ pub mod rich_media;
 pub mod rich_text;
 pub mod seed_value;
 pub mod shading;
+mod shading_reader;
 pub mod signature;
 mod simple_font;
 pub mod standard;
@@ -187,6 +188,7 @@ pub use geospatial::{
     AngleUnit, AreaUnit, CoordinateSystem, GeoMeasure, GeoMeasure3D, GeoPoint, GeoPoint3D, LengthUnit, PointData,
     PointValue,
 };
+pub use glyph_font::GlyphDescriptions;
 pub use graphics::{BlendMode, ExtGState, FormBuilder, RenderingIntent};
 pub use halftone::{
     CurrentHalftone, Halftone, InkFunction, PredefinedSpot, Screen, SpotFunction, TransferFunction, TransferFunctions,
@@ -239,6 +241,7 @@ pub use rich_text::{
 };
 pub use seed_value::{CertificateSeed, LockDocument, Seed, SeedPurpose, SeedValues};
 pub use shading::{ColorFunction, Geometry, MeshEdge, MeshVertex, Patch, Shading};
+pub use shading_reader::DrawnShading;
 pub use signature::{AllowedChanges, AuthenticationMethod, FieldLock, SignatureFormat, SignatureOptions};
 pub use standard::StandardType;
 pub use structure::{Element, ElementId, ElementType, NamespaceId, PhoneticAlphabet};

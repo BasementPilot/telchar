@@ -10,6 +10,7 @@ use crate::structure::err;
 use telchar_file::PdfFile;
 use telchar_syntax::{Dictionary, Error, IndirectBody, Name, Object, Result};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// Displacement and position vector of CIDs in vertical writing (`W2`), and
 /// the defaults (`DW2`).
@@ -42,7 +43,38 @@ pub(crate) struct GlyphFont {
     heights: (f64, f64),
     /// The boxes of the glyphs of Type 3 fonts.
     boxes: BTreeMap<u8, Rect>,
+    /// What the glyphs of Type 3 fonts consist of.
+    descriptions: Option<Arc<GlyphDescriptions>>,
     unicode: BTreeMap<Vec<u8>, String>,
+}
+
+/// The content streams that paint the glyphs of a Type 3 font (9.6.4).
+#[derive(Debug, Clone, PartialEq)]
+pub struct GlyphDescriptions {
+    matrix: Matrix,
+    resources: Option<Dictionary>,
+    contents: BTreeMap<u8, Vec<u8>>,
+}
+
+impl GlyphDescriptions {
+    /// The content stream for a character code. `None` if it has none.
+    #[must_use]
+    pub fn content(&self, code: u8) -> Option<&[u8]> {
+        self.contents.get(&code).map(Vec::as_slice)
+    }
+
+    /// From glyph space to text space (`FontMatrix`).
+    #[must_use]
+    pub fn matrix(&self) -> Matrix {
+        self.matrix
+    }
+
+    /// The resources of the content streams. Without them, those of the page
+    /// are used.
+    #[must_use]
+    pub fn resources(&self) -> Option<&Dictionary> {
+        self.resources.as_ref()
+    }
 }
 
 /// A glyph of a string, for font size 1.
@@ -79,7 +111,7 @@ impl GlyphFont {
                     unicode.entry(vec![code]).or_insert_with(|| c.into());
                 }
                 let kind = Kind::Simple(widths);
-                Ok(Self { kind, matrix: per_thousand, heights, boxes: BTreeMap::new(), unicode })
+                Ok(Self { kind, matrix: per_thousand, heights, boxes: BTreeMap::new(), descriptions: None, unicode })
             }
             Some(b"Type3") => Self::type3(&reader, unicode),
             Some(b"Type0") => {
@@ -91,7 +123,7 @@ impl GlyphFont {
                 let vertical = is_vertical.then(|| vertical_metrics(&reader, &cid_font)).transpose()?;
                 let texts = map.texts(&reader, &cid_font)?;
                 let kind = Kind::Composite { map, texts, widths: reader.cid_widths(&cid_font)?, default, vertical };
-                Ok(Self { kind, matrix: per_thousand, heights, boxes: BTreeMap::new(), unicode })
+                Ok(Self { kind, matrix: per_thousand, heights, boxes: BTreeMap::new(), descriptions: None, unicode })
             }
             _ => Err(err("a font has no valid Subtype (Table 108)")),
         }
@@ -113,6 +145,7 @@ impl GlyphFont {
         };
         let procedures = reader.dictionary(reader.dict, "CharProcs")?;
         let mut boxes = BTreeMap::new();
+        let mut contents = BTreeMap::new();
         // Codes without a description show nothing.
         let mut shown = BTreeSet::new();
         let mut code = 0i64;
@@ -128,8 +161,11 @@ impl GlyphFont {
                     }
                     let procedure = procedures.get_bytes(name.as_bytes()).and_then(Object::as_reference);
                     let procedure = procedure.map(|id| reader.file.get(id)).transpose()?.flatten();
-                    if procedure.is_some() {
+                    if let Some(stream) = procedure.as_ref() {
                         shown.insert(index);
+                        // Damaged glyphs show nothing.
+                        let content = stream.as_stream().and_then(|stream| decode_stream(stream).ok());
+                        contents.insert(index, content.unwrap_or_default());
                     }
                     if let Some(area) = procedure.as_ref().and_then(stated_box).or(default) {
                         boxes.insert(index, area);
@@ -139,7 +175,12 @@ impl GlyphFont {
             }
         }
         unicode.retain(|code, _| matches!(code[..], [code] if shown.contains(&code)));
-        Ok(Self { kind: Kind::Simple(widths), matrix, heights: (1.0, 0.3), boxes, unicode })
+        let resources = match reader.get(reader.dict, "Resources")? {
+            Object::Dictionary(resources) => Some(resources),
+            _ => None,
+        };
+        let descriptions = Some(Arc::new(GlyphDescriptions { matrix, resources, contents }));
+        Ok(Self { kind: Kind::Simple(widths), matrix, heights: (1.0, 0.3), boxes, descriptions, unicode })
     }
 
     /// The characters of a simple font with code and width in thousandths of
@@ -167,6 +208,10 @@ impl GlyphFont {
             .as_ref()
             .map(|(metrics, [origin, down])| metrics.get(&cid).map_or([*down, *origin], |&[down, _, y]| [down, y]));
         Some((widths.get(&cid).copied().unwrap_or(*default), vertical))
+    }
+
+    pub(crate) fn descriptions(&self) -> Option<&GlyphDescriptions> {
+        self.descriptions.as_deref()
     }
 
     pub(crate) fn is_vertical(&self) -> bool {
