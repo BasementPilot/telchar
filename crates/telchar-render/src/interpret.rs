@@ -4,15 +4,15 @@
 
 use crate::blend::Mode;
 use crate::changes::hash_of;
-use crate::color::{self, Blending, Converter, Converters, Devices, Look, Space};
+use crate::color::{self, Blending, Converter, Converters, Devices, Ink, Inks, Look, Space};
 use crate::path::{Path, Point, SharedPath, Step};
 use crate::picture::{Area, Clip, Effect, Group, Item, Paint, Picture, Shape, SharedImage, SoftMask};
 use crate::raster::Rule;
 use crate::stroke::{Cap, Join, Style};
-use crate::{RenderFont, Warning};
+use crate::{Purpose, RenderFont, RenderOptions, Warning};
 use telchar_document::{
-    ColorSpace, DecodedImage, Document, DrawnFont, DrawnGlyph, IccProfile, Layers, Matrix, Operation, PageInfo, Rect,
-    RenderingIntent, parse_damaged_content,
+    ColorSpace, DecodedImage, Document, DrawnFont, DrawnGlyph, IccProfile, LayerContext, LayerEvent, Layers, Matrix,
+    Operation, PageInfo, Rect, RenderingIntent, parse_damaged_content,
 };
 use telchar_file::ObjectKey;
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Object, ObjectId, Result, Stream};
@@ -32,6 +32,7 @@ const MAX_ITEMS: usize = 2_000_000;
 const MAX_IMAGES: usize = 1 << 30;
 const MAX_WARNINGS: usize = 100;
 
+mod annotations;
 mod groups;
 mod patterns;
 mod resources;
@@ -42,6 +43,8 @@ use patterns::{KnownPattern, KnownShading, PatternKey};
 use resources::{Decoded, FontKey, KnownSpace, LoadedFont};
 
 const ONE: Matrix = Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 };
+/// How the colours at the beginning of a page are converted.
+const LIKE_PAGES: Look = Look { intent: RenderingIntent::RelativeColorimetric, compensates: true };
 
 fn bad(message: impl Into<String>) -> Error {
     Error::new(ErrorKind::InvalidContent, message)
@@ -95,6 +98,11 @@ struct State {
     mask: Option<Rc<SoftMask>>,
     /// `AIS`: whether the opacity and the mask are shape.
     is_shape: bool,
+    /// `op` and `OP`: whether filling and lines keep the inks that they say
+    /// nothing about (8.6.7).
+    overprint: [bool; 2],
+    /// `OPM` 1: a value of 0 in DeviceCMYK says nothing as well.
+    nonzero: bool,
     /// `TK`: whether the glyphs of a text object do not show through each
     /// other (9.3.8).
     text_knockout: bool,
@@ -127,6 +135,8 @@ impl State {
             mode: Mode::Normal,
             mask: None,
             is_shape: false,
+            overprint: [false; 2],
+            nonzero: false,
             text_knockout: true,
             text,
         }
@@ -156,6 +166,8 @@ pub(crate) struct Cache {
     shadings: Vec<Rc<KnownShading>>,
     /// Whether the last page had transparency.
     is_transparent: bool,
+    /// The spot colours of the last proof.
+    inks: Rc<Inks>,
     /// The profile of the caller for DeviceCMYK.
     cmyk: Option<Rc<Space>>,
     converters: Converters,
@@ -227,6 +239,11 @@ pub(crate) struct Interpreter<'d, 'a, 'c> {
     /// The profiles for device colours on this page.
     output: [Option<Rc<Space>>; 3],
     supplied: &'d [RenderFont],
+    options: &'d RenderOptions,
+    /// How often the page is turned clockwise.
+    turns: i64,
+    /// The spot colours that the page has, for proofs.
+    inks: Vec<Ink>,
     /// From the last picture.
     last: Cache,
     /// For the next one.
@@ -273,7 +290,7 @@ fn name(op: &Operation) -> Result<&[u8]> {
 }
 
 impl<'d, 'a, 'c> Interpreter<'d, 'a, 'c> {
-    pub(crate) fn new(doc: &'d Document<'a>, supplied: &'d [RenderFont], cache: &'c mut Cache) -> Self {
+    pub(crate) fn new(doc: &'d Document<'a>, options: &'d RenderOptions, turns: i64, cache: &'c mut Cache) -> Self {
         let mut last = std::mem::take(cache);
         cache.last_number = last.last_number;
         cache.converters = std::mem::take(&mut last.converters);
@@ -282,7 +299,10 @@ impl<'d, 'a, 'c> Interpreter<'d, 'a, 'c> {
             doc,
             layers: None,
             output: [const { None }; 3],
-            supplied,
+            supplied: &options.fonts,
+            options,
+            turns,
+            inks: Vec::new(),
             last,
             cache,
             picture: Picture::new(Blending::srgb()),
@@ -302,7 +322,7 @@ impl<'d, 'a, 'c> Interpreter<'d, 'a, 'c> {
             under: HashMap::new(),
         };
         match doc.layers() {
-            Ok(layers) => out.layers = layers,
+            Ok(layers) => out.layers = layers.map(|layers| out.states(layers)),
             Err(error) => out.damaged(&error),
         }
         out
@@ -332,29 +352,100 @@ impl<'d, 'a, 'c> Interpreter<'d, 'a, 'c> {
         if let (None, Some(profile)) = (&self.output[2], cmyk) {
             self.output[2] = Some(self.profile_of_caller(profile));
         }
-        let (wanted, is_knockout) = self.page_blending(page, &intents);
-        // Without transparency, colours are not mixed, and go directly to the
-        // picture. Most pages are like they were the last time.
-        let mut blending = if self.last.is_transparent { wanted.clone() } else { Blending::srgb() };
-        loop {
+        let press = self.options.proof.then(|| self.press());
+        if let Some(press) = &press {
+            self.blending = press.clone();
+        }
+        let (stated, is_knockout) = self.page_group(page);
+        // Most pages are like they were the last time.
+        let mut is_transparent = self.last.is_transparent;
+        let mut inks = Rc::clone(&self.last.inks);
+        // Each time, at least one of them is right.
+        for _ in 0..4 {
+            let srgb = Blending::srgb();
+            // Without transparency, colours are not mixed, and go directly to
+            // the picture.
+            let group = stated.as_ref().filter(|_| is_transparent);
+            let blending = match &press {
+                Some(press) => Blending { inks: Some(Rc::clone(&inks)), ..press.clone() },
+                None if is_transparent => group.cloned().unwrap_or_else(|| self.blending_of_intents(&intents)),
+                None => srgb.clone(),
+            };
             self.picture = Picture::new(blending.clone());
             (self.blending, self.is_transparent, self.operations) = (blending.clone(), false, 0);
-            let look = Look { intent: RenderingIntent::RelativeColorimetric, compensates: true };
-            self.picture.converter = self.cache.converters.between(&blending, &Blending::srgb(), look);
-            self.in_knockout = is_knockout;
+            self.inks.clear();
+            let look = LIKE_PAGES;
+            self.picture.converter = self.cache.converters.between(&blending, &srgb, look);
             let devices = self.devices(&page.resources);
             let black = self.colored(device_space(1), devices, vec![0.0], look);
-            self.content(data, &page.resources, State::new(ONE, black, look), Allowed::All);
-            let right = if self.is_transparent { &wanted } else { &Blending::srgb() };
-            if right.number == blending.number {
+            let mut state = State::new(ONE, black, look);
+            // A press has its own colours, into which those of the page group
+            // are converted at the end (11.4.7).
+            if let Some(group) = group.filter(|group| group.number != blending.number) {
+                let outer = state.clone();
+                let mut is_transparent = false;
+                self.group(&outer, None, (true, is_knockout, Some(group.clone())), |this| {
+                    this.color_in_group(&mut state);
+                    this.content(data, &page.resources, state, Allowed::All);
+                    is_transparent = this.is_transparent;
+                });
+                // That there is this group does not count.
+                self.is_transparent = is_transparent;
+            } else {
+                self.in_knockout = is_knockout;
+                self.content(data, &page.resources, state, Allowed::All);
+                if is_knockout && self.is_transparent {
+                    self.join(0, true);
+                }
+                self.in_knockout = false;
+            }
+            if self.options.annotations {
+                self.annotations(page);
+            }
+            let is_right = self.is_transparent == is_transparent;
+            is_transparent = self.is_transparent;
+            if press.is_none() {
+                if is_right {
+                    break;
+                }
+                continue;
+            }
+            let (used, is_too_long) = Inks::new(std::mem::take(&mut self.inks));
+            if is_too_long {
+                self.warn("11.7.3", "the page has too many spot colours, some are shown with process colours");
+            }
+            if used.is_like(&inks) && (is_right || stated.is_none()) {
                 break;
             }
-            blending = right.clone();
+            inks = Rc::new(used);
         }
-        if is_knockout && self.is_transparent {
-            self.join(0, true);
+        self.cache.is_transparent = is_transparent;
+        self.cache.inks = inks;
+    }
+
+    /// The states of layers for this purpose (8.11.4.4).
+    fn states(&self, mut layers: Layers) -> Layers {
+        let context = LayerContext { zoom: Some(self.options.zoom), ..LayerContext::default() };
+        layers.apply_event(LayerEvent::View, &context);
+        if self.options.purpose == Purpose::Print {
+            layers.apply_event(LayerEvent::Print, &context);
         }
-        self.cache.is_transparent = self.is_transparent;
+        for (layer, is_on) in &self.options.layers {
+            layers.set(*layer, *is_on);
+        }
+        layers
+    }
+
+    /// The inks of the press for which a proof is.
+    fn press(&mut self) -> Blending {
+        let none = Devices::default();
+        let space = self.output[2].clone();
+        let known = space.as_ref().and_then(|space| self.cache.converters.blending(space, &none));
+        if known.is_none() && space.is_some() {
+            self.warn("14.11.5", "the profile of the press cannot be used for a proof, plain CMYK takes its place");
+        }
+        let blending = known.unwrap_or_else(|| Blending::of(&device_space(4)));
+        Blending { is_native: true, ..blending }
     }
 
     fn content(&mut self, data: &[u8], resources: &Dictionary, state: State, allowed: Allowed) {
@@ -371,8 +462,24 @@ impl<'d, 'a, 'c> Interpreter<'d, 'a, 'c> {
             self.damaged(&error);
             None
         });
+        let mut run = self.run(resources, state, allowed);
+        for (i, operation) in operations.iter().enumerate() {
+            self.operations += 1;
+            if self.operations > MAX_OPERATIONS || self.picture.items.len() > MAX_ITEMS {
+                return self.warn("7.8.2", "the page has too many operations to be drawn completely");
+            }
+            let is_visible = visible.as_ref().is_none_or(|v| v.get(i).copied().unwrap_or(true));
+            if let Err(error) = self.operation(&mut run, operation, is_visible) {
+                self.damaged(&error);
+            }
+        }
+        self.end_text(&mut run);
+    }
+
+    /// The beginning of a content stream.
+    fn run<'r>(&mut self, resources: &'r Dictionary, state: State, allowed: Allowed) -> Run<'r> {
         let devices = self.devices(resources);
-        let mut run = Run {
+        Run {
             resources,
             initial: Rc::new(state.clone()),
             state,
@@ -389,18 +496,7 @@ impl<'d, 'a, 'c> Interpreter<'d, 'a, 'c> {
             devices,
             allowed,
             text_start: None,
-        };
-        for (i, operation) in operations.iter().enumerate() {
-            self.operations += 1;
-            if self.operations > MAX_OPERATIONS || self.picture.items.len() > MAX_ITEMS {
-                return self.warn("7.8.2", "the page has too many operations to be drawn completely");
-            }
-            let is_visible = visible.as_ref().is_none_or(|v| v.get(i).copied().unwrap_or(true));
-            if let Err(error) = self.operation(&mut run, operation, is_visible) {
-                self.damaged(&error);
-            }
         }
-        self.end_text(&mut run);
     }
 
     fn operation(&mut self, run: &mut Run<'_>, op: &Operation, visible: bool) -> Result<()> {
@@ -584,9 +680,23 @@ impl<'d, 'a, 'c> Interpreter<'d, 'a, 'c> {
             Object::Dictionary(mask) => run.state.mask = self.soft_mask(run, &mask)?,
             _ => {}
         }
-        if [self.entry(&dict, "OP")?, self.entry(&dict, "op")?].contains(&Object::Boolean(true)) {
-            self.warn("8.6.7", "overprinting is not shown");
+        self.set_overprint(&dict, &mut run.state.overprint)?;
+        if let Some(mode) = self.entry(&dict, "OPM")?.as_integer() {
+            run.state.nonzero = mode == 1;
         }
+        if run.state.overprint != [false; 2] && self.blending.inks.is_none() && !self.options.proof {
+            self.warn("8.6.7", "only proofs show what overprints");
+        }
+        Ok(())
+    }
+
+    /// Whether filling and lines overprint (Table 57).
+    fn set_overprint(&self, dict: &Dictionary, overprint: &mut [bool; 2]) -> Result<()> {
+        let stroke = if let Object::Boolean(v) = self.entry(dict, "OP")? { Some(v) } else { None };
+        let other = if let Object::Boolean(v) = self.entry(dict, "op")? { Some(v) } else { None };
+        let [fill, line] = overprint;
+        *fill = other.or(stroke).unwrap_or(*fill);
+        *line = stroke.unwrap_or(*line);
         Ok(())
     }
 
@@ -606,21 +716,40 @@ impl<'d, 'a, 'c> Interpreter<'d, 'a, 'c> {
 
     fn add(&mut self, state: &State, shape: Shape, matrix: Matrix, stroke: bool) {
         let color = if stroke { &state.stroke } else { &state.fill };
-        let paint = match (&color.ink, &color.pattern) {
-            (Some(ink), _) => Paint::Flat(Rc::clone(ink)),
+        let overprints = state.overprint[usize::from(stroke)] && self.blending.inks.is_some();
+        let (paint, keeps) = match (&color.ink, &color.pattern) {
+            (Some(ink), _) if overprints => {
+                let values = state.nonzero.then_some(&*color.values);
+                let keeps = self.converter(&color.space, &color.devices, state.look).unspecified(values);
+                (Paint::Flat(Rc::clone(ink)), keeps)
+            }
+            (Some(ink), _) => (Paint::Flat(Rc::clone(ink)), 0),
             (None, Some(pattern)) => {
-                let Some(paint) = self.pattern(color, pattern, state.look) else { return };
-                paint
+                let Some(known) = self.pattern(color, pattern, state, stroke) else { return };
+                known
             }
             (None, None) => return,
         };
-        self.push(state, shape, matrix, paint, stroke);
+        self.push(state, shape, matrix, paint, stroke, keeps);
     }
 
-    /// Adds an item with the transparency of the graphics state.
-    fn push(&mut self, state: &State, shape: Shape, matrix: Matrix, paint: Paint, stroke: bool) {
+    /// Adds an item with the transparency of the graphics state. `keeps` are
+    /// the channels that it does not change (11.7.4.3).
+    fn push(&mut self, state: &State, shape: Shape, matrix: Matrix, paint: Paint, stroke: bool, keeps: u32) {
         let opacity = state.alpha[usize::from(stroke)];
-        let effect = self.effect(state);
+        if keeps != 0 && state.mode != Mode::Normal {
+            // It overprints in a group, and the blend mode is for the group.
+            let outer = State { alpha: [opacity; 2], ..state.clone() };
+            let inner = outer.clone().without_transparency();
+            return self.group(&outer, None, (false, false, None), |this| {
+                this.push(&inner, shape, matrix, paint, stroke, keeps);
+            });
+        }
+        let mut effect = self.effect(state);
+        if keeps != 0 {
+            self.picture.uses_backdrop = true;
+            effect = Some(Rc::new(Effect { keeps, ..effect.as_deref().cloned().unwrap_or_default() }));
+        }
         self.is_transparent |= opacity < 1.0;
         self.picture.items.push(Item { shape, matrix, paint, opacity, clip: state.clip, effect });
     }
@@ -658,22 +787,41 @@ impl<'d, 'a, 'c> Interpreter<'d, 'a, 'c> {
                 _ => None,
             };
             let matrix = run.state.ctm;
-            let start = self.picture.items.len();
-            if let Some(rule) = rule {
-                self.add(&run.state, Shape::Fill { path: Rc::clone(&path), rule }, matrix, false);
-            }
-            if matches!(operator, b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*") {
+            let area = rule.map(|rule| (Shape::Fill { path: Rc::clone(&path), rule }, matrix));
+            let line = matches!(operator, b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*").then(|| {
                 let (style, adjusted) = (Rc::clone(&run.state.style), run.state.adjusted);
-                self.add(&run.state, Shape::Stroke { path: Rc::clone(&path), style, adjusted }, matrix, true);
-            }
-            if run.state.is_transparent() {
-                // The line is not mixed with the area (11.7.4.4).
-                self.join(start, true);
-            }
+                (Shape::Stroke { path: Rc::clone(&path), style, adjusted }, matrix)
+            });
+            self.area_and_line(&run.state, area, line);
         }
         if let Some(rule) = clip {
             let area = vec![(path, run.state.ctm, rule)];
             self.clip(&mut run.state, area);
+        }
+    }
+
+    /// Fills an area and draws its line. The line is not mixed with the area
+    /// (11.7.4.4).
+    fn area_and_line(&mut self, state: &State, area: Option<(Shape, Matrix)>, line: Option<(Shape, Matrix)>) {
+        let is_both = area.is_some() && line.is_some();
+        let add = |this: &mut Self, state: &State| {
+            for (item, stroke) in [(&area, false), (&line, true)] {
+                if let Some((shape, matrix)) = item {
+                    this.add(state, shape.clone(), *matrix, stroke);
+                }
+            }
+        };
+        let overprints = self.blending.inks.is_some() && state.overprint == [true; 2];
+        if is_both && state.is_transparent() && overprints && state.alpha[0] == state.alpha[1] {
+            let inner = state.clone().without_transparency();
+            return self.group(state, None, (false, false, None), |this| add(this, &inner));
+        }
+        let start = self.picture.items.len();
+        add(self, state);
+        // If only the line overprints, it does so over what was there before.
+        let is_knockout = self.blending.inks.is_some() && state.overprint == [false, true];
+        if is_both && (state.is_transparent() || is_knockout) {
+            self.join(start, true);
         }
     }
 
@@ -774,8 +922,11 @@ impl<'d, 'a, 'c> Interpreter<'d, 'a, 'c> {
                     state.mask = None;
                 }
                 self.is_transparent |= image.image.mask.as_ref().is_some_and(|mask| mask.is_soft);
+                self.note_inks(space, &run.devices);
+                let overprints = state.overprint[0] && self.blending.inks.is_some();
+                let keeps = if overprints { converter.unspecified(None) } else { 0 };
                 let shape = Shape::Image(Rc::clone(image), converter);
-                self.push(&state, shape, matrix, Paint::Flat(Rc::new([])), false);
+                self.push(&state, shape, matrix, Paint::Flat(Rc::new([])), false, keeps);
             }
         }
     }

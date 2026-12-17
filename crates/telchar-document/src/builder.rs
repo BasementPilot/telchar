@@ -1588,8 +1588,9 @@ impl DocumentBuilder {
     /// A page as a document of its own that exists only in memory, with the
     /// fonts, images, colour spaces and layers of this one, for example to
     /// draw it. Nothing is written or copied, and this document stays as it
-    /// is. Annotations, tags and everything else that does not belong to the
-    /// content are missing. Fonts with a font program are only in
+    /// is. Annotations and form fields are there with their appearances, but
+    /// without actions. Tags and everything else that cannot be seen are
+    /// missing. Fonts with a font program are only in
     /// [`Document::unwritten_font`].
     pub fn unwritten_page(&self, page: &PageBuilder) -> Result<Document<'_>> {
         let mut copy = self.addition();
@@ -1601,6 +1602,16 @@ impl DocumentBuilder {
                 FontEntry::Type3(font) => font.clone().write(&mut copy)?,
             }
         }
+        for font in self.form.fonts.iter().filter(|font| font.simple.is_some()) {
+            if font.drawn.get().is_none() {
+                let mut addition = self.addition();
+                font.write(&mut addition, &mut Vec::new())?;
+                for (_, drawn) in self.read_fonts(addition, [font.id])? {
+                    font.drawn.get_or_init(|| drawn);
+                }
+            }
+            fonts.extend(font.drawn.get().map(|drawn| (font.id, Arc::clone(drawn))));
+        }
         let data = page.content.clone().finish()?;
         let contents = copy.add_stream(Dictionary::new(), &data);
         let mut dict = Dictionary::new()
@@ -1609,7 +1620,11 @@ impl DocumentBuilder {
             .with("Rotate", page.rotate)
             .with("Resources", page.resources.to_dictionary())
             .with("Contents", contents);
-        page.view.write_boxes(&mut dict);
+        page.view.write_boxes(&mut dict)?;
+        let annotations = self.unwritten_annotations(page, &mut copy)?;
+        if !annotations.is_empty() {
+            dict.set("Annots", Object::Array(annotations));
+        }
         if !page.output_intents.is_empty() {
             dict.set("OutputIntents", Object::Array(page.output_intents.iter().map(|&i| i.into()).collect()));
         }
@@ -1630,6 +1645,42 @@ impl DocumentBuilder {
         }
         let root = copy.writer.add(catalog);
         Ok(Document::from_file(PdfFile::from_writers(&self.writer, copy.writer, root)?)?.with_fonts(fonts))
+    }
+
+    /// What can be seen of the annotations of a page. New objects go into
+    /// `copy`.
+    fn unwritten_annotations(&self, page: &PageBuilder, copy: &mut Self) -> Result<Vec<Object>> {
+        let mut out = Vec::with_capacity(page.links.len());
+        for (annotation, _) in &page.links {
+            out.push(match annotation {
+                PageAnnotation::Link(link) => {
+                    let mut dict = Dictionary::new()
+                        .with("Type", Object::name("Annot"))
+                        .with("Subtype", Object::name("Link"))
+                        .with("Rect", link.rect.to_object())
+                        .with("Border", Object::Array(vec![0.into(), 0.into(), 0.into()]));
+                    if let Some(visibility) = link.visibility {
+                        dict.set("OC", visibility.0);
+                    }
+                    if let Some(normal) = copy.link_look(link, &mut dict)? {
+                        dict.set("AP", Dictionary::new().with("N", normal));
+                    }
+                    dict
+                }
+                PageAnnotation::File(file) => {
+                    let icon = match self.known_icon(file.icon) {
+                        Some(icon) => icon,
+                        None => file.icon.form().write(copy)?,
+                    };
+                    self.file_look(file, icon)?
+                }
+                PageAnnotation::Ready(_, dict) => dict.clone(),
+                PageAnnotation::Widget(widget) => self.widget_look(*widget)?,
+            });
+        }
+        // Like in the file, comments on 3D views come last.
+        out.sort_by_key(|dict| crate::artwork::is_view_comment(None, dict));
+        Ok(out.into_iter().map(|dict| copy.writer.add(dict).into()).collect())
     }
 
     /// Copies `object` and everything it refers to into an update of an
@@ -2049,11 +2100,20 @@ impl DocumentBuilder {
         }
         let mut addition = self.addition();
         addition.write_font(font, &mut Vec::new())?;
+        let fonts = self.read_fonts(addition, font.ids())?;
+        Ok(font.drawn.get_or_init(|| fonts))
+    }
+
+    /// Reads the fonts that are in `addition`.
+    fn read_fonts(
+        &self,
+        mut addition: Self,
+        ids: impl IntoIterator<Item = ObjectId>,
+    ) -> Result<Vec<(ObjectId, Arc<DrawnFont>)>> {
         let root = addition.writer.add(Dictionary::new());
         let doc = Document::from_file(PdfFile::from_writers(&self.writer, addition.writer, root)?)?;
         let read = |id| Ok((id, Arc::new(DrawnFont::read(&doc, &doc.file().get_dictionary(id)?)?)));
-        let fonts = font.ids().map(read).collect::<Result<Vec<_>>>()?;
-        Ok(font.drawn.get_or_init(|| fonts))
+        ids.into_iter().map(read).collect()
     }
 
     /// Builds a balanced page tree bottom-up and returns the root node.

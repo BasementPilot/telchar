@@ -162,20 +162,15 @@ impl Interpreter<'_, '_, '_> {
             for (path, position) in drawn.into_iter().filter(|(path, _)| !path.steps.is_empty()) {
                 let user = position.then(matrix);
                 let device = user.then(&run.state.ctm);
-                let start = self.picture.items.len();
-                if visible && matches!(mode, 0 | 2 | 4 | 6) {
-                    let shape = Shape::Fill { path: Rc::clone(&path), rule: Rule::NonZero };
-                    self.add(&run.state, shape, device, false);
-                }
-                if visible && matches!(mode, 1 | 2 | 5 | 6) {
+                let area = (visible && matches!(mode, 0 | 2 | 4 | 6))
+                    .then(|| (Shape::Fill { path: Rc::clone(&path), rule: Rule::NonZero }, device));
+                let line = (visible && matches!(mode, 1 | 2 | 5 | 6)).then(|| {
                     // The line width is in user space.
                     let path = path.transformed(&user).shared();
                     let (style, adjusted) = (Rc::clone(&run.state.style), run.state.adjusted);
-                    self.add(&run.state, Shape::Stroke { path, style, adjusted }, run.state.ctm, true);
-                    if run.state.is_transparent() {
-                        self.join(start, true);
-                    }
-                }
+                    (Shape::Stroke { path, style, adjusted }, run.state.ctm)
+                });
+                self.area_and_line(&run.state, area, line);
                 if mode >= 4
                     && let Some(area) = &mut run.text_clip
                 {
@@ -272,7 +267,8 @@ impl Interpreter<'_, '_, '_> {
 }
 
 fn is_transparent(item: &Item) -> bool {
-    item.opacity < 1.0 || item.effect.is_some() || matches!(item.shape, Shape::Group(_))
+    let is_special = |effect: &Rc<Effect>| effect.mode != Mode::Normal || effect.mask.is_some() || effect.is_shape;
+    item.opacity < 1.0 || item.effect.as_ref().is_some_and(is_special) || matches!(item.shape, Shape::Group(_))
 }
 
 /// Whether the rectangles around two items have a common part.

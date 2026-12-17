@@ -236,7 +236,7 @@ fn number(item: &Item, clip: u64, group: u64) -> u64 {
             Shape::All => to.write_u8(6),
             Shape::Group(group) => {
                 let converter = group.converter.as_ref().map(|c| c.key);
-                (7u8, group.isolated, group.knockout, group.blending.number, converter).hash(to);
+                (7u8, group.isolated, group.knockout, group.blending.key(), converter).hash(to);
             }
         }
     })
@@ -256,7 +256,7 @@ impl Picture {
         }
         let clips = clips(&self.clips, &Matrix::IDENTITY, Pixels::NONE);
         hash_of(|to| {
-            self.blending.number.hash(to);
+            self.blending.key().hash(to);
             of_items(&self.items, &clips, to);
         })
     }

@@ -63,7 +63,7 @@ Done when compared with LittleCMS like M43, and a converted file has no messages
 - PDF/X-1a, X-3, X-4p (external profile), X-5; X-6 stays without a date.
 - Trapping, imposition, rasterizing, converting a finished foreign PDF to PDF/X-4.
 - Shipping profiles of printing conditions: the application brings the one that its printer asks for.
-- M44 and M45: they show print files on the screen, but writing and checking do not depend on them.
+- M44 and M45 (done): they show print files on the screen, but writing and checking do not depend on them.
 
 ## Part 2: the base for ZUGFeRD
 
@@ -224,5 +224,5 @@ Document in the API that MINIMUM and BASIC WL are no electronic invoices under G
 - Making the visible invoice from the XML; tables and page layout (a layout library).
 - Plain XRechnung without a PDF, Order-X, UBL, EDIFACT beyond attaching files.
 - ZUGFeRD 1.0, sending invoices (Peppol, portals), signatures, the ZUGFeRD logo (it has rules of its own).
-- PDF/A-1, PDF/A-2, level A and PDF/UA, RGB to CMYK, and everything of M44 and M45.
+- PDF/A-1, PDF/A-2, level A and PDF/UA, RGB to CMYK, and everything of M44 and M45 (both done since).
 - Files that are PDF/X-4 and ZUGFeRD at once: attached files are `unsettled` in PDF/X-4.

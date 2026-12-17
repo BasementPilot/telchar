@@ -55,10 +55,10 @@ Every limitation in CONFORMANCE.md belongs to a milestone here or to "Left out o
 below. A milestone that closes a gap removes it from the matrix; one that finds a new gap adds it to both.
 A milestone can be split into several commits.
 
-All milestones up to M39 are done, M40 as far as the sources allow, and M41 to M44. What Acrobat Reader confirmed, what it does differently and what could not be tested is in
+All milestones up to M39 are done, M40 as far as the sources allow, and M41 to M45. What Acrobat Reader confirmed, what it does differently and what could not be tested is in
 [viewers.md](viewers.md).
 
-### Next: M45, images of pages (ADR 0034)
+### Done: M41 to M45, images of pages (ADR 0034)
 
 Data in, image out: Telchar gets a page, from a file or from a `PageBuilder`, and returns its picture in any resolution.
 The main use is an editor in a browser. A layout engine places the text and knows where each character is, so clicks,
@@ -66,7 +66,7 @@ carets, selection and line breaks are not the work of Telchar. When the document
 
 What exists and is used again: content parser, colour spaces, functions, shadings, image decoders, glyph outlines of all
 font formats, the selection and positions of glyphs, visibility of layers. New since M41 are scan conversion and a PNG
-encoder, since M43 conversion with ICC profiles, and since M44 compositing of groups.
+encoder, since M43 conversion with ICC profiles, since M44 compositing of groups, and since M45 inks.
 
 | | Content | Done when |
 |---|---|---|
@@ -74,10 +74,9 @@ encoder, since M43 conversion with ICC profiles, and since M44 compositing of gr
 | M42 (done) | **Speed while typing.** `Preview`: finds what differs between the old and the new page and paints only that; caches for glyphs and images; benchmark, natively and as WebAssembly | Same pixels as painting the whole page, also after random changes. Times are measured and documented. Target in a browser on one thread for an A4 page of text at 96 dpi: 100 ms for the first picture, 16 ms after one changed paragraph (measured: 84 ms and 8 ms, ADR 0034) |
 | M43 (done) | **Correct colours.** Conversion with ICC profiles, intents, black point compensation; the output intent as the meaning of DeviceCMYK; CalRGB, Lab, spot colours | Compared with LittleCMS for the profiles in `spec/print/icc` and the generated one: mean difference below 1, the largest one documented (reached: at most 0.07 and 1, ADR 0034) |
 | M44 (done) | **Everything that is painted.** Shadings, patterns, Type 3 glyphs, transparency groups, blend modes, soft masks (11.3 to 11.6) | All examples against MuPDF and PDFium; the transparency patches of the Ghent and Altona files (local tests) |
-| M45 | **Proofs.** Annotations, form fields, layers; for screen or for printing; overprinting, single plates, view of bleed and trim | Plates agree with those of MuPDF for `print-control.pdf`, `production.pdf` and `pdfx4.pdf` |
+| M45 (done) | **Proofs.** Annotations, form fields, layers; for screen or for printing; overprinting, single plates, view of bleed and trim | Plates agree with those of MuPDF for `print-control.pdf`, `production.pdf` and `pdfx4.pdf` |
 
-There is now everything that the editor needs for text, drawings, images and colours. M45 makes the
-picture exact and can change places. The targets do not include the time of the layout engine, which says which pages it
+There is now everything that the editor needs from Telchar. The targets do not include the time of the layout engine, which says which pages it
 built again.
 
 **How pixels are judged.** No two renderers agree exactly. For each page the difference between MuPDF and PDFium is the
@@ -105,7 +104,7 @@ public sources agree (ADR 0033). What is missing needs things that are not here:
   pdfToolbox.
 - Checks that can be added without them: X2 in [print-and-invoices.md](print-and-invoices.md).
 
-### After that: M46 to M50, from a comparison with OpenPDF 4
+### Next: M46 to M50, from a comparison with OpenPDF 4
 
 OpenPDF (Java) was built and run in December 2026. Of 16 files that it wrote as PDF/X-4, the 7 sound ones had no
 messages from `telchar pdfx`, and all 9 that break a rule had; OpenPDF itself refused one file. What it can do and Telchar

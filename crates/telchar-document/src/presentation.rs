@@ -483,13 +483,29 @@ pub(crate) struct PageView {
 
 impl PageView {
     /// The entries that matter for the size of a picture of the page.
-    pub(crate) fn write_boxes(&self, dict: &mut Dictionary) {
+    pub(crate) fn write_boxes(&self, dict: &mut Dictionary) -> Result<()> {
         for (boundary, rect) in &self.boxes {
             dict.set(boundary.key(), rect.to_object());
         }
         if let Some(unit) = self.user_unit {
             dict.set("UserUnit", number(unit));
         }
+        self.write_guides(dict)
+    }
+
+    /// `BoxColorInfo` (14.11.2.2).
+    fn write_guides(&self, dict: &mut Dictionary) -> Result<()> {
+        let mut guides = Dictionary::new();
+        for (boundary, guide) in &self.guides {
+            if !self.boxes.contains_key(boundary) {
+                return Err(err(format!("a page without {} cannot have guidelines for it", boundary.key())));
+            }
+            guides.set(boundary.key(), guide.to_dictionary()?);
+        }
+        if !guides.is_empty() {
+            dict.set("BoxColorInfo", guides);
+        }
+        Ok(())
     }
 
     pub(crate) fn has_beads(&self) -> bool {
@@ -706,16 +722,7 @@ impl DocumentBuilder {
             }
             dict.set(key, rect.to_object());
         }
-        let mut guides = Dictionary::new();
-        for (boundary, guide) in &view.guides {
-            if !view.boxes.contains_key(boundary) {
-                return Err(err(format!("a page without {} cannot have guidelines for it", boundary.key())));
-            }
-            guides.set(boundary.key(), guide.to_dictionary()?);
-        }
-        if !guides.is_empty() {
-            dict.set("BoxColorInfo", guides);
-        }
+        view.write_guides(dict)?;
         if let Some(unit) = view.user_unit {
             if !unit.is_finite() || unit <= 0.0 {
                 return Err(err("UserUnit shall be positive (Table 31)"));

@@ -452,12 +452,7 @@ impl DocumentBuilder {
     /// The annotation dictionary (Tables 166 and 187) without `P`, with the
     /// form `own` as icon instead of the standard one.
     pub(crate) fn file_annotation(&mut self, annotation: &FileAttachment, own: Option<ObjectId>) -> Result<Dictionary> {
-        self.file(annotation.file)?;
-        if !annotation.rect.is_finite() || annotation.rect.width() <= 0.0 || annotation.rect.height() <= 0.0 {
-            return Err(err("the rectangle of a file attachment shall be finite and not empty"));
-        }
-        let known = self.files.icons.iter().find(|(icon, _)| *icon == annotation.icon).map(|(_, form)| *form);
-        let icon = match own.or(known) {
+        let icon = match own.or(self.known_icon(annotation.icon)) {
             Some(form) => form,
             None => {
                 let form = annotation.icon.form().write(self)?;
@@ -465,6 +460,20 @@ impl DocumentBuilder {
                 form
             }
         };
+        self.file_look(annotation, icon)
+    }
+
+    /// The form XObject of an icon that was used before.
+    pub(crate) fn known_icon(&self, icon: AttachmentIcon) -> Option<ObjectId> {
+        self.files.icons.iter().find(|(known, _)| *known == icon).map(|(_, form)| *form)
+    }
+
+    /// The annotation with the form XObject that it shows.
+    pub(crate) fn file_look(&self, annotation: &FileAttachment, icon: ObjectId) -> Result<Dictionary> {
+        self.file(annotation.file)?;
+        if !annotation.rect.is_finite() || annotation.rect.width() <= 0.0 || annotation.rect.height() <= 0.0 {
+            return Err(err("the rectangle of a file attachment shall be finite and not empty"));
+        }
         let mut d = Dictionary::new()
             .with("Type", Object::name("Annot"))
             .with("Subtype", Object::name("FileAttachment"))
@@ -509,7 +518,7 @@ impl AttachmentIcon {
     }
 
     /// The appearance, which readers scale to the rectangle (12.5.5).
-    fn form(self) -> FormBuilder {
+    pub(crate) fn form(self) -> FormBuilder {
         let mut form = FormBuilder::new(Rect::from_size(20.0, 20.0));
         self.draw(form.content());
         form

@@ -776,25 +776,11 @@ impl DocumentBuilder {
         self.form.ids = merged.into_iter().map(|id| id.unwrap_or_else(|| self.reserve())).collect();
     }
 
-    /// Writes a widget annotation that is on a page, merged with its field
-    /// if there are no others.
-    pub(crate) fn write_widget(
-        &mut self,
-        placed: PlacedId,
-        page: ObjectId,
-        struct_parent: Option<i64>,
-        targets: Targets<'_>,
-    ) -> Result<ObjectId> {
+    /// The entries of a widget annotation that decide how it looks.
+    pub(crate) fn widget_look(&self, placed: PlacedId) -> Result<Dictionary> {
         let entry = &self.form.fields[placed.field];
         let widget = &entry.widgets[placed.widget];
-        if widget.written {
-            return Err(err(format!("a page with the form field {} was added twice", entry.name)));
-        }
         let mut dict = widget.dict.clone();
-        dict.set("P", page);
-        if let Some(key) = struct_parent {
-            dict.set("StructParent", key);
-        }
         if let (Some(normal), Some(on)) = (widget.normal, widget.on) {
             let (states, _) = button_states(&entry.options())?;
             let state = states[placed.widget].clone();
@@ -820,6 +806,27 @@ impl DocumentBuilder {
             let mut ap = Dictionary::new().with("N", normal);
             widget.others.iter().for_each(|&(key, form, _)| ap.set(key, form));
             dict.set("AP", ap);
+        }
+        Ok(dict)
+    }
+
+    /// Writes a widget annotation that is on a page, merged with its field
+    /// if there are no others.
+    pub(crate) fn write_widget(
+        &mut self,
+        placed: PlacedId,
+        page: ObjectId,
+        struct_parent: Option<i64>,
+        targets: Targets<'_>,
+    ) -> Result<ObjectId> {
+        let entry = &self.form.fields[placed.field];
+        let widget = &entry.widgets[placed.widget];
+        if widget.written {
+            return Err(err(format!("a page with the form field {} was added twice", entry.name)));
+        }
+        let mut dict = self.widget_look(placed)?.with("P", page);
+        if let Some(key) = struct_parent {
+            dict.set("StructParent", key);
         }
         if let Kind::Button(button) = &entry.kind
             && let Some(action) = &button.action

@@ -175,8 +175,8 @@ pub(crate) struct Picture {
     /// The channels, and the way from there to sRGB, if they are others.
     pub(crate) blending: Blending,
     pub(crate) converter: Option<Rc<Converter>>,
-    /// Whether an item has another blend mode than Normal, so that the
-    /// colours depend on what is behind.
+    /// Whether an item has another blend mode than Normal or overprints, so
+    /// that the colours depend on what is behind.
     pub(crate) uses_backdrop: bool,
 }
 
@@ -188,7 +188,10 @@ impl Picture {
     /// Whether the items can be painted one after the other with bytes.
     pub(crate) fn is_simple(&self) -> bool {
         let is_simple = |item: &Item| item.effect.is_none() && !matches!(item.shape, Shape::Group(_));
-        self.blending.is_srgb() && !self.uses_backdrop && self.items.iter().all(is_simple)
+        self.blending.is_srgb()
+            && self.blending.inks.is_none()
+            && !self.uses_backdrop
+            && self.items.iter().all(is_simple)
     }
 
     /// The numbers of all images.

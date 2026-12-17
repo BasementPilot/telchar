@@ -42,7 +42,7 @@ pub(crate) struct Layer {
     /// The channels, additive.
     pub(crate) channels: usize,
     /// How many of them are the process colour.
-    process: usize,
+    pub(crate) process: usize,
     /// For each pixel the channels, multiplied with the alpha, and the alpha.
     /// The initial backdrop is contained.
     data: Vec<f32>,
@@ -109,6 +109,12 @@ impl Layer {
 
     fn index(&self, x: i32, y: i32) -> usize {
         (y - self.area.top) as usize * self.area.width() + (x - self.area.left) as usize
+    }
+
+    /// How much of an ink there is on paper where the layer is transparent.
+    pub(crate) fn tint(&self, x: i32, y: i32, channel: usize) -> f32 {
+        let at = self.index(x, y) * (self.channels + 1);
+        (self.data[at + self.channels] - self.data[at + channel]).clamp(0.0, 1.0)
     }
 
     /// The alpha of a pixel, with the initial backdrop.

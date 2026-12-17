@@ -5,7 +5,7 @@
 
 use crate::blend::Mode;
 use crate::changes::{Place, around_all, places};
-use crate::color::{Blending, Converter, part};
+use crate::color::{Blending, Converter, Inks, part};
 use crate::image::{PlacedImage, Rasters, times};
 use crate::layer::{Cover, Layer, Limits, Look, MAX_CHANNELS, Source};
 use crate::path::{Point, extent, scale_of};
@@ -31,6 +31,10 @@ const LAYER_BAND: usize = 1 << 19;
 /// items in all of them.
 const MOST_TILES: f64 = 4000.0;
 const MOST_ITEMS: f64 = 200_000.0;
+/// The same for patterns that need what is behind them, if a tile has at
+/// least some pixels.
+const MOST_ITEMS_ON_BACKDROP: f64 = 2_000_000.0;
+const LEAST_TILE: f64 = 4.0;
 /// Otherwise, one tile is painted with this many pixels for a pixel, and
 /// repeated.
 const FINER: f64 = 4.0;
@@ -159,6 +163,10 @@ pub(crate) struct Canvas {
     bytes: Bytes,
 }
 
+/// How much of each ink there is, for a proof: for each channel the pixels
+/// in rows.
+pub(crate) type Plates = Vec<Vec<u8>>;
+
 impl Canvas {
     /// A canvas that is transparent.
     pub(crate) fn new(all: Pixels) -> Self {
@@ -187,6 +195,8 @@ impl Canvas {
     /// Paints what touches a part of the canvas. `view` is from default user
     /// space to pixels, and `places` are those of the items. `work` is how
     /// many pixels may be painted. Returns whether everything was painted.
+    /// `plates` get the inks instead of the picture.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn paint(
         &mut self,
         picture: &Picture,
@@ -195,6 +205,7 @@ impl Canvas {
         region: Pixels,
         rasters: &mut Rasters,
         work: &mut u64,
+        mut plates: Option<&mut Plates>,
     ) -> bool {
         let is_simple = picture.is_simple();
         let most = if is_simple { BAND } else { LAYER_BAND };
@@ -212,7 +223,17 @@ impl Canvas {
             }
             let mut layer = new_layer(band, &picture.blending);
             is_complete = painter.paint(&picture.items, places, &mut layer, &mut means);
-            let source = Converted::new(&layer, picture.converter.as_deref());
+            if let Some(plates) = &mut plates {
+                for (channel, plate) in plates.iter_mut().enumerate() {
+                    for (y, row) in (band.top..band.bottom).zip(self.bytes.rows(band)) {
+                        let tints = (band.left..band.right).map(|x| part(layer.tint(x, y, channel)));
+                        plate[row].iter_mut().zip(tints).for_each(|(out, tint)| *out = tint);
+                    }
+                }
+                continue;
+            }
+            let inks = picture.blending.inks.as_deref();
+            let source = Converted { inks, ..Converted::new(&layer, picture.converter.as_deref()) };
             let look = Look { opacity: 1.0, mode: Mode::Normal, is_shape: false, keeps: 0 };
             fill_pixels(band, &mut |row| self.bytes.each(&row, Limits::default(), &source, &look));
         }
@@ -222,20 +243,22 @@ impl Canvas {
 }
 
 fn new_layer(area: Pixels, blending: &Blending) -> Layer {
-    Layer::new(area, blending.process, 0)
+    Layer::new(area, blending.process, blending.spots())
 }
 
 /// The result of a group in the space of the group around.
 struct Converted<'l> {
     layer: &'l Layer,
     converter: Option<&'l Converter>,
+    /// Where a proof becomes the picture, the spot colours that end there.
+    inks: Option<&'l Inks>,
     /// Neighbours often have the same colour.
     last: std::cell::Cell<([f32; 4], [f32; 4])>,
 }
 
 impl<'l> Converted<'l> {
     fn new(layer: &'l Layer, converter: Option<&'l Converter>) -> Self {
-        Self { layer, converter, last: std::cell::Cell::new(([f32::NAN; 4], [0.0; 4])) }
+        Self { layer, converter, inks: None, last: std::cell::Cell::new(([f32::NAN; 4], [0.0; 4])) }
     }
 }
 
@@ -245,12 +268,26 @@ impl Source for Converted<'_> {
         let mut own = [0.0; MAX_CHANNELS];
         let cover = self.layer.at(x, y, &mut own[..self.layer.channels]);
         if cover[1] > 0.0 {
-            let (known, mut result) = self.last.get();
-            if own[..4] != known {
-                converter.mixed_quickly(&own[..self.layer.channels.min(4)], &mut result);
-                self.last.set(([own[0], own[1], own[2], own[3]], result));
+            let (process, spots) = own[..self.layer.channels].split_at(self.layer.process);
+            if let Some(inks) = self.inks
+                && spots.iter().any(|spot| *spot < 1.0)
+            {
+                let proof = converter.proof(&own[..self.layer.channels], inks);
+                color.iter_mut().zip(proof).for_each(|(out, v)| *out = v);
+                return cover;
             }
-            color.iter_mut().zip(result).for_each(|(out, v)| *out = v);
+            let (known, mut result) = self.last.get();
+            let mut now = [0.0; 4];
+            now.iter_mut().zip(process).for_each(|(now, v)| *now = *v);
+            if now != known {
+                converter.mixed_quickly(process, &mut result);
+                self.last.set((now, result));
+            }
+            let count = converter.process().min(color.len());
+            let (to, rest) = color.split_at_mut(count);
+            to.iter_mut().zip(result).for_each(|(out, v)| *out = v);
+            // Spot colours go through groups as they are (11.7.3).
+            rest.iter_mut().zip(spots).for_each(|(out, v)| *out = *v);
         }
         cover
     }
@@ -518,7 +555,7 @@ impl<'p> Painter<'p> {
         means: &mut Means<'_>,
     ) -> Option<Layer> {
         let mut layer = if group.converter.is_some() {
-            around.other_group(area, group.blending.process, 0, group.knockout)
+            around.other_group(area, group.blending.process, group.blending.spots(), group.knockout)
         } else {
             around.group(area, group.isolated, group.knockout)
         };
@@ -595,7 +632,12 @@ impl<'p> Painter<'p> {
         let count =
             tiles_in(tiling, &matrix, self.all).map(|[left, bottom, right, top]| (right - left) * (top - bottom));
         let items = tiling.picture.items.len() as f64;
-        let is_few = count.is_some_and(|count| count <= MOST_TILES && count * items <= MOST_ITEMS);
+        let sizes = [matrix.a.hypot(matrix.b) * tiling.steps[0], matrix.c.hypot(matrix.d) * tiling.steps[1]];
+        let is_few = count.is_some_and(|count| {
+            let is_on_backdrop = tiling.picture.uses_backdrop && sizes.iter().all(|size| size.abs() >= LEAST_TILE);
+            (count <= MOST_TILES && count * items <= MOST_ITEMS)
+                || (is_on_backdrop && count * items <= MOST_ITEMS_ON_BACKDROP)
+        });
         if !is_few {
             if let Some(tile) = self.repeated.get(&key) {
                 return Some(Colors::Repeated(Rc::clone(tile)));
@@ -802,7 +844,7 @@ mod tests {
         canvas.clear(all, background);
         let places = Layout::new(picture, &ONE, all).places;
         let mut work = work;
-        let is_complete = canvas.paint(picture, &places, &ONE, all, &mut Rasters::default(), &mut work);
+        let is_complete = canvas.paint(picture, &places, &ONE, all, &mut Rasters::default(), &mut work, None);
         let mut out = vec![0; 32];
         canvas.copy(all, &mut out);
         (is_complete, out)

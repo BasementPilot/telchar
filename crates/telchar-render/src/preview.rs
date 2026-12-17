@@ -1,13 +1,13 @@
 //! A picture that follows a page while it changes.
 
-use crate::canvas::Canvas;
-use crate::changes::Layout;
+use crate::canvas::{Canvas, Plates};
+use crate::changes::{Layout, places};
 use crate::image::Rasters;
 use crate::interpret::{Cache, Interpreter};
 use crate::raster::Pixels;
-use crate::{Frame, RenderOptions, Rendering};
+use crate::{Frame, RenderOptions, Rendering, guides};
 use telchar_document::{Document, DocumentBuilder, PageBuilder, PageInfo};
-use telchar_syntax::{Error, ErrorKind, Object, Result};
+use telchar_syntax::{Error, ErrorKind, Result};
 
 /// A rectangle of pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,7 +56,7 @@ pub struct Preview {
     /// What is in the canvas. `None` if it is not complete.
     layout: Option<Layout>,
     /// Whether it was painted without groups, and where colours were mixed.
-    way: Option<(bool, u64)>,
+    way: Option<(bool, [u64; 2])>,
     cache: Cache,
     rasters: Rasters,
 }
@@ -121,15 +121,22 @@ impl Preview {
 
     /// The same for a page of a file.
     pub fn draw_page(&mut self, doc: &Document<'_>, page: &PageInfo) -> Result<Vec<PixelArea>> {
+        self.draw(doc, page, None)
+    }
+
+    /// Draws a page. `plates` gets the names and the pixels of the inks
+    /// instead of the picture.
+    pub(crate) fn draw(
+        &mut self,
+        doc: &Document<'_>,
+        page: &PageInfo,
+        plates: Option<&mut (Vec<Vec<u8>>, Plates)>,
+    ) -> Result<Vec<PixelArea>> {
         let frame = Frame::new(doc, page, &self.options)?;
-        let mut interpreter = Interpreter::new(doc, &self.options.fonts, &mut self.cache);
+        let mut interpreter = Interpreter::new(doc, &self.options, frame.turns, &mut self.cache);
         match doc.page_content(page) {
             Ok(data) => interpreter.page(&data, page, self.options.cmyk_profile.as_ref()),
             Err(error) => interpreter.damaged(&error),
-        }
-        let annotations = page.dict.get("Annots").map(|a| doc.file().resolve(a));
-        if matches!(annotations, Some(Ok(Object::Array(items))) if !items.is_empty()) {
-            interpreter.warn("12.5", "annotations and form fields are not drawn yet");
         }
         let (picture, mut warnings) = interpreter.finish();
         let all = Pixels { left: 0, top: 0, right: frame.width as i32, bottom: frame.height as i32 };
@@ -137,7 +144,7 @@ impl Preview {
 
         let is_same_frame = self.frame.as_ref() == Some(&frame);
         // Bytes and more exact numbers are not rounded in the same way.
-        let way = (picture.is_simple(), picture.blending.number);
+        let way = (picture.is_simple(), picture.blending.key());
         let is_same_way = self.way.replace(way) == Some(way);
         let last = self.layout.take().filter(|_| is_same_frame && is_same_way);
         let areas = last.and_then(|last| last.changes(&layout, all));
@@ -145,9 +152,21 @@ impl Preview {
         let mut canvas = self.canvas.take().filter(|_| is_same_frame).unwrap_or_else(|| Canvas::new(all));
         let mut work = self.options.max_work;
         let mut is_complete = true;
+        let mut plates = plates.map(|(names, plates)| {
+            *names = picture.blending.names();
+            *plates = vec![vec![0; all.width() * all.height()]; names.len()];
+            plates
+        });
+        let guides = guides::picture(&frame.guides);
+        let over = guides.as_ref().map(|guides| places(guides, &frame.view, all));
         for area in &areas {
             canvas.clear(*area, self.options.background);
-            is_complete &= canvas.paint(&picture, &layout.places, &frame.view, *area, &mut self.rasters, &mut work);
+            let (view, rasters) = (&frame.view, &mut self.rasters);
+            let plates = plates.as_deref_mut();
+            is_complete &= canvas.paint(&picture, &layout.places, view, *area, rasters, &mut work, plates);
+            if let (Some(guides), Some(places)) = (&guides, &over) {
+                is_complete &= canvas.paint(guides, places, view, *area, rasters, &mut work, None);
+            }
         }
         let mut images = std::collections::BTreeSet::new();
         picture.images(&mut images);

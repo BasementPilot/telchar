@@ -8,13 +8,25 @@ use telchar_document::{DrawnShading, Geometry};
 
 /// The pattern, the state at the beginning of its parent content stream, the
 /// colour of an uncoloured pattern, and the space where colours are mixed.
-pub(super) type PatternKey = (u64, *const State, Option<Vec<u32>>, u64);
+pub(super) type PatternKey = (u64, *const State, Option<Vec<u32>>, [u64; 2]);
 
 /// A pattern that was read; `None` if it is damaged.
 pub(super) struct KnownPattern {
     paint: Option<Paint>,
+    /// What an object that is painted with it leaves as it is if it
+    /// overprints, and if it does not.
+    keeps: [u32; 2],
+    /// `op` and `OP` of a shading pattern.
+    overprint: [Option<bool>; 2],
+    is_uncolored: bool,
     /// Keeps what the key points to.
-    _initial: Rc<State>,
+    initial: Option<Rc<State>>,
+}
+
+impl KnownPattern {
+    fn of(paint: Option<Paint>) -> Self {
+        Self { paint, keeps: [0; 2], overprint: [None; 2], is_uncolored: false, initial: None }
+    }
 }
 
 /// A shading with the object that it was read from.
@@ -61,7 +73,10 @@ impl Interpreter<'_, '_, '_> {
         let known = self.shading(&object)?;
         let state = &run.state;
         let shade = self.colored_shade(&known, &run.devices, state.look, false);
-        self.push(state, Shape::All, ONE, Paint::Shading(shade, state.ctm), false);
+        let overprints = state.overprint[0] && self.blending.inks.is_some();
+        let converter = self.converter(&known.space, &run.devices, state.look);
+        let keeps = if overprints { converter.unspecified(None) } else { 0 };
+        self.push(state, Shape::All, ONE, Paint::Shading(shade, state.ctm), false, keeps);
         Ok(())
     }
 
@@ -100,8 +115,16 @@ impl Interpreter<'_, '_, '_> {
         shade
     }
 
-    /// What an area is painted with if the current colour is a pattern.
-    pub(super) fn pattern(&mut self, color: &Color, pattern: &PatternOf, look: Look) -> Option<Paint> {
+    /// What an area is painted with if the current colour is a pattern, and
+    /// the channels that stay as they are.
+    pub(super) fn pattern(
+        &mut self,
+        color: &Color,
+        pattern: &PatternOf,
+        state: &State,
+        stroke: bool,
+    ) -> Option<(Paint, u32)> {
+        let look = state.look;
         let under = match &color.space.space {
             ColorSpace::Pattern(Some(base)) if base.components() == color.values.len() => {
                 let space = match self.under.get(&color.space.number) {
@@ -118,25 +141,32 @@ impl Interpreter<'_, '_, '_> {
         };
         let ink = under.as_ref().and_then(|c| c.ink.as_ref()).map(|ink| ink.iter().map(|v| v.to_bits()).collect());
         let object = hash_of(|to| format!("{:?}", pattern.object).hash(to));
-        let key = (object, Rc::as_ptr(&pattern.initial), ink, self.blending.number);
-        if let Some(known) = self.patterns.get(&key) {
-            return known.paint.clone();
+        let key = (object, Rc::as_ptr(&pattern.initial), ink, self.blending.key());
+        if !self.patterns.contains_key(&key) {
+            let mut known = self.new_pattern(color, pattern, under.clone()).unwrap_or_else(|error| {
+                self.damaged(&error);
+                KnownPattern::of(None)
+            });
+            known.initial = Some(Rc::clone(&pattern.initial));
+            self.patterns.insert(key.clone(), known);
         }
-        let paint = self.new_pattern(color, pattern, under).unwrap_or_else(|error| {
-            self.damaged(&error);
-            None
-        });
+        let known = self.patterns.get(&key)?;
         // The tile can have transparency with which the pattern has to be
         // painted.
-        if let Some(Paint::Tiling(tiling)) = &paint {
+        if let Some(Paint::Tiling(tiling)) = &known.paint {
             self.picture.uses_backdrop |= tiling.picture.uses_backdrop;
         }
-        let known = KnownPattern { paint: paint.clone(), _initial: Rc::clone(&pattern.initial) };
-        self.patterns.insert(key, known);
-        paint
+        let (paint, at) = (known.paint.clone()?, usize::from(stroke));
+        let overprints = known.overprint[at].unwrap_or(state.overprint[at]) && self.blending.inks.is_some();
+        let mut keeps = if overprints { known.keeps[0] } else { known.keeps[1] };
+        if let Some(under) = under.filter(|_| overprints && known.is_uncolored) {
+            let values = state.nonzero.then_some(&*under.values);
+            keeps = self.converter(&under.space, &under.devices, look).unspecified(values);
+        }
+        Some((paint, keeps))
     }
 
-    fn new_pattern(&mut self, color: &Color, pattern: &PatternOf, under: Option<Color>) -> Result<Option<Paint>> {
+    fn new_pattern(&mut self, color: &Color, pattern: &PatternOf, under: Option<Color>) -> Result<KnownPattern> {
         let body = match &pattern.object {
             Object::Reference(id) => self.doc.file().get(*id)?,
             other => Some(other.clone().into()),
@@ -157,11 +187,19 @@ impl Interpreter<'_, '_, '_> {
                 let shading = dict.get("Shading").ok_or_else(|| bad("a pattern needs a shading (Table 75)"))?;
                 let known = self.shading(shading)?;
                 let mut look = initial.look;
+                let mut overprint = [None; 2];
                 if let Object::Dictionary(parameters) = self.entry(dict, "ExtGState")? {
                     self.set_look(&parameters, &mut look)?;
+                    let [mut low, mut high] = [[false; 2], [true; 2]];
+                    self.set_overprint(&parameters, &mut low)?;
+                    self.set_overprint(&parameters, &mut high)?;
+                    // Where both are the same, it is stated. The operator sh
+                    // fills (11.6.7).
+                    overprint = [(low[0] == high[0]).then_some(low[0]); 2];
                 }
                 let shade = self.colored_shade(&known, &color.devices, look, true);
-                Ok(Some(Paint::Shading(shade, matrix)))
+                let keeps = [self.converter(&known.space, &color.devices, look).unspecified(None), 0];
+                Ok(KnownPattern { keeps, overprint, ..KnownPattern::of(Some(Paint::Shading(shade, matrix))) })
             }
             _ => Err(bad("a pattern shall be a tiling pattern or a shading pattern (8.7.2)")),
         }
@@ -175,7 +213,7 @@ impl Interpreter<'_, '_, '_> {
         matrix: Matrix,
         initial: &State,
         under: Option<Color>,
-    ) -> Result<Option<Paint>> {
+    ) -> Result<KnownPattern> {
         let dict = &stream.dict;
         let &[a, b, c, d] = self.numbers(dict, "BBox")?.as_slice() else {
             return Err(bad("a tiling pattern needs a BBox (Table 74)"));
@@ -214,10 +252,33 @@ impl Interpreter<'_, '_, '_> {
         self.content(&data, &resources, state, allowed);
         self.active.remove(&id);
         self.in_knockout = was_knockout;
-        let tile = std::mem::replace(&mut self.picture, picture);
+        let mut tile = std::mem::replace(&mut self.picture, picture);
         if tile.items.is_empty() {
-            return Ok(None);
+            return Ok(KnownPattern::of(None));
         }
-        Ok(Some(Paint::Tiling(Rc::new(Tiling { picture: tile, matrix, bbox, steps, hash: 0 }.hashed()))))
+        let keeps = common_keeps(&mut tile);
+        let tiling = Paint::Tiling(Rc::new(Tiling { picture: tile, matrix, bbox, steps, hash: 0 }.hashed()));
+        Ok(KnownPattern { keeps: [keeps; 2], is_uncolored, ..KnownPattern::of(Some(tiling)) })
     }
+}
+
+/// If all items of a tile leave the same channels as they are, that is true
+/// for the whole pattern, which can then be painted without its backdrop.
+fn common_keeps(tile: &mut Picture) -> u32 {
+    let of = |item: &Item| match (&item.effect, &item.shape, &item.paint) {
+        (_, Shape::Group(_), _) => 0,
+        (_, _, Paint::Tiling(inner)) if inner.picture.uses_backdrop => 0,
+        (Some(effect), ..) if effect.mode == Mode::Normal => effect.keeps,
+        _ => 0,
+    };
+    let keeps = tile.items.first().map_or(0, of);
+    if keeps == 0 || tile.items.iter().any(|item| of(item) != keeps) {
+        return 0;
+    }
+    for item in &mut tile.items {
+        let effect = item.effect.take().map(|effect| Effect { keeps: 0, ..Effect::clone(&effect) });
+        item.effect = effect.filter(|effect| effect.mask.is_some() || effect.is_shape).map(Rc::new);
+    }
+    tile.uses_backdrop = false;
+    keeps
 }

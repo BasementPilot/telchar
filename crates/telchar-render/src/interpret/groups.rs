@@ -24,24 +24,27 @@ struct Form {
 }
 
 impl Interpreter<'_, '_, '_> {
-    /// The space where the colours of the page are mixed: that of its group,
-    /// or else that of the output intents, or else sRGB (11.4.7). The second
-    /// value is whether the page is a knockout group.
-    pub(super) fn page_blending(&mut self, page: &PageInfo, intents: &[Option<Rc<Space>>; 3]) -> (Blending, bool) {
+    /// The space that the group of the page states, and whether it is a
+    /// knockout group (11.4.7).
+    pub(super) fn page_group(&mut self, page: &PageInfo) -> (Option<Blending>, bool) {
         let attributes = self.attributes(&page.dict).unwrap_or_else(|error| {
             self.damaged(&error);
             None
         });
         let attributes = attributes.unwrap_or_default();
-        if let Some(space) = &attributes.space {
+        let blending = attributes.space.as_ref().and_then(|space| {
             let devices = self.devices(&page.resources);
-            if let Some((_, blending)) = self.group_space(space, &devices) {
-                return (blending, attributes.knockout);
-            }
-        }
+            Some(self.group_space(space, &devices)?.1)
+        });
+        (blending, attributes.knockout)
+    }
+
+    /// The space where the colours of other pages are mixed: that of the
+    /// output intents, or else sRGB.
+    pub(super) fn blending_of_intents(&mut self, intents: &[Option<Rc<Space>>; 3]) -> Blending {
         let none = Devices::default();
         let intent = [2, 1].into_iter().find_map(|i| self.cache.converters.blending(intents[i].as_ref()?, &none));
-        (intent.unwrap_or_else(Blending::srgb), attributes.knockout)
+        intent.unwrap_or_else(Blending::srgb)
     }
 
     /// `None` if it is no transparency group.
@@ -85,7 +88,14 @@ impl Interpreter<'_, '_, '_> {
                 return Some((space, same.clone()));
             }
         }
-        let blending = self.cache.converters.blending(&space, devices);
+        let mut blending = self.cache.converters.blending(&space, devices);
+        if let Some(blending) = &mut blending {
+            // The same space as that of a group around has the same inks.
+            let is_same = |b: &&Blending| b.number == blending.number || b.space.space == blending.space.space;
+            if let Some(same) = self.around.iter().chain([&self.blending]).rev().find(is_same) {
+                *blending = same.clone();
+            }
+        }
         if blending.is_none() {
             self.warn("11.3.4", "colours cannot be mixed in the colour space of a group, another one is used");
         }
@@ -161,6 +171,8 @@ impl Interpreter<'_, '_, '_> {
         let used_backdrop = std::mem::take(&mut self.picture.uses_backdrop);
         let was_knockout = std::mem::replace(&mut self.in_knockout, knockout);
         let parent = blending.filter(|b| b.number != self.blending.number).map(|b| {
+            // Spot colours go through all groups (11.7.3).
+            let b = Blending { inks: self.blending.inks.clone(), ..b };
             let parent = std::mem::replace(&mut self.blending, b);
             self.around.push(parent.clone());
             parent
@@ -228,7 +240,16 @@ impl Interpreter<'_, '_, '_> {
         let key = hash_of(|to| {
             format!("{mask:?}").hash(to);
             state.ctm.to_array().map(f64::to_bits).hash(to);
-            (state.look, self.blending.number, state.text_knockout, state.is_shape, state.adjusted).hash(to);
+            (
+                state.look,
+                self.blending.key(),
+                state.overprint,
+                state.nonzero,
+                state.text_knockout,
+                state.is_shape,
+                state.adjusted,
+            )
+                .hash(to);
             format!("{:?}", state.style).hash(to);
             for color in [&state.fill, &state.stroke] {
                 (color.space.number, Rc::as_ptr(&color.devices)).hash(to);
@@ -284,6 +305,8 @@ impl Interpreter<'_, '_, '_> {
             Some((space, blending)) => (Some(space), blending),
             None => (None, self.blending.clone()),
         };
+        // Spot colours are not available there (11.7.3).
+        let blending = Blending { inks: None, ..blending };
 
         let picture = std::mem::replace(&mut self.picture, Picture::new(blending.clone()));
         let parent = std::mem::replace(&mut self.blending, blending);

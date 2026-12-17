@@ -5,11 +5,14 @@
 //! is converted as 10.4.2 states.
 
 use crate::blend::luminosity;
+use crate::changes::hash_of;
 use crate::icc::{D50, Fast, Grid, Matrix3, Reverse, Transform, Xyz, apply, srgb_of, xyz_of_lab, xyz_of_srgb};
 use crate::layer::MAX_CHANNELS;
 use telchar_document::{ColorSpace, DecodedImage, Function, IccColorSpace, IccProfile, RenderingIntent};
 use telchar_images::read_sample;
+use telchar_syntax::Name;
 use std::collections::HashMap;
+use std::hash::Hash;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -43,11 +46,63 @@ pub(crate) struct Look {
 }
 
 /// The number of a space, and what else its colours depend on.
-pub(crate) type ConverterKey = (u64, Look, [u64; 6], u64);
+pub(crate) type ConverterKey = (u64, Look, [u64; 6], [u64; 2]);
 
 /// The number of sRGB as the space where colours are mixed, which is also
 /// DeviceRGB if nothing says what that is.
 const SRGB: u64 = 3;
+
+/// A spot colour of a proof.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Ink {
+    pub(crate) name: Vec<u8>,
+    /// The light that a tint from 0 to 1 leaves of white paper, as parts of
+    /// X, Y and Z.
+    light: Rc<[[f32; 3]; INK_STEPS + 1]>,
+}
+
+/// The steps of the tints of spot colours.
+const INK_STEPS: usize = 255;
+
+impl Ink {
+    /// `additive` is 1 minus the tint.
+    pub(crate) fn light(&self, additive: f32) -> [f32; 3] {
+        let at = (1.0 - additive.clamp(0.0, 1.0)) * INK_STEPS as f32;
+        let (a, b) = (self.light[at as usize], self.light[(at as usize + 1).min(INK_STEPS)]);
+        [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * at.fract())
+    }
+}
+
+/// The spot colours of a proof. Each has a channel of its own behind those of
+/// the process colour, also inside of groups (11.7.3).
+#[derive(Debug, Default)]
+pub(crate) struct Inks {
+    pub(crate) list: Vec<Ink>,
+    /// Others have another number.
+    hash: u64,
+}
+
+/// The most spot colours.
+const MOST_INKS: usize = MAX_CHANNELS - 4;
+
+impl Inks {
+    /// The second value is whether some of them have no channel.
+    pub(crate) fn new(mut list: Vec<Ink>) -> (Self, bool) {
+        let is_too_long = list.len() > MOST_INKS;
+        list.truncate(MOST_INKS);
+        let hash = hash_of(|to| {
+            for ink in &list {
+                ink.name.hash(to);
+                ink.light.iter().flatten().for_each(|v| v.to_bits().hash(to));
+            }
+        });
+        (Self { hash: if list.is_empty() { 0 } else { hash }, list }, is_too_long)
+    }
+
+    pub(crate) fn is_like(&self, other: &Self) -> bool {
+        self.hash == other.hash
+    }
+}
 
 /// The space where the colours of a page or group are mixed (11.3.4).
 #[derive(Debug, Clone)]
@@ -58,16 +113,56 @@ pub(crate) struct Blending {
     pub(crate) process: usize,
     /// Other spaces have other numbers.
     pub(crate) number: u64,
+    /// The spot colours of a proof, and nothing in other pictures.
+    pub(crate) inks: Option<Rc<Inks>>,
+    /// Whether the process colours are the inks of the press.
+    pub(crate) is_native: bool,
 }
 
 impl Blending {
     pub(crate) fn srgb() -> Self {
         let space = Rc::new(Space { space: ColorSpace::DeviceRgb, number: SRGB });
-        Self { space, process: 3, number: SRGB }
+        Self { space, process: 3, number: SRGB, inks: None, is_native: false }
     }
 
-    fn of(space: &Rc<Space>) -> Self {
-        Self { space: Rc::clone(space), process: space.space.components(), number: space.number }
+    pub(crate) fn of(space: &Rc<Space>) -> Self {
+        let (space, process, number) = (Rc::clone(space), space.space.components(), space.number);
+        Self { space, process, number, inks: None, is_native: false }
+    }
+
+    /// How many spot colours there are.
+    pub(crate) fn spots(&self) -> usize {
+        self.inks.as_ref().map_or(0, |inks| inks.list.len())
+    }
+
+    /// The names of the inks, if it is a press.
+    pub(crate) fn names(&self) -> Vec<Vec<u8>> {
+        let process = ["Cyan", "Magenta", "Yellow", "Black"].into_iter().take(self.process);
+        let spots = self.inks.iter().flat_map(|inks| &inks.list).map(|ink| ink.name.clone());
+        process.map(|name| name.as_bytes().to_vec()).chain(spots).collect()
+    }
+
+    /// Stands for everything that decides what the channels are.
+    pub(crate) fn key(&self) -> [u64; 2] {
+        [self.number, self.inks.as_ref().map_or(0, |inks| inks.hash | 1)]
+    }
+
+    /// The channels of colourants, which have no channel if nothing is
+    /// painted with them. `None` if one of them is not available, so that the
+    /// alternate space is used (11.7.3).
+    fn channels_of(&self, names: &[Name], process: Option<&(ColorSpace, Vec<Name>)>) -> Option<Vec<Option<usize>>> {
+        let inks = self.inks.as_ref()?;
+        let channel = |name: &Name| {
+            if *name == "None" {
+                return Some(None);
+            }
+            if let Some(index) = process_colorant(name, process) {
+                return index.filter(|_| self.is_native && self.process == 4).map(Some);
+            }
+            let spot = inks.list.iter().position(|ink| ink.name == name.as_bytes())?;
+            Some(Some(self.process + spot))
+        };
+        names.iter().map(channel).collect()
     }
 
     /// Whether the colours are those of the picture.
@@ -85,6 +180,17 @@ impl Blending {
             _ => 0.0,
         }
     }
+}
+
+/// Whether a colourant is a process colour (8.6.6.4, 8.6.6.5, Table 71), and
+/// then which of cyan, magenta, yellow and black.
+fn process_colorant(name: &Name, process: Option<&(ColorSpace, Vec<Name>)>) -> Option<Option<usize>> {
+    if let Some((space, names)) = process
+        && let Some(index) = names.iter().position(|n| n == name)
+    {
+        return Some((space.components() == 4).then_some(index));
+    }
+    ["Cyan", "Magenta", "Yellow", "Black"].iter().position(|n| *name == *n).map(Some)
 }
 
 /// What a conversion ends with.
@@ -107,6 +213,19 @@ enum Tone {
     Srgb([f64; 3]),
     Cmyk([f64; 4]),
     Xyz(Xyz),
+}
+
+impl Tone {
+    /// What device colours mean if nothing else says it.
+    fn xyz(self) -> Xyz {
+        match self {
+            Self::Xyz(v) => v,
+            other => {
+                let [r, g, b, _] = Goal::Rgb.reach(other);
+                xyz_of_srgb([r, g, b])
+            }
+        }
+    }
 }
 
 /// 10.4.2.5
@@ -255,7 +374,7 @@ impl Converters {
     ) -> Rc<Converter> {
         let of = |spaces: &[Option<Rc<Space>>; 3]| [0, 1, 2].map(|i| spaces[i].as_ref().map_or(0, |s| s.number));
         let ([a, b, c], [d, e, f]) = (of(&devices.defaults), of(&devices.output));
-        let key = (number, look, [a, b, c, d, e, f], blending.number);
+        let key = (number, look, [a, b, c, d, e, f], blending.key());
         if let Some(found) = self.made.get(&key) {
             return Rc::clone(found);
         }
@@ -264,7 +383,8 @@ impl Converters {
             // It was possible when the blending space was chosen.
             let goal = self.goal(&blending.space, look).unwrap_or(Goal::Rgb);
             let node = self.node(space, true, &Task { devices, look, blending });
-            Rc::new(Converter { node, goal, is_exact: self.is_exact, key, quick: OnceLock::new() })
+            let (spots, is_native) = (blending.spots(), blending.is_native);
+            Rc::new(Converter { node, goal, spots, is_native, is_exact: self.is_exact, key, quick: OnceLock::new() })
         });
         self.made.insert(key, Rc::clone(&converter));
         converter
@@ -274,6 +394,42 @@ impl Converters {
     pub(crate) fn between(&mut self, from: &Blending, to: &Blending, look: Look) -> Option<Rc<Converter>> {
         let none = Devices::default();
         (from.number != to.number).then(|| self.get(&from.space.space, from.space.number, &none, look, to))
+    }
+
+    /// The spot colours that a space has, with what they look like: like
+    /// their alternate colours (10.8.3). Those in `known` are left out.
+    pub(crate) fn inks(&mut self, space: &ColorSpace, devices: &Devices, known: &mut Vec<Ink>) {
+        let (names, process): (&[Name], _) = match space {
+            ColorSpace::Indexed { base, .. } => return self.inks(base, devices, known),
+            ColorSpace::Separation { name, .. } if *name != "All" => (std::slice::from_ref(name), None),
+            ColorSpace::DeviceN(n) => (&n.names, n.attributes.as_ref().and_then(|a| a.process.as_ref())),
+            _ => return,
+        };
+        for (i, name) in names.iter().enumerate() {
+            let is_known = known.iter().any(|ink| ink.name == name.as_bytes());
+            if is_known || *name == "None" || process_colorant(name, process).is_some() {
+                continue;
+            }
+            // A DeviceN space can say what each of its colourants is.
+            let single = match space {
+                ColorSpace::DeviceN(n) => n
+                    .attributes
+                    .iter()
+                    .flat_map(|a| &a.colorants)
+                    .find(|single| matches!(single, ColorSpace::Separation { name: own, .. } if own == name)),
+                _ => None,
+            };
+            let (space, count, at) = single.map_or((space, names.len(), i), |single| (single, 1, 0));
+            let node = self.node(space, true, &Task { devices, look: LIKE_GROUPS, blending: &Blending::srgb() });
+            let mut light = [[0.0; 3]; INK_STEPS + 1];
+            let mut values = vec![0.0; count];
+            for (step, light) in light.iter_mut().enumerate() {
+                values[at] = step as f64 / INK_STEPS as f64;
+                let xyz = node.tone(&values).xyz();
+                *light = [0, 1, 2].map(|i| (xyz[i] / D50[i]).clamp(0.0, 1.0) as f32);
+            }
+            known.push(Ink { name: name.as_bytes().to_vec(), light: Rc::new(light) });
+        }
     }
 
     fn node(&mut self, space: &ColorSpace, defaults: bool, task: &Task<'_>) -> Node {
@@ -308,17 +464,35 @@ impl Converters {
             ColorSpace::Indexed { base, lookup } => {
                 let ranges = base.ranges();
                 let node = self.node(base, defaults, task);
-                let color = |entry: &[u8]| {
+                let values = |entry: &[u8]| {
                     let values = entry.iter().zip(&ranges);
                     let values = values.map(|(&v, [low, high])| low + f64::from(v) / 255.0 * (high - low));
-                    node.tone(&values.collect::<Vec<_>>())
+                    values.collect::<Vec<_>>()
                 };
-                Node::Indexed(lookup.chunks_exact(ranges.len().max(1)).map(color).collect())
+                let entries = lookup.chunks_exact(ranges.len().max(1)).map(values);
+                if matches!(node, Node::All) {
+                    let count = task.blending.process + task.blending.spots();
+                    let same = entries.map(|values| vec![values.first().copied().unwrap_or(0.0); count]);
+                    return Node::IndexedInks(same.collect(), (0..count).map(Some).collect());
+                }
+                if let Node::Inks(channels) = node {
+                    return Node::IndexedInks(entries.collect(), channels);
+                }
+                let is_plain = node.is_plain();
+                Node::Indexed(entries.map(|values| node.tone(&values)).collect(), is_plain)
             }
-            ColorSpace::Separation { alternate, tint, .. } => {
+            ColorSpace::Separation { name, .. } if *name == "All" && task.blending.inks.is_some() => Node::All,
+            ColorSpace::Separation { alternate, tint, name } => {
+                if let Some(channels) = task.blending.channels_of(std::slice::from_ref(name), None) {
+                    return Node::Inks(channels);
+                }
                 Node::Tint(tint.clone(), 1, Box::new(self.node(alternate, defaults, task)))
             }
             ColorSpace::DeviceN(n) => {
+                let process = n.attributes.as_ref().and_then(|a| a.process.as_ref());
+                if let Some(channels) = task.blending.channels_of(&n.names, process) {
+                    return Node::Inks(channels);
+                }
                 let alternate = Box::new(self.node(&n.alternate, defaults, task));
                 Node::Tint(n.tint.clone(), n.names.len(), alternate)
             }
@@ -438,12 +612,38 @@ enum Node {
     /// With the ranges of a* and b*.
     Lab([[f64; 2]; 2]),
     Icc(Rc<Transform>),
-    Indexed(Vec<Tone>),
+    /// The second value is whether the base space is that of the process
+    /// colours.
+    Indexed(Vec<Tone>, bool),
+    /// The channels of a proof for each component.
+    Inks(Vec<Option<usize>>),
+    /// An Indexed space with the values of the base space.
+    IndexedInks(Vec<Vec<f64>>, Vec<Option<usize>>),
+    /// All channels of a proof.
+    All,
     Tint(Function, usize, Box<Node>),
     Pattern,
 }
 
 impl Node {
+    /// Whether the values are those of the process colours.
+    fn is_plain(&self) -> bool {
+        matches!(self, Self::Direct | Self::Cmyk)
+    }
+
+    /// The values for the channels of a proof, if they are not a tone.
+    fn inks<'n>(&'n self, values: &'n [f64]) -> Option<(&'n [f64], &'n [Option<usize>])> {
+        match self {
+            Self::Inks(channels) => Some((values, channels)),
+            Self::IndexedInks(entries, channels) => {
+                let last = entries.len().checked_sub(1)?;
+                let index = values.first().map_or(0.0, |v| v.max(0.0)) as usize;
+                Some((&entries[index.min(last)], channels))
+            }
+            _ => None,
+        }
+    }
+
     fn tone(&self, values: &[f64]) -> Tone {
         let v = |i: usize| values.get(i).copied().unwrap_or(0.0);
         let unit = |i: usize| v(i).clamp(0.0, 1.0);
@@ -466,7 +666,7 @@ impl Node {
                 Tone::Xyz(xyz_of_lab(lab))
             }
             Self::Icc(transform) => Tone::Xyz(transform.xyz(values)),
-            Self::Indexed(colors) => {
+            Self::Indexed(colors, _) => {
                 let last = colors.len().saturating_sub(1);
                 colors.get((v(0).max(0.0) as usize).min(last)).copied().unwrap_or(Tone::Gray(0.0))
             }
@@ -474,8 +674,9 @@ impl Node {
                 let values: Vec<f64> = (0..*count).map(unit).collect();
                 function.eval(&values).map_or(Tone::Gray(0.5), |values| alternate.tone(&values))
             }
-            // Nobody asks for the colour of a pattern.
-            Self::Pattern => Tone::Gray(0.5),
+            // Nobody asks for the colour of a pattern, and those of inks are
+            // no tones.
+            Self::Pattern | Self::Inks(_) | Self::IndexedInks(..) | Self::All => Tone::Gray(0.5),
         }
     }
 }
@@ -485,6 +686,10 @@ impl Node {
 pub(crate) struct Converter {
     node: Node,
     goal: Goal,
+    /// The spot colours of a proof.
+    spots: usize,
+    /// Whether the goal are the inks of the press.
+    is_native: bool,
     /// Whether all profiles could be used.
     pub(crate) is_exact: bool,
     pub(crate) key: ConverterKey,
@@ -504,12 +709,56 @@ enum Quick {
 impl Converter {
     /// How many values the colours have.
     pub(crate) fn channels(&self) -> usize {
+        self.process() + self.spots
+    }
+
+    /// How many of them are the process colour.
+    pub(crate) fn process(&self) -> usize {
         self.goal.process()
+    }
+
+    /// The channels that a colour says nothing about (11.7.4.3), one bit for
+    /// each. They keep what is below if something overprints. `values` are
+    /// for the nonzero overprint mode, which is not for images and shadings.
+    pub(crate) fn unspecified(&self, values: Option<&[f64]>) -> u32 {
+        let (process, all) = (self.process(), ((1u64 << self.channels()) - 1) as u32);
+        let spots = all & !((1u32 << process) - 1);
+        match &self.node {
+            Node::All => 0,
+            Node::Inks(channels) | Node::IndexedInks(_, channels) => {
+                channels.iter().flatten().fold(all, |keeps, channel| keeps & !(1 << channel))
+            }
+            node if self.is_native && process == 4 => {
+                let is_plain = node.is_plain() || matches!(node, Node::Indexed(_, true));
+                match values.filter(|_| is_plain).map(|values| node.tone(values)) {
+                    Some(Tone::Direct(inks) | Tone::Cmyk(inks)) => {
+                        let zeros = inks.iter().enumerate().filter(|(_, v)| **v == 0.0);
+                        zeros.fold(spots, |keeps, (channel, _)| keeps | 1 << channel)
+                    }
+                    _ => spots,
+                }
+            }
+            _ => spots,
+        }
     }
 
     /// The colour, additive: 1 is the most light, also for inks.
     pub(crate) fn color(&self, values: &[f64], out: &mut [f32]) {
-        let process = self.channels();
+        let process = self.process();
+        if matches!(self.node, Node::All) {
+            let tint = values.first().copied().unwrap_or(0.0).clamp(0.0, 1.0);
+            return out.fill((1.0 - tint) as f32);
+        }
+        if let Some((tints, channels)) = self.node.inks(values) {
+            out.fill(1.0);
+            for (tint, channel) in tints.iter().zip(channels) {
+                if let Some(out) = channel.and_then(|channel| out.get_mut(channel)) {
+                    *out = (1.0 - tint.clamp(0.0, 1.0)) as f32;
+                }
+            }
+            return;
+        }
+        out.iter_mut().skip(process).for_each(|out| *out = 1.0);
         let color = self.goal.reach(self.node.tone(values));
         for (out, v) in out.iter_mut().zip(color).take(process) {
             let v = v.clamp(0.0, 1.0);
@@ -559,6 +808,20 @@ impl Converter {
         }
     }
 
+    /// The colour in a proof with spot colours: their light and that of the
+    /// process colours are multiplied (10.8.3).
+    pub(crate) fn proof(&self, color: &[f32], inks: &Inks) -> [f32; 3] {
+        let (process, spots) = color.split_at(color.len() - inks.list.len());
+        let is_ink = process.len() == 4;
+        let values: Vec<f64> = process.iter().map(|&c| f64::from(if is_ink { 1.0 - c } else { c })).collect();
+        let mut xyz = self.node.tone(&values).xyz();
+        for (ink, &spot) in inks.list.iter().zip(spots).filter(|(_, spot)| **spot < 1.0) {
+            let light = ink.light(spot);
+            xyz.iter_mut().zip(light).for_each(|(v, light)| *v *= f64::from(light));
+        }
+        srgb_of(xyz).map(|v| v.clamp(0.0, 1.0) as f32)
+    }
+
     /// Y of XYZ for a colour of a space where colours are mixed (11.5.3).
     pub(crate) fn light(&self, color: &[f32]) -> f32 {
         let is_ink = color.len() == 4;
@@ -580,6 +843,9 @@ pub(crate) struct Link {
 impl Link {
     /// The colours for parts of the ranges.
     pub(crate) fn new(converter: &Converter, ranges: &[[f64; 2]]) -> Option<Self> {
+        if matches!(converter.node, Node::Inks(_) | Node::All) {
+            return None;
+        }
         let points = match ranges.len() {
             3 => 33usize,
             4 => 17,
@@ -593,7 +859,7 @@ impl Link {
                 at /= points;
             }
             let mut color = [0.0; 4];
-            converter.color(&values, &mut color[..converter.channels()]);
+            converter.color(&values, &mut color[..converter.process()]);
             color
         };
         Some(Self { grid: Grid::new(vec![points; ranges.len()], (0..count).map(node).collect())? })
@@ -610,7 +876,7 @@ impl Link {
             let parts = [101, 211, 307, 401].map(|factor| (i * factor % 499) as f32 / 498.0);
             let mut exact = [0.0; 4];
             let values = parts.map(f64::from);
-            converter.color(&values[..inputs], &mut exact[..converter.channels()]);
+            converter.color(&values[..inputs], &mut exact[..converter.process()]);
             self.at(&parts[..inputs]).iter().zip(exact).all(|(a, b)| (a - b).abs() < 2.5 / 255.0)
         })
     }
@@ -663,6 +929,7 @@ impl<'i> Samples<'i> {
             out.way = Way::Table(table);
         } else if let (Node::Icc(transform), Goal::Rgb) = (&converter.node, &converter.goal)
             && pixels > MANY
+            && converter.spots == 0
             && let Some(fast) = transform.fast()
         {
             let table = |(c, [low, high]): (usize, &[f64; 2])| {
@@ -710,7 +977,9 @@ impl<'i> Samples<'i> {
             Way::Link(link) => {
                 let mut inputs = [0f32; 4];
                 inputs.iter_mut().zip(values).for_each(|(input, &v)| *input = f32::from(v) / greatest as f32);
-                out.iter_mut().zip(link.at(&inputs)).for_each(|(out, v)| *out = part(v));
+                out.fill(255);
+                let process = self.converter.process();
+                out[..process].iter_mut().zip(link.at(&inputs)).for_each(|(out, v)| *out = part(v));
             }
             Way::Single(keys, colors) => {
                 // Colours with more components are not remembered.
@@ -753,6 +1022,7 @@ impl<'i> Samples<'i> {
         let (width, n) = (image.width as usize, image.components);
         let is_plain = matches!((&self.converter.node, &self.converter.goal), (Node::Rgb | Node::Srgb, Goal::Rgb));
         let is_plain = is_plain && image.decode.is_none() && image.bits == 8 && matte.is_none();
+        let is_plain = is_plain && self.converter.spots == 0;
         if is_plain && image.color_key.is_none() {
             out[0].extend(line.as_chunks::<3>().0.iter().take(width).map(|&[r, g, b]| [r, g, b, 255]));
             return;

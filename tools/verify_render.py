@@ -32,12 +32,16 @@ TILE = 8
 # The margins: the mean difference, and the largest one of a tile.
 MEAN, LARGEST = 0.25, 14
 PAGES = 4
-# These say nothing about the picture that MuPDF and PDFium draw here.
-HARMLESS = ("[12.5]",)
 # Where both others are wrong. The second glyph of this font is the one of the
 # example in 9.6.4: its uncoloured outline has the current stroke colour. MuPDF
 # and PDFium paint it with the colour for filling, the engine of Windows black.
-EXPLAINED = {"type3.pdf": (0.9, 110)}
+# In redaction-marked.pdf, a form field and a mark have the same edge. MuPDF and
+# PDFium paint form fields last, Telchar in the order of the page's list.
+EXPLAINED = {"type3.pdf": (0.9, 110), "redaction-marked.pdf": (0.4, 45)}
+# What is not compared, as left, top, right and bottom in points on the first
+# page: an annotation with the entry BM, which only Telchar observes (12.5.2,
+# ADR 0027).
+IGNORED = {"annotation-options.pdf": (448, 399, 522, 424)}
 
 
 def own(path, page, dpi, folder):
@@ -55,12 +59,12 @@ def own(path, page, dpi, folder):
 def mupdf(path, page, dpi, profiles):
     fitz.TOOLS.set_icc(profiles)
     with fitz.open(path) as doc:
-        picture = doc[page].get_pixmap(dpi=dpi, annots=False)
+        picture = doc[page].get_pixmap(dpi=dpi, annots=True)
         return np.frombuffer(picture.samples, np.uint8).reshape(picture.height, picture.width, 3).astype(np.float32)
 
 
 def pdfium(doc, page, dpi):
-    picture = doc[page].render(scale=dpi / 72, may_draw_forms=False, draw_annots=False)
+    picture = doc[page].render(scale=dpi / 72, may_draw_forms=True, draw_annots=True)
     return np.asarray(picture.to_pil().convert("RGB")).astype(np.float32)
 
 
@@ -115,6 +119,7 @@ def main():
             if mu.needs_pass:
                 continue
             other = pypdfium2.PdfDocument(path)
+            other.init_forms()
             for page in range(min(len(mu), PAGES)):
                 for dpi in (96, 24, 200) if page == 0 else (96,):
                     picture, notes = own(path, page, dpi, folder)
@@ -125,14 +130,18 @@ def main():
                     drawn += 1
                     both = [mupdf(path, page, dpi, profiles) for profiles in (True, False)]
                     a, b = both[0], pdfium(other, page, dpi)
+                    if page == 0 and name in IGNORED:
+                        left, top, right, bottom = (round(v * dpi / 72) for v in IGNORED[name])
+                        for one in (picture, *both, b):
+                            one[top:bottom, left:right] = 255
                     size = max(abs(picture.shape[i] - a.shape[i]) for i in (0, 1))
-                    is_exact = all(note.startswith(HARMLESS) for note in notes)
-                    if not is_exact and not everything and size <= 1:
+                    if notes and not everything and size <= 1:
                         continue
                     compared += 1
                     first, second, between = distance(picture, both), distance(picture, [b]), apart(b, both)
                     mean, largest = (min(first[i], second[i]) for i in (0, 1))
-                    limits = EXPLAINED.get(name, (between[0] + MEAN, between[1] + LARGEST))
+                    explained = EXPLAINED.get(name, (0, 0))
+                    limits = max(between[0] + MEAN, explained[0]), max(between[1] + LARGEST, explained[1])
                     if size <= 1 and mean <= limits[0] and largest <= limits[1]:
                         continue
                     failures += 1

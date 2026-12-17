@@ -10,6 +10,7 @@
 use crate::builder::DocumentBuilder;
 use crate::cmap::{CMap, to_unicode};
 use crate::decode::decode_stream;
+use crate::drawing::DrawnFont;
 use crate::glyph_font::GlyphFont;
 use crate::simple_font::SimpleFont;
 use crate::standard_fonts as tables;
@@ -19,6 +20,7 @@ use telchar_file::PdfFile;
 use telchar_fonts::Font;
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, PdfString, Result};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, OnceLock};
 
 /// A font for the text of form fields, see
 /// [`DocumentBuilder::add_field_font`].
@@ -101,6 +103,8 @@ pub(crate) struct FieldFontEntry {
     /// The font and characters of a simple font. Type 0 fonts are written
     /// with the other fonts of the document.
     pub(crate) simple: Option<(Font, BTreeSet<char>)>,
+    /// The simple font as it is drawn from the finished file.
+    pub(crate) drawn: OnceLock<Arc<DrawnFont>>,
 }
 
 fn glyph_width(font: &Font, c: char) -> Option<f64> {
@@ -164,7 +168,8 @@ impl DocumentBuilder {
         }
         let text = TextFont::of(&font, codes);
         let base = base_font_name(&font);
-        self.form.fonts.push(FieldFontEntry { name, id, base, text, simple: simple.then_some((font, available)) });
+        let simple = simple.then_some((font, available));
+        self.form.fonts.push(FieldFontEntry { name, id, base, text, simple, drawn: OnceLock::new() });
         Ok(FieldFont(index))
     }
 }

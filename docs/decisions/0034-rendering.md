@@ -1,6 +1,6 @@
 # ADR 0034: Rendering pages to images
 
-Date: 2026-12-16. Status: accepted; M41 to M44 are implemented, M45 is not. Replaces the decision in the implementation plan to
+Date: 2026-12-16. Status: accepted; M41 to M45 are implemented. Replaces the decision in the implementation plan to
 leave rendering to viewers. Extends ADR 0001.
 
 ## Goal
@@ -17,10 +17,12 @@ becomes the PDF file, so that preview and print agree.
 render_page(doc, page, options)        -> image     (a page of a file)
 render_unwritten(doc, page, options)   -> image     (a PageBuilder)
 Preview::draw_unwritten(doc, page)     -> the areas that were painted again; `picture()` is the whole image
+separate_page(doc, page, options)      -> the plates (and `separate_unwritten`)
 ```
 
 A page is one of a file, or a `PageBuilder` that was never written to a file: writing, compressing and reading a PDF for
-every key would be wasted time. Options are the size (dpi, scale, or fit into a frame), the page box and the background.
+every key would be wasted time. Options are the size (dpi, scale, or fit into a frame), the page box, the background, and what a
+picture is for (below).
 
 **Telchar finds what has changed.** A layout engine that had to report changed areas could forget one, and old pixels
 would stay. `Preview` always gets the whole page. It divides the picture into tiles of at least 16 pixels and calculates
@@ -36,7 +38,7 @@ begins. Tests compare both after random changes.
 carets, selection, undo, line breaks and the way back to the source belong to it and to the application.
 
 **Unwritten pages are documents in memory.** `DocumentBuilder::unwritten_page` makes a document of the page and the
-fonts, images and layers that it can use, without bytes, so that everything that reads files also works here and both
+fonts, images, layers, annotations and form fields that it can use, without bytes, so that everything that reads files also works here and both
 pictures are the same. It borrows the objects of the builder (`PdfFile::from_writers`) and adds those of the page. Fonts
 are subset and read once, until another glyph is used (`Document::unwritten_font`).
 
@@ -110,6 +112,43 @@ the tiles join, also if their steps are no whole pixels.
 ignored (Table 111), and strokes have the current stroke colour, as in the example of 9.6.4. MuPDF and PDFium fill and
 stroke them with the fill colour.
 
+**Annotations are painted like viewers do it,** after the content, in the order of `Annots`, each with its normal
+appearance as a group that is not isolated. The standard does not state the order; MuPDF and PDFium paint form fields
+last. `RenderOptions::purpose` chooses between the screen and printing: flags of annotations (12.5.3), and layers with
+automatic states (8.11.4.4; those for printing are applied on top of the ones for viewing). An application can switch
+layers itself. Details:
+
+- `BM` of an annotation counts although it has an appearance, `CA` and `ca` do not (12.5.2 with its errata, ADR 0027).
+- Without an appearance, only links are drawn, and only on the screen: with the border that they state, or a black one
+  of one unit. Everything else without an appearance gives a warning. Pop-up windows belong to viewers.
+- `NoZoom` uses `RenderOptions::zoom`, which is the magnification for the reader, not the number of pixels. Notes always
+  have the same size and are upright (12.5.6.4). Watermarks with `FixedPrint` are placed as if the medium had the size of
+  the page.
+
+**Proofs mix inks.** Overprinting needs to know what is below in each ink, which a picture in sRGB does not. With
+`RenderOptions::proof`, the page is a group in the space of the press (the CMYK output intent, `cmyk_profile`, or plain
+DeviceCMYK), with a further channel for each spot colour that the page uses, up to 28. At the end, the process colours
+become light as always, and each spot colour multiplies it with the light of its alternate colour on white, as XYZ
+(10.8.3). It is an option, as in viewers, because it costs time, and without it nothing overprints; a warning says so if
+it would make a difference. Pages whose group has another space are blended in that space first.
+
+- Table 146 decides which inks an object keeps. With mode 1, it depends on whether a tint in the file is 0, and only for
+  DeviceCMYK that is stated directly. Images and shadings have all components; a group has all inks.
+- With a blend mode, an overprinting object is in an implicit group that is not isolated (11.7.4.3). The inks that it
+  keeps are then blended with themselves; that is what the formulas give.
+- `B` and related operators: if lines and areas overprint, the line also overprints the area; otherwise the line
+  replaces it (11.7.4.4).
+- Soft masks are calculated without spot colours (11.7.3), with their alternate colours.
+- The tiles of a pattern are painted one by one on the page if their parts overprint or blend in different ways. Only
+  if a tile is smaller than 4 pixels, or if there are more than 2 million parts, one cell is painted without the page
+  behind it and repeated; then nothing in it overprints.
+
+**Plates** are the channels of a proof before they become light, as 8-bit tints. Names are those of the file; cyan,
+magenta, yellow and black always exist. `telchar render --plates` writes them as PNG files with black ink.
+
+**Guidelines** (`RenderOptions::guidelines`) are lines around the crop, bleed, trim and art boxes that the page itself
+states, in the style of `BoxColorInfo` (14.11.2.2). With `page_box: None` the picture has the whole medium.
+
 **Damaged pages are drawn as far as possible:** operators that do not exist are skipped, objects that cannot be read are
 left out, each with a warning. Only a size that makes no sense is an error.
 
@@ -147,11 +186,16 @@ when it stays on the page. The times for text have not changed.
 
 ## Comparisons
 
-`tools/verify_render.py --all` compares all examples with MuPDF and PDFium at 24, 96 and 200 dpi. Local tests, whose
-files may not be distributed: the patches for transparency, shadings, soft masks and layers of the Ghent output suite
-5.0 look as their descriptions demand; two (13.0, 17.2) need the colours of the press, because the screen cannot show
-them (M45). On the Altona test page (PDF/X-4), only patches with overprinting differ from their references. That page has
-190 million image samples and takes 15 s, MuPDF 21 s.
+`tools/verify_render.py --all` compares all examples with MuPDF and PDFium at 24, 96 and 200 dpi, with annotations and
+form fields. Its first lines list the places where the others do not follow the standard. `tools/verify_plates.py`
+compares the plates of `print-control.pdf`, `production.pdf` and `pdfx4.pdf` with those of MuPDF: 23 plates, mean
+difference at most 1 of 255. MuPDF converts DeviceN spaces with process and spot colours to their alternate space, so
+these areas are compared with the tints of the example's source.
+
+Local tests, whose files may not be distributed: as proofs, all patches of the six test pages of the Ghent output suite
+5.0 look as their descriptions demand. Where a cross is covered exactly by the same colour, a fine line remains at
+its smoothed edges. On the Altona test page (PDF/X-4), the patches with overprinting (K, L, N) also agree with their
+references. That page has 190 million image samples and takes 15 s, MuPDF 21 s.
 
 ## Alternatives
 

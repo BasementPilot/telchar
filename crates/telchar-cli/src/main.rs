@@ -46,10 +46,16 @@
 //! telchar render <file> [--page <number>] [--dpi <number> | --fit <width>x<height>]
 //!                 [--box media|crop|bleed|trim|art] [--transparent]
 //!                 [--font <file>] [--cmyk <profile.icc>] [--output <picture.png>]
+//!                 [--print] [--proof] [--guidelines] [--no-annotations]
 //!                           draws a page (the first one, 96 dpi) as PNG file
 //!                           and lists what it does not show exactly. The
 //!                           font is for text whose font is not embedded,
-//!                           the profile for DeviceCMYK without output intent
+//!                           the profile for DeviceCMYK without output intent.
+//!                           --print shows the annotations and layers of the
+//!                           printed page, --proof what overprints, and
+//!                           --guidelines the page boundaries
+//! telchar render <file> --plates <folder> [...]
+//!                           writes a PNG file for each ink of the page
 //! telchar signatures <file> [--trust <certificates.pem>]
 //!                           checks the signatures (exit code 1 unless all
 //!                           are valid and, with --trust, trusted)
@@ -67,13 +73,13 @@
 use telchar::document::{AllowedChanges, SignatureKind, SignatureReport, TimeSource, VerificationOptions};
 use telchar::document::{
     AnnotationInfo, ChoiceKind, CollectionFile, CollectionValue, Document, Fdf, FdfScripts, FieldInfo, FieldSelection,
-    FieldType, FieldValue, FileEntry, IccProfile, Measure, MediaInfo, MultimediaKind, NameTree, PageBox, Permissions,
-    PieceInfo, Redacted, RedactionOptions, StructureKid, ViewInfo, WtpdfLevel, XmpProperty, XmpValue,
+    FieldType, FieldValue, FileEntry, IccProfile, Measure, MediaInfo, MultimediaKind, NameTree, PageBox, PageInfo,
+    Permissions, PieceInfo, Redacted, RedactionOptions, StructureKid, ViewInfo, WtpdfLevel, XmpProperty, XmpValue,
 };
 use telchar::file::{CryptMethod, Random, SecurityHandler};
 use telchar::fonts::Font;
 use telchar::pki::{Certificate, chain::Store, envelope::KeyRecipient, pkcs12::KeyStore};
-use telchar::render::{RenderFont, RenderOptions, Size, render_page};
+use telchar::render::{Purpose, RenderFont, RenderOptions, Size, render_page, separate_page};
 use telchar::syntax::{IndirectBody, Object, decode_text_string, to_vec};
 use std::io::Write;
 use std::process::ExitCode;
@@ -95,8 +101,8 @@ fn main() -> ExitCode {
     if flag("--decrypt") {
         redaction = redaction.decrypt();
     }
-    let transparent = flag("--transparent");
-    let mut options = [const { None }; 11];
+    let switches = ["--transparent", "--print", "--proof", "--guidelines", "--no-annotations"].map(flag);
+    let mut options = [const { None }; 12];
     let names = [
         "--password",
         "--key",
@@ -109,6 +115,7 @@ fn main() -> ExitCode {
         "--fit",
         "--box",
         "--cmyk",
+        "--plates",
     ];
     for (name, value) in names.into_iter().zip(&mut options) {
         if let Some(at) = args.iter().position(|a| a == name) {
@@ -120,7 +127,7 @@ fn main() -> ExitCode {
             args.remove(at);
         }
     }
-    let [password, key, trust, folder, output, font, page, dpi, fit, page_box, cmyk] = options;
+    let [password, key, trust, folder, output, font, page, dpi, fit, page_box, cmyk, plates] = options;
     let password = password.or_else(|| std::env::var("TELCHAR_PASSWORD").ok()).unwrap_or_default();
     let (Some(command), Some(path)) = (args.first(), args.get(1)) else {
         eprintln!(
@@ -156,8 +163,12 @@ fn main() -> ExitCode {
     let result = if command == "fill" {
         fill(&bytes, &access, &args[2..], output.as_deref(), font.as_deref())
     } else if command == "render" {
-        let what = Picture { page, dpi, fit, page_box, transparent, font, cmyk };
-        let result = render(&bytes, &access, &what, output.as_deref().unwrap_or("page.png")).unwrap_or_else(|e| {
+        let what = Picture { page, dpi, fit, page_box, switches, font, cmyk };
+        let result = match &plates {
+            Some(folder) => separate(&bytes, &access, &what, folder),
+            None => render(&bytes, &access, &what, output.as_deref().unwrap_or("page.png")),
+        };
+        let result = result.unwrap_or_else(|e| {
             eprintln!("error: {e}");
             ExitCode::from(2)
         });
@@ -186,7 +197,9 @@ struct Picture {
     dpi: Option<String>,
     fit: Option<String>,
     page_box: Option<String>,
-    transparent: bool,
+    /// `--transparent`, `--print`, `--proof`, `--guidelines` and
+    /// `--no-annotations`.
+    switches: [bool; 5],
     font: Option<String>,
     cmyk: Option<String>,
 }
@@ -212,9 +225,14 @@ impl Picture {
             Some("art") => Some(PageBox::Art),
             Some(_) => return Err("--box needs media, crop, bleed, trim or art".into()),
         };
-        if self.transparent {
+        let [transparent, print, proof, guidelines, no_annotations] = self.switches;
+        if transparent {
             options.background = [0; 4];
         }
+        if print {
+            options.purpose = Purpose::Print;
+        }
+        (options.proof, options.guidelines, options.annotations) = (proof, guidelines, !no_annotations);
         if let Some(path) = &self.font {
             options.fonts.push(RenderFont { name: None, font: Font::parse(std::fs::read(path)?)? });
         }
@@ -223,19 +241,47 @@ impl Picture {
         }
         Ok(options)
     }
+
+    fn page(&self, doc: &Document<'_>) -> Result<PageInfo, Box<dyn std::error::Error>> {
+        let number: usize = self.page.as_deref().unwrap_or("1").parse().map_err(|_| "--page needs a number")?;
+        let pages = doc.pages()?;
+        let page = number.checked_sub(1).and_then(|i| pages.get(i)).cloned();
+        Ok(page.ok_or_else(|| format!("there is no page {number}, the file has {}", pages.len()))?)
+    }
 }
 
 fn render(bytes: &[u8], access: &Access, what: &Picture, output: &str) -> Result<ExitCode, Box<dyn std::error::Error>> {
     let options = what.options()?;
-    let number: usize = what.page.as_deref().unwrap_or("1").parse().map_err(|_| "--page needs a number")?;
     let doc = access.open(bytes)?;
-    let pages = doc.pages()?;
-    let page = number.checked_sub(1).and_then(|i| pages.get(i));
-    let page = page.ok_or_else(|| format!("there is no page {number}, the file has {}", pages.len()))?;
-    let picture = render_page(&doc, page, &options)?;
+    let picture = render_page(&doc, &what.page(&doc)?, &options)?;
     std::fs::write(output, picture.to_png()?)?;
     println!("{output}: {} x {} pixels, {:.1} dpi", picture.width, picture.height, picture.dpi);
     for warning in &picture.warnings {
+        println!("not exact: {}", printable(&warning.to_string()));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Writes a picture of each ink.
+fn separate(
+    bytes: &[u8],
+    access: &Access,
+    what: &Picture,
+    folder: &str,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let options = what.options()?;
+    let doc = access.open(bytes)?;
+    let inks = separate_page(&doc, &what.page(&doc)?, &options)?;
+    std::fs::create_dir_all(folder)?;
+    for (i, plate) in inks.plates.iter().enumerate() {
+        // Names come from the file, and could be paths.
+        let name: String = plate.name.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).take(60).collect();
+        let path = std::path::Path::new(folder).join(format!("{}-{name}.png", i + 1));
+        std::fs::write(&path, inks.to_png(plate)?)?;
+        let most = plate.pixels.iter().max().copied().unwrap_or(0);
+        println!("{}: {}, at most {:.0} %", path.display(), printable(&plate.name), f64::from(most) / 2.55);
+    }
+    for warning in &inks.warnings {
         println!("not exact: {}", printable(&warning.to_string()));
     }
     Ok(ExitCode::SUCCESS)

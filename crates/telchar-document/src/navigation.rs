@@ -260,8 +260,17 @@ impl DocumentBuilder {
     /// The annotation of a link, with an appearance if it is visible.
     pub(crate) fn write_link(&mut self, link: &Link, page: ObjectId, targets: Targets<'_>) -> Result<Dictionary> {
         let mut d = link_annotation(link, page, targets)?;
+        if let Some(normal) = self.link_look(link, &mut d)? {
+            d.set("AP", self.appearance_dictionary(normal, &link.appearances)?);
+        }
+        Ok(d)
+    }
+
+    /// Adds what can be seen of a link to its annotation, and returns the
+    /// normal appearance if it has one.
+    pub(crate) fn link_look(&mut self, link: &Link, d: &mut Dictionary) -> Result<Option<ObjectId>> {
         if link.border.is_none() && link.appearances == Appearances::default() {
-            return Ok(d);
+            return Ok(None);
         }
         check_rect(link.rect)?;
         let mut form = FormBuilder::new(link.rect);
@@ -290,9 +299,8 @@ impl DocumentBuilder {
             Some(own) => own,
             None => form.write(self)?,
         };
-        d.set("AP", self.appearance_dictionary(normal, &link.appearances)?);
         d.set("F", flags::PRINT);
-        Ok(d)
+        Ok(Some(normal))
     }
 }
 

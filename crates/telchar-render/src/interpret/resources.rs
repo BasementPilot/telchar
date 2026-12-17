@@ -208,7 +208,15 @@ impl Interpreter<'_, '_, '_> {
     pub(super) fn converter(&mut self, space: &Space, devices: &Devices, look: Look) -> Rc<Converter> {
         let converter = self.cache.converters.get(&space.space, space.number, devices, look, &self.blending);
         self.check(&converter);
+        self.note_inks(&space.space, devices);
         converter
+    }
+
+    /// Notes the spot colours of a space for proofs.
+    pub(super) fn note_inks(&mut self, space: &ColorSpace, devices: &Devices) {
+        if self.blending.inks.is_some() {
+            self.cache.converters.inks(space, devices, &mut self.inks);
+        }
     }
 
     pub(super) fn check(&mut self, converter: &Converter) {
