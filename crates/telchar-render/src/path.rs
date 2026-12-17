@@ -32,6 +32,8 @@ pub(crate) struct SharedPath {
     pub(crate) hash: u64,
     /// Around all points. `None` if there are none.
     pub(crate) extent: Option<[f64; 4]>,
+    /// Whether it is the outline of a glyph, which is often painted again.
+    pub(crate) is_glyph: bool,
 }
 
 impl std::ops::Deref for SharedPath {
@@ -60,6 +62,15 @@ impl Polyline {
 
 impl Path {
     pub(crate) fn shared(self) -> Rc<SharedPath> {
+        Rc::new(self.measured())
+    }
+
+    /// The outline of a glyph.
+    pub(crate) fn glyph(outline: &Outline) -> Rc<SharedPath> {
+        Rc::new(SharedPath { is_glyph: true, ..Self::of_outline(outline).measured() })
+    }
+
+    fn measured(self) -> SharedPath {
         let mut points: Vec<Point> = Vec::with_capacity(self.steps.len());
         let hash = hash_of(|to| {
             for step in &self.steps {
@@ -82,7 +93,7 @@ impl Path {
         // NaN would not be in the extent.
         let is_finite = points.iter().all(|p| p.0.is_finite() && p.1.is_finite());
         let extent = if is_finite { extent(&points) } else { Some([f64::NAN; 4]) };
-        Rc::new(SharedPath { path: self, hash, extent })
+        SharedPath { path: self, hash, extent, is_glyph: false }
     }
 
     pub(crate) fn rect(r: &Rect) -> Self {
@@ -101,7 +112,7 @@ impl Path {
         ]);
     }
 
-    pub(crate) fn of_outline(outline: &Outline) -> Self {
+    fn of_outline(outline: &Outline) -> Self {
         let mut steps = Vec::with_capacity(outline.segments.len() + 4);
         for segment in &outline.segments {
             match *segment {

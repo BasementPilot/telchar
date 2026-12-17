@@ -37,6 +37,10 @@ impl Pixels {
         if out.is_empty() { Self::NONE } else { out }
     }
 
+    pub(crate) fn moved(&self, x: i32, y: i32) -> Self {
+        Self { left: self.left + x, top: self.top + y, right: self.right + x, bottom: self.bottom + y }
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.left >= self.right || self.top >= self.bottom
     }

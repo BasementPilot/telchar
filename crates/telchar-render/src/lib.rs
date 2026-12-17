@@ -35,6 +35,7 @@ mod blend;
 mod canvas;
 mod changes;
 mod color;
+mod glyphs;
 mod guides;
 mod image;
 mod interpret;

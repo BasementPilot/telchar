@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::rc::Rc;
 
 /// How far lines may be away from curves, in pixels.
-const TOLERANCE: f64 = 0.1;
+pub(crate) const TOLERANCE: f64 = 0.1;
 /// Lines that are thinner than this, in pixels, are drawn this wide.
 const THINNEST_LINE: f64 = 0.125;
 /// How many clipping paths are kept.
@@ -452,6 +452,14 @@ impl<'p> Painter<'p> {
         };
         match &item.shape {
             Shape::Fill { path, rule } => {
+                if let Some((glyph, [x, y])) = means.rasters.glyphs.get(path, &matrix) {
+                    let own = glyph.area.moved(x, y).intersection(&area);
+                    for row in own.top..own.bottom {
+                        let coverage = glyph.row(row - y, own.left - x, own.right - x);
+                        paint(Row { y: row, x: own.left, coverage }, means);
+                    }
+                    return;
+                }
                 let polygons = path.transformed(&matrix).polygons(TOLERANCE);
                 fill(&polygons, *rule, area, &mut |row| paint(row, means));
             }

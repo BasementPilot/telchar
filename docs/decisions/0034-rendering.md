@@ -45,6 +45,12 @@ are subset and read once, until another glyph is used (`Document::unwritten_font
 **What is kept between two pictures** is what the last one used: outlines, decoded images, and images in the resolution
 of the picture. `PdfFile::object_key` says whether an object is still the same one without comparing its data.
 
+**Glyphs are kept as pictures.** Text shows the same glyphs very often, and measuring how much of each pixel they cover
+was half of the work. This coverage is kept for each outline, size and direction, up to 8 MB. Glyphs begin at the
+nearest eighth of a pixel, across and down; otherwise nearly every one would be different. They move by at most a
+sixteenth of a pixel for this, which depends only on their place on the page, so that parts still are exactly like the
+whole. Glyphs that are larger than 64 pixels, lines around glyphs and clipping paths stay exactly where they are.
+
 **A list of items inside.** The content is interpreted once into a list of what is painted, with positions and colours.
 Painting and comparing use it. It stays private until somebody needs it.
 
@@ -156,14 +162,14 @@ left out, each with a warning. Only a size that makes no sense is an error.
 
 Example `speed` of the crate: an A4 page with 55 lines of text (5225 glyphs) at 96 dpi; after each change five lines in the
 middle are different. Measured on the development computer on one thread, 2026-12-17. The time of making the page (about
-2 ms) is not included.
+1 ms) is not included.
 
 | | First picture | After a change |
 |---|---|---|
-| Windows, x86-64 | 52 ms | 7 to 9 ms |
-| WebAssembly in Node.js 26 (engine of Chromium) | 84 ms | 8 ms (median), 10 ms (longest) |
+| Windows, x86-64 | 8 to 11 ms | 2 to 4 ms |
+| WebAssembly in Node.js 26 (engine of Chromium) | 35 to 38 ms | 2 ms (median), 3 ms (longest) |
 
-The targets were 100 ms and 16 ms. Copying the picture to a canvas of the browser is not included, and slower
+Before glyphs were kept, the first picture took 52 and 84 ms, and a change 8 ms. The targets were 100 ms and 16 ms. Copying the picture to a canvas of the browser is not included, and slower
 computers and telephones were not measured. A letter in a line of its own
 takes about 2 ms (x86-64), also if the page did not use it before; then the font is subset again, which takes longer for
 large CFF fonts: 3 to 13 ms with Source Han Sans.

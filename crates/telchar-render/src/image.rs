@@ -4,6 +4,7 @@
 //! pictures illegible, and leaves the method to the program (10.7.1).
 
 use crate::color::{Chunks, Converter, ConverterKey, Samples, row_of};
+use crate::glyphs::Glyphs;
 use crate::layer::{Cover, Source};
 use crate::path::{Point, extent};
 use crate::picture::SharedImage;
@@ -228,11 +229,13 @@ impl ImageRaster {
 /// The number of an image, its colours if it is no stencil mask, and the size.
 type RasterKey = (u64, Option<ConverterKey>, [usize; 2]);
 
-/// Images in the sizes that are needed, as long as they are in the picture.
+/// Images in the sizes that are needed, as long as they are in the picture,
+/// and glyphs.
 #[derive(Default)]
 pub(crate) struct Rasters {
     kept: HashMap<RasterKey, Rc<ImageRaster>>,
     bytes: usize,
+    pub(crate) glyphs: Glyphs,
 }
 
 impl Rasters {

@@ -191,7 +191,7 @@ impl Interpreter<'_, '_, '_> {
             let number = font.glyph_index(c).unwrap_or(0);
             if let Ok(outline) = font.outline(number) {
                 let position = Matrix { a: 1.0 / em, b: 0.0, c: 0.0, d: 1.0 / em, e: width, f: 0.0 };
-                out.push((Path::of_outline(&outline).shared(), position));
+                out.push((Path::glyph(&outline), position));
             }
             width += f64::from(font.advance(number)) / em;
         }
@@ -299,6 +299,6 @@ fn load_outlines(font: &LoadedFont, shown: &[(DrawnGlyph, Matrix)]) {
     let missing: Vec<u16> = used.into_iter().filter(|g| !outlines.contains_key(g)).collect();
     if !missing.is_empty() {
         let found = font.font.outlines(&missing);
-        outlines.extend(missing.into_iter().zip(found.iter().map(|o| Some(Path::of_outline(o.as_ref()?).shared()))));
+        outlines.extend(missing.into_iter().zip(found.iter().map(|o| Some(Path::glyph(o.as_ref()?)))));
     }
 }
