@@ -104,7 +104,25 @@ public sources agree (ADR 0033). What is missing needs things that are not here:
 - An independent verdict: veraPDF does not check PDF/X and Acrobat Reader has no preflight, so this needs Acrobat Pro or
   pdfToolbox.
 
-After that: PDF/X-6, PDF/A-4 and PDF/UA-2, the last two checked with veraPDF.
+### After that: M46 to M50, from a comparison with OpenPDF 4
+
+OpenPDF (Java) was built and run in December 2026. Of 16 files that it wrote as PDF/X-4, the 7 sound ones had no
+messages from `telchar pdfx`, and all 9 that break a rule had; OpenPDF itself refused one file. What it can do and Telchar
+cannot is the source of this list. Its code is under the LGPL and MPL and is not a source for ours.
+
+| | Content | Done when |
+|---|---|---|
+| M46 | **Arlington PDF Model.** Check the objects of our own files against the machine-readable description of ISO 32000 by the PDF Association, with the Arlington build of veraPDF (development only) | All examples are checked; every finding is fixed or explained |
+| M47 | **RGB to CMYK.** Colours and images, with the "from CIE" side of an ICC profile, intents and black point compensation; needs M43. Transparency of images stays | Compared with LittleCMS like M43; converted files pass `check_pdfx` |
+| M48 | **PDF/A and PDF/UA.** Writing and checking PDF/A-3 (based on PDF 1.7), PDF/A-4 with 4e and 4f, and PDF/UA-2: identification, extension schemas for XMP, output intent, forbidden features. Open: associated files (14.13) need PDF 2.0 today, but PDF/A-3 permits them in PDF 1.7; whether older levels and PDF/UA-1 are worth it | veraPDF accepts sound files and refuses altered ones |
+| M49 | **ZUGFeRD / Factur-X.** Electronic invoices: a PDF/A-3 file with the XML of the invoice attached as associated file, its relationship, and the XMP entries for profile, version and file name with their extension schema. Finding and extracting the XML of existing invoices. The application brings the XML: Telchar neither makes it nor checks its amounts. Needs M48 | veraPDF accepts the file as PDF/A-3; a free validator for ZUGFeRD accepts it with a sample invoice; invoices of other programs are read |
+| M50 | **Pages and text of existing files.** Merging, splitting and reordering, with resources, links, outlines, layers, fields and structure; text of a page with positions (9.10) | Compared with pypdf, qpdf, MuPDF and pdfminer |
+
+Before M48 and M49: which texts are available (ISO 19005-3 and -4, ISO 14289-2, the ZUGFeRD specification) and under
+which terms. Without a text, the same holds as for PDF/X-4: no claim of conformance.
+
+Without a date: PDF/X-6; XFDF; barcodes; GIF, BMP and TIFF as input; Brotli and encryption for recipients with ML-KEM, both
+outside of ISO 32000-2. Tables, page layout and HTML belong to a layout engine.
 
 ### Left out on purpose
 
