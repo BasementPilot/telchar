@@ -22,7 +22,7 @@ use telchar_syntax::{Object, PdfDate, Result};
 /// The namespace of the metadata. The number sign belongs to it.
 pub(crate) const FACTUR_X: &str = "urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#";
 /// That of ZUGFeRD 2.0, which is deprecated.
-const ZUGFERD_2_0: &str = "urn:zugferd:pdfa:CrossIndustryDocument:invoice:1p0#";
+pub(crate) const ZUGFERD_2_0: &str = "urn:zugferd:pdfa:CrossIndustryDocument:invoice:1p0#";
 
 const FILE_NAMES: [&str; 3] = ["factur-x.xml", "xrechnung.xml", "zugferd-invoice.xml"];
 

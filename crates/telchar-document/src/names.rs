@@ -4,7 +4,7 @@
 use crate::builder::{DocumentBuilder, PageBuilder};
 use crate::content::{check_nesting, parse_content};
 use crate::media::utf16;
-use crate::navigation::{build_tree, walk_tree};
+use crate::navigation::{build_tree, walk_tree, walk_unsorted};
 use crate::reader::{Document, PageInfo};
 use crate::structure::err;
 use crate::tags::Push;
@@ -180,6 +180,14 @@ impl PageBuilder {
     }
 }
 
+fn string_keys(entries: Vec<(Object, Object)>) -> Vec<(Vec<u8>, Object)> {
+    let key = |(key, value)| match key {
+        Object::String(s) => Some((s.as_bytes().to_vec(), value)),
+        _ => None,
+    };
+    entries.into_iter().filter_map(key).collect()
+}
+
 impl Document<'_> {
     /// The names and values in a tree of the name dictionary; empty if there
     /// is none. The encoding of names is not specified, but usually that of
@@ -188,15 +196,18 @@ impl Document<'_> {
         self.walk_names(tree, &mut |_| {})
     }
 
+    /// [`Document::name_tree`] in the order of the file, which can be wrong.
+    pub(crate) fn name_tree_unsorted(&self, tree: NameTree) -> Result<Vec<(Vec<u8>, Object)>> {
+        let names = self.resolved_dictionary(self.catalog(), "Names")?.unwrap_or_default();
+        let Some(root) = names.get(tree.key()).filter(|o| **o != Object::Null) else { return Ok(Vec::new()) };
+        Ok(string_keys(walk_unsorted(self.file(), root, false, &mut |_| {})?))
+    }
+
     fn walk_names(&self, tree: NameTree, report: &mut dyn FnMut(String)) -> Result<Vec<(Vec<u8>, Object)>> {
         let names = self.resolved_dictionary(self.catalog(), "Names")?.unwrap_or_default();
         let Some(root) = names.get(tree.key()).filter(|o| **o != Object::Null) else { return Ok(Vec::new()) };
         let entries = walk_tree(self.file(), root, false, report)?;
-        let key = |(key, value)| match key {
-            Object::String(s) => Some((s.as_bytes().to_vec(), value)),
-            _ => None,
-        };
-        Ok(entries.into_iter().filter_map(key).collect())
+        Ok(string_keys(entries))
     }
 
     /// The named pages (12.7.7) with their indexes.

@@ -174,7 +174,7 @@ fn named_references(object: &Object, path: &str, out: &mut Vec<(ObjectId, String
 }
 
 /// `None` for references to objects that are not there.
-fn renumbered(object: &Object, numbers: &BTreeMap<ObjectId, ObjectId>) -> Option<Object> {
+pub(crate) fn renumbered(object: &Object, numbers: &BTreeMap<ObjectId, ObjectId>) -> Option<Object> {
     Some(match object {
         Object::Reference(id) => Object::Reference(*numbers.get(id)?),
         Object::Array(items) => {
@@ -185,7 +185,7 @@ fn renumbered(object: &Object, numbers: &BTreeMap<ObjectId, ObjectId>) -> Option
     })
 }
 
-fn renumbered_entries(dict: &Dictionary, numbers: &BTreeMap<ObjectId, ObjectId>) -> Dictionary {
+pub(crate) fn renumbered_entries(dict: &Dictionary, numbers: &BTreeMap<ObjectId, ObjectId>) -> Dictionary {
     let mut out = Dictionary::new();
     for (key, value) in dict.iter() {
         if let Some(value) = renumbered(value, numbers) {

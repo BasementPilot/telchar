@@ -107,8 +107,8 @@ impl GlyphFont {
         match dict.get_name("Subtype").map(Name::as_bytes) {
             Some(b"Type1" | b"MMType1" | b"TrueType") => {
                 let (widths, heights) = reader.code_widths()?;
-                for (code, c) in reader.encoding().unwrap_or_default() {
-                    unicode.entry(vec![code]).or_insert_with(|| c.into());
+                for (code, text) in reader.texts().unwrap_or_default() {
+                    unicode.entry(vec![code]).or_insert(text);
                 }
                 let kind = Kind::Simple(widths);
                 Ok(Self { kind, matrix: per_thousand, heights, boxes: BTreeMap::new(), descriptions: None, unicode })
@@ -156,8 +156,9 @@ impl GlyphFont {
                 Object::Name(name) => {
                     let Ok(index) = u8::try_from(code) else { break };
                     code += 1;
-                    if let Some(c) = glyph_character(name.as_bytes()) {
-                        unicode.entry(vec![index]).or_insert_with(|| c.into());
+                    let text = || telchar_fonts::glyph_name::text(std::str::from_utf8(name.as_bytes()).ok()?);
+                    if let Some(text) = glyph_character(name.as_bytes()).map(String::from).or_else(text) {
+                        unicode.entry(vec![index]).or_insert(text);
                     }
                     let procedure = procedures.get_bytes(name.as_bytes()).and_then(Object::as_reference);
                     let procedure = procedure.map(|id| reader.file.get(id)).transpose()?.flatten();
@@ -220,6 +221,15 @@ impl GlyphFont {
 
     /// The first glyph of a string that is not empty.
     pub(crate) fn next(&self, string: &[u8]) -> Result<Glyph> {
+        match self.next_or_guess(string) {
+            (glyph, None) => Ok(glyph),
+            (_, Some(error)) => Err(error),
+        }
+    }
+
+    /// The first glyph of a string. If its width is not known, it is guessed,
+    /// and there is an error, too.
+    pub(crate) fn next_or_guess(&self, string: &[u8]) -> (Glyph, Option<Error>) {
         let (ascent, descent) = self.heights;
         // Glyphs without width, such as accents, stand before or after the
         // current point.
@@ -227,9 +237,11 @@ impl GlyphFont {
         match &self.kind {
             Kind::Simple(widths) => {
                 let code = string[0];
-                let width = widths[usize::from(code)].ok_or_else(|| {
+                let known = widths[usize::from(code)];
+                let error = known.is_none().then(|| {
                     Error::unsupported("9.6.2.2", format!("the width of character code {code} in a standard font"))
-                })?;
+                });
+                let width = known.unwrap_or(500.0);
                 // The displacement is (w, 0) in glyph space (9.4.4).
                 let advance = self.matrix.a * width;
                 let (left, right) = across(advance);
@@ -240,7 +252,7 @@ impl GlyphFont {
                     area = crate::redact_path::bounds(corners.map(|(x, y)| self.matrix.apply(x, y))).unwrap_or(area);
                 }
                 let text = self.unicode.get(&string[..1]).cloned();
-                Ok(Glyph {
+                let glyph = Glyph {
                     length: 1,
                     advance,
                     origin: (0.0, 0.0),
@@ -249,7 +261,8 @@ impl GlyphFont {
                     is_space: code == 32,
                     text,
                     cid: None,
-                })
+                };
+                (glyph, error)
             }
             Kind::Composite { map, texts, widths, default, vertical } => {
                 let (length, cid) = map.next(string);
@@ -273,7 +286,7 @@ impl GlyphFont {
                 };
                 let of_cid = || texts.get(&u16::try_from(cid).ok()?);
                 let text = self.unicode.get(code).or_else(of_cid).cloned();
-                Ok(Glyph {
+                let glyph = Glyph {
                     length,
                     advance,
                     origin,
@@ -282,7 +295,8 @@ impl GlyphFont {
                     is_space: code == b" ",
                     text,
                     cid: Some(cid),
-                })
+                };
+                (glyph, None)
             }
         }
     }

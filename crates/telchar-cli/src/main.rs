@@ -47,6 +47,14 @@
 //!                           writes form data and annotations as FDF file
 //! telchar import <file> <data.fdf> --output <new file> [--font <file>]
 //!                           takes over form data and annotations
+//! telchar text <file> [--page <number>] [--annotations] [--positions]
+//!                           the text of the pages, also of annotations and
+//!                           form fields if wanted; with --positions a line
+//!                           for each word: page, area and text
+//! telchar assemble <file>[=<pages>]... --output <new file>
+//!                 [--remove-signatures] [--decrypt]
+//!                           a new document with the pages of one or several
+//!                           others, all or such as "1-3,7,12-", in this order
 //! telchar redact <file> --output <new file> [--remove-signatures]
 //!                 [--remove-undecodable-images] [--decrypt]
 //!                           removes what the redaction annotations mark and
@@ -86,6 +94,7 @@ use telchar::document::{
     PdfaLevel, Permissions, PieceInfo, Redacted, RedactionOptions, StructureKid, ViewInfo, WtpdfLevel, XmpProperty,
     XmpValue,
 };
+use telchar::document::{Assembled, AssemblyOptions, DocumentAssembly, PageSelection, TextOptions};
 use telchar::file::{CryptMethod, Random, SecurityHandler};
 use telchar::fonts::Font;
 use telchar::pki::{Certificate, chain::Store, envelope::KeyRecipient, pkcs12::KeyStore};
@@ -102,16 +111,20 @@ fn main() -> ExitCode {
         args.len() != before
     };
     let mut redaction = RedactionOptions::new();
+    let mut assembly = AssemblyOptions::new();
     if flag("--remove-signatures") {
         redaction = redaction.remove_signatures();
+        assembly = assembly.remove_signatures();
     }
     if flag("--remove-undecodable-images") {
         redaction = redaction.remove_undecodable_images();
     }
     if flag("--decrypt") {
         redaction = redaction.decrypt();
+        assembly = assembly.decrypt();
     }
-    let switches = ["--transparent", "--print", "--proof", "--guidelines", "--no-annotations"].map(flag);
+    let switches = ["--transparent", "--print", "--proof", "--guidelines", "--no-annotations"].map(&mut flag);
+    let [annotations, positions] = ["--annotations", "--positions"].map(&mut flag);
     let mut options = [const { None }; 13];
     let names = [
         "--password",
@@ -142,10 +155,17 @@ fn main() -> ExitCode {
     let password = password.or_else(|| std::env::var("TELCHAR_PASSWORD").ok()).unwrap_or_default();
     let (Some(command), Some(path)) = (args.first(), args.get(1)) else {
         eprintln!(
-            "usage: telchar <info|check|wtpdf|pdfx|pdfa|invoice|pdfua|tags|pages|objects|metadata|names|files|collection|layers|parts|requirements|measures|annotations|media|actions|fields|fill|export|import|redact|render|signatures> <file.pdf> [<name>=<value>...|<data.fdf>] [--password <password>] [--key <file>] [--trust <certificates.pem>] [--extract <folder>] [--output <file.pdf>] [--font <file>]"
+            "usage: telchar <info|check|wtpdf|pdfx|pdfa|invoice|pdfua|tags|pages|objects|metadata|names|files|collection|layers|parts|requirements|measures|annotations|media|actions|fields|fill|export|import|text|assemble|redact|render|signatures> <file.pdf> [<name>=<value>...|<data.fdf>] [--password <password>] [--key <file>] [--trust <certificates.pem>] [--extract <folder>] [--output <file.pdf>] [--font <file>]"
         );
         return ExitCode::from(2);
     };
+    if command == "assemble" {
+        let result = assemble(&args[1..], &password, key.as_deref(), output.as_deref(), assembly);
+        return result.unwrap_or_else(|e| {
+            eprintln!("error: {e}");
+            ExitCode::from(2)
+        });
+    }
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
         Err(e) => {
@@ -184,6 +204,8 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         });
         Ok(result)
+    } else if command == "text" {
+        text(&bytes, &access, page.as_deref(), annotations, positions)
     } else if command == "redact" {
         redact(&bytes, &access, output.as_deref(), &redaction)
     } else if command == "pdfa" {
@@ -247,6 +269,109 @@ fn invoice(bytes: &[u8], access: &Access, output: Option<&str>) -> telchar::Resu
     report.problems.iter().for_each(|d| println!("problem: {d}"));
     report.warnings.iter().for_each(|d| println!("warning: {d}"));
     Ok(if report.problems.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(1) })
+}
+
+/// Shows the text of pages.
+fn text(
+    bytes: &[u8],
+    access: &Access,
+    page: Option<&str>,
+    annotations: bool,
+    positions: bool,
+) -> telchar::Result<ExitCode> {
+    let doc = access.open(bytes)?;
+    let pages = doc.pages()?;
+    let range = match page.map(|page| page.parse::<usize>().ok().filter(|p| (1..=pages.len()).contains(p))) {
+        None => 0..pages.len(),
+        Some(Some(page)) => page - 1..page,
+        Some(None) => {
+            eprintln!("error: --page needs a number from 1 to {}", pages.len());
+            return Ok(ExitCode::from(2));
+        }
+    };
+    let mut reader = doc.text_reader(&TextOptions { annotations, layers: None })?;
+    let mut out = std::io::stdout().lock();
+    let mut has_faults = false;
+    for index in range {
+        let text = reader.page(&pages[index])?;
+        let mut shown = String::new();
+        if positions {
+            for word in text.lines().iter().flat_map(|line| &line.words) {
+                let area = word.quad.bounds();
+                let area = [area.llx, area.lly, area.urx, area.ury].map(|v| format!("{v:.2}")).join(" ");
+                shown.push_str(&format!("{}\t{area}\t{}\n", index + 1, word.text));
+            }
+        } else {
+            shown = text.text();
+            // Like other programs do, a form feed ends a page.
+            shown.push('\u{C}');
+            shown.push('\n');
+        }
+        if out.write_all(shown.as_bytes()).is_err() {
+            // The reader of a pipe has seen enough.
+            return Ok(ExitCode::SUCCESS);
+        }
+        for fault in &text.faults {
+            has_faults = true;
+            eprintln!("page {}: {fault}", index + 1);
+        }
+    }
+    Ok(if has_faults { ExitCode::from(1) } else { ExitCode::SUCCESS })
+}
+
+/// The pages of a list such as `1-3,7,12-`, counted from 0.
+fn page_list(list: &str, count: usize) -> Option<Vec<usize>> {
+    let number = |text: &str, default: usize| match text {
+        "" => Some(default),
+        _ => text.parse::<usize>().ok().filter(|n| (1..=count).contains(n)),
+    };
+    let mut out = Vec::new();
+    for part in list.split(',') {
+        match part.split_once('-') {
+            None => out.push(number(part, 0)?.checked_sub(1)?),
+            Some((from, to)) => {
+                let (from, to) = (number(from, 1)?, number(to, count)?);
+                // 3-1 stands for the reverse order.
+                if from <= to { out.extend(from - 1..to) } else { out.extend((to - 1..from).rev()) }
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Puts pages of files together to a new one.
+fn assemble(
+    files: &[String],
+    password: &str,
+    key: Option<&str>,
+    output: Option<&str>,
+    options: AssemblyOptions,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let output = output.ok_or("name the new file with --output")?;
+    let mut assembly = DocumentAssembly::with_options(options);
+    for name in files {
+        // File names can contain an equals sign, too.
+        let (path, list) = match name.rsplit_once('=') {
+            Some((path, list)) if !std::path::Path::new(name).exists() => (path, Some(list)),
+            _ => (name.as_str(), None),
+        };
+        let bytes = std::fs::read(path).map_err(|e| format!("cannot read {path}: {e}"))?;
+        let access = Access::new(password.to_owned(), key).map_err(|e| format!("cannot read the key: {e}"))?;
+        let doc = access.open(&bytes).map_err(|e| format!("{path}: {e}"))?;
+        let count = doc.pages()?.len();
+        let selection = match list {
+            None => PageSelection::all(),
+            Some(list) => {
+                let pages = page_list(list, count);
+                PageSelection::pages(pages.ok_or_else(|| format!("{path} has {count} pages, not {list:?}"))?)
+            }
+        };
+        assembly.append(&doc, &selection).map_err(|e| format!("{path}: {e}"))?;
+    }
+    let Assembled { pdf, notes } = assembly.finish()?;
+    let written = write_new(output, &pdf)?;
+    notes.iter().for_each(|note| println!("note: {note}"));
+    Ok(written)
 }
 
 /// The options of the command `render`.

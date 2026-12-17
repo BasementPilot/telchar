@@ -26,6 +26,8 @@ mod annotation_shapes;
 mod annotation_writer;
 mod appearance;
 pub mod artwork;
+pub mod assembly;
+mod assembly_structure;
 pub mod attachment;
 pub mod attestation;
 mod attribute_rules;
@@ -88,6 +90,7 @@ pub mod navigation;
 pub mod optional;
 pub mod output_intent;
 pub mod page_piece;
+pub mod page_text;
 pub mod part;
 pub mod pattern;
 pub mod pdfa;
@@ -154,6 +157,7 @@ pub use artwork::{
     MeasurementId, MeasurementKind, PresentationWindow, SharedArtworkId, UnitScale, Units3D, WindowAlignment,
     WindowExtent,
 };
+pub use assembly::{Assembled, AssemblyOptions, DocumentAssembly, PageSelection};
 pub use attachment::{AttachedFile, AttachmentIcon, FileAttachment, FileEntry, FileId, Relationship};
 pub use attestation::{LegalAttestation, LegalContent};
 pub use attributes::{
@@ -230,6 +234,7 @@ pub use optional::{
 };
 pub use output_intent::{OutputIntent, OutputIntentSubtype, ProfileReference, SpectralData};
 pub use page_piece::{PagePiece, PieceInfo};
+pub use page_text::{PageText, TextGlyph, TextLine, TextOptions, TextReader, TextWord};
 pub use part::{DocumentPart, PartId, PartInfo, PartTree, PartValue};
 pub use pattern::{TilingPattern, TilingType};
 pub use pdfa::PdfaLevel;

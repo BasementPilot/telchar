@@ -812,7 +812,11 @@ fn set_entry(objects: &mut Rewrite<'_, '_>, parent: &mut Dictionary, key: &'stat
     }
 }
 
-fn remove_signatures(objects: &mut Rewrite<'_, '_>, catalog: &mut Dictionary, fields: &[FormField]) -> Result<()> {
+pub(crate) fn remove_signatures(
+    objects: &mut Rewrite<'_, '_>,
+    catalog: &mut Dictionary,
+    fields: &[FormField],
+) -> Result<()> {
     catalog.remove(b"Perms");
     catalog.remove(b"DSS");
     for field in fields.iter().filter(|f| f.is_signature() && f.value.is_some()) {

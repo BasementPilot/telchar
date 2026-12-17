@@ -620,7 +620,7 @@ impl PageLabel {
         s
     }
 
-    fn from_dictionary(file: &PdfFile<'_>, d: &Dictionary) -> Result<Self> {
+    pub(crate) fn from_dictionary(file: &PdfFile<'_>, d: &Dictionary) -> Result<Self> {
         let style = match d.get_name("S") {
             None => None,
             Some(n) => Some(

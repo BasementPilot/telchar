@@ -52,6 +52,11 @@ pub struct DrawnGlyph {
 }
 
 impl DrawnFont {
+    /// How its codes become glyphs and characters.
+    pub(crate) fn glyphs(&self) -> &GlyphFont {
+        &self.glyphs
+    }
+
     /// Reads a font dictionary.
     pub fn read(doc: &Document<'_>, dict: &Dictionary) -> Result<Self> {
         let reader = FontReader { file: doc.file(), dict };

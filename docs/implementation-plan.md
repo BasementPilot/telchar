@@ -1,6 +1,6 @@
 # Implementation plan
 
-Current state: M1–M39 done, M40 without the text of its standard, with the limitations that CONFORMANCE.md lists.
+Current state: M1–M50 done, M40 and M48 without the texts of their standards, with the limitations that CONFORMANCE.md lists.
 
 ## (done) M4 Filters (7.4) — crate `telchar-filters`
 - ASCIIHexDecode, ASCII85Decode (encode + decode), RunLengthDecode, LZWDecode
@@ -55,7 +55,7 @@ Every limitation in CONFORMANCE.md belongs to a milestone here or to "Left out o
 below. A milestone that closes a gap removes it from the matrix; one that finds a new gap adds it to both.
 A milestone can be split into several commits.
 
-All milestones up to M39 are done, M40 and M48 as far as the sources allow, and M41 to M47 and M49. What Acrobat Reader confirmed, what it does differently and what could not be tested is in
+All milestones up to M39 are done, M40 and M48 as far as the sources allow, and M41 to M47, M49 and M50. What Acrobat Reader confirmed, what it does differently and what could not be tested is in
 [viewers.md](viewers.md).
 
 ### Done: M41 to M45, images of pages (ADR 0034)
@@ -135,15 +135,18 @@ ISO 14289-2.
 `invoice.pdf`. All 65 samples of ZUGFeRD 2.6 are read without a message, also the 12 whose attached files are in the wrong
 order. Missing: a run of a free validator for the whole file, such as Mustang, which would have to be downloaded.
 
-### Next: M50, from a comparison with OpenPDF 4
+### Done: M50, pages and text of existing files (ADR 0038, 0039)
+
+`DocumentAssembly` merges, splits and reorders documents, with resources, links, outlines, labels, layers, fields,
+attached files and structure. `Document::page_text` returns the glyphs of a page with characters and positions, and words, lines and
+places of a text. Commands `assemble` and `text`, example `assembled.pdf`, `tools/verify_assembly.py` and
+`tools/verify_text.py`.
+
+### Where M49 and M50 come from: a comparison with OpenPDF 4
 
 OpenPDF (Java) was built and run in December 2026. Of 16 files that it wrote as PDF/X-4, the 7 sound ones had no
-messages from `telchar pdfx`, and all 9 that break a rule had; OpenPDF itself refused one file. What it can do and Telchar
-cannot is the source of this list. Its code is under the LGPL and MPL and is not a source for ours.
-
-| | Content | Done when |
-|---|---|---|
-| M50 | **Pages and text of existing files.** Merging, splitting and reordering, with resources, links, outlines, layers, fields and structure; text of a page with positions (9.10) | Compared with pypdf, qpdf, MuPDF and pdfminer |
+messages from `telchar pdfx`, and all 9 that break a rule had; OpenPDF itself refused one file. What it could do and Telchar
+could not was the source of these milestones. Its code is under the LGPL and MPL and is not a source for ours.
 
 **What to build for PDF/X-4 and ZUGFeRD, step by step, and what is not needed:** [print-and-invoices.md](print-and-invoices.md).
 

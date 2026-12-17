@@ -17,7 +17,7 @@ use crate::standard_fonts as tables;
 use crate::structure::err;
 use crate::text::{EmbeddedFont, FontId, base_font_name, round3};
 use telchar_file::PdfFile;
-use telchar_fonts::Font;
+use telchar_fonts::{EmbeddedProgram, Font};
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, PdfString, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
@@ -294,49 +294,75 @@ impl FontReader<'_, '_> {
         Ok(symbols.map(|s| s.iter().map(|&(code, name, ..)| (code, name.to_owned())).collect()))
     }
 
-    /// The characters of the codes of a simple font (9.6.5).
+    /// The characters of the codes of a simple font (9.6.5), without those of
+    /// ligatures.
     pub(crate) fn encoding(&self) -> Result<BTreeMap<u8, char>> {
-        let symbols = symbol_font(&self.base_name()?.0);
-        // Encodings for Latin text do not make sense for symbol fonts.
-        let built_in = || symbols.map(|s| s.iter().map(|&(code, _, c, _)| (code, c)).collect::<BTreeMap<_, _>>());
-        let character = |name: &Name| {
-            let symbol = symbols.and_then(|s| s.iter().find(|(_, n, ..)| n.as_bytes() == name.as_bytes()));
-            symbol.map(|&(.., c, _)| c).or_else(|| glyph_character(name.as_bytes()))
+        Ok(self.texts()?.into_iter().filter_map(|(code, text)| Some((code, single(&text)?))).collect())
+    }
+
+    /// The text of the codes of a simple font, from its encoding (9.6.5,
+    /// 9.10.2).
+    pub(crate) fn texts(&self) -> Result<BTreeMap<u8, String>> {
+        let encoding = self.get(self.dict, "Encoding")?;
+        let dict = encoding.as_dictionary().cloned().unwrap_or_default();
+        let base = match &encoding {
+            Object::Name(_) => encoding.clone(),
+            _ => self.get(&dict, "BaseEncoding")?,
         };
-        let table = |name: Option<&Name>| -> BTreeMap<u8, char> {
-            match name.map(Name::as_bytes) {
-                Some(b"WinAnsiEncoding") => win_ansi_read().collect(),
-                Some(b"MacRomanEncoding") => tables::MAC_ROMAN.iter().copied().collect(),
-                _ => tables::STANDARD.iter().copied().collect(),
-            }
-        };
-        match self.get(self.dict, "Encoding")? {
-            Object::Dictionary(d) => {
-                let mut map = match built_in() {
-                    Some(map) => map,
-                    None => table(self.get(&d, "BaseEncoding")?.as_name()),
-                };
-                let mut code = 0u8;
-                for item in self.get(&d, "Differences")?.as_array().unwrap_or_default() {
-                    match self.file.resolve(item)? {
-                        Object::Integer(i) => {
-                            code =
-                                u8::try_from(i).map_err(|_| err("codes in Differences shall be 0 to 255 (9.6.5.1)"))?;
-                        }
-                        Object::Name(name) => {
-                            match character(&name) {
-                                Some(c) => map.insert(code, c),
-                                None => map.remove(&code),
-                            };
-                            code = code.wrapping_add(1);
-                        }
-                        _ => return Err(err("Differences shall contain integers and names (Table 112)")),
-                    }
-                }
-                Ok(map)
-            }
-            other => Ok(built_in().unwrap_or_else(|| table(other.as_name()))),
+        let descriptor = self.dictionary(self.dict, "FontDescriptor")?;
+        let program = ["FontFile", "FontFile2", "FontFile3"].iter().find_map(|key| descriptor.get_reference(key));
+        let is_true_type = self.dict.get_name("Subtype").is_some_and(|s| *s == "TrueType");
+        let is_symbolic = self.get(&descriptor, "Flags")?.as_integer().unwrap_or(0) & 4 != 0;
+        let mut symbols = symbol_font(&self.base_name()?.0);
+        // Encodings for Latin text do not make sense for the standard symbol
+        // fonts, but an embedded font can have one.
+        if program.is_some() && base.as_name().is_some() && !(is_true_type && is_symbolic) {
+            symbols = None;
         }
+        let text = |name: &str| {
+            let symbol = symbols.and_then(|s| s.iter().find(|(_, n, ..)| *n == name));
+            let character = symbol.map(|&(.., c, _)| c).or_else(|| glyph_character(name.as_bytes()));
+            character.map(String::from).or_else(|| telchar_fonts::glyph_name::text(name)).filter(|t| !t.is_empty())
+        };
+        let table = |table: &[(u8, char)]| table.iter().map(|&(code, c)| (code, c.into())).collect();
+        let own = match program {
+            Some(id) if !is_true_type && base.as_name().is_none() => self.program_names(id)?,
+            _ => None,
+        };
+        let mut map: BTreeMap<u8, String> = match (own, symbols, base.as_name().map(Name::as_bytes)) {
+            (Some(names), ..) => names.iter().filter_map(|(code, name)| Some((*code, text(name)?))).collect(),
+            (None, Some(symbols), _) => symbols.iter().map(|&(code, _, c, _)| (code, c.into())).collect(),
+            (None, None, Some(b"WinAnsiEncoding")) => win_ansi_read().map(|(code, c)| (code, c.into())).collect(),
+            (None, None, Some(b"MacRomanEncoding")) => table(tables::MAC_ROMAN),
+            (None, None, _) => table(tables::STANDARD),
+        };
+        let mut code = 0u8;
+        for item in self.get(&dict, "Differences")?.as_array().unwrap_or_default() {
+            match self.file.resolve(item)? {
+                Object::Integer(i) => {
+                    code = u8::try_from(i).map_err(|_| err("codes in Differences shall be 0 to 255 (9.6.5.1)"))?;
+                }
+                Object::Name(name) => {
+                    match std::str::from_utf8(name.as_bytes()).ok().and_then(text) {
+                        Some(text) => map.insert(code, text),
+                        None => map.remove(&code),
+                    };
+                    code = code.wrapping_add(1);
+                }
+                _ => return Err(err("Differences shall contain integers and names (Table 112)")),
+            }
+        }
+        Ok(map)
+    }
+
+    /// The encoding that is built into the program of a Type 1 font. Damaged
+    /// programs say nothing.
+    fn program_names(&self, program: ObjectId) -> Result<Option<BTreeMap<u8, String>>> {
+        let program = self.file.get(program)?;
+        let data = program.as_ref().and_then(|p| p.as_stream()).and_then(|s| decode_stream(s).ok());
+        let program = data.and_then(|data| EmbeddedProgram::parse(&data).ok()).filter(EmbeddedProgram::is_cff);
+        let names = program.map(|p| p.encoding().into_iter().map(|(code, n)| (code, n.to_owned())).collect());
+        Ok(names.filter(|names: &BTreeMap<_, _>| !names.is_empty()))
     }
 
     /// The widths of all codes of a simple font in glyph space, `None` for
