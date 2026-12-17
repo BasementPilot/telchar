@@ -1610,6 +1610,9 @@ impl DocumentBuilder {
             .with("Resources", page.resources.to_dictionary())
             .with("Contents", contents);
         page.view.write_boxes(&mut dict);
+        if !page.output_intents.is_empty() {
+            dict.set("OutputIntents", Object::Array(page.output_intents.iter().map(|&i| i.into()).collect()));
+        }
         if let Some(group) = &page.group {
             dict.set("Group", group.write(&mut copy, true)?);
         }

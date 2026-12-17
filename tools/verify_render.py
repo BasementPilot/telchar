@@ -7,6 +7,9 @@ PDFium.
 Without files, the examples are used. The three programs smooth edges in
 different ways, so that a picture is right if it is not further away from the
 nearer of the two others than these are from each other, plus a small margin.
+MuPDF draws with and without ICC profiles, and whatever is nearer counts in each
+place: with them, it also has one of its own for DeviceCMYK, which no standard
+names.
 Pages with warnings of Telchar are only drawn, unless `--all` is given.
 The variable `TELCHAR` names another program than target/debug/telchar. Needs PyMuPDF,
 pypdfium2, Pillow and NumPy; nothing of it is used by Telchar itself.
@@ -45,9 +48,11 @@ def own(path, page, dpi, folder):
     return np.asarray(picture.convert("RGB")).astype(np.float32), notes
 
 
-def mupdf(doc, page, dpi):
-    picture = doc[page].get_pixmap(dpi=dpi, annots=False)
-    return np.frombuffer(picture.samples, np.uint8).reshape(picture.height, picture.width, 3).astype(np.float32)
+def mupdf(path, page, dpi, profiles):
+    fitz.TOOLS.set_icc(profiles)
+    with fitz.open(path) as doc:
+        picture = doc[page].get_pixmap(dpi=dpi, annots=False)
+        return np.frombuffer(picture.samples, np.uint8).reshape(picture.height, picture.width, 3).astype(np.float32)
 
 
 def pdfium(doc, page, dpi):
@@ -60,17 +65,27 @@ def tiles(picture):
     return picture[: height * TILE, : width * TILE].reshape(height, TILE, width, TILE, 3).mean(axis=(1, 3))
 
 
-def distance(a, b):
-    """The mean and the largest difference of small areas, which can be moved
-    by one pixel: programs do not agree on which pixels an edge is."""
+def distance(a, others):
+    """The mean and the largest difference of small areas to the nearest of the
+    others. They can be moved by one pixel: programs do not agree on which
+    pixels an edge is."""
+    best = np.min([differences(a, b) for b in others], axis=0)
+    return float(best.mean()), float(best.max())
+
+
+def apart(a, others):
+    distances = [distance(a, [b]) for b in others]
+    return max(mean for mean, _ in distances), max(largest for _, largest in distances)
+
+
+def differences(a, b):
     height, width = min(a.shape[0], b.shape[0]), min(a.shape[1], b.shape[1])
     a, b = a[:height, :width], b[:height, :width]
     a = np.pad(a, ((0, -height % TILE), (0, -width % TILE), (0, 0)), mode="edge")
     b = np.pad(b, ((1, -height % TILE + 1), (1, -width % TILE + 1), (0, 0)), mode="edge")
     still = tiles(a)
     moved = [tiles(b[y : y + a.shape[0], x : x + a.shape[1]]) for y in range(3) for x in range(3)]
-    best = np.min([np.abs(still - m).max(axis=2) for m in moved], axis=0)
-    return float(best.mean()), float(best.max())
+    return np.min([np.abs(still - m).max(axis=2) for m in moved], axis=0)
 
 
 def main():
@@ -84,8 +99,6 @@ def main():
         show.mkdir(parents=True, exist_ok=True)
         del arguments[at : at + 2]
     files = arguments or sorted((ROOT / "examples/output").glob("*.pdf"))
-    # Telchar does not use profiles yet, and neither does PDFium.
-    fitz.TOOLS.set_icc(False)
     fitz.TOOLS.mupdf_display_errors(False)
     compared = drawn = failures = 0
     with tempfile.TemporaryDirectory() as folder:
@@ -106,13 +119,14 @@ def main():
                         print(f"FAIL {name} page {page + 1}, {dpi} dpi: {notes}")
                         continue
                     drawn += 1
-                    a, b = mupdf(mu, page, dpi), pdfium(other, page, dpi)
+                    both = [mupdf(path, page, dpi, profiles) for profiles in (True, False)]
+                    a, b = both[0], pdfium(other, page, dpi)
                     size = max(abs(picture.shape[i] - a.shape[i]) for i in (0, 1))
                     is_exact = all(note.startswith(HARMLESS) for note in notes)
                     if not is_exact and not everything and size <= 1:
                         continue
                     compared += 1
-                    first, second, between = distance(picture, a), distance(picture, b), distance(a, b)
+                    first, second, between = distance(picture, both), distance(picture, [b]), apart(b, both)
                     mean, largest = (min(first[i], second[i]) for i in (0, 1))
                     if size <= 1 and mean <= between[0] + MEAN and largest <= between[1] + LARGEST:
                         continue

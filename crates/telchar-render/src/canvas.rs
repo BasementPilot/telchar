@@ -1,11 +1,11 @@
 //! The picture, and what is painted into it.
 
-use crate::color::Rgb;
+use crate::color::{Converter, ConverterKey, Rgb};
 use crate::image::{Kind, Raster, colors, mask};
 use crate::path::{Point, SharedPath, extent, scale_of};
 use crate::raster::{Pixels, Row, Rule, fill, fill_pixels, upright_rectangle};
 use crate::stroke::{Style, stroke};
-use telchar_document::{DecodedImage, Matrix};
+use telchar_document::{DecodedImage, Matrix, RenderingIntent};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::rc::Rc;
 
@@ -31,7 +31,7 @@ pub(crate) enum Shape {
         /// Whether thin lines are at least one pixel wide (10.7.5).
         adjusted: bool,
     },
-    Image(Rc<SharedImage>),
+    Image(Rc<SharedImage>, Rc<Converter>),
     /// The samples say where to paint with the current colour.
     Stencil(Rc<SharedImage>),
 }
@@ -40,6 +40,11 @@ pub(crate) enum Shape {
 #[derive(Debug)]
 pub(crate) struct SharedImage {
     pub(crate) image: DecodedImage,
+    /// `Intent` (8.6.5.8).
+    pub(crate) intent: Option<RenderingIntent>,
+    /// Whether a device space takes the place of a profile that cannot be
+    /// read.
+    pub(crate) is_replaced: bool,
     /// Other images have other numbers.
     pub(crate) number: u64,
 }
@@ -59,7 +64,7 @@ impl Item {
     /// The number of its image.
     fn image(&self) -> Option<u64> {
         match &self.shape {
-            Shape::Image(image) | Shape::Stencil(image) => Some(image.number),
+            Shape::Image(image, _) | Shape::Stencil(image) => Some(image.number),
             _ => None,
         }
     }
@@ -267,7 +272,7 @@ impl Canvas {
                 }
                 self.polygons(&polygons, Rule::NonZero, clip, item);
             }
-            Shape::Image(image) | Shape::Stencil(image) => self.image(image, clip, matrix, item, rasters),
+            Shape::Image(image, _) | Shape::Stencil(image) => self.image(image, clip, matrix, item, rasters),
         }
     }
 
@@ -312,8 +317,11 @@ impl Canvas {
         }
         let length = |x: f64, y: f64| x.hypot(y).ceil().clamp(1.0, 1e6) as usize;
         let size = [length(matrix.a, matrix.b), length(matrix.c, matrix.d)];
-        let is_stencil = matches!(item.shape, Shape::Stencil(_));
-        let raster = rasters.get(image, is_stencil, size, &mut self.work);
+        let converter = match &item.shape {
+            Shape::Image(_, converter) => Some(&**converter),
+            _ => None,
+        };
+        let raster = rasters.get(image, converter, size, &mut self.work);
         let [r, g, b] = item.color;
         let plain = [r, g, b, 255];
         let color = |x: i32, y: i32| {
@@ -337,13 +345,13 @@ struct ImageRaster {
 }
 
 impl ImageRaster {
-    fn new(image: &DecodedImage, is_stencil: bool, size: [usize; 2]) -> Self {
-        if is_stencil {
+    fn new(image: &DecodedImage, converter: Option<&Converter>, size: [usize; 2]) -> Self {
+        let Some(converter) = converter else {
             return Self { colors: None, mask: Some(mask(image, Kind::Stencil, size)) };
-        }
+        };
         let kind = |is_soft: bool| if is_soft { Kind::Soft } else { Kind::Stencil };
         let mask = image.mask.as_ref().map(|m| mask(&m.image, kind(m.is_soft), size));
-        Self { colors: Some(colors(image, size)), mask }
+        Self { colors: Some(colors(image, converter, size)), mask }
     }
 
     /// `plain` is the colour of stencil masks.
@@ -360,8 +368,8 @@ impl ImageRaster {
     }
 }
 
-/// The number of an image, whether it is a stencil mask, and the size.
-type RasterKey = (u64, bool, [usize; 2]);
+/// The number of an image, its colours if it is no stencil mask, and the size.
+type RasterKey = (u64, Option<ConverterKey>, [usize; 2]);
 
 /// Images in the sizes that are needed, as long as they are in the picture.
 #[derive(Default)]
@@ -371,18 +379,24 @@ pub(crate) struct Rasters {
 }
 
 impl Rasters {
-    fn get(&mut self, shared: &SharedImage, is_stencil: bool, size: [usize; 2], work: &mut u64) -> Rc<ImageRaster> {
+    fn get(
+        &mut self,
+        shared: &SharedImage,
+        converter: Option<&Converter>,
+        size: [usize; 2],
+        work: &mut u64,
+    ) -> Rc<ImageRaster> {
         let image = &shared.image;
         // More pixels than samples make no difference.
         let mask = image.mask.as_ref().map_or((0, 0), |m| (m.image.width, m.image.height));
         let most = [image.width.max(mask.0), image.height.max(mask.1)];
         let size = [size[0].min(most[0] as usize), size[1].min(most[1] as usize)];
-        let key = (shared.number, is_stencil, size);
+        let key = (shared.number, converter.map(|c| c.key), size);
         if let Some(raster) = self.kept.get(&key) {
             return Rc::clone(raster);
         }
         *work = work.saturating_sub(u64::from(image.width) * u64::from(image.height));
-        let raster = Rc::new(ImageRaster::new(image, is_stencil, size));
+        let raster = Rc::new(ImageRaster::new(image, converter, size));
         if self.bytes + raster.bytes() <= MAX_RASTERS {
             self.bytes += raster.bytes();
             self.kept.insert(key, Rc::clone(&raster));

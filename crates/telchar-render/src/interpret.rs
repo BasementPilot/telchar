@@ -4,13 +4,14 @@
 
 use crate::canvas::{Area, Clip, Item, Picture, Shape, SharedImage};
 use crate::changes::hash_of;
-use crate::color::{self, Rgb};
+use crate::color::{self, Converter, Converters, Devices, Look, Rgb, Space};
 use crate::path::{Path, Point, SharedPath, Step};
 use crate::raster::Rule;
 use crate::stroke::{Cap, Join, Style};
 use crate::{RenderFont, Warning};
 use telchar_document::{
-    ColorSpace, DecodedImage, Document, DrawnFont, DrawnGlyph, Layers, Matrix, Operation, Rect, parse_damaged_content,
+    ColorSpace, DecodedImage, Document, DrawnFont, DrawnGlyph, IccProfile, Layers, Matrix, Operation, PageInfo, Rect,
+    RenderingIntent, parse_damaged_content,
 };
 use telchar_file::ObjectKey;
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Object, ObjectId, Result, Stream};
@@ -38,8 +39,10 @@ fn bad(message: impl Into<String>) -> Error {
 
 #[derive(Debug, Clone)]
 struct Color {
-    space: Rc<ColorSpace>,
-    /// `None` if nothing is painted: patterns, and the colourant `None`
+    space: Rc<Space>,
+    devices: Rc<Devices>,
+    values: Rc<[f64]>,
+    /// The colour with the parameters of the graphics state. `None` if nothing is painted: patterns, and the colourant `None`
     /// (8.6.6.4).
     rgb: Option<Rgb>,
 }
@@ -63,6 +66,7 @@ struct State {
     clip: Option<usize>,
     fill: Color,
     stroke: Color,
+    look: Look,
     style: Rc<Style>,
     adjusted: bool,
     /// The opacity for filling and for lines.
@@ -73,8 +77,7 @@ struct State {
 }
 
 impl State {
-    fn new(ctm: Matrix) -> Self {
-        let black = Color { space: Rc::new(ColorSpace::DeviceGray), rgb: Some([0; 3]) };
+    fn new(ctm: Matrix, black: Color, look: Look) -> Self {
         let style =
             Style { width: 1.0, cap: Cap::Butt, join: Join::Miter, miter_limit: 10.0, dashes: Vec::new(), phase: 0.0 };
         let text = TextState {
@@ -92,6 +95,7 @@ impl State {
             clip: None,
             fill: black.clone(),
             stroke: black,
+            look,
             style: Rc::new(style),
             adjusted: false,
             alpha: [1.0; 2],
@@ -138,7 +142,19 @@ pub(crate) struct Cache {
     /// Images without a key, such as inline images, by a hash of their
     /// samples.
     others: HashMap<u64, Rc<SharedImage>>,
+    spaces: Vec<KnownSpace>,
+    /// The profile of the caller for DeviceCMYK.
+    cmyk: Option<Rc<Space>>,
+    converters: Converters,
     last_number: u64,
+}
+
+/// A colour space with the object that it was read from.
+struct KnownSpace {
+    object: Object,
+    /// Of all objects that this one refers to.
+    keys: Vec<ObjectKey>,
+    space: Rc<Space>,
 }
 
 impl Cache {
@@ -148,10 +164,27 @@ impl Cache {
         self.fonts.clear();
     }
 
-    fn number(&mut self, image: DecodedImage) -> Rc<SharedImage> {
-        self.last_number += 1;
-        Rc::new(SharedImage { image, number: self.last_number })
+    /// Device spaces have the numbers 1, 3 and 4, and 0 stands for nothing.
+    fn number(&mut self) -> u64 {
+        self.last_number = self.last_number.max(4) + 1;
+        self.last_number
     }
+
+    fn image(&mut self, decoded: Decoded) -> Rc<SharedImage> {
+        let Decoded { image, intent, is_replaced } = decoded;
+        Rc::new(SharedImage { image, intent, is_replaced, number: self.number() })
+    }
+
+    fn space(&mut self, space: ColorSpace) -> Rc<Space> {
+        Rc::new(Space { space, number: self.number() })
+    }
+}
+
+/// An image with what its dictionary says about its colours.
+struct Decoded {
+    image: DecodedImage,
+    intent: Option<RenderingIntent>,
+    is_replaced: bool,
 }
 
 /// A content stream while it is carried out.
@@ -170,12 +203,15 @@ struct Run<'r> {
     line: Matrix,
     /// The glyphs that will clip (9.3.6).
     text_clip: Option<Area>,
-    spaces: BTreeMap<Vec<u8>, Rc<ColorSpace>>,
+    spaces: BTreeMap<Vec<u8>, Rc<Space>>,
+    devices: Rc<Devices>,
 }
 
 pub(crate) struct Interpreter<'d, 'a, 'c> {
     doc: &'d Document<'a>,
     layers: Option<Layers>,
+    /// The profiles for device colours on this page.
+    output: [Option<Rc<Space>>; 3],
     supplied: &'d [RenderFont],
     /// From the last picture.
     last: Cache,
@@ -209,11 +245,14 @@ fn name(op: &Operation) -> Result<&[u8]> {
 
 impl<'d, 'a, 'c> Interpreter<'d, 'a, 'c> {
     pub(crate) fn new(doc: &'d Document<'a>, supplied: &'d [RenderFont], cache: &'c mut Cache) -> Self {
-        let last = std::mem::take(cache);
+        let mut last = std::mem::take(cache);
         cache.last_number = last.last_number;
+        cache.converters = std::mem::take(&mut last.converters);
+        cache.converters.begin();
         let mut out = Self {
             doc,
             layers: None,
+            output: [const { None }; 3],
             supplied,
             last,
             cache,
@@ -248,8 +287,17 @@ impl<'d, 'a, 'c> Interpreter<'d, 'a, 'c> {
     }
 
     /// The content of a page.
-    pub(crate) fn page(&mut self, data: &[u8], resources: &Dictionary) {
-        self.content(data, resources, State::new(ONE));
+    pub(crate) fn page(&mut self, data: &[u8], page: &PageInfo, cmyk: Option<&IccProfile>) {
+        if let Err(error) = self.output_intents(page) {
+            self.damaged(&error);
+        }
+        if let (None, Some(profile)) = (&self.output[2], cmyk) {
+            self.output[2] = Some(self.profile_of_caller(profile));
+        }
+        let look = Look { intent: RenderingIntent::RelativeColorimetric, compensates: true };
+        let devices = self.devices(&page.resources);
+        let black = self.colored(device_space(1), devices, vec![0.0], look);
+        self.content(data, &page.resources, State::new(ONE, black, look));
     }
 
     fn content(&mut self, data: &[u8], resources: &Dictionary, state: State) {
@@ -262,6 +310,7 @@ impl<'d, 'a, 'c> Interpreter<'d, 'a, 'c> {
             self.damaged(&error);
             None
         });
+        let devices = self.devices(resources);
         let mut run = Run {
             resources,
             state,
@@ -275,6 +324,7 @@ impl<'d, 'a, 'c> Interpreter<'d, 'a, 'c> {
             line: ONE,
             text_clip: None,
             spaces: BTreeMap::new(),
+            devices,
         };
         for (i, operation) in operations.iter().enumerate() {
             self.operations += 1;
@@ -318,6 +368,10 @@ impl<'d, 'a, 'c> Interpreter<'d, 'a, 'c> {
                 [Object::Array(dashes), phase] => set_dashes(Rc::make_mut(&mut state.style), dashes, phase)?,
                 _ => return Err(bad("d needs an array and a number (Table 56)")),
             },
+            b"ri" => {
+                state.look.intent = intent_of(name(op)?);
+                self.color_again(state);
+            }
             b"gs" => self.graphics_state(run, name(op)?)?,
             b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" => construct(run, op)?,
             b"W" => run.clip = Some(Rule::NonZero),
@@ -326,35 +380,31 @@ impl<'d, 'a, 'c> Interpreter<'d, 'a, 'c> {
                 self.paint(run, op.operator.as_slice(), visible);
             }
             b"g" | b"G" | b"rg" | b"RG" | b"k" | b"K" => {
-                let space = match op.operands.len() {
-                    1 => ColorSpace::DeviceGray,
-                    3 => ColorSpace::DeviceRgb,
-                    _ => ColorSpace::DeviceCmyk,
-                };
-                let values: Vec<f64> = op.operands.iter().filter_map(Object::as_number).collect();
-                let rgb = Some(color::rgb(&space, &values));
-                *color_of(state, op) = Color { space: Rc::new(space), rgb };
+                let space = device_space(op.operands.len());
+                let values = op.operands.iter().filter_map(Object::as_number).collect();
+                *color_of(state, op) = self.colored(space, Rc::clone(&run.devices), values, state.look);
             }
             b"cs" | b"CS" => {
                 let space = self.color_space(run, name(op)?)?;
-                let rgb = self.rgb(&space, &color::initial(&space));
-                *color_of(&mut run.state, op) = Color { space, rgb };
+                let values = color::initial(&space.space);
+                let color = self.colored(space, Rc::clone(&run.devices), values, run.state.look);
+                *color_of(&mut run.state, op) = color;
             }
             b"sc" | b"scn" | b"SC" | b"SCN" => {
-                let space = Rc::clone(&color_of(state, op).space);
+                let Color { space: shared, devices, .. } = color_of(state, op).clone();
+                let space = &shared.space;
                 let values: Vec<f64> = op.operands.iter().filter_map(Object::as_number).collect();
-                if !matches!(*space, ColorSpace::Pattern(_)) && values.len() != space.components() {
+                if !matches!(space, ColorSpace::Pattern(_)) && values.len() != space.components() {
                     return Err(bad(format!("a colour in {} needs {} numbers", space.family(), space.components())));
                 }
-                let rgb = self.rgb(&space, &values);
-                color_of(&mut run.state, op).rgb = rgb;
+                *color_of(state, op) = self.colored(shared, devices, values, state.look);
             }
             b"sh" if visible => self.warn("8.7.4.2", "shadings are not drawn yet"),
             b"Do" => self.x_object(run, name(op)?, visible)?,
             b"BI" => {
                 if let Some(mut image) = op.inline_image().filter(|_| visible) {
                     self.name_resource(run, &mut image)?;
-                    let image = self.doc.decoded_image(&image)?;
+                    let image = self.decoded(&image)?;
                     let image = self.other_image(image);
                     self.image(run, &image);
                 }
@@ -424,6 +474,14 @@ impl<'d, 'a, 'c> Interpreter<'d, 'a, 'c> {
                 *alpha = value.clamp(0.0, 1.0);
             }
         }
+        if let Object::Name(intent) = self.entry(&dict, "RI")? {
+            run.state.look.intent = intent_of(intent.as_bytes());
+        }
+        if let Object::Name(compensation) = self.entry(&dict, "UseBlackPtComp")? {
+            // `Default` leaves it to the program (8.6.5.9).
+            run.state.look.compensates = compensation != "OFF";
+        }
+        self.color_again(&mut run.state);
         let is_normal = |o: &Object| o.as_name().is_some_and(|n| *n == "Normal" || *n == "Compatible");
         match self.entry(&dict, "BM")? {
             Object::Null => {}
@@ -440,37 +498,154 @@ impl<'d, 'a, 'c> Interpreter<'d, 'a, 'c> {
         Ok(())
     }
 
-    fn color_space(&mut self, run: &mut Run<'_>, name: &[u8]) -> Result<Rc<ColorSpace>> {
+    fn color_space(&mut self, run: &mut Run<'_>, name: &[u8]) -> Result<Rc<Space>> {
         if let Some(space) = run.spaces.get(name) {
             return Ok(Rc::clone(space));
         }
         let space = match name {
-            b"DeviceGray" => ColorSpace::DeviceGray,
-            b"DeviceRGB" => ColorSpace::DeviceRgb,
-            b"DeviceCMYK" => ColorSpace::DeviceCmyk,
-            b"Pattern" => ColorSpace::Pattern(None),
-            _ => self.doc.color_space(&self.resource(run.resources, "ColorSpace", name)?)?,
+            b"DeviceGray" => device_space(1),
+            b"DeviceRGB" => device_space(3),
+            b"DeviceCMYK" => device_space(4),
+            b"Pattern" => self.cache.space(ColorSpace::Pattern(None)),
+            _ => self.space(&self.resource(run.resources, "ColorSpace", name)?)?,
         };
-        let space = Rc::new(space);
         run.spaces.insert(name.to_vec(), Rc::clone(&space));
         Ok(space)
     }
 
-    fn rgb(&mut self, space: &ColorSpace, values: &[f64]) -> Option<Rgb> {
-        match space {
+    /// A colour space that is read only once, as long as it stays the same.
+    fn space(&mut self, object: &Object) -> Result<Rc<Space>> {
+        let mut ids = Vec::new();
+        references(object, &mut ids);
+        let keys: Option<Vec<ObjectKey>> = ids.into_iter().map(|id| self.doc.file().object_key(id)).collect();
+        let is_same = |known: &&KnownSpace| keys.as_ref() == Some(&known.keys) && known.object == *object;
+        if let Some(known) = self.cache.spaces.iter().find(is_same) {
+            return Ok(Rc::clone(&known.space));
+        }
+        let space = if let Some(known) = self.last.spaces.iter().find(is_same) {
+            Rc::clone(&known.space)
+        } else {
+            match self.doc.color_space(object) {
+                Ok(space) => self.cache.space(space),
+                // It is not kept, so that the warning comes again with the
+                // next picture.
+                Err(error) => {
+                    let space = self.in_place_of_profile(object).ok_or_else(|| error.clone())?;
+                    self.damaged(&error);
+                    return Ok(self.cache.space(space));
+                }
+            }
+        };
+        if let Some(keys) = keys {
+            self.cache.spaces.push(KnownSpace { object: object.clone(), keys, space: Rc::clone(&space) });
+        }
+        Ok(space)
+    }
+
+    /// The space for programs that cannot process a profile (Table 65).
+    fn in_place_of_profile(&self, object: &Object) -> Option<ColorSpace> {
+        let object = self.doc.file().resolve(object).ok()?;
+        let [family, stream] = object.as_array()? else { return None };
+        if self.doc.file().resolve(family).ok()? != Object::name("ICCBased") {
+            return None;
+        }
+        let dict = self.doc.file().get_dictionary(stream.as_reference()?).ok()?;
+        let alternate = dict.get("Alternate").and_then(|alternate| self.doc.color_space(alternate).ok());
+        let count = self.entry(&dict, "N").ok()?.as_integer()?;
+        alternate.or(match count {
+            1 => Some(ColorSpace::DeviceGray),
+            3 => Some(ColorSpace::DeviceRgb),
+            4 => Some(ColorSpace::DeviceCmyk),
+            _ => None,
+        })
+    }
+
+    /// The meaning of device colours with these resources (8.6.5.6).
+    fn devices(&mut self, resources: &Dictionary) -> Rc<Devices> {
+        let mut out = Devices { output: self.output.clone(), ..Devices::default() };
+        let spaces = self.entry(resources, "ColorSpace").unwrap_or(Object::Null);
+        for (i, key) in ["DefaultGray", "DefaultRGB", "DefaultCMYK"].into_iter().enumerate() {
+            let Some(object) = spaces.as_dictionary().and_then(|d| d.get(key)) else { continue };
+            match self.space(object) {
+                Ok(space) if is_default(&space.space, [1, 3, 4][i]) => out.defaults[i] = Some(space),
+                Ok(_) => self.warn("8.6.5.6", format!("{key} is not a space for these colours")),
+                Err(error) => self.damaged(&error),
+            }
+        }
+        Rc::new(out)
+    }
+
+    /// The first profile for each kind of device (14.11.5). The standard
+    /// leaves the choice to the program.
+    fn output_intents(&mut self, page: &PageInfo) -> Result<()> {
+        let file = self.doc.file();
+        let of_page = self.entry(&page.dict, "OutputIntents")?;
+        let intents = if of_page == Object::Null { self.entry(self.doc.catalog(), "OutputIntents")? } else { of_page };
+        for intent in intents.as_array().unwrap_or_default() {
+            let Object::Dictionary(intent) = file.resolve(intent)? else { continue };
+            let Some(id) = intent.get_reference("DestOutputProfile") else { continue };
+            let index = match self.entry(&file.get_dictionary(id)?, "N")?.as_integer() {
+                Some(1) => 0,
+                Some(3) => 1,
+                Some(4) => 2,
+                _ => continue,
+            };
+            if self.output[index].is_none() {
+                let space = self.space(&Object::Array(vec![Object::name("ICCBased"), id.into()]))?;
+                self.output[index] = Some(space).filter(|s| matches!(s.space, ColorSpace::IccBased(_)));
+            }
+        }
+        Ok(())
+    }
+
+    fn profile_of_caller(&mut self, profile: &IccProfile) -> Rc<Space> {
+        let is_same = |known: &Rc<Space>| match &known.space {
+            ColorSpace::IccBased(known) => std::ptr::eq(known.data(), profile.data()),
+            _ => false,
+        };
+        let known = self.last.cmyk.take().filter(is_same);
+        let space = known.unwrap_or_else(|| self.cache.space(ColorSpace::IccBased(profile.clone())));
+        self.cache.cmyk = Some(Rc::clone(&space));
+        space
+    }
+
+    fn colored(&mut self, space: Rc<Space>, devices: Rc<Devices>, values: Vec<f64>, look: Look) -> Color {
+        let rgb = self.rgb(&space, &devices, &values, look);
+        Color { space, devices, values: values.into(), rgb }
+    }
+
+    /// Converts the current colours again after a parameter has changed.
+    fn color_again(&mut self, state: &mut State) {
+        for color in [&mut state.fill, &mut state.stroke] {
+            color.rgb = self.rgb(&color.space, &color.devices, &color.values, state.look);
+        }
+    }
+
+    fn rgb(&mut self, space: &Space, devices: &Devices, values: &[f64], look: Look) -> Option<Rgb> {
+        match &space.space {
             ColorSpace::Pattern(_) => return None,
             ColorSpace::Separation { name, .. } if *name == "None" => return None,
             ColorSpace::DeviceN(n) if n.names.iter().all(|name| *name == "None") => return None,
             _ => {}
         }
-        self.check_space(space);
-        Some(color::rgb(space, values))
+        let converter = self.cache.converters.get(&space.space, space.number, devices, look);
+        self.check(&converter);
+        Some(converter.rgb(values))
     }
 
-    fn check_space(&mut self, space: &ColorSpace) {
-        if !color::is_exact(space) {
-            self.warn("8.6.5", "CIE-based colours and ICC profiles are only converted approximately");
+    fn check(&mut self, converter: &Converter) {
+        if !converter.is_exact {
+            self.warn("8.6.5.5", "an ICC profile is damaged, its alternate colour space is used");
         }
+    }
+
+    fn decoded(&self, stream: &Stream) -> Result<Decoded> {
+        let image = self.doc.decoded_image(stream)?;
+        let intent = self.entry(&stream.dict, "Intent")?;
+        let space = self.entry(&stream.dict, "ColorSpace")?;
+        // Device spaces are names, and not arrays.
+        let is_replaced = space.as_array().is_some() && image.color_space.as_ref().is_some_and(ColorSpace::is_device);
+        Ok(Decoded { image, intent: intent.as_name().map(|n| intent_of(n.as_bytes())), is_replaced })
     }
 
     // Paths
@@ -478,7 +653,7 @@ impl<'d, 'a, 'c> Interpreter<'d, 'a, 'c> {
     fn add(&mut self, state: &State, shape: Shape, matrix: Matrix, stroke: bool) {
         let color = if stroke { &state.stroke } else { &state.fill };
         let Some(rgb) = color.rgb else {
-            if matches!(*color.space, ColorSpace::Pattern(_)) {
+            if matches!(color.space.space, ColorSpace::Pattern(_)) {
                 self.warn("8.7", "patterns are not drawn yet");
             }
             return;
@@ -545,8 +720,8 @@ impl<'d, 'a, 'c> Interpreter<'d, 'a, 'c> {
             Some(b"Image") => {
                 // Damaged images give only one warning.
                 self.images.insert(id, None);
-                let image = self.doc.decoded_image(&stream)?;
-                let image = if key.is_some() { self.cache.number(image) } else { self.other_image(image) };
+                let image = self.decoded(&stream)?;
+                let image = if key.is_some() { self.cache.image(image) } else { self.other_image(image) };
                 self.add_image(run, id, key, image)
             }
             Some(b"Form") => self.form(run, id, &stream),
@@ -570,13 +745,17 @@ impl<'d, 'a, 'c> Interpreter<'d, 'a, 'c> {
     }
 
     /// An image without a key. It is compared with those of the last picture.
-    fn other_image(&mut self, image: DecodedImage) -> Rc<SharedImage> {
+    fn other_image(&mut self, decoded: Decoded) -> Rc<SharedImage> {
+        let image = &decoded.image;
         let hash = hash_of(|to| (image.width, image.height, &image.data).hash(to));
         let same = [&self.cache.others, &self.last.others].into_iter().find_map(|images| {
-            let found = images.get(&hash).filter(|old| old.image == image);
+            let is_same = |old: &&Rc<SharedImage>| {
+                old.image == *image && old.intent == decoded.intent && old.is_replaced == decoded.is_replaced
+            };
+            let found = images.get(&hash).filter(is_same);
             found.cloned()
         });
-        let shared = same.unwrap_or_else(|| self.cache.number(image));
+        let shared = same.unwrap_or_else(|| self.cache.image(decoded));
         self.cache.others.insert(hash, Rc::clone(&shared));
         shared
     }
@@ -627,13 +806,19 @@ impl<'d, 'a, 'c> Interpreter<'d, 'a, 'c> {
     }
 
     fn image(&mut self, run: &Run<'_>, image: &Rc<SharedImage>) {
+        if image.is_replaced {
+            self.warn("8.6.5.5", "an image has an ICC profile that cannot be used");
+        }
         let matrix = run.state.ctm;
         match &image.image.color_space {
             None => self.add(&run.state, Shape::Stencil(Rc::clone(image)), matrix, false),
             Some(space) => {
-                self.check_space(space);
+                let compensates = run.state.look.compensates;
+                let look = Look { intent: image.intent.unwrap_or(run.state.look.intent), compensates };
+                let converter = self.cache.converters.get(space, image.number, &run.devices, look);
+                self.check(&converter);
                 let opacity = run.state.alpha[0] * run.state.group;
-                let shape = Shape::Image(Rc::clone(image));
+                let shape = Shape::Image(Rc::clone(image), converter);
                 self.picture.items.push(Item { shape, matrix, color: [0; 3], opacity, clip: run.state.clip });
             }
         }
@@ -888,6 +1073,40 @@ impl<'d, 'a, 'c> Interpreter<'d, 'a, 'c> {
         let mut light = state.clone();
         light.group *= 0.3;
         self.add(&light, shape, matrix.then(&state.ctm), false);
+    }
+}
+
+/// Unknown names are relative colorimetric (8.6.5.8).
+fn intent_of(name: &[u8]) -> RenderingIntent {
+    match name {
+        b"AbsoluteColorimetric" => RenderingIntent::AbsoluteColorimetric,
+        b"Saturation" => RenderingIntent::Saturation,
+        b"Perceptual" => RenderingIntent::Perceptual,
+        _ => RenderingIntent::RelativeColorimetric,
+    }
+}
+
+fn device_space(components: usize) -> Rc<Space> {
+    let (space, number) = match components {
+        1 => (ColorSpace::DeviceGray, 1),
+        3 => (ColorSpace::DeviceRgb, 3),
+        _ => (ColorSpace::DeviceCmyk, 4),
+    };
+    Rc::new(Space { space, number })
+}
+
+/// Whether a space can be the default for a device space (8.6.5.6).
+fn is_default(space: &ColorSpace, components: usize) -> bool {
+    let is_other = space.is_lab() || matches!(space, ColorSpace::Indexed { .. } | ColorSpace::Pattern(_));
+    !is_other && space.components() == components
+}
+
+fn references(object: &Object, out: &mut Vec<ObjectId>) {
+    match object {
+        Object::Reference(id) => out.push(*id),
+        Object::Array(items) => items.iter().for_each(|o| references(o, out)),
+        Object::Dictionary(d) => d.iter().for_each(|(_, o)| references(o, out)),
+        _ => {}
     }
 }
 

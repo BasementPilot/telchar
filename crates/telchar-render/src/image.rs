@@ -3,8 +3,8 @@
 //! averaged: the standard describes to pick one of them, which makes small
 //! pictures illegible, and leaves the method to the program (10.7.1).
 
-use crate::color::{Samples, rgb, row_of};
-use telchar_document::{ColorSpace, DecodedImage};
+use crate::color::{Converter, Samples, row_of};
+use telchar_document::DecodedImage;
 use telchar_images::read_sample;
 
 /// Samples from 0 to 255; colours are multiplied with their opacity.
@@ -128,14 +128,13 @@ impl<const N: usize> Raster<N> {
 }
 
 /// The colours of an image for at most `size` pixels.
-pub(crate) fn colors(image: &DecodedImage, size: [usize; 2]) -> Raster<4> {
+pub(crate) fn colors(image: &DecodedImage, converter: &Converter, size: [usize; 2]) -> Raster<4> {
     let mut reducer = Reducer::new([image.width, image.height], size);
-    let mut samples = Samples::new(image);
+    let mut samples = Samples::new(image, converter);
     let matte = image.mask.as_ref().and_then(|m| Some((&m.image, m.matte.as_ref()?)));
     // It only makes sense if every sample has its own opacity (11.6.5.2).
     let matte = matte.filter(|(mask, _)| (mask.width, mask.height) == (image.width, image.height));
-    let space = image.color_space.as_ref().unwrap_or(&ColorSpace::DeviceGray);
-    let matte = matte.map(|(mask, matte)| (mask, rgb(space, matte).map(f32::from)));
+    let matte = matte.map(|(mask, matte)| (mask, converter.rgb(matte).map(f32::from)));
     let mut row = Vec::with_capacity(image.width as usize);
     let mut opacity = Vec::new();
     for y in 0..image.height {
@@ -195,7 +194,8 @@ pub(crate) fn mask(image: &DecodedImage, kind: Kind, size: [usize; 2]) -> Raster
 #[cfg(test)]
 mod tests {
     use super::*;
-    use telchar_document::DecodedMask;
+    use crate::color::tests::converter;
+    use telchar_document::{ColorSpace, DecodedMask};
 
     fn image(width: u32, height: u32, components: usize, bits: u8, data: Vec<u8>) -> DecodedImage {
         let space = if components == 3 { ColorSpace::DeviceRgb } else { ColorSpace::DeviceGray };
@@ -213,28 +213,32 @@ mod tests {
         }
     }
 
+    fn converted(image: &DecodedImage, size: [usize; 2]) -> Raster<4> {
+        colors(image, &converter(image.color_space.as_ref().unwrap()), size)
+    }
+
     #[test]
     fn averages() {
         // 3 samples for 2 pixels: the middle one belongs to both.
-        let across = colors(&image(3, 1, 1, 8, vec![0, 90, 240]), [2, 1]);
+        let across = converted(&image(3, 1, 1, 8, vec![0, 90, 240]), [2, 1]);
         assert_eq!(across.data.iter().map(|c| c[0]).collect::<Vec<_>>(), [30, 190]);
-        let down = colors(&image(1, 3, 1, 8, vec![0, 90, 240]), [5, 2]);
+        let down = converted(&image(1, 3, 1, 8, vec![0, 90, 240]), [5, 2]);
         assert_eq!((down.width, down.height), (1, 2));
         assert_eq!(down.data.iter().map(|c| c[0]).collect::<Vec<_>>(), [30, 190]);
         // A constant stays the same in every size.
         let flat = image(17, 13, 3, 8, vec![77; 17 * 13 * 3]);
         for size in 1..20 {
-            assert!(colors(&flat, [size, size + 3]).data.iter().all(|c| *c == [77, 77, 77, 255]), "{size}");
+            assert!(converted(&flat, [size, size + 3]).data.iter().all(|c| *c == [77, 77, 77, 255]), "{size}");
         }
     }
 
     #[test]
     fn positions() {
         let gray = image(2, 1, 1, 8, vec![0, 200]);
-        let sharp = colors(&gray, [100, 100]);
+        let sharp = converted(&gray, [100, 100]);
         assert_eq!((sharp.at(0.49, 0.5)[0], sharp.at(0.51, 0.5)[0]), (0, 200));
         assert_eq!((sharp.at(-1.0, 0.0)[0], sharp.at(2.0, 1.0)[0]), (0, 200));
-        let smooth = colors(&DecodedImage { interpolate: true, ..gray }, [100, 100]);
+        let smooth = converted(&DecodedImage { interpolate: true, ..gray }, [100, 100]);
         assert_eq!([0.0, 0.25, 0.5, 0.75, 1.0].map(|x| smooth.at(x, 0.5)[0]), [0, 0, 100, 200, 200]);
     }
 
@@ -253,10 +257,10 @@ mod tests {
     #[test]
     fn color_key_and_matte() {
         let key = DecodedImage { color_key: Some(vec![[1, 2]]), ..image(4, 1, 1, 2, vec![0b0001_1011]) };
-        assert_eq!(colors(&key, [4, 1]).data, [[0, 0, 0, 255], [0; 4], [0; 4], [255; 4]]);
+        assert_eq!(converted(&key, [4, 1]).data, [[0, 0, 0, 255], [0; 4], [0; 4], [255; 4]]);
         // 100 at half opacity over black was stored as 50.
         let mask = DecodedMask { image: image(2, 1, 1, 8, vec![128, 0]), is_soft: true, matte: Some(vec![0.0]) };
         let mixed = DecodedImage { mask: Some(Box::new(mask)), ..image(2, 1, 1, 8, vec![50, 0]) };
-        assert_eq!(colors(&mixed, [2, 1]).data, [[100, 100, 100, 255], [0, 0, 0, 255]]);
+        assert_eq!(converted(&mixed, [2, 1]).data, [[100, 100, 100, 255], [0, 0, 0, 255]]);
     }
 }

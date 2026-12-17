@@ -65,7 +65,7 @@ impl BlendMode {
 }
 
 /// Rendering intents (8.6.5.8, Table 69).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[allow(missing_docs)]
 pub enum RenderingIntent {
     AbsoluteColorimetric,

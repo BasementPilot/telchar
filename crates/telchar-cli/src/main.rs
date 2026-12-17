@@ -45,10 +45,11 @@
 //!                           code 1 if it does)
 //! telchar render <file> [--page <number>] [--dpi <number> | --fit <width>x<height>]
 //!                 [--box media|crop|bleed|trim|art] [--transparent]
-//!                 [--font <file>] [--output <picture.png>]
+//!                 [--font <file>] [--cmyk <profile.icc>] [--output <picture.png>]
 //!                           draws a page (the first one, 96 dpi) as PNG file
 //!                           and lists what it does not show exactly. The
-//!                           font is for text whose font is not embedded
+//!                           font is for text whose font is not embedded,
+//!                           the profile for DeviceCMYK without output intent
 //! telchar signatures <file> [--trust <certificates.pem>]
 //!                           checks the signatures (exit code 1 unless all
 //!                           are valid and, with --trust, trusted)
@@ -66,8 +67,8 @@
 use telchar::document::{AllowedChanges, SignatureKind, SignatureReport, TimeSource, VerificationOptions};
 use telchar::document::{
     AnnotationInfo, ChoiceKind, CollectionFile, CollectionValue, Document, Fdf, FdfScripts, FieldInfo, FieldSelection,
-    FieldType, FieldValue, FileEntry, Measure, MediaInfo, MultimediaKind, NameTree, PageBox, Permissions, PieceInfo,
-    Redacted, RedactionOptions, StructureKid, ViewInfo, WtpdfLevel, XmpProperty, XmpValue,
+    FieldType, FieldValue, FileEntry, IccProfile, Measure, MediaInfo, MultimediaKind, NameTree, PageBox, Permissions,
+    PieceInfo, Redacted, RedactionOptions, StructureKid, ViewInfo, WtpdfLevel, XmpProperty, XmpValue,
 };
 use telchar::file::{CryptMethod, Random, SecurityHandler};
 use telchar::fonts::Font;
@@ -95,12 +96,21 @@ fn main() -> ExitCode {
         redaction = redaction.decrypt();
     }
     let transparent = flag("--transparent");
-    let mut options = [const { None }; 10];
-    for (name, value) in
-        ["--password", "--key", "--trust", "--extract", "--output", "--font", "--page", "--dpi", "--fit", "--box"]
-            .into_iter()
-            .zip(&mut options)
-    {
+    let mut options = [const { None }; 11];
+    let names = [
+        "--password",
+        "--key",
+        "--trust",
+        "--extract",
+        "--output",
+        "--font",
+        "--page",
+        "--dpi",
+        "--fit",
+        "--box",
+        "--cmyk",
+    ];
+    for (name, value) in names.into_iter().zip(&mut options) {
         if let Some(at) = args.iter().position(|a| a == name) {
             if at + 1 >= args.len() {
                 eprintln!("error: {name} needs a value");
@@ -110,7 +120,7 @@ fn main() -> ExitCode {
             args.remove(at);
         }
     }
-    let [password, key, trust, folder, output, font, page, dpi, fit, page_box] = options;
+    let [password, key, trust, folder, output, font, page, dpi, fit, page_box, cmyk] = options;
     let password = password.or_else(|| std::env::var("TELCHAR_PASSWORD").ok()).unwrap_or_default();
     let (Some(command), Some(path)) = (args.first(), args.get(1)) else {
         eprintln!(
@@ -146,7 +156,7 @@ fn main() -> ExitCode {
     let result = if command == "fill" {
         fill(&bytes, &access, &args[2..], output.as_deref(), font.as_deref())
     } else if command == "render" {
-        let what = Picture { page, dpi, fit, page_box, transparent, font };
+        let what = Picture { page, dpi, fit, page_box, transparent, font, cmyk };
         let result = render(&bytes, &access, &what, output.as_deref().unwrap_or("page.png")).unwrap_or_else(|e| {
             eprintln!("error: {e}");
             ExitCode::from(2)
@@ -178,6 +188,7 @@ struct Picture {
     page_box: Option<String>,
     transparent: bool,
     font: Option<String>,
+    cmyk: Option<String>,
 }
 
 impl Picture {
@@ -206,6 +217,9 @@ impl Picture {
         }
         if let Some(path) = &self.font {
             options.fonts.push(RenderFont { name: None, font: Font::parse(std::fs::read(path)?)? });
+        }
+        if let Some(path) = &self.cmyk {
+            options.cmyk_profile = Some(IccProfile::parse(std::fs::read(path)?)?);
         }
         Ok(options)
     }

@@ -55,10 +55,10 @@ Every limitation in CONFORMANCE.md belongs to a milestone here or to "Left out o
 below. A milestone that closes a gap removes it from the matrix; one that finds a new gap adds it to both.
 A milestone can be split into several commits.
 
-All milestones up to M39 are done, M40 as far as the sources allow, and M41 and M42. What Acrobat Reader confirmed, what it does differently and what could not be tested is in
+All milestones up to M39 are done, M40 as far as the sources allow, and M41 to M43. What Acrobat Reader confirmed, what it does differently and what could not be tested is in
 [viewers.md](viewers.md).
 
-### Next: M43 to M45, images of pages (ADR 0034)
+### Next: M44 and M45, images of pages (ADR 0034)
 
 Data in, image out: Telchar gets a page, from a file or from a `PageBuilder`, and returns its picture in any resolution.
 The main use is an editor in a browser. A layout engine places the text and knows where each character is, so clicks,
@@ -66,17 +66,17 @@ carets, selection and line breaks are not the work of Telchar. When the document
 
 What exists and is used again: content parser, colour spaces, functions, shadings, image decoders, glyph outlines of all
 font formats, the selection and positions of glyphs, visibility of layers. New since M41 are scan conversion and a PNG
-encoder; compositing of groups and conversion with ICC profiles are missing.
+encoder, and since M43 conversion with ICC profiles; compositing of groups is missing.
 
 | | Content | Done when |
 |---|---|---|
 | M41 (done) | **First previews.** Crate `telchar-render`: fills, strokes, dashes, clipping, text, images with masks, device colours, anti-aliasing (10.7). Size by dpi, by scale or to fit a frame; page box, rotation, background. PNG encoder. CLI `render` | Text, vector graphics and image examples pass the comparison below; a page from a `PageBuilder` gives the same pixels as the written file; damaged files give warnings, no panics |
 | M42 (done) | **Speed while typing.** `Preview`: finds what differs between the old and the new page and paints only that; caches for glyphs and images; benchmark, natively and as WebAssembly | Same pixels as painting the whole page, also after random changes. Times are measured and documented. Target in a browser on one thread for an A4 page of text at 96 dpi: 100 ms for the first picture, 16 ms after one changed paragraph (measured: 84 ms and 8 ms, ADR 0034) |
-| M43 | **Correct colours.** Conversion with ICC profiles, intents, black point compensation; the output intent as the meaning of DeviceCMYK; CalRGB, Lab, spot colours | Compared with LittleCMS for the profiles in `spec/print/icc` and the generated one: mean difference below 1, the largest one documented |
+| M43 (done) | **Correct colours.** Conversion with ICC profiles, intents, black point compensation; the output intent as the meaning of DeviceCMYK; CalRGB, Lab, spot colours | Compared with LittleCMS for the profiles in `spec/print/icc` and the generated one: mean difference below 1, the largest one documented (reached: at most 0.07 and 1, ADR 0034) |
 | M44 | **Everything that is painted.** Shadings, patterns, Type 3 glyphs, transparency groups, blend modes, soft masks (11.3 to 11.6) | All examples; the transparency patches of the Ghent and Altona files (local tests) |
 | M45 | **Proofs.** Annotations, form fields, layers; for screen or for printing; overprinting, single plates, view of bleed and trim | Plates agree with those of MuPDF for `print-control.pdf`, `production.pdf` and `pdfx4.pdf` |
 
-There is now everything that the editor needs for text, drawings, images and plain colours. M43 to M45 make the
+There is now everything that the editor needs for text, drawings, images and colours. M44 and M45 make the
 picture exact and can change places. The targets do not include the time of the layout engine, which says which pages it
 built again.
 

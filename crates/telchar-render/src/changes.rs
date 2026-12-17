@@ -182,10 +182,8 @@ fn number(item: &Item, clip: u64) -> u64 {
                 hash_numbers(&style.dashes, to);
                 (style.cap as u8, style.join as u8).hash(to);
             }
-            Shape::Image(image) | Shape::Stencil(image) => {
-                to.write_u8(if matches!(item.shape, Shape::Image(_)) { 4 } else { 5 });
-                to.write_u64(image.number);
-            }
+            Shape::Image(image, converter) => (4u8, image.number, converter.key).hash(to),
+            Shape::Stencil(image) => (5u8, image.number).hash(to),
         }
     })
 }
@@ -203,7 +201,7 @@ fn around(item: &Item, matrix: &Matrix) -> Option<Pixels> {
             touched([left - out, top - out, right + out, bottom + out], matrix, 0.0)
         }
         // They can be moved to whole pixels.
-        Shape::Image(_) | Shape::Stencil(_) => touched([0.0, 0.0, 1.0, 1.0], matrix, 1.0),
+        Shape::Image(..) | Shape::Stencil(_) => touched([0.0, 0.0, 1.0, 1.0], matrix, 1.0),
     }
 }
 

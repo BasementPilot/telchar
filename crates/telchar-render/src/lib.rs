@@ -24,13 +24,14 @@
 //! what is different.
 //!
 //! What cannot be drawn exactly is in [`Rendering::warnings`]. Shadings,
-//! patterns, Type 3 fonts, transparency groups, ICC profiles and annotations
-//! are not finished yet.
+//! patterns, Type 3 fonts, transparency groups and annotations are not finished
+//! yet.
 #![forbid(unsafe_code)]
 
 mod canvas;
 mod changes;
 mod color;
+mod icc;
 mod image;
 mod interpret;
 mod path;
@@ -38,7 +39,7 @@ mod preview;
 mod raster;
 mod stroke;
 
-use telchar_document::{Document, DocumentBuilder, Matrix, PageBox, PageBuilder, PageInfo, Rect};
+use telchar_document::{Document, DocumentBuilder, IccProfile, Matrix, PageBox, PageBuilder, PageInfo, Rect};
 use telchar_fonts::Font;
 use telchar_images::{PngColor, encode_png};
 use telchar_syntax::{Error, ErrorKind, Result};
@@ -87,6 +88,10 @@ pub struct RenderOptions {
     pub background: [u8; 4],
     /// Fonts that take the place of those that are not embedded.
     pub fonts: Vec<RenderFont>,
+    /// What DeviceCMYK means if the file has no output intent with a CMYK
+    /// profile. Without both, its colours are converted with the simple
+    /// formula of 10.4.2.5, and are more vivid than in print.
+    pub cmyk_profile: Option<IccProfile>,
     /// The most pixels of a picture. More are an error.
     pub max_pixels: u64,
     /// How many pixels may be painted, counting those again that are painted
@@ -102,6 +107,7 @@ impl Default for RenderOptions {
             rotate: 0,
             background: [255; 4],
             fonts: Vec::new(),
+            cmyk_profile: None,
             max_pixels: 100_000_000,
             max_work: 5_000_000_000,
         }
@@ -202,6 +208,9 @@ impl Frame {
         let invalid = |message: &str| Error::new(ErrorKind::OutOfRange, message);
         if options.rotate % 90 != 0 {
             return Err(invalid("pages can only be turned by multiples of 90 degrees"));
+        }
+        if options.cmyk_profile.as_ref().is_some_and(|profile| profile.components() != 4) {
+            return Err(invalid("the profile for DeviceCMYK shall have four components"));
         }
         let area = shown_area(doc, page, options.page_box);
         let unit = page.dict.get("UserUnit").map(|u| doc.file().resolve(u)).transpose()?;

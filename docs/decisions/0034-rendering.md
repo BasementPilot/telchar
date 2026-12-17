@@ -1,6 +1,6 @@
 # ADR 0034: Rendering pages to images
 
-Date: 2026-12-16. Status: accepted; M41 and M42 are implemented, M43 to M45 are not. Replaces the decision in the implementation plan to
+Date: 2026-12-16. Status: accepted; M41 to M43 are implemented, M44 and M45 are not. Replaces the decision in the implementation plan to
 leave rendering to viewers. Extends ADR 0001.
 
 ## Goal
@@ -64,6 +64,25 @@ smoothed here (10.7.1 leaves the method to the program) and the samples of reduc
 previews would not be legible. Two rules of 10.7.4 remain, because they prevent gaps: upright images cover whole
 pixels, and rectangular clipping paths let every pixel through that they touch.
 
+**Colours become sRGB with the profiles of the file.** ICC profiles are evaluated natively (tables of versions 2 to 4,
+matrices, gray curves) from device values to the connection space, and from there to sRGB. Rendering intents come from
+`ri`, `RI` and `Intent`. The standard leaves some things to the program (8.6.5.9, 10.3.2, 14.11.5):
+
+- `UseBlackPtComp` with the value `Default`, or without one, means black point compensation, as in most viewers.
+- The first output intent with a profile for CMYK, RGB or gray states what these device colours mean, those of the page
+  before those of the document. Default colour spaces come first. Without a gray profile, gray is black ink of the CMYK
+  profile.
+- Without any profile, DeviceCMYK is converted as 10.4.2.5 states, which is more vivid than in print. Programs can
+  supply a profile (`RenderOptions::cmyk_profile`). None is built in: viewers have different ones, and no standard names
+  one.
+- CalRGB and CalGray are adapted to the white of the screen with the linear Bradford method; their black point is not
+  used. Lab is relative to its white.
+
+Profiles of versions that are not supported, and damaged ones, are replaced by the alternate space or the device space
+with as many components, with a warning. Large images use tables that are prepared once for each profile; if
+these are not close enough to the exact calculation, they are not used. The picture itself is always sRGB; what a press
+would print on paper (a proof with the paper colour) is not simulated.
+
 **Damaged pages are drawn as far as possible:** operators that do not exist are skipped, objects that cannot be read are
 left out, each with a warning. Only a size that makes no sense is an error.
 
@@ -82,6 +101,22 @@ The targets were 100 ms and 16 ms. Copying the picture to a canvas of the browse
 computers and telephones were not measured. A letter in a line of its own
 takes about 2 ms (x86-64), also if the page did not use it before; then the font is subset again, which takes longer for
 large CFF fonts: 3 to 13 ms with Source Han Sans.
+
+## Exactness of colours
+
+`tools/verify_profiles.py` draws images with random colours and compares each sample with LittleCMS 2.16 (without its
+own optimization), for images with 14 400 and 90 000 samples. Differences are in steps of 1/255.
+
+| Profiles | Mean difference | Largest |
+|---|---|---|
+| CMYK profile of the tests; FOGRA39, FOGRA51, FOGRA52, GRACoL 2013, SWOP 2006 with all intents, with and without black point compensation | 0.001 to 0.011; 0.071 for the test profile, relative with compensation | 1 |
+| RGB profiles of a display and a printer, sRGB (local) | below 0.01 | 1 |
+
+Not compared: perceptual and saturation intent without compensation, because LittleCMS always compensates there if one
+profile has version 4, as its own for sRGB has.
+
+An image of 12 million samples takes about 0.5 s (RGB) and 1.2 s (CMYK) when it is drawn first (x86-64), and nothing
+when it stays on the page. The times for text have not changed.
 
 ## Alternatives
 

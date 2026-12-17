@@ -120,7 +120,7 @@ impl Preview {
         let frame = Frame::new(doc, page, &self.options)?;
         let mut interpreter = Interpreter::new(doc, &self.options.fonts, &mut self.cache);
         match doc.page_content(page) {
-            Ok(data) => interpreter.page(&data, &page.resources),
+            Ok(data) => interpreter.page(&data, page, self.options.cmyk_profile.as_ref()),
             Err(error) => interpreter.damaged(&error),
         }
         let annotations = page.dict.get("Annots").map(|a| doc.file().resolve(a));
