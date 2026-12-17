@@ -1,6 +1,6 @@
 # Build guide: PDF/X-4 and ZUGFeRD
 
-What to build, in which order, and what not to build. It details M40, M47, M48 and M49 of
+What to build, in which order, and what not to build. It details M40 and M47 to M49 of
 [implementation-plan.md](implementation-plan.md). Names of new functions are proposals; everything else is a requirement.
 Last checked against the code on 2026-12-17.
 
@@ -10,7 +10,7 @@ Last checked against the code on 2026-12-17.
 |---|---|---|---|
 | X1 Rules of PDF/X-4 from public sources | PDF/X-4 | done (M40, ADR 0033) | — |
 | X2 Checks that are known to be missing | PDF/X-4 | open | partly the text of ISO 15930-7 |
-| X3 RGB to CMYK (M47) | PDF/X-4, convenience | open | — |
+| X3 RGB to CMYK (M47) | PDF/X-4, convenience | done (ADR 0035) | — |
 | X4 Comparison with the standard and a preflight program | claim of conformance | open | ISO 15930-7:2010; Acrobat Pro or pdfToolbox |
 | A1 Read attachments of faulty files | ZUGFeRD, reading | open | — |
 | A2 Associated files in PDF 1.7 | PDF/A-3 | open | — |
@@ -20,7 +20,7 @@ Last checked against the code on 2026-12-17.
 | Z2 Writing invoices (M49) | ZUGFeRD | open | A4 |
 | Z3 Checking invoices (M49) | ZUGFeRD | open | Z1, A4 |
 
-Recommended order: A1, Z1 (useful alone, small), A2, A3, A4, Z2, Z3. X2 and X3 are independent of these.
+Recommended order: A1, Z1 (useful alone, small), A2, A3, A4, Z2, Z3. X2 is independent of these.
 PDF/A-4, 4e, PDF/UA-2 and the older levels are **not** needed for ZUGFeRD and come after it.
 
 ## Part 1: PDF/X-4
@@ -45,18 +45,10 @@ the 7 sound ones got no message and the 9 faulty ones all did.
 
 Done when each has a positive and a negative test, and the 34 files of the local suites without messages stay so.
 
-### X3: RGB to CMYK (M47)
+### X3: RGB to CMYK (M47, done)
 
-- Input: an RGB colour or image, its profile (sRGB if none), the profile of the output intent, an intent, black point
-  compensation. Output: DeviceCMYK values or samples.
-- The conversions of M43 in `telchar-render` go to sRGB. Here the tables "from CIE" (`B2A0` to `B2A2`) are needed.
-  Crate direction: `telchar-document` must not depend on `telchar-render`, so first decide, in an ADR, where the
-  conversion lives.
-- Images keep their soft mask and size. Already CMYK, gray and spot colours stay as they are.
-- Never convert silently: the application calls it. `pdf_x4` continues to refuse RGB with a CMYK intent.
-- Pure black text: offer an option that makes RGB black and grays to K only, because a profile gives four inks.
-
-Done when compared with LittleCMS like M43, and a converted file has no messages from `check_pdfx`.
+`InkConverter` and `ConversionOptions`, the example `inks.pdf`, `tools/verify_inks.py`. The application calls it; `pdf_x4`
+continues to refuse RGB with a CMYK intent. Decisions: ADR 0035.
 
 ### Not needed for PDF/X-4
 

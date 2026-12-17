@@ -1,19 +1,22 @@
-//! ICC profiles as sources of colours (ISO 32000-2 8.6.5.5, ICC.1:2010): from
-//! device values to the profile connection space, and from there to sRGB.
+//! Calculating with ICC profiles (ISO 32000-2 8.6.5.5, ICC.1:2010): from device
+//! values to the profile connection space, from there to sRGB, and back.
+//! Conversions for printing and the pictures of pages share it (ADR 0035).
 //!
 //! The order of the steps is that of ICC.1:2010 10.8 to 10.11 and Annex F.
 //! How to interpolate is left open there. Between the points of tables with
 //! three inputs, this uses tetrahedra, as most programs do, because the gray
-//! axis stays smooth.
+//! axis stays smooth. Tables behind L*a*b* are interpolated along all axes, as
+//! in LittleCMS: their gray axis is one of the sides.
 
-use telchar_document::{IccClass, IccColorSpace, IccProfile, RenderingIntent};
+use crate::graphics::RenderingIntent;
+use crate::icc::{IccClass, IccColorSpace, IccProfile};
 use std::sync::OnceLock;
 
-pub(crate) type Xyz = [f64; 3];
-pub(crate) type Matrix3 = [[f64; 3]; 3];
+pub type Xyz = [f64; 3];
+pub type Matrix3 = [[f64; 3]; 3];
 
 /// The illuminant of the connection space (ICC.1:2010 7.2.16).
-pub(crate) const D50: Xyz = [0.9642, 1.0, 0.8249];
+pub const D50: Xyz = [0.9642, 1.0, 0.8249];
 /// From the connection space to the light of red, green and blue of sRGB
 /// (IEC 61966-2-1), adapted to D50 like the profiles of sRGB.
 const TO_SRGB: Matrix3 = [
@@ -32,28 +35,28 @@ const PERCEPTUAL_BLACK: Xyz = [0.003_36, 0.003_473_1, 0.002_87];
 /// More points than any profile has.
 const MAX_POINTS: usize = 20_000_000;
 
-pub(crate) fn apply(m: &Matrix3, v: Xyz) -> Xyz {
+pub fn apply(m: &Matrix3, v: Xyz) -> Xyz {
     m.map(|row| row[0] * v[0] + row[1] * v[1] + row[2] * v[2])
 }
 
 /// The curve of sRGB, continued below 0.
-pub(crate) fn encoded(light: f64) -> f64 {
+pub fn encoded(light: f64) -> f64 {
     let v = light.abs();
     let out = if v <= 0.003_130_8 { 12.92 * v } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
     out.copysign(light)
 }
 
-pub(crate) fn srgb_of(xyz: Xyz) -> [f64; 3] {
+pub fn srgb_of(xyz: Xyz) -> [f64; 3] {
     apply(&TO_SRGB, xyz).map(encoded)
 }
 
-pub(crate) fn xyz_of_srgb(rgb: [f64; 3]) -> Xyz {
+pub fn xyz_of_srgb(rgb: [f64; 3]) -> Xyz {
     let light = |v: f64| if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
     apply(&FROM_SRGB, rgb.map(light))
 }
 
 /// `None` if there is none.
-pub(crate) fn inverse(m: &Matrix3) -> Option<Matrix3> {
+pub fn inverse(m: &Matrix3) -> Option<Matrix3> {
     let minor = |r: usize, c: usize| {
         let (r1, r2, c1, c2) = ((r + 1) % 3, (r + 2) % 3, (c + 1) % 3, (c + 2) % 3);
         m[r1][c1] * m[r2][c2] - m[r1][c2] * m[r2][c1]
@@ -79,12 +82,13 @@ fn roots_of_lab([l, a, b]: [f64; 3]) -> [f64; 3] {
 }
 
 /// L*a*b* relative to the white of the connection space.
-pub(crate) fn xyz_of_lab(lab: [f64; 3]) -> Xyz {
+pub fn xyz_of_lab(lab: [f64; 3]) -> Xyz {
     let roots = roots_of_lab(lab);
     [0, 1, 2].map(|i| D50[i] * cube(roots[i]))
 }
 
-fn lightness(y: f64) -> f64 {
+/// L* for a part of the light of white.
+pub fn lightness(y: f64) -> f64 {
     116.0 * root(y) - 16.0
 }
 
@@ -208,23 +212,25 @@ impl Curve {
 /// A table with a value for each combination of inputs. The last input
 /// changes first.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Grid<const N: usize> {
+pub struct Grid<const N: usize> {
     points: Vec<usize>,
     values: Vec<[f32; N]>,
+    /// Between all corners, instead of those of a tetrahedron.
+    is_linear: bool,
 }
 
 /// The most inputs of a table.
 const MAX_INPUTS: usize = 4;
 
 impl<const N: usize> Grid<N> {
-    pub(crate) fn new(points: Vec<usize>, values: Vec<[f32; N]>) -> Option<Self> {
+    pub fn new(points: Vec<usize>, values: Vec<[f32; N]>) -> Option<Self> {
         let count = points.iter().try_fold(1usize, |n, &p| n.checked_mul(p))?;
         let fits = (1..=MAX_INPUTS).contains(&points.len()) && points.iter().all(|&p| p >= 2);
-        (fits && count == values.len()).then_some(Self { points, values })
+        (fits && count == values.len()).then_some(Self { points, values, is_linear: false })
     }
 
     /// The last three inputs together, all others one after the other.
-    pub(crate) fn at(&self, inputs: &[f32]) -> [f32; N] {
+    pub fn at(&self, inputs: &[f32]) -> [f32; N] {
         let mut base = 0;
         // How far it is to the next point, and the part of the way there.
         let mut steps = [(0usize, 0f32); MAX_INPUTS];
@@ -237,6 +243,9 @@ impl<const N: usize> Grid<N> {
             *step = (stride, at - first as f32);
         }
         let count = self.points.len();
+        if self.is_linear {
+            return self.linear(base, &steps[..count]);
+        }
         let (outer, inner) = steps[..count].split_at(count.saturating_sub(3));
         match outer {
             [(stride, part), ..] if *part > 0.0 => {
@@ -245,6 +254,16 @@ impl<const N: usize> Grid<N> {
             }
             _ => self.simplex(base, inner),
         }
+    }
+
+    fn linear(&self, base: usize, steps: &[(usize, f32)]) -> [f32; N] {
+        let Some((&(stride, part), rest)) = steps.split_first() else { return self.values[base] };
+        let a = self.linear(base, rest);
+        if part <= 0.0 {
+            return a;
+        }
+        let b = self.linear(base + stride, rest);
+        std::array::from_fn(|i| a[i] + (b[i] - a[i]) * part)
     }
 
     /// Between the corners on the way to the opposite one, along the sides in
@@ -382,6 +401,15 @@ impl Table {
             let v = (0..9).map(|i| fixed(data, 12 + 4 * i)).collect::<Option<Vec<f64>>>()?;
             let rows = [[v[0], v[1], v[2]], [v[3], v[4], v[5]], [v[6], v[7], v[8]]];
             stages.insert(0, Stage::Matrix(rows, [0.0; 3]));
+        }
+        if is_from_pcs && is_lab {
+            for stage in &mut stages {
+                match stage {
+                    Stage::ToThree(grid) => grid.is_linear = true,
+                    Stage::ToFour(grid) => grid.is_linear = true,
+                    _ => {}
+                }
+            }
         }
         Some(Self { stages, encoding })
     }
@@ -529,9 +557,68 @@ fn darkest(profile: &IccProfile, intent: RenderingIntent, model: &Model) -> Xyz 
     xyz_of_lab([light, 0.0, 0.0])
 }
 
+/// The darkest colour that a profile gives for colours of the connection space,
+/// as ISO 18619 estimates it: from how a ramp of grays comes back from the
+/// device. `there` is the table for that.
+fn darkest_printed(profile: &IccProfile, intent: RenderingIntent, model: &Model, there: &Table) -> Xyz {
+    let is_relative = matches!(intent, RenderingIntent::RelativeColorimetric | RenderingIntent::AbsoluteColorimetric);
+    if !is_relative && profile.version().0 >= 4 {
+        return PERCEPTUAL_BLACK;
+    }
+    let first = if is_relative { darkest(profile, intent, model) } else { [0.0; 3] };
+    let Some(back) = Model::read(profile, RenderingIntent::RelativeColorimetric) else { return first };
+    let wanted = |i: usize| i as f64 * 100.0 / 255.0;
+    let mut ramp: Vec<f64> =
+        (0..256).map(|i| lightness(back.xyz(there.eval(there.encoding.of_lab([wanted(i), 0.0, 0.0])))[1])).collect();
+    for i in (1..255).rev() {
+        ramp[i] = ramp[i].min(ramp[i + 1]);
+    }
+    let (low, high) = (ramp[0], ramp[255]);
+    if low.is_nan() || high.is_nan() || low >= high {
+        return [0.0; 3];
+    }
+    let is_straight = |(i, got): (usize, &f64)| wanted(i) <= low + 0.2 * (high - low) || (wanted(i) - got).abs() < 4.0;
+    if is_relative && ramp.iter().enumerate().all(is_straight) {
+        return first;
+    }
+    // Where the end of the ramp would meet black if it did not become flat.
+    let part = if is_relative { 0.1..0.5 } else { 0.03..0.25 };
+    let points = ramp.iter().enumerate().map(|(i, got)| (wanted(i), (got - low) / (high - low)));
+    let points: Vec<(f64, f64)> = points.filter(|(_, y)| part.contains(y)).collect();
+    xyz_of_lab([parabola_root(&points).unwrap_or(0.0), 0.0, 0.0])
+}
+
+/// Where the parabola that fits best is 0, between 0 and 50.
+fn parabola_root(points: &[(f64, f64)]) -> Option<f64> {
+    if points.len() < 3 {
+        return None;
+    }
+    let sum = |power: i32, with_y: bool| -> f64 {
+        points.iter().map(|(x, y)| x.powi(power) * if with_y { *y } else { 1.0 }).sum()
+    };
+    let m = [
+        [sum(0, false), sum(1, false), sum(2, false)],
+        [sum(1, false), sum(2, false), sum(3, false)],
+        [sum(2, false), sum(3, false), sum(4, false)],
+    ];
+    let [c, b, a] = apply(&inverse(&m)?, [sum(0, true), sum(1, true), sum(2, true)]);
+    if a.abs() < 1e-10 {
+        return None;
+    }
+    let d = b * b - 4.0 * a * c;
+    (d > 0.0).then(|| ((d.sqrt() - b) / (2.0 * a)).clamp(0.0, 50.0))
+}
+
 /// What the connection space is multiplied with, and what is added, so that
-/// white and black are those of sRGB.
-fn adjustment(profile: &IccProfile, intent: RenderingIntent, compensates: bool, model: &Model) -> (Xyz, Xyz) {
+/// white and black are those of sRGB. `there` is the table of the other
+/// direction if that is the one that is used.
+fn adjustment(
+    profile: &IccProfile,
+    intent: RenderingIntent,
+    compensates: bool,
+    model: &Model,
+    there: Option<&Table>,
+) -> (Xyz, Xyz) {
     let (mut scale, mut add) = ([1.0; 3], [0.0; 3]);
     if intent == RenderingIntent::AbsoluteColorimetric {
         // Displays of version 2 state their own white, to which the eye
@@ -541,7 +628,10 @@ fn adjustment(profile: &IccProfile, intent: RenderingIntent, compensates: bool, 
         scale = white.map_or(scale, |white| [0, 1, 2].map(|i| white[i] / D50[i]));
     } else if compensates {
         // The black of sRGB is 0.
-        let black = darkest(profile, intent, model);
+        let black = match there {
+            Some(there) => darkest_printed(profile, intent, model, there),
+            None => darkest(profile, intent, model),
+        };
         scale = [0, 1, 2].map(|i| D50[i] / (D50[i] - black[i]));
         add = [0, 1, 2].map(|i| -black[i] * scale[i]);
     }
@@ -550,7 +640,7 @@ fn adjustment(profile: &IccProfile, intent: RenderingIntent, compensates: bool, 
 
 /// From the values of a profile to sRGB.
 #[derive(Debug)]
-pub(crate) struct Transform {
+pub struct Transform {
     model: Model,
     is_lab: bool,
     /// What each coordinate of the connection space is multiplied with, and
@@ -562,9 +652,9 @@ pub(crate) struct Transform {
 
 impl Transform {
     /// `None` if the profile is damaged.
-    pub(crate) fn new(profile: &IccProfile, intent: RenderingIntent, compensates: bool) -> Option<Self> {
+    pub fn new(profile: &IccProfile, intent: RenderingIntent, compensates: bool) -> Option<Self> {
         let model = Model::read(profile, intent)?;
-        let (scale, add) = adjustment(profile, intent, compensates, &model);
+        let (scale, add) = adjustment(profile, intent, compensates, &model, None);
         let is_lab = profile.color_space() == IccColorSpace::Lab;
         Some(Self { model, is_lab, scale, add, fast: OnceLock::new() })
     }
@@ -581,17 +671,17 @@ impl Transform {
     }
 
     /// In the connection space, with a black like that of sRGB.
-    pub(crate) fn xyz(&self, values: &[f64]) -> Xyz {
+    pub fn xyz(&self, values: &[f64]) -> Xyz {
         let xyz = self.model.xyz(self.device(values));
         [0, 1, 2].map(|i| xyz[i] * self.scale[i] + self.add[i])
     }
 
-    pub(crate) fn srgb(&self, values: &[f64]) -> [f64; 3] {
+    pub fn srgb(&self, values: &[f64]) -> [f64; 3] {
         srgb_of(self.xyz(values))
     }
 
     /// The same for many colours, if that is worth the preparation.
-    pub(crate) fn fast(&self) -> Option<&Fast> {
+    pub fn fast(&self) -> Option<&Fast> {
         self.fast.get_or_init(|| Fast::new(self).filter(|fast| self.is_like(fast))).as_ref()
     }
 
@@ -607,7 +697,7 @@ impl Transform {
     }
 
     /// The values at the beginning of [`Fast::srgb`].
-    pub(crate) fn curve(&self, component: usize, value: f64) -> f32 {
+    pub fn curve(&self, component: usize, value: f64) -> f32 {
         let curve = match &self.model {
             Model::Matrix(curves, _) => curves.get(component),
             Model::Table(Table { stages, .. }) => match stages.first() {
@@ -676,7 +766,7 @@ enum Device {
 /// From the connection space to the values of a profile, or of another space
 /// with curves and a matrix.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Reverse {
+pub struct Reverse {
     device: Device,
     scale: Xyz,
     add: Xyz,
@@ -684,9 +774,8 @@ pub(crate) struct Reverse {
 
 impl Reverse {
     /// `None` if the profile is damaged or has only the other direction.
-    pub(crate) fn new(profile: &IccProfile, intent: RenderingIntent, compensates: bool) -> Option<Self> {
+    pub fn new(profile: &IccProfile, intent: RenderingIntent, compensates: bool) -> Option<Self> {
         let model = Model::read(profile, intent)?;
-        let (scale, add) = adjustment(profile, intent, compensates, &model);
         let data = profile.data();
         let is_lab = data.get(20..24)? == b"Lab ";
         let name = match intent {
@@ -707,21 +796,23 @@ impl Reverse {
             (_, Model::Gray(curve, is_lab)) => Device::Gray(Inverse::new(curve), *is_lab),
             _ => return None,
         };
+        let there = if let Device::Table(table) = &device { Some(table) } else { None };
+        let (scale, add) = adjustment(profile, intent, compensates, &model, there);
         Some(Self { device, scale, add })
     }
 
     /// For CalRGB, whose matrix is for the connection space.
-    pub(crate) fn of_rgb(gamma: [f64; 3], m: &Matrix3) -> Option<Self> {
+    pub fn of_rgb(gamma: [f64; 3], m: &Matrix3) -> Option<Self> {
         let device = Device::Matrix(inverse(m)?, gamma.map(|g| Inverse::Power(1.0 / g)));
         Some(Self { device, scale: [1.0; 3], add: [0.0; 3] })
     }
 
     /// For CalGray.
-    pub(crate) fn of_gray(gamma: f64) -> Self {
+    pub fn of_gray(gamma: f64) -> Self {
         Self { device: Device::Gray(Inverse::Power(1.0 / gamma), false), scale: [1.0; 3], add: [0.0; 3] }
     }
 
-    pub(crate) fn device(&self, xyz: Xyz) -> [f64; 4] {
+    pub fn device(&self, xyz: Xyz) -> [f64; 4] {
         let xyz = [0, 1, 2].map(|i| (xyz[i] - self.add[i]) / self.scale[i]);
         match &self.device {
             Device::Table(table) => table.eval(table.encoding.of_xyz(xyz)),
@@ -739,7 +830,7 @@ impl Reverse {
 /// with everything behind the table calculated only at its points. If there
 /// is something else than straight lines behind it, this is not quite exact.
 #[derive(Debug)]
-pub(crate) struct Fast {
+pub struct Fast {
     /// Values that give XYZ with [`cube`].
     grid: Option<Grid<3>>,
     /// From XYZ relative to white, or from light, to red, green and blue.
@@ -769,7 +860,7 @@ impl Fast {
                     let start = [f64::from(a), f64::from(b), f64::from(c), 0.0];
                     table.encoding.roots(rest.iter().fold(start, |v, stage| stage.apply(v))).map(|v| v as f32)
                 };
-                let grid = Grid { points: grid.points.clone(), values: grid.values.iter().map(node).collect() };
+                let grid = Grid::new(grid.points.clone(), grid.values.iter().map(node).collect())?;
                 let matrix = narrow(TO_SRGB.map(|row| [0, 1, 2].map(|i| row[i] * scale[i] * D50[i])));
                 Some(Self { grid: Some(grid), matrix, add })
             }
@@ -778,12 +869,12 @@ impl Fast {
     }
 
     /// The colour for values that have passed [`Transform::curve`].
-    pub(crate) fn srgb(&self, values: &[f32]) -> [u8; 3] {
+    pub fn srgb(&self, values: &[f32]) -> [u8; 3] {
         self.color(values).map(|v| (v + 0.5) as u8)
     }
 
     /// The same from 0 to 255, but not rounded.
-    pub(crate) fn color(&self, values: &[f32]) -> [f32; 3] {
+    pub fn color(&self, values: &[f32]) -> [f32; 3] {
         let v = match &self.grid {
             Some(grid) => {
                 grid.at(values).map(|t| if t >= 6.0 / 29.0 { t * t * t } else { 108.0 / 841.0 * (t - 4.0 / 29.0) })
@@ -812,7 +903,7 @@ fn encoding_table() -> &'static [f32] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use telchar_document::ToneCurve;
+    use crate::icc::ToneCurve;
 
     const CMYK: &[u8] = include_bytes!("../../../tests/fixtures/icc/TelcharTestCMYK.icc");
 

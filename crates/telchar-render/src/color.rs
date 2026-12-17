@@ -6,8 +6,10 @@
 
 use crate::blend::luminosity;
 use crate::changes::hash_of;
-use crate::icc::{D50, Fast, Grid, Matrix3, Reverse, Transform, Xyz, apply, srgb_of, xyz_of_lab, xyz_of_srgb};
 use crate::layer::MAX_CHANNELS;
+use telchar_document::icc_transform::{
+    D50, Fast, Grid, Matrix3, Reverse, Transform, Xyz, apply, srgb_of, xyz_of_lab, xyz_of_srgb,
+};
 use telchar_document::{ColorSpace, DecodedImage, Function, IccColorSpace, IccProfile, RenderingIntent};
 use telchar_images::read_sample;
 use telchar_syntax::Name;

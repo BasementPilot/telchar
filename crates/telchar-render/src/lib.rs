@@ -36,7 +36,6 @@ mod canvas;
 mod changes;
 mod color;
 mod guides;
-mod icc;
 mod image;
 mod interpret;
 mod layer;

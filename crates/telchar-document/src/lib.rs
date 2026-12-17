@@ -40,6 +40,7 @@ pub mod collection_reader;
 pub mod color;
 pub mod color_reader;
 pub mod content;
+pub mod conversion;
 pub mod decode;
 pub mod drawing;
 mod east_asian;
@@ -62,6 +63,8 @@ pub mod graphics;
 mod graphics_check;
 pub mod halftone;
 pub mod icc;
+#[doc(hidden)]
+pub mod icc_transform;
 pub mod image;
 mod image_check;
 mod image_color;
@@ -166,6 +169,7 @@ pub use content::{
     ContentBuilder, FillRule, LineCap, LineJoin, Operation, check_mark_nesting, check_nesting, parse_content,
     parse_damaged_content,
 };
+pub use conversion::{ConversionOptions, InkConverter};
 pub use drawing::{DecodedImage, DecodedMask, DrawnFont, DrawnGlyph};
 pub use telchar_file::{
     Access, DeveloperExtension, Encryption, EncryptionAlgorithm, EncryptionInfo, Permissions, XrefMode,

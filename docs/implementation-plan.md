@@ -55,7 +55,7 @@ Every limitation in CONFORMANCE.md belongs to a milestone here or to "Left out o
 below. A milestone that closes a gap removes it from the matrix; one that finds a new gap adds it to both.
 A milestone can be split into several commits.
 
-All milestones up to M39 are done, M40 as far as the sources allow, and M41 to M46. What Acrobat Reader confirmed, what it does differently and what could not be tested is in
+All milestones up to M39 are done, M40 as far as the sources allow, and M41 to M47. What Acrobat Reader confirmed, what it does differently and what could not be tested is in
 [viewers.md](viewers.md).
 
 ### Done: M41 to M45, images of pages (ADR 0034)
@@ -117,7 +117,13 @@ All others are explained in the tool, each with the clause that decides. The mod
 something else, in about twenty places, so it is a source of questions and not of rules; `Document::check` takes nothing
 from it.
 
-### Next: M47 to M50, from a comparison with OpenPDF 4
+### Done: M47, RGB colours as inks (ADR 0035)
+
+`InkConverter` converts colours and images with the profiles of both sides, for all intents, with black point
+compensation and, if wanted, with black ink only for grays. The results agree with LittleCMS for six profiles of presses
+(`tools/verify_inks.py`), and the example `inks.pdf` has no messages from `check_pdfx`.
+
+### Next: M48 to M50, from a comparison with OpenPDF 4
 
 OpenPDF (Java) was built and run in December 2026. Of 16 files that it wrote as PDF/X-4, the 7 sound ones had no
 messages from `telchar pdfx`, and all 9 that break a rule had; OpenPDF itself refused one file. What it can do and Telchar
@@ -125,7 +131,6 @@ cannot is the source of this list. Its code is under the LGPL and MPL and is not
 
 | | Content | Done when |
 |---|---|---|
-| M47 | **RGB to CMYK.** Colours and images, with the "from CIE" side of an ICC profile, intents and black point compensation; needs M43. Transparency of images stays | Compared with LittleCMS like M43; converted files pass `check_pdfx` |
 | M48 | **PDF/A and PDF/UA.** Writing and checking PDF/A-3 (based on PDF 1.7), PDF/A-4 with 4e and 4f, and PDF/UA-2: identification, extension schemas for XMP, output intent, forbidden features. Open: associated files (14.13) need PDF 2.0 today, but PDF/A-3 permits them in PDF 1.7; whether older levels and PDF/UA-1 are worth it | veraPDF accepts sound files and refuses altered ones |
 | M49 | **ZUGFeRD / Factur-X.** Electronic invoices: a PDF/A-3 file, or PDF/A-4f, which ZUGFeRD 2.6 permits too, with the XML of the invoice attached as associated file, its relationship, and the XMP entries for profile, version and file name with their extension schema. Finding and extracting the XML of existing invoices. The application brings the XML: Telchar neither makes it nor checks its amounts. Needs M48 | veraPDF accepts the files as PDF/A-3 and PDF/A-4f; a free validator for ZUGFeRD accepts it with a sample invoice; invoices of other programs are read, among them all 65 samples of ZUGFeRD 2.6 (local tests) |
 | M50 | **Pages and text of existing files.** Merging, splitting and reordering, with resources, links, outlines, layers, fields and structure; text of a page with positions (9.10) | Compared with pypdf, qpdf, MuPDF and pdfminer |
