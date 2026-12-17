@@ -47,6 +47,10 @@ todo = "deny"
 unimplemented = "deny"
 dbg_macro = "deny"
 
+# Without any optimization, Telchar is 5 to 20 times slower.
+[profile.dev]
+opt-level = 1
+
 # Password hashing is deliberately slow; keep tests and examples usable.
 [profile.dev.package.telchar-crypto]
 opt-level = 3

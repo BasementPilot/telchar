@@ -6,7 +6,9 @@
 //! [`Object::Reference`].
 
 use crate::error::{Error, ErrorKind, Result};
+use std::cmp::Ordering;
 use std::fmt;
+use std::hash::{Hash, Hasher};
 
 /// Maximum generation number (7.5.4).
 pub const MAX_GENERATION: u16 = 65_535;
@@ -45,17 +47,32 @@ impl fmt::Display for ObjectId {
 ///
 /// The stored bytes are the name *after* `#xx` escapes have been expanded; the
 /// leading SOLIDUS is not part of the name.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Name(Vec<u8>);
+#[derive(Clone)]
+pub struct Name(NameBytes);
+
+/// Names up to this length are stored without an allocation. That covers
+/// almost all names, and a [`Name`] is not larger than a `Vec` with it.
+const SHORT_NAME: usize = 22;
+
+#[derive(Clone)]
+enum NameBytes {
+    /// The length and the bytes; the rest is 0.
+    Short(u8, [u8; SHORT_NAME]),
+    Long(Box<[u8]>),
+}
 
 impl Name {
     /// Creates a name from raw bytes. Fails if any byte is 0 (7.3.5).
     pub fn new(bytes: impl Into<Vec<u8>>) -> Result<Self> {
-        let bytes = bytes.into();
+        Self::from_slice(&bytes.into())
+    }
+
+    /// Like [`Name::new`], for bytes that belong to something else.
+    pub(crate) fn from_slice(bytes: &[u8]) -> Result<Self> {
         if bytes.contains(&0) {
             return Err(Error::new(ErrorKind::InvalidName, "a name shall not contain the null character"));
         }
-        Ok(Self(bytes))
+        Ok(Self::store(bytes))
     }
 
     /// Creates a name from a string known at compile time not to contain NUL.
@@ -64,38 +81,81 @@ impl Name {
     /// untrusted input.
     #[must_use]
     pub fn from_static(s: &'static str) -> Self {
-        Self(s.bytes().filter(|&b| b != 0).collect())
+        if s.as_bytes().contains(&0) {
+            return Self::store(&s.bytes().filter(|&b| b != 0).collect::<Vec<u8>>());
+        }
+        Self::store(s.as_bytes())
+    }
+
+    fn store(bytes: &[u8]) -> Self {
+        let mut short = [0; SHORT_NAME];
+        match (short.get_mut(..bytes.len()), u8::try_from(bytes.len())) {
+            (Some(part), Ok(length)) => {
+                part.copy_from_slice(bytes);
+                Self(NameBytes::Short(length, short))
+            }
+            _ => Self(NameBytes::Long(bytes.into())),
+        }
     }
 
     /// The name's bytes, escapes expanded.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
-        &self.0
+        match &self.0 {
+            NameBytes::Short(length, bytes) => bytes.get(..usize::from(*length)).unwrap_or_default(),
+            NameBytes::Long(bytes) => bytes,
+        }
     }
 
     /// The name interpreted as UTF-8 (7.3.5 recommends UTF-8 when a name is
     /// treated as text), if valid.
     #[must_use]
     pub fn as_str(&self) -> Option<&str> {
-        std::str::from_utf8(&self.0).ok()
+        std::str::from_utf8(self.as_bytes()).ok()
+    }
+}
+
+impl PartialEq for Name {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_bytes() == other.as_bytes()
+    }
+}
+
+impl Eq for Name {}
+
+impl PartialOrd for Name {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Name {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.as_bytes().cmp(other.as_bytes())
+    }
+}
+
+impl Hash for Name {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_bytes().hash(state);
     }
 }
 
 impl fmt::Debug for Name {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "/{}", String::from_utf8_lossy(&self.0))
+        write!(f, "/{}", String::from_utf8_lossy(self.as_bytes()))
     }
 }
 
 impl PartialEq<str> for Name {
     fn eq(&self, other: &str) -> bool {
-        self.0 == other.as_bytes()
+        self.as_bytes() == other.as_bytes()
     }
 }
 
 impl PartialEq<&str> for Name {
     fn eq(&self, other: &&str) -> bool {
-        self.0 == other.as_bytes()
+        self.as_bytes() == other.as_bytes()
     }
 }
 
@@ -575,6 +635,31 @@ mod tests {
     fn name_rejects_null() {
         assert_eq!(Name::new(b"a\0b".to_vec()).unwrap_err().kind, ErrorKind::InvalidName);
         assert!(Name::new(Vec::new()).is_ok(), "the empty name is valid (7.3.5)");
+    }
+
+    #[test]
+    fn names_of_all_lengths_behave_the_same() {
+        let hash = |name: &Name| {
+            let mut state = std::hash::DefaultHasher::new();
+            name.hash(&mut state);
+            state.finish()
+        };
+        let text = "abcdefghijklmnopqrstuvwxyz".repeat(12);
+        let names: Vec<Name> = (0..=300).map(|n| Name::new(&text.as_bytes()[..n]).unwrap()).collect();
+        for (n, name) in names.iter().enumerate() {
+            assert_eq!(name.as_bytes(), &text.as_bytes()[..n]);
+            assert_eq!(name.as_str(), Some(&text[..n]));
+            assert_eq!(name, &text[..n]);
+            assert_eq!((name, hash(name)), (&name.clone(), hash(&name.clone())));
+            assert_eq!(format!("{name:?}"), format!("/{}", &text[..n]));
+        }
+        // In the order of the bytes, as with slices, not of the lengths.
+        assert!(names.is_sorted());
+        assert!(names[40] < Name::from_static("b") && Name::from_static("b") > names[300]);
+        assert_ne!(names[SHORT_NAME], names[SHORT_NAME + 1]);
+        assert_eq!(Name::from_static("a\0b"), "ab");
+        assert_eq!(Name::new(vec![0xFF; 3]).unwrap().as_str(), None);
+        assert!(size_of::<Name>() <= size_of::<Vec<u8>>());
     }
 
     #[test]

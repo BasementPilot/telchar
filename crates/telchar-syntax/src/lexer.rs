@@ -274,6 +274,14 @@ impl<'a> Lexer<'a> {
     fn name(&mut self) -> Result<Name> {
         let start = self.pos;
         self.pos += 1; // '/'
+        // Few names contain escapes.
+        let rest = self.input.get(self.pos..).unwrap_or_default();
+        let length = rest.iter().position(|&b| !is_regular(b)).unwrap_or(rest.len());
+        let plain = rest.get(..length).unwrap_or_default();
+        if !plain.contains(&b'#') {
+            self.pos += length;
+            return Name::from_slice(plain).map_err(|e| e.with_offset(start));
+        }
         let mut out = Vec::new();
         while let Some(b) = self.peek_byte() {
             if !is_regular(b) {
@@ -534,6 +542,8 @@ mod tests {
             (b"/paired#28#29parentheses", b"paired()parentheses"),
             (b"/The_Key_of_F#23_Minor", b"The_Key_of_F#_Minor"),
             (b"/A#42", b"AB"),
+            (b"/ALongNameThatDoesNotFitIntoTheShortForm", b"ALongNameThatDoesNotFitIntoTheShortForm"),
+            (b"/ALongNameWithAnEscapeThatDoes#4eotFit", b"ALongNameWithAnEscapeThatDoesNotFit"),
         ];
         for (input, expected) in cases {
             assert_eq!(name_of(input), *expected, "{}", String::from_utf8_lossy(input));
@@ -560,6 +570,8 @@ mod tests {
         assert_eq!(Lexer::new(b"/A#4").next_token().unwrap_err().kind, ErrorKind::InvalidName);
         assert_eq!(Lexer::new(b"/A#G0").next_token().unwrap_err().kind, ErrorKind::InvalidName);
         assert_eq!(Lexer::new(b"/A#00").next_token().unwrap_err().kind, ErrorKind::InvalidName);
+        let error = Lexer::new(b"  /A\x01B").next_token().map(|t| t.map(|t| t.start));
+        assert_eq!(error.unwrap(), Some(2), "control characters other than null are regular");
     }
 
     #[test]

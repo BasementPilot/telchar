@@ -182,6 +182,10 @@ impl EmbeddedFont {
     /// HYPHEN-MINUS and SOFT HYPHEN sharing a glyph, 14.8.2.3); then a code
     /// after the last glyph index is assigned.
     fn code_for(&mut self, g: u16, text: &str) -> Result<u16> {
+        // Most characters were used before, with the glyph index as the code.
+        if !self.simple && self.used.get(&g).is_some_and(|(glyph, known)| *glyph == g && known == text) {
+            return Ok(g);
+        }
         let what = (g, text.to_owned());
         if let Some(&code) = self.aliases.get(&what) {
             return Ok(code);

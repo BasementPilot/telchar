@@ -43,6 +43,25 @@ impl<'a> Bits<'a> {
         Ok(())
     }
 
+    /// Reads ahead as far as there are data, at least 15 bits if possible.
+    fn refill(&mut self) {
+        if let Some(next) = self.data.get(self.pos..).and_then(|rest| rest.first_chunk::<8>()) {
+            // As many whole bytes as there is room for, without the last bit.
+            let bytes = (63 - self.bit_count.min(63)) / 8;
+            let mask = (1u64 << (8 * bytes)) - 1;
+            self.bit_buf |= (u64::from_le_bytes(*next) & mask) << self.bit_count;
+            self.pos += bytes as usize;
+            self.bit_count += 8 * bytes;
+            return;
+        }
+        while self.bit_count <= 55 {
+            let Some(&b) = self.data.get(self.pos) else { return };
+            self.pos += 1;
+            self.bit_buf |= u64::from(b) << self.bit_count;
+            self.bit_count += 8;
+        }
+    }
+
     fn bits(&mut self, n: u32) -> Result<u32> {
         if n == 0 {
             return Ok(0);
@@ -66,10 +85,16 @@ impl<'a> Bits<'a> {
     }
 }
 
+/// Codes up to this length are looked up instead of decoded bit by bit.
+const FAST_BITS: usize = 10;
+
 /// A canonical Huffman code: counts per length and symbols ordered by code.
 struct Huffman {
     count: [u16; MAX_BITS + 1],
     symbol: Vec<u16>,
+    /// For all values of the next bits: the symbol and, in the lowest four
+    /// bits, the length of its code; 0 if the code is longer or not used.
+    fast: Vec<u16>,
 }
 
 impl Huffman {
@@ -103,10 +128,38 @@ impl Huffman {
                 offs[usize::from(l)] += 1;
             }
         }
-        Ok(Self { count, symbol })
+        let mut fast = vec![0u16; 1 << FAST_BITS];
+        let (mut code, mut index) = (0usize, 0usize);
+        for (len, &codes) in count.iter().enumerate().take(FAST_BITS + 1).skip(1) {
+            for _ in 0..codes {
+                // Codes begin with their highest bit, all else with the lowest.
+                let first = code.reverse_bits() >> (usize::BITS as usize - len);
+                let entry = symbol[index] << 4 | len as u16;
+                fast.iter_mut().skip(first).step_by(1 << len).for_each(|e| *e = entry);
+                code += 1;
+                index += 1;
+            }
+            code <<= 1;
+        }
+        Ok(Self { count, symbol, fast })
     }
 
     fn decode(&self, bits: &mut Bits<'_>) -> Result<u16> {
+        if bits.bit_count < MAX_BITS as u32 {
+            bits.refill();
+        }
+        let entry = self.fast[bits.bit_buf as usize & ((1 << FAST_BITS) - 1)];
+        let length = u32::from(entry & 15);
+        if length == 0 || length > bits.bit_count {
+            return self.decode_bitwise(bits);
+        }
+        bits.bit_buf >>= length;
+        bits.bit_count -= length;
+        Ok(entry >> 4)
+    }
+
+    /// For long codes, the end of the data and errors.
+    fn decode_bitwise(&self, bits: &mut Bits<'_>) -> Result<u16> {
         let mut code: i32 = 0;
         let mut first: i32 = 0;
         let mut index: i32 = 0;
@@ -345,5 +398,56 @@ mod tests {
     fn invalid_block_type() {
         // BFINAL=1, BTYPE=11.
         assert!(inflate(&[0x07], LIMIT).is_err());
+    }
+
+    /// Numbers that look random.
+    fn numbers(mut state: u32) -> impl FnMut() -> u32 {
+        move || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            state >> 12
+        }
+    }
+
+    #[test]
+    fn looked_up_codes_are_the_same_as_decoded_ones() {
+        // Codes with all lengths from 1 to 15, only short ones, some around
+        // the limit of the table, and a single one.
+        let all: Vec<u8> = (1..=15).chain([15]).collect();
+        let mixed: Vec<u8> = [vec![9; 256], vec![10; 256], vec![11; 512]].concat();
+        for lengths in [all, vec![2; 4], mixed, vec![0, 1]] {
+            let code = Huffman::new(&lengths).unwrap();
+            let mut next = numbers(7);
+            let data: Vec<u8> = (0..4000).map(|_| next() as u8).collect();
+            for end in (0..40).chain([4000]) {
+                let (mut quick, mut slow) = (Bits::new(&data[..end]), Bits::new(&data[..end]));
+                loop {
+                    let (a, b) = (code.decode(&mut quick), code.decode_bitwise(&mut slow));
+                    assert_eq!(a.as_ref().ok(), b.as_ref().ok());
+                    let (Ok(_), Ok(_)) = (a, b) else { break };
+                    assert_eq!(quick.byte_position(), slow.byte_position());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_end_is_found_after_reading_ahead() {
+        use crate::deflate::{Level, deflate};
+        let mut next = numbers(3);
+        let words: Vec<u8> = (0..3000).map(|i| if i % 7 < 5 { b'a' + (next() % 9) as u8 } else { b' ' }).collect();
+        let noise: Vec<u8> = (0..500).map(|_| next() as u8).collect();
+        for plain in [&words[..], &noise, b"hello", b""] {
+            let data = deflate(plain, Level::Default);
+            assert_eq!(inflate(&data, LIMIT).unwrap(), (plain.to_vec(), data.len()));
+            // What follows does not belong to it.
+            let longer = [&data[..], &[0xFF; 20]].concat();
+            assert_eq!(inflate(&longer, LIMIT).unwrap(), (plain.to_vec(), data.len()));
+            for end in 0..data.len() {
+                assert!(inflate(&data[..end], LIMIT).is_err(), "{end} of {}", data.len());
+            }
+        }
+        // A block with fixed codes, then one with stored bytes.
+        let two = [&hex("ca48cdc9c907040300fcff")[..], b"abc"].concat();
+        assert_eq!(inflate(&two, LIMIT).unwrap(), (b"helloabc".to_vec(), two.len()));
     }
 }

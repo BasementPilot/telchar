@@ -325,7 +325,12 @@ endobj
 fn object_stream_errors() {
     let good = file_with_objstm("<</Type /ObjStm /N 1 /First 4", b"2 0 <</Type /Catalog>>", 0);
     let f = PdfFile::parse(&good).unwrap();
-    assert!(f.get_dictionary(id(2, 0)).unwrap().has_type("Catalog"));
+    // Objects are kept after the first time; changing one does not change it.
+    for _ in 0..3 {
+        let mut catalog = f.get_dictionary(id(2, 0)).unwrap();
+        assert!(catalog.has_type("Catalog") && catalog.len() == 1);
+        catalog.set("Lang", 1);
+    }
     let cases: Vec<Vec<u8>> = vec![
         file_with_objstm("<</Type /XObjStm /N 1 /First 4", b"2 0 <</Type /Catalog>>", 0),
         file_with_objstm("<</Type /ObjStm /N 1 /First 4", b"5 0 <</Type /Catalog>>", 0),
@@ -336,7 +341,9 @@ fn object_stream_errors() {
     ];
     for (i, bytes) in cases.iter().enumerate() {
         let f = PdfFile::parse(bytes).unwrap();
-        assert!(f.get(id(2, 0)).is_err(), "case {i}");
+        for _ in 0..2 {
+            assert!(f.get(id(2, 0)).is_err(), "case {i}");
+        }
     }
     // Compressed objects have generation 0: 2 1 R is missing, not an error.
     assert_eq!(f.get(id(2, 1)).unwrap(), None);

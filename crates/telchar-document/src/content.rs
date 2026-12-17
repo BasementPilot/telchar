@@ -7,89 +7,23 @@ use telchar_syntax::{
     Error, ErrorKind, Item, Name, Object, Parser, ParserOptions, Result, serialize::write_name, serialize::write_object,
 };
 
-/// Operand count of every operator in Annex A, Table A.1. `None` means a
-/// variable number of operands.
-const OPERATORS: &[(&[u8], Option<usize>)] = &[
-    (b"b", Some(0)),
-    (b"B", Some(0)),
-    (b"b*", Some(0)),
-    (b"B*", Some(0)),
-    (b"BDC", Some(2)),
-    (b"BI", Some(0)),
-    (b"BMC", Some(1)),
-    (b"BT", Some(0)),
-    (b"BX", Some(0)),
-    (b"c", Some(6)),
-    (b"cm", Some(6)),
-    (b"CS", Some(1)),
-    (b"cs", Some(1)),
-    (b"d", Some(2)),
-    (b"d0", Some(2)),
-    (b"d1", Some(6)),
-    (b"Do", Some(1)),
-    (b"DP", Some(2)),
-    (b"EI", Some(0)),
-    (b"EMC", Some(0)),
-    (b"ET", Some(0)),
-    (b"EX", Some(0)),
-    (b"f", Some(0)),
-    (b"F", Some(0)),
-    (b"f*", Some(0)),
-    (b"G", Some(1)),
-    (b"g", Some(1)),
-    (b"gs", Some(1)),
-    (b"h", Some(0)),
-    (b"i", Some(1)),
-    (b"ID", Some(0)),
-    (b"j", Some(1)),
-    (b"J", Some(1)),
-    (b"K", Some(4)),
-    (b"k", Some(4)),
-    (b"l", Some(2)),
-    (b"m", Some(2)),
-    (b"M", Some(1)),
-    (b"MP", Some(1)),
-    (b"n", Some(0)),
-    (b"q", Some(0)),
-    (b"Q", Some(0)),
-    (b"re", Some(4)),
-    (b"RG", Some(3)),
-    (b"rg", Some(3)),
-    (b"ri", Some(1)),
-    (b"s", Some(0)),
-    (b"S", Some(0)),
-    (b"SC", None),
-    (b"sc", None),
-    (b"SCN", None),
-    (b"scn", None),
-    (b"sh", Some(1)),
-    (b"T*", Some(0)),
-    (b"Tc", Some(1)),
-    (b"Td", Some(2)),
-    (b"TD", Some(2)),
-    (b"Tf", Some(2)),
-    (b"Tj", Some(1)),
-    (b"TJ", Some(1)),
-    (b"TL", Some(1)),
-    (b"Tm", Some(6)),
-    (b"Tr", Some(1)),
-    (b"Ts", Some(1)),
-    (b"Tw", Some(1)),
-    (b"Tz", Some(1)),
-    (b"v", Some(4)),
-    (b"w", Some(1)),
-    (b"W", Some(0)),
-    (b"W*", Some(0)),
-    (b"y", Some(4)),
-    (b"'", Some(1)),
-    (b"\"", Some(3)),
-];
-
 /// The operand count of a known operator: `Some(Some(n))` for fixed arity,
-/// `Some(None)` for variable arity, `None` for unknown operators.
+/// `Some(None)` for variable arity, `None` for unknown operators (Annex A,
+/// Table A.1).
 #[must_use]
 pub fn operator_arity(op: &[u8]) -> Option<Option<usize>> {
-    OPERATORS.iter().find(|(name, _)| *name == op).map(|(_, arity)| *arity)
+    Some(match op {
+        b"b" | b"B" | b"b*" | b"B*" | b"BI" | b"BT" | b"BX" | b"EI" | b"EMC" | b"ET" | b"EX" | b"f" | b"F" | b"f*"
+        | b"h" | b"ID" | b"n" | b"q" | b"Q" | b"s" | b"S" | b"T*" | b"W" | b"W*" => Some(0),
+        b"BMC" | b"CS" | b"cs" | b"Do" | b"G" | b"g" | b"gs" | b"i" | b"j" | b"J" | b"M" | b"MP" | b"ri" | b"sh"
+        | b"Tc" | b"Tj" | b"TJ" | b"TL" | b"Tr" | b"Ts" | b"Tw" | b"Tz" | b"w" | b"'" => Some(1),
+        b"BDC" | b"d" | b"d0" | b"DP" | b"l" | b"m" | b"Td" | b"TD" | b"Tf" => Some(2),
+        b"RG" | b"rg" | b"\"" => Some(3),
+        b"K" | b"k" | b"re" | b"v" | b"y" => Some(4),
+        b"c" | b"cm" | b"d1" | b"Tm" => Some(6),
+        b"SC" | b"sc" | b"SCN" | b"scn" => None,
+        _ => return None,
+    })
 }
 
 /// One operation: operands followed by an operator (7.8.2).
@@ -910,9 +844,19 @@ mod tests {
 
     #[test]
     fn arity_table_matches_annex_a() {
-        assert_eq!(OPERATORS.len(), 73);
+        // In the order of Annex A; * for a variable number of operands.
+        let all = "b=0 B=0 b*=0 B*=0 BDC=2 BI=0 BMC=1 BT=0 BX=0 c=6 cm=6 CS=1 cs=1 d=2 d0=2 d1=6 Do=1 DP=2 EI=0 \
+             EMC=0 ET=0 EX=0 f=0 F=0 f*=0 G=1 g=1 gs=1 h=0 i=1 ID=0 j=1 J=1 K=4 k=4 l=2 m=2 M=1 MP=1 n=0 q=0 \
+             Q=0 re=4 RG=3 rg=3 ri=1 s=0 S=0 SC=* sc=* SCN=* scn=* sh=1 T*=0 Tc=1 Td=2 TD=2 Tf=2 Tj=1 TJ=1 \
+             TL=1 Tm=6 Tr=1 Ts=1 Tw=1 Tz=1 v=4 w=1 W=0 W*=0 y=4 '=1 \"=3";
+        assert_eq!(all.split(' ').count(), 73);
+        for (operator, count) in all.split(' ').filter_map(|entry| entry.rsplit_once('=')) {
+            assert_eq!(operator_arity(operator.as_bytes()), Some(count.parse().ok()), "{operator}");
+        }
         assert_eq!(operator_arity(b"re"), Some(Some(4)));
         assert_eq!(operator_arity(b"scn"), Some(None));
-        assert_eq!(operator_arity(b"xyz"), None);
+        for unknown in [&b"xyz"[..], b"", b"t*", b"bdc", b"BTT", b"re "] {
+            assert_eq!(operator_arity(unknown), None);
+        }
     }
 }

@@ -19,11 +19,7 @@ impl Coverage {
                 let n = r.u16()?;
                 Ok(Self::Glyphs((0..n).map(|_| r.u16()).collect::<Result<_>>()?))
             }
-            2 => {
-                let n = r.u16()?;
-                let ranges = (0..n).map(|_| Ok((r.u16()?, r.u16()?, r.u16()?))).collect::<Result<_>>()?;
-                Ok(Self::Ranges(ranges))
-            }
+            2 => Ok(Self::Ranges(ranges(&mut r)?)),
             _ => Ok(Self::Glyphs(Vec::new())),
         }
     }
@@ -31,10 +27,9 @@ impl Coverage {
     pub(crate) fn index(&self, glyph: u16) -> Option<usize> {
         match self {
             Self::Glyphs(g) => g.binary_search(&glyph).ok(),
-            Self::Ranges(r) => r
-                .iter()
-                .find(|(s, e, _)| (*s..=*e).contains(&glyph))
-                .map(|(s, _, start_index)| usize::from(*start_index) + usize::from(glyph - s)),
+            Self::Ranges(r) => {
+                range_of(r, glyph).map(|(s, _, start_index)| usize::from(start_index) + usize::from(glyph - s))
+            }
         }
     }
 
@@ -70,10 +65,7 @@ impl ClassDef {
                 let n = r.u16()?;
                 Ok(Self::Array { start, classes: (0..n).map(|_| r.u16()).collect::<Result<_>>()? })
             }
-            2 => {
-                let n = r.u16()?;
-                Ok(Self::Ranges((0..n).map(|_| Ok((r.u16()?, r.u16()?, r.u16()?))).collect::<Result<_>>()?))
-            }
+            2 => Ok(Self::Ranges(ranges(&mut r)?)),
             _ => Ok(Self::Ranges(Vec::new())),
         }
     }
@@ -83,9 +75,26 @@ impl ClassDef {
             Self::Array { start, classes } => {
                 glyph.checked_sub(*start).and_then(|i| classes.get(usize::from(i))).copied().unwrap_or(0)
             }
-            Self::Ranges(r) => r.iter().find(|(s, e, _)| (*s..=*e).contains(&glyph)).map_or(0, |(_, _, c)| *c),
+            Self::Ranges(r) => range_of(r, glyph).map_or(0, |(_, _, class)| class),
         }
     }
+}
+
+/// Reads ranges: the first glyph, the last one and a value. They should be in
+/// order, but not all fonts follow that.
+fn ranges(r: &mut Reader<'_>) -> Result<Vec<(u16, u16, u16)>> {
+    let n = r.u16()?;
+    let mut ranges = (0..n).map(|_| Ok((r.u16()?, r.u16()?, r.u16()?))).collect::<Result<Vec<_>>>()?;
+    ranges.retain(|(first, last, _)| first <= last);
+    ranges.sort_by_key(|(first, _, _)| *first);
+    Ok(ranges)
+}
+
+/// The range that contains a glyph. This is asked for every pair of glyphs
+/// that is shown, and fonts can have hundreds of ranges.
+fn range_of(ranges: &[(u16, u16, u16)], glyph: u16) -> Option<(u16, u16, u16)> {
+    let next = ranges.partition_point(|(first, _, _)| *first <= glyph);
+    ranges.get(next.checked_sub(1)?).copied().filter(|(_, last, _)| glyph <= *last)
 }
 
 /// The subtables of every lookup that a feature named `tag` refers to, in
@@ -148,4 +157,33 @@ pub(crate) fn single_substitutions(gsub: &[u8], tag: &[u8; 4]) -> Result<BTreeMa
         }
     }
     Ok(map)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A table of format 2.
+    fn table(ranges: &[[u16; 3]]) -> Vec<u8> {
+        let head = [2, ranges.len() as u16];
+        head.iter().chain(ranges.iter().flatten()).flat_map(|v| v.to_be_bytes()).collect()
+    }
+
+    #[test]
+    fn ranges_are_found_like_one_by_one() {
+        let ranges = [[3, 3, 7], [5, 9, 1], [10, 10, 2], [400, 500, 3], [65_000, 65_535, 4]];
+        let mut mixed = ranges;
+        mixed.reverse();
+        mixed.swap(0, 2);
+        for ranges in [&ranges[..], &mixed, &[], &[[8, 4, 9], [20, 30, 5]]] {
+            let data = table(ranges);
+            let (classes, coverage) = (ClassDef::parse(&data, 0).unwrap(), Coverage::parse(&data, 0).unwrap());
+            for glyph in 0..=u16::MAX {
+                let range = ranges.iter().find(|r| (r[0]..=r[1]).contains(&glyph));
+                assert_eq!(classes.class(glyph), range.map_or(0, |r| r[2]), "{glyph}");
+                assert_eq!(coverage.index(glyph), range.map(|r| usize::from(r[2]) + usize::from(glyph - r[0])));
+            }
+        }
+        assert!(ClassDef::parse(&table(&ranges)[..20], 0).is_err(), "truncated");
+    }
 }

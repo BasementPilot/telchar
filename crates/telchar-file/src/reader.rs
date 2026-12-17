@@ -12,7 +12,7 @@ use telchar_syntax::{
     Dictionary, Error, ErrorKind, IndirectBody, Object, ObjectId, Parser, Result,
     chars::{is_eol, is_whitespace},
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -56,7 +56,13 @@ struct ObjectStream {
     data: Vec<u8>,
     /// (object number, absolute offset in `data`).
     objects: Vec<(u32, usize)>,
+    /// The objects that were read before. Most are needed several times.
+    parsed: RefCell<Vec<Option<Object>>>,
 }
+
+/// Objects from at most this many bytes of object streams are kept after they
+/// were parsed, because they need more memory than their text.
+const MAX_KEPT: usize = 1 << 25;
 
 /// A parsed PDF file. Objects are parsed lazily on access; decoded object
 /// streams are cached.
@@ -69,6 +75,8 @@ pub struct PdfFile<'a> {
     xref: BTreeMap<u32, XrefEntry>,
     limits: DecodeLimits,
     object_streams: RefCell<BTreeMap<u32, Rc<ObjectStream>>>,
+    /// How many bytes the parsed objects had that are kept.
+    kept: Cell<usize>,
     security: Option<Security>,
     /// The objects of a file that was never written.
     memory: Option<Memory<'a>>,
@@ -101,6 +109,7 @@ impl<'a> PdfFile<'a> {
             sections: vec![Section { offset: 0, kind: SectionKind::Table, entries, trailer, hybrid: None }],
             limits: DecodeLimits::default(),
             object_streams: RefCell::new(BTreeMap::new()),
+            kept: Cell::new(0),
             security: None,
             memory: Some(Memory { base, added }),
             identity: Identity::default(),
@@ -230,6 +239,7 @@ impl<'a> PdfFile<'a> {
             xref,
             limits,
             object_streams: RefCell::new(BTreeMap::new()),
+            kept: Cell::new(0),
             security: None,
             memory: None,
             identity: Identity::default(),
@@ -304,6 +314,7 @@ impl<'a> PdfFile<'a> {
     fn adopt(&mut self, security: Security) -> Result<()> {
         let encrypt_metadata = security.info.encrypt_metadata;
         self.object_streams.borrow_mut().clear();
+        self.kept.set(0);
         self.security = Some(security);
         if !encrypt_metadata {
             let metadata = self.get_dictionary(self.root()?)?.get_reference("Metadata");
@@ -469,6 +480,9 @@ impl<'a> PdfFile<'a> {
                 format!("object stream {stream} index {index} holds object {number}, not {}", id.number),
             ));
         }
+        if let Some(Some(known)) = objstm.parsed.borrow().get(i) {
+            return Ok(known.clone());
+        }
         // Each object ends before the next object's offset or at the end of
         // the stream (7.5.7 NOTE 7).
         let end = objstm.objects.get(i + 1).map_or(objstm.data.len(), |&(_, s)| s);
@@ -481,6 +495,13 @@ impl<'a> PdfFile<'a> {
                 ErrorKind::InvalidXref,
                 format!("trailing data after object {id} in object stream"),
             ));
+        }
+        let kept = self.kept.get().saturating_add(slice.len());
+        if kept <= MAX_KEPT
+            && let Some(slot) = objstm.parsed.borrow_mut().get_mut(i)
+        {
+            *slot = Some(obj.clone());
+            self.kept.set(kept);
         }
         Ok(obj)
     }
@@ -528,7 +549,8 @@ impl<'a> PdfFile<'a> {
             }
             objects.push((num, abs));
         }
-        let parsed = Rc::new(ObjectStream { data, objects });
+        let parsed = RefCell::new(vec![None; objects.len()]);
+        let parsed = Rc::new(ObjectStream { data, objects, parsed });
         self.object_streams.borrow_mut().insert(number, Rc::clone(&parsed));
         Ok(parsed)
     }

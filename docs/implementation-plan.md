@@ -144,6 +144,15 @@ attached files and structure. `Document::page_text` returns the glyphs of a page
 places of a text. Commands `assemble` and `text`, example `assembled.pdf`, `tools/verify_assembly.py` and
 `tools/verify_text.py`.
 
+### Next: drawing whole pages faster
+
+Measured in December 2026 with the first 300 pages of the PDF 2.0 standard at 96 dpi, on one core: Telchar needs about
+45 ms for a page, or 31 ms if a `Preview` keeps the fonts, MuPDF 8 ms and PDFium 5 ms. Most of the time goes into
+scan conversion (`raster::fill`), which every glyph goes through again each time it is painted, and into reading fonts.
+To try: keeping the coverage of glyphs, and fewer steps for each row of pixels. Pictures change if glyphs snap to parts
+of pixels, so `tools/verify_render.py` decides. Several pages can be drawn at the same time today if each thread opens
+the document itself (8 times as fast with 16 threads on 8 cores).
+
 ### Where M49 and M50 come from: a comparison with OpenPDF 4
 
 OpenPDF (Java) was built and run in December 2026. Of 16 files that it wrote as PDF/X-4, the 7 sound ones had no
