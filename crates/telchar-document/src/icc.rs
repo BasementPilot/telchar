@@ -431,7 +431,8 @@ fn assemble(color_space: [u8; 4], tags: &[([u8; 4], Vec<u8>)]) -> Vec<u8> {
     let mut out = Vec::with_capacity(base + data.len());
     out.extend_from_slice(&((base + data.len()) as u32).to_be_bytes());
     out.extend_from_slice(&[0; 4]); // preferred CMM
-    out.extend_from_slice(&[4, 0x30, 0, 0]);
+    // Nothing here is newer than 4.1 (ICC.1:2003-09), which PDF 1.6 names.
+    out.extend_from_slice(&[4, 0x10, 0, 0]);
     out.extend_from_slice(b"mntr");
     out.extend_from_slice(&color_space);
     out.extend_from_slice(b"XYZ ");
@@ -479,7 +480,7 @@ pub(crate) mod tests {
     #[test]
     fn srgb_profile_contents() {
         let p = IccProfile::srgb().unwrap();
-        assert_eq!((p.class(), p.color_space(), p.version()), (IccClass::Display, IccColorSpace::Rgb, (4, 3)));
+        assert_eq!((p.class(), p.color_space(), p.version()), (IccClass::Display, IccColorSpace::Rgb, (4, 1)));
         assert_eq!(p.components(), 3);
         assert!(p.converts_from_cie());
         // Published D50-adapted sRGB colorants.

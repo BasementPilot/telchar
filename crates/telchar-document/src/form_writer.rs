@@ -804,6 +804,11 @@ impl DocumentBuilder {
             dict.set("AS", if is_on { state.into() } else { Object::name("Off") });
         } else if let Some(normal) = widget.normal {
             let mut ap = Dictionary::new().with("N", normal);
+            if self.pdfa.is_some() && matches!(entry.kind, Kind::Button(_)) {
+                // PDF/A demands states of all buttons.
+                ap.set("N", Dictionary::new().with("Default", normal));
+                dict.set("AS", Object::name("Default"));
+            }
             widget.others.iter().for_each(|&(key, form, _)| ap.set(key, form));
             dict.set("AP", ap);
         }

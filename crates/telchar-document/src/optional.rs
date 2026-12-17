@@ -473,7 +473,8 @@ impl LayerSet {
 
     /// The optional content properties dictionary (Table 98); `None`
     /// without layers.
-    pub(crate) fn write(&self) -> Result<Option<Dictionary>> {
+    /// PDF/A demands a name of every configuration.
+    pub(crate) fn write(&self, needs_name: bool) -> Result<Option<Dictionary>> {
         if self.layers.is_empty() {
             return Ok(None);
         }
@@ -482,7 +483,7 @@ impl LayerSet {
             self.layers.iter().filter(|(_, l)| test(l)).map(|(id, _)| *id).collect()
         };
         let mut default = Dictionary::new();
-        if let Some(name) = &self.name {
+        if let Some(name) = self.name.as_deref().or(needs_name.then_some("Default")) {
             default.set("Name", encode_text_string(name));
         }
         self.list_mode.write(&mut default);

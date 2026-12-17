@@ -79,7 +79,7 @@ impl Document<'_> {
     pub fn metadata_xml(&self) -> Result<Option<String>> {
         match self.catalog().get("Metadata") {
             None | Some(Object::Null) => Ok(None),
-            Some(Object::Reference(id)) => self.stream_text(*id).map(Some),
+            Some(Object::Reference(id)) => self.metadata_text(*id).map(Some),
             Some(_) => Err(err("catalog Metadata shall be a stream")),
         }
     }
@@ -131,7 +131,7 @@ impl Document<'_> {
 
     /// Reads a metadata stream.
     pub fn metadata_stream(&self, stream: ObjectId) -> Result<Xmp> {
-        Xmp::parse(&self.stream_text(stream)?)
+        Xmp::parse(&self.metadata_text(stream)?)
     }
 
     /// All objects except for the catalog that have a metadata stream.
@@ -153,7 +153,7 @@ impl Document<'_> {
         matches!(self.file().stream_dictionary(stream), Ok(Some(d)) if d.has_type("Metadata"))
     }
 
-    fn stream_text(&self, id: ObjectId) -> Result<String> {
+    pub(crate) fn metadata_text(&self, id: ObjectId) -> Result<String> {
         let Some(IndirectBody::Stream(stream)) = self.file().get(id)? else {
             return Err(err(format!("the metadata {id} shall be a stream (14.3.2)")));
         };

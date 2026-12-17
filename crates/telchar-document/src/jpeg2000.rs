@@ -66,6 +66,13 @@ pub(crate) fn mask_in_data(image: &JpxImage) -> Result<i64> {
     }
 }
 
+impl crate::reader::Document<'_> {
+    /// The JPEG 2000 data of a stream, if that is its last filter.
+    pub(crate) fn jpeg2000_data(&self, stream: &Stream) -> Result<Option<Vec<u8>>> {
+        jpx_data(self, stream)
+    }
+}
+
 /// The JPEG 2000 data of a stream, if that is its last filter.
 pub(crate) fn jpx_data(objects: &dyn Objects, stream: &Stream) -> Result<Option<Vec<u8>>> {
     Ok(encoded_data(objects, stream, "JPXDecode")?.map(|(_, data)| data))

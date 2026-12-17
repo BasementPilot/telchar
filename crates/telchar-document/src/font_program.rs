@@ -3,6 +3,7 @@
 
 use crate::field_font::{FontReader, differences, glyph_character};
 use crate::reader::Document;
+use crate::simple_font::win_ansi_read;
 use crate::standard_fonts as tables;
 use telchar_fonts::{EmbeddedProgram, glyph_name};
 use telchar_syntax::{Dictionary, IndirectBody, Name, Object, Result};
@@ -155,7 +156,7 @@ fn code_names(
         _ => reader.get(&dict, "BaseEncoding")?,
     };
     let mut names = match (base.as_name().map(Name::as_bytes), program) {
-        (Some(b"WinAnsiEncoding"), _) => Some(of_table(tables::WIN_ANSI)),
+        (Some(b"WinAnsiEncoding"), _) => Some(win_ansi_read().map(|(code, c)| (code, name_of(c))).collect()),
         (Some(b"MacRomanEncoding"), _) => Some(of_table(tables::MAC_ROMAN)),
         (Some(b"StandardEncoding"), _) => Some(of_table(tables::STANDARD)),
         (Some(_), _) => None,

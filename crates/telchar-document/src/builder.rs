@@ -27,6 +27,7 @@ use crate::optional::{LayerSet, OptionalContent};
 use crate::output_intent::OutputIntent;
 use crate::page_piece::PagePiece;
 use crate::part::Parts;
+use crate::pdfa::PdfaLevel;
 use crate::presentation::{DocumentView, PageBox, PageView};
 use crate::reader::Document;
 use crate::requirement::Requirement;
@@ -620,9 +621,15 @@ pub struct DocumentBuilder {
     pub(crate) names: Names,
     catalog: Dictionary,
     info: Option<ObjectId>,
+    /// The metadata with their stream, as the application stated them.
+    pub(crate) metadata: Option<(ObjectId, crate::metadata::Metadata)>,
     no_producer: bool,
     /// Whether the file has to follow the rules of PDF/X-4.
     pub(crate) pdfx: bool,
+    /// The level of PDF/A that the file has to follow.
+    pub(crate) pdfa: Option<PdfaLevel>,
+    /// Whether the file has to follow the rules of PDF/UA-2.
+    pub(crate) pdfua: bool,
     outline: Vec<OutlineItem>,
     named_destinations: std::collections::BTreeMap<Vec<u8>, NamedDestination>,
     page_labels: Vec<(usize, PageLabel)>,
@@ -681,6 +688,9 @@ impl DocumentBuilder {
             info: None,
             no_producer: false,
             pdfx: false,
+            pdfa: None,
+            pdfua: false,
+            metadata: None,
             compress: true,
             kerning: true,
             fonts: Vec::new(),
@@ -1349,15 +1359,30 @@ impl DocumentBuilder {
     /// PDF 2.0 `Trapped`.
     ///
     /// Without this, the metadata only name Telchar as the producer, see
-    /// [`DocumentBuilder::omit_producer`].
+    /// [`DocumentBuilder::omit_producer`]. For files of
+    /// [`DocumentBuilder::pdf_a`] and [`DocumentBuilder::pdf_ua2`], the
+    /// identification is added, and PDF/A-4 has no information dictionary.
+    /// Metadata that were set before are replaced.
     pub fn set_metadata(&mut self, metadata: &crate::metadata::Metadata) -> Result<()> {
         if let Some(language) = &metadata.language {
             crate::language::require_identifier(language)?;
         }
+        let stated = metadata;
+        let accessible = self.pdfua.then(|| crate::pdfua::identified(metadata)).transpose()?;
+        let metadata = accessible.as_ref().unwrap_or(metadata);
+        let identified = self.pdfa.map(|level| crate::pdfa::identified(metadata, level)).transpose()?;
+        let metadata = identified.as_ref().unwrap_or(metadata);
         // The metadata stream stays unfiltered so that tools that do not
         // understand PDF can still find the XMP packet.
         let stream = Stream::new(crate::metadata_reader::stream_entries(), metadata.to_xmp().into_bytes());
-        let id = self.writer.add(stream);
+        let id = match &self.metadata {
+            Some((id, _)) => {
+                self.writer.set(*id, stream)?;
+                *id
+            }
+            None => self.writer.add(stream),
+        };
+        self.metadata = Some((id, stated.clone()));
         self.catalog.set("Metadata", id);
         if let Some(lang) = metadata.lang() {
             self.catalog.set("Lang", lang);
@@ -1368,7 +1393,7 @@ impl DocumentBuilder {
         {
             info.get_or_insert_default().set("Trapped", Object::name(trapped.name()));
         }
-        if let Some(info) = info {
+        if let Some(info) = info.filter(|_| self.pdfa.is_none_or(|level| level.part() == 3)) {
             self.set_info(info);
         }
         Ok(())
@@ -1473,9 +1498,18 @@ impl DocumentBuilder {
 
     /// Writes the document, which shall have at least one page.
     pub fn finish(self) -> Result<Vec<u8>> {
-        let pdfx = self.pdfx;
-        let bytes = self.write_file()?;
-        if pdfx { crate::pdfx::complete(bytes) } else { Ok(bytes) }
+        let (pdfx, pdfa, pdfua) = (self.pdfx, self.pdfa, self.pdfua);
+        let mut bytes = self.write_file()?;
+        if pdfx {
+            bytes = crate::pdfx::complete(bytes)?;
+        }
+        if let Some(level) = pdfa {
+            crate::pdfa::require(&bytes, level)?;
+        }
+        if pdfua {
+            crate::pdfua::require(&bytes)?;
+        }
+        Ok(bytes)
     }
 
     fn write_file(mut self) -> Result<Vec<u8>> {
@@ -1552,7 +1586,7 @@ impl DocumentBuilder {
                 return Err(err(format!("the catalog entry {key} is set twice")));
             }
         }
-        if let Some(properties) = self.layers.write()? {
+        if let Some(properties) = self.layers.write(self.pdfa.is_some())? {
             if self.catalog.contains_key("OCProperties") {
                 return Err(err("OCProperties is managed by the builder"));
             }
@@ -1637,7 +1671,7 @@ impl DocumentBuilder {
         copy.writer
             .set(tree, Dictionary::new().with("Type", Object::name("Pages")).with("Kids", kids).with("Count", 1))?;
         let mut catalog = Dictionary::new().with("Type", Object::name("Catalog")).with("Pages", tree);
-        if let Some(properties) = copy.layers.write()? {
+        if let Some(properties) = copy.layers.write(copy.pdfa.is_some())? {
             catalog.set("OCProperties", properties);
         }
         if !self.output_intents.is_empty() {

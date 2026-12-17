@@ -146,6 +146,11 @@ impl EmbeddedProgram {
         self.names.get(name).copied()
     }
 
+    /// The names of the glyphs.
+    pub fn glyph_names(&self) -> impl Iterator<Item = &str> {
+        self.names.keys().map(String::as_str)
+    }
+
     /// The codes of the program itself with the names of their glyphs, for
     /// CFF and Type 1.
     #[must_use]

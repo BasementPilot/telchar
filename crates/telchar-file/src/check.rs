@@ -24,7 +24,7 @@ impl std::fmt::Display for Diagnostic {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Clauses of other documents name the document themselves.
         let document =
-            if self.clause.contains("ISO/TS") || self.clause.starts_with("WTPDF") || self.clause.starts_with("PDF/X") {
+            if self.clause.contains("ISO/TS") || ["WTPDF", "PDF/"].iter().any(|name| self.clause.starts_with(name)) {
                 ""
             } else {
                 "ISO 32000-2 "

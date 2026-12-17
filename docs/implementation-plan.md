@@ -55,7 +55,7 @@ Every limitation in CONFORMANCE.md belongs to a milestone here or to "Left out o
 below. A milestone that closes a gap removes it from the matrix; one that finds a new gap adds it to both.
 A milestone can be split into several commits.
 
-All milestones up to M39 are done, M40 as far as the sources allow, and M41 to M47. What Acrobat Reader confirmed, what it does differently and what could not be tested is in
+All milestones up to M39 are done, M40 and M48 as far as the sources allow, and M41 to M47. What Acrobat Reader confirmed, what it does differently and what could not be tested is in
 [viewers.md](viewers.md).
 
 ### Done: M41 to M45, images of pages (ADR 0034)
@@ -98,11 +98,10 @@ public sources agree (ADR 0033). What is missing needs things that are not here:
 
 - The text of ISO 15930-7:2010, to confirm the rules and to settle the messages in `PdfxReport::unsettled`: signature
   fields, halftones, alternate images, attached files, `AS`, blending colour spaces, annotations in the default bleed,
-  boxes beyond the `CropBox`, invisible text without a font program. Also open: versions of ICC profiles, overprinting
-  with ICC-based CMYK, and which versions a header may have.
+  boxes beyond the `CropBox`, invisible text without a font program, versions of ICC profiles, overprinting with
+  ICC-based CMYK, and print areas. Also open: which versions a header may have.
 - An independent verdict: veraPDF does not check PDF/X and Acrobat Reader has no preflight, so this needs Acrobat Pro or
   pdfToolbox.
-- Checks that can be added without them: X2 in [print-and-invoices.md](print-and-invoices.md).
 
 ### Done: M46, the Arlington PDF Model
 
@@ -123,7 +122,14 @@ from it.
 compensation and, if wanted, with black ink only for grays. The results agree with LittleCMS for six profiles of presses
 (`tools/verify_inks.py`), and the example `inks.pdf` has no messages from `check_pdfx`.
 
-### Next: M48 to M50, from a comparison with OpenPDF 4
+### Done: M48, PDF/A-3, PDF/A-4 and PDF/UA-2 (ADR 0036)
+
+`DocumentBuilder::pdf_a`, `pdf_ua2` and `follow_pdf_ua2`, `Document::check_pdfa` and `check_pdfua`, the commands `pdfa` and
+`pdfua`, the examples `pdfa3.pdf` and `pdfa4.pdf`. The messages agree with those of veraPDF for all test files and
+examples (`tools/verify_pdfa.py`). Missing for a claim of conformance: the texts of ISO 19005-3, ISO 19005-4 and
+ISO 14289-2.
+
+### Next: M49 and M50, from a comparison with OpenPDF 4
 
 OpenPDF (Java) was built and run in December 2026. Of 16 files that it wrote as PDF/X-4, the 7 sound ones had no
 messages from `telchar pdfx`, and all 9 that break a rule had; OpenPDF itself refused one file. What it can do and Telchar
@@ -131,12 +137,10 @@ cannot is the source of this list. Its code is under the LGPL and MPL and is not
 
 | | Content | Done when |
 |---|---|---|
-| M48 | **PDF/A and PDF/UA.** Writing and checking PDF/A-3 (based on PDF 1.7), PDF/A-4 with 4e and 4f, and PDF/UA-2: identification, extension schemas for XMP, output intent, forbidden features. Open: associated files (14.13) need PDF 2.0 today, but PDF/A-3 permits them in PDF 1.7; whether older levels and PDF/UA-1 are worth it | veraPDF accepts sound files and refuses altered ones |
 | M49 | **ZUGFeRD / Factur-X.** Electronic invoices: a PDF/A-3 file, or PDF/A-4f, which ZUGFeRD 2.6 permits too, with the XML of the invoice attached as associated file, its relationship, and the XMP entries for profile, version and file name with their extension schema. Finding and extracting the XML of existing invoices. The application brings the XML: Telchar neither makes it nor checks its amounts. Needs M48 | veraPDF accepts the files as PDF/A-3 and PDF/A-4f; a free validator for ZUGFeRD accepts it with a sample invoice; invoices of other programs are read, among them all 65 samples of ZUGFeRD 2.6 (local tests) |
 | M50 | **Pages and text of existing files.** Merging, splitting and reordering, with resources, links, outlines, layers, fields and structure; text of a page with positions (9.10) | Compared with pypdf, qpdf, MuPDF and pdfminer |
 
 **What to build for PDF/X-4 and ZUGFeRD, step by step, and what is not needed:** [print-and-invoices.md](print-and-invoices.md).
-For ZUGFeRD only PDF/A-3 and PDF/A-4f of M48 are necessary.
 
 Found with the samples of ZUGFeRD 2.6 (`spec/zugferd/`), all of which veraPDF accepts as PDF/A-3, to be solved in M49:
 
@@ -144,7 +148,7 @@ Found with the samples of ZUGFeRD 2.6 (`spec/zugferd/`), all of which veraPDF ac
   rightly, but listing the files stops with an error. It shall return the files and report the fault.
 - All 65 name each attached file twice in `AF` of the catalog. The XML of such a file is one invoice, not two.
 
-Before M48 and M49: which texts are available (ISO 19005-3 and -4, ISO 14289-2; the ZUGFeRD specification is in
+Before M49: which texts are available (the ZUGFeRD specification is in
 `spec/zugferd/`) and under which terms, also for using its samples as fixtures. Without a text, the same holds as for PDF/X-4: no claim of conformance.
 
 Without a date: PDF/X-6; XFDF; barcodes; GIF, BMP and TIFF as input; Brotli and encryption for recipients with ML-KEM, both

@@ -36,6 +36,7 @@ const INTENT: &str = "PDF/X-4 output intent";
 const BOXES: &str = "PDF/X-4 page boxes";
 const INTERACTION: &str = "PDF/X-4 interaction";
 const FORBIDDEN: &str = "PDF/X-4 forbidden features";
+const COLOR: &str = "PDF/X-4 colour";
 
 fn err(m: impl Into<String>) -> Error {
     Error::new(ErrorKind::InvalidDocument, m)
@@ -136,8 +137,8 @@ impl Document<'_> {
     /// the [module](crate::pdfx)). [`Document::check`] examines what applies
     /// to all PDF files.
     ///
-    /// Not checked: the version of ICC profiles, overprinting with ICC-based
-    /// CMYK, and whether fonts contain every glyph that is shown.
+    /// Not examined are entries that only a program for PDF 1.7 or later knows
+    /// and that do not change what is printed.
     #[must_use]
     pub fn check_pdfx(&self) -> PdfxReport {
         let mut report = PdfxReport::default();
@@ -165,6 +166,7 @@ impl Document<'_> {
             }
         }
         self.pdfx_interaction(&mut push, &mut ask);
+        self.pdfx_preferences(&mut ask);
         self.pdfx_objects(&mut push, &mut ask);
         report
     }
@@ -362,6 +364,28 @@ impl Document<'_> {
         }
     }
 
+    /// Viewer preferences that choose a page boundary.
+    fn pdfx_preferences(&self, ask: &mut Push<'_>) {
+        let Ok(Some(preferences)) = self.resolved_dictionary(self.catalog(), "ViewerPreferences") else { return };
+        for key in ["ViewArea", "ViewClip", "PrintArea", "PrintClip"] {
+            // The CropBox is the default of all of them (Table 147).
+            let value = preferences.get(key).and_then(|o| self.file().resolve(o).ok()).unwrap_or(Object::Null);
+            if value != Object::Null && value.as_name().is_none_or(|n| *n != "CropBox") {
+                ask(BOXES, format!("{key} in the viewer preferences selects another boundary than the CropBox"));
+            }
+        }
+    }
+
+    /// The version of a stream with an ICC profile that is newer than 4.2.
+    /// PDF 1.6 names ICC.1:2003-09 (4.1); the files that the Ghent Workgroup
+    /// publishes for PDF/X-4 have profiles with the version 4.2, too.
+    fn newer_profile(&self, stream: &telchar_syntax::Stream) -> Option<(u8, u8)> {
+        stream.dict.get_integer("N").filter(|_| !stream.dict.contains_key("Type"))?;
+        let data = self.stream_data(stream).ok()?;
+        let version = (*data.get(8)?, *data.get(9)? >> 4);
+        (data.get(36..40) == Some(b"acsp") && version > (4, 2)).then_some(version)
+    }
+
     /// What a file shall not contain, wherever it is.
     fn pdfx_objects(&self, push: &mut Push<'_>, ask: &mut Push<'_>) {
         for id in self.file().object_ids() {
@@ -383,6 +407,11 @@ impl Document<'_> {
                 }
                 IndirectBody::Object(_) => continue,
             };
+            if let IndirectBody::Stream(stream) = &body
+                && let Some((major, minor)) = self.newer_profile(stream)
+            {
+                ask(COLOR, format!("{id}: the ICC profile has version {major}.{minor}, which is newer than 4.2"));
+            }
             if dict.contains_key("F") {
                 push(FORBIDDEN, format!("{id}: the data of a stream shall not be in another file"));
             }
@@ -410,7 +439,7 @@ impl Document<'_> {
     }
 
     /// The names of the filters of a stream.
-    fn filter_names(&self, dict: &Dictionary) -> Vec<Name> {
+    pub(crate) fn filter_names(&self, dict: &Dictionary) -> Vec<Name> {
         let Some(filter) = dict.get("Filter").and_then(|f| self.file().resolve(f).ok()) else { return Vec::new() };
         let list = filter.as_array().unwrap_or(std::slice::from_ref(&filter));
         list.iter().filter_map(|f| self.file().resolve(f).ok()?.as_name().cloned()).collect()

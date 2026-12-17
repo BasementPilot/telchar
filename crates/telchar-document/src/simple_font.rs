@@ -18,6 +18,12 @@ fn win_ansi(code: u8) -> Option<char> {
     tables::WIN_ANSI.iter().find(|w| w.0 == code).map(|w| w.1)
 }
 
+/// What a reader takes the codes of `WinAnsiEncoding` for: unused ones are
+/// bullets (Annex D.2, note 3).
+pub(crate) fn win_ansi_read() -> impl Iterator<Item = (u8, char)> {
+    (33..=255).map(|code| (code, '\u{2022}')).chain(tables::WIN_ANSI.iter().copied())
+}
+
 /// A code that is not in use, if possible the one of `WinAnsiEncoding`. The
 /// code 32 is only for spaces, because word spacing applies to it (9.3.3).
 pub(crate) fn free_code(text: &str, is_used: impl Fn(u8) -> bool) -> Option<u8> {
@@ -142,5 +148,17 @@ impl SimpleFont<'_> {
             dict.set("Encoding", encoding);
         }
         doc.set_object(id, dict)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unused_codes_are_bullets() {
+        let read: BTreeMap<u8, char> = win_ansi_read().collect();
+        assert_eq!((read.len(), read[&127], read[&157], read[&149]), (224, '\u{2022}', '\u{2022}', '\u{2022}'));
+        assert_eq!((read[&65], read[&160], read.get(&31)), ('A', ' ', None));
     }
 }

@@ -12,7 +12,7 @@ use crate::cmap::{CMap, to_unicode};
 use crate::decode::decode_stream;
 use crate::drawing::DrawnFont;
 use crate::glyph_font::GlyphFont;
-use crate::simple_font::SimpleFont;
+use crate::simple_font::{SimpleFont, win_ansi_read};
 use crate::standard_fonts as tables;
 use crate::structure::err;
 use crate::text::{EmbeddedFont, FontId, base_font_name, round3};
@@ -303,16 +303,18 @@ impl FontReader<'_, '_> {
             let symbol = symbols.and_then(|s| s.iter().find(|(_, n, ..)| n.as_bytes() == name.as_bytes()));
             symbol.map(|&(.., c, _)| c).or_else(|| glyph_character(name.as_bytes()))
         };
-        let table = |name: Option<&Name>| match name.map(Name::as_bytes) {
-            Some(b"WinAnsiEncoding") => tables::WIN_ANSI,
-            Some(b"MacRomanEncoding") => tables::MAC_ROMAN,
-            _ => tables::STANDARD,
+        let table = |name: Option<&Name>| -> BTreeMap<u8, char> {
+            match name.map(Name::as_bytes) {
+                Some(b"WinAnsiEncoding") => win_ansi_read().collect(),
+                Some(b"MacRomanEncoding") => tables::MAC_ROMAN.iter().copied().collect(),
+                _ => tables::STANDARD.iter().copied().collect(),
+            }
         };
         match self.get(self.dict, "Encoding")? {
             Object::Dictionary(d) => {
                 let mut map = match built_in() {
                     Some(map) => map,
-                    None => table(self.get(&d, "BaseEncoding")?.as_name()).iter().copied().collect(),
+                    None => table(self.get(&d, "BaseEncoding")?.as_name()),
                 };
                 let mut code = 0u8;
                 for item in self.get(&d, "Differences")?.as_array().unwrap_or_default() {
@@ -333,7 +335,7 @@ impl FontReader<'_, '_> {
                 }
                 Ok(map)
             }
-            other => Ok(built_in().unwrap_or_else(|| table(other.as_name()).iter().copied().collect())),
+            other => Ok(built_in().unwrap_or_else(|| table(other.as_name()))),
         }
     }
 

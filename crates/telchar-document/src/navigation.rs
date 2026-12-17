@@ -263,6 +263,9 @@ impl DocumentBuilder {
         if let Some(normal) = self.link_look(link, &mut d)? {
             d.set("AP", self.appearance_dictionary(normal, &link.appearances)?);
         }
+        if self.pdfa.is_some() {
+            d.set("F", flags::PRINT);
+        }
         Ok(d)
     }
 

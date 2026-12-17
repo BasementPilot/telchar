@@ -251,7 +251,12 @@ fn check_version(version: Version, changes: &[(&str, &str)]) -> Vec<String> {
         let object = parse_object(object.as_bytes()).unwrap();
         match (object, data) {
             (Object::Dictionary(dict), Some(data)) => {
-                let data = if data == "ICC" { CMYK.to_vec() } else { data.as_bytes().to_vec() };
+                let data = match data {
+                    "ICC" => CMYK.to_vec(),
+                    "ICC 4.3" => [&CMYK[..8], &[4, 0x30], &CMYK[10..]].concat(),
+                    "FONT" => INTER.to_vec(),
+                    other => other.as_bytes().to_vec(),
+                };
                 file.set(id(number), Stream::new(dict, data)).unwrap();
             }
             (other, _) => file.set(id(number), other).unwrap(),
@@ -505,4 +510,53 @@ fn damaged_content() {
     // Missing resources are no concern of this check.
     assert!(content("/No Do /No gs /No sh /No cs 0 0 9 9 re f", &[]).is_empty());
     assert!(content("Q Q Q 0 0 9 9 re f", &[]).is_empty());
+}
+
+#[test]
+fn versions_of_profiles() {
+    one(&[("\nICC", "\nICC 4.3")], "? colour: 7 0 R: the ICC profile has version 4.3");
+    // Those that Telchar makes are fine.
+    assert_eq!(IccProfile::srgb().unwrap().version(), (4, 1));
+}
+
+#[test]
+fn print_areas() {
+    let preferences = |entry: &str| format!("/Type/Catalog/ViewerPreferences<<{entry}>>");
+    for key in ["ViewArea", "ViewClip", "PrintArea", "PrintClip"] {
+        let trim = preferences(&format!("/{key}/TrimBox"));
+        one(&[("/Type/Catalog", &trim)], &format!("? page boxes: {key} in the viewer preferences"));
+        let crop = preferences(&format!("/{key}/CropBox"));
+        assert_eq!(check(&[("/Type/Catalog", &crop)]), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn newer_entries_that_change_the_print() {
+    let state = |entry: &str| format!("/E<<{entry}>>");
+    uses("/E gs", &[("/E<<>>", &state("/UseBlackPtComp/ON"))], "? graphics states: page 1: a graphics state has the");
+    uses("/E gs", &[("/E<<>>", &state("/HTO[0 0]"))], "the entry HTO of PDF 2.0");
+    assert!(content("/E gs", &[("/E<<>>", &state("/UseBlackPtComp/Default"))]).is_empty());
+}
+
+#[test]
+fn overprinting_with_profiles() {
+    let profile = ("/C/DeviceCMYK", "/C[/ICCBased 7 0 R]");
+    let paint = "/E gs /C cs 1 0 0 0 scn 0 0 9 9 re f";
+    uses(paint, &[profile, ("/E<<>>", "/E<</op true/OPM 1>>")], "? colour: page 1: a path overprints in mode 1");
+    for entries in ["/op true/OPM 0", "/OPM 1", "/OP true/op false/OPM 1"] {
+        assert!(content(paint, &[profile, ("/E<<>>", &format!("/E<<{entries}>>"))]).is_empty(), "{entries}");
+    }
+    // Colours without a profile are the usual case.
+    assert!(content("/E gs 1 0 0 0 k 0 0 9 9 re f", &[("/E<<>>", "/E<</op true/OPM 1>>")]).is_empty());
+}
+
+#[test]
+fn codes_without_glyphs() {
+    let font = "/Type/Font/Subtype/Type1/BaseFont/Helvetica";
+    let embedded = "/Type/Font/Subtype/TrueType/BaseFont/Inter/FirstChar 65/LastChar 65/Widths[700]/Encoding/WinAnsiEncoding\
+                    /FontDescriptor<</Type/FontDescriptor/FontName/Inter/Flags 32/FontFile2 12 0 R>>";
+    let with = |text: &str| content(text, &[(font, embedded), ("", "<<>>\nstream\nFONT")]);
+    assert_eq!(with("BT /F 9 Tf (A) Tj ET"), Vec::<String>::new());
+    let messages = with("BT /F 9 Tf (A\u{1}) Tj ET");
+    assert!(messages.len() == 1 && messages[0].contains("1 codes shown with"), "{messages:?}");
 }

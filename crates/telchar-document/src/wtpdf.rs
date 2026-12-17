@@ -8,6 +8,7 @@
 
 use crate::annotation_writer::flags;
 use crate::attachment::Relationship;
+use crate::font_check::{FontRule, FontRules, UnicodeRule, Uses};
 use crate::form_reader::{rich_text, text_of};
 use crate::geometry::Rect;
 use crate::reader::{Document, PageInfo};
@@ -135,7 +136,23 @@ impl Document<'_> {
 
         self.wtpdf_annotations(tree, pages, level, push)?;
         self.wtpdf_form(push)?;
-        self.wtpdf_fonts(pages, push)?;
+        let mut fonts = Uses::default();
+        self.visit_content(pages, true, &mut fonts);
+        let rules =
+            FontRules { is_smaller_supplement: false, permits_other_subtables: false, unicode: UnicodeRule::Complete };
+        self.check_fonts(&fonts, rules, &mut |rule, message| {
+            let clause = match rule {
+                FontRule::Characters => "WTPDF 8.4.5.3.1",
+                FontRule::CidToGidMap => "WTPDF 8.4.5.3.2",
+                FontRule::CMap => "WTPDF 8.4.5.4",
+                FontRule::Embedding => "WTPDF 8.4.5.5.1",
+                FontRule::Widths => "WTPDF 8.4.5.6",
+                FontRule::TrueType => "WTPDF 8.4.5.7",
+                FontRule::Unicode => "WTPDF 8.4.5.8",
+                FontRule::NotDef | FontRule::Missing => "WTPDF 8.4.5.9",
+            };
+            push(clause, message);
+        })?;
         if accessibility {
             self.wtpdf_layers(push)?;
         }

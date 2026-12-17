@@ -242,7 +242,7 @@ impl AttachedFile {
     }
 
     /// The file specification dictionary without `EF` (Table 43).
-    fn specification(&self, version: Version) -> Result<Dictionary> {
+    fn specification(&self, has_relationship: bool) -> Result<Dictionary> {
         if self.name.is_empty() {
             return Err(err("a file needs a name"));
         }
@@ -278,7 +278,7 @@ impl AttachedFile {
         if self.volatile {
             d.set("V", true);
         }
-        if version >= Version::PDF_2_0 {
+        if has_relationship {
             d.set("AFRelationship", Name::new(self.relationship.name().as_bytes().to_vec())?);
         }
         Ok(d)
@@ -341,7 +341,7 @@ impl DocumentBuilder {
     /// [`PageBuilder::add_file_attachment`](crate::PageBuilder::add_file_attachment),
     /// or associate it with content.
     pub fn add_file(&mut self, file: &AttachedFile) -> Result<FileId> {
-        let mut spec = file.specification(self.version())?;
+        let mut spec = file.specification(self.version() >= Version::PDF_2_0 || self.pdfa.is_some())?;
         let mut complete = true;
         if let Location::Embedded(data) = &file.location {
             let stream = file.stream(data, self.compress())?;
@@ -434,7 +434,8 @@ impl DocumentBuilder {
     }
 
     pub(crate) fn check_association(&self, file: FileId) -> Result<()> {
-        if self.version() < Version::PDF_2_0 {
+        // PDF/A-3 has associated files as an extension of PDF 1.7.
+        if self.version() < Version::PDF_2_0 && self.pdfa.is_none() {
             return Err(err("associated files require PDF 2.0 (14.13)"));
         }
         if !self.file(file)? {
@@ -938,13 +939,13 @@ mod tests {
 
     #[test]
     fn names_in_specifications() {
-        let d = AttachedFile::embedded("in/out ä.txt", "").specification(Version::PDF_2_0).unwrap();
+        let d = AttachedFile::embedded("in/out ä.txt", "").specification(true).unwrap();
         assert_eq!(d.get("F"), Some(&PdfString::literal("in\\/out ä.txt".as_bytes()).into()));
-        let d = AttachedFile::external("../data/a.csv").specification(Version::PDF_1_7).unwrap();
+        let d = AttachedFile::external("../data/a.csv").specification(false).unwrap();
         assert_eq!(d.get("F"), Some(&PdfString::literal("../data/a.csv").into()));
         assert!(!d.contains_key("AFRelationship"));
-        let d = AttachedFile::url("https://example.com/ä").specification(Version::PDF_2_0).unwrap();
+        let d = AttachedFile::url("https://example.com/ä").specification(true).unwrap();
         assert_eq!(d.get("F"), Some(&PdfString::literal("https://example.com/%C3%A4").into()));
-        assert!(AttachedFile::embedded("", "").specification(Version::PDF_2_0).is_err());
+        assert!(AttachedFile::embedded("", "").specification(true).is_err());
     }
 }

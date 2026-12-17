@@ -6,6 +6,11 @@
 //! telchar wtpdf <file>     check, plus the machine-checkable rules of
 //!                           Well-Tagged PDF 1.0 for accessibility
 //! telchar pdfx <file>      the known rules of PDF/X-4 for print production
+//! telchar pdfa <file> [--level 3b|3u|4|4e|4f]
+//!                           the rules of PDF/A for long-term preservation, for
+//!                           the level that the file claims or another one
+//! telchar pdfua <file>     the machine-checkable rules of PDF/UA-2 for
+//!                           accessibility
 //! telchar tags <file>      the structure tree (tagged PDF)
 //! telchar pages <file>     page boxes and rotation
 //! telchar objects <file>   every indirect object
@@ -74,7 +79,8 @@ use telchar::document::{AllowedChanges, SignatureKind, SignatureReport, TimeSour
 use telchar::document::{
     AnnotationInfo, ChoiceKind, CollectionFile, CollectionValue, Document, Fdf, FdfScripts, FieldInfo, FieldSelection,
     FieldType, FieldValue, FileEntry, IccProfile, Measure, MediaInfo, MultimediaKind, NameTree, PageBox, PageInfo,
-    Permissions, PieceInfo, Redacted, RedactionOptions, StructureKid, ViewInfo, WtpdfLevel, XmpProperty, XmpValue,
+    PdfaLevel, Permissions, PieceInfo, Redacted, RedactionOptions, StructureKid, ViewInfo, WtpdfLevel, XmpProperty,
+    XmpValue,
 };
 use telchar::file::{CryptMethod, Random, SecurityHandler};
 use telchar::fonts::Font;
@@ -102,7 +108,7 @@ fn main() -> ExitCode {
         redaction = redaction.decrypt();
     }
     let switches = ["--transparent", "--print", "--proof", "--guidelines", "--no-annotations"].map(flag);
-    let mut options = [const { None }; 12];
+    let mut options = [const { None }; 13];
     let names = [
         "--password",
         "--key",
@@ -116,6 +122,7 @@ fn main() -> ExitCode {
         "--box",
         "--cmyk",
         "--plates",
+        "--level",
     ];
     for (name, value) in names.into_iter().zip(&mut options) {
         if let Some(at) = args.iter().position(|a| a == name) {
@@ -127,11 +134,11 @@ fn main() -> ExitCode {
             args.remove(at);
         }
     }
-    let [password, key, trust, folder, output, font, page, dpi, fit, page_box, cmyk, plates] = options;
+    let [password, key, trust, folder, output, font, page, dpi, fit, page_box, cmyk, plates, level] = options;
     let password = password.or_else(|| std::env::var("TELCHAR_PASSWORD").ok()).unwrap_or_default();
     let (Some(command), Some(path)) = (args.first(), args.get(1)) else {
         eprintln!(
-            "usage: telchar <info|check|wtpdf|pdfx|tags|pages|objects|metadata|names|files|collection|layers|parts|requirements|measures|annotations|media|actions|fields|fill|export|import|redact|render|signatures> <file.pdf> [<name>=<value>...|<data.fdf>] [--password <password>] [--key <file>] [--trust <certificates.pem>] [--extract <folder>] [--output <file.pdf>] [--font <file>]"
+            "usage: telchar <info|check|wtpdf|pdfx|pdfa|pdfua|tags|pages|objects|metadata|names|files|collection|layers|parts|requirements|measures|annotations|media|actions|fields|fill|export|import|redact|render|signatures> <file.pdf> [<name>=<value>...|<data.fdf>] [--password <password>] [--key <file>] [--trust <certificates.pem>] [--extract <folder>] [--output <file.pdf>] [--font <file>]"
         );
         return ExitCode::from(2);
     };
@@ -175,6 +182,8 @@ fn main() -> ExitCode {
         Ok(result)
     } else if command == "redact" {
         redact(&bytes, &access, output.as_deref(), &redaction)
+    } else if command == "pdfa" {
+        pdfa(&bytes, &access, level.as_deref())
     } else if command == "export" {
         export(&bytes, &access, output.as_deref())
     } else if command == "import" {
@@ -189,6 +198,26 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// Checks the rules of PDF/A.
+fn pdfa(bytes: &[u8], access: &Access, level: Option<&str>) -> telchar::Result<ExitCode> {
+    let doc = access.open(bytes)?;
+    let levels = [PdfaLevel::A3b, PdfaLevel::A3u, PdfaLevel::A4, PdfaLevel::A4e, PdfaLevel::A4f];
+    let named = |name: &str| levels.into_iter().find(|l| l.to_string().strip_prefix("PDF/A-") == Some(name));
+    let Some(level) = level.map_or_else(|| doc.pdfa_level(), named) else {
+        eprintln!("error: the file claims no level of PDF/A that is known here: use --level 3b, 3u, 4, 4e or 4f");
+        return Ok(ExitCode::from(2));
+    };
+    let problems = doc.check_pdfa(level);
+    for d in &problems {
+        println!("{d}");
+    }
+    if problems.is_empty() {
+        println!("no problems found for {level}");
+        println!("note: the rules are those of veraPDF, not from the text of ISO 19005");
+    }
+    Ok(if problems.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(1) })
 }
 
 /// The options of the command `render`.
@@ -804,15 +833,19 @@ fn run(
             println!("metadata:  {}", if doc.metadata_xml()?.is_some() { "XMP stream" } else { "none" });
             Ok(ExitCode::SUCCESS)
         }
-        "check" | "wtpdf" => {
-            let diags = if command == "wtpdf" { doc.check_wtpdf(WtpdfLevel::Accessibility) } else { doc.check() };
+        "check" | "wtpdf" | "pdfua" => {
+            let diags = match command {
+                "wtpdf" => doc.check_wtpdf(WtpdfLevel::Accessibility),
+                "pdfua" => doc.check_pdfua(),
+                _ => doc.check(),
+            };
             for d in &diags {
                 println!("{d}");
             }
             if diags.is_empty() {
                 println!("no problems found");
-                if command == "wtpdf" {
-                    println!("note: many WTPDF requirements need human judgement and are not checked");
+                if command != "check" {
+                    println!("note: many requirements need human judgement and are not checked");
                 }
                 Ok(ExitCode::SUCCESS)
             } else {

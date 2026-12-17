@@ -41,7 +41,7 @@ pub mod namespace {
     pub const XML: &str = "http://www.w3.org/XML/1998/namespace";
 
     /// Prefixes that files usually have for them.
-    pub(super) const PREFIXES: [(&str, &str); 16] = [
+    pub(super) const PREFIXES: [(&str, &str); 23] = [
         (DC, "dc"),
         (XMP, "xmp"),
         (XMP_RIGHTS, "xmpRights"),
@@ -57,6 +57,13 @@ pub mod namespace {
         (PDFD, "pdfd"),
         ("http://www.aiim.org/pdfa/ns/id/", "pdfaid"),
         ("http://www.aiim.org/pdfua/ns/id/", "pdfuaid"),
+        ("http://www.npes.org/pdfx/ns/id/", "pdfxid"),
+        ("http://www.aiim.org/pdfa/ns/extension/", "pdfaExtension"),
+        ("http://www.aiim.org/pdfa/ns/schema#", "pdfaSchema"),
+        ("http://www.aiim.org/pdfa/ns/property#", "pdfaProperty"),
+        ("http://www.aiim.org/pdfa/ns/type#", "pdfaType"),
+        ("http://www.aiim.org/pdfa/ns/field#", "pdfaField"),
+        ("urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#", "fx"),
         (RDF, "rdf"),
     ];
 }
@@ -205,7 +212,7 @@ impl XmpProperty {
         Ok(Self { namespace: namespace.into(), name: name.to_owned(), value: value.into(), qualifiers: Vec::new() })
     }
 
-    fn known(namespace: &str, name: &str, value: XmpValue) -> Self {
+    pub(crate) fn known(namespace: &str, name: &str, value: XmpValue) -> Self {
         Self { namespace: namespace.into(), name: name.to_owned(), value, qualifiers: Vec::new() }
     }
 

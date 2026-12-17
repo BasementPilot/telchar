@@ -279,6 +279,10 @@ pub fn adler32(data: &[u8]) -> u32 {
 }
 
 /// Decodes a zlib stream (RFC 1950): header, deflate data, Adler-32.
+///
+/// A wrong checksum is an error. A missing one is not, because the deflate
+/// data say themselves where they end: there are PDF files whose streams stop
+/// there.
 pub fn decode_zlib(data: &[u8], max_output: usize) -> Result<Vec<u8>> {
     let [cmf, flg, ..] = *data else { return Err(err("truncated zlib header")) };
     if cmf & 0x0F != 8 || cmf >> 4 > 7 {
@@ -291,9 +295,9 @@ pub fn decode_zlib(data: &[u8], max_output: usize) -> Result<Vec<u8>> {
         return Err(err("zlib preset dictionaries are not permitted"));
     }
     let (out, used) = inflate(&data[2..], max_output)?;
-    let tail = data.get(2 + used..2 + used + 4).ok_or_else(|| err("missing Adler-32 checksum"))?;
-    let expected = u32::from_be_bytes([tail[0], tail[1], tail[2], tail[3]]);
-    if adler32(&out) != expected {
+    if let Some(&[a, b, c, d]) = data.get(2 + used..2 + used + 4)
+        && adler32(&out) != u32::from_be_bytes([a, b, c, d])
+    {
         return Err(err("Adler-32 checksum mismatch"));
     }
     Ok(out)
@@ -332,6 +336,9 @@ mod tests {
         assert!(decode_zlib(&hex("78bb"), LIMIT).is_err(), "preset dictionary");
         assert!(decode_zlib(&hex("789ccb48cdc9c90700062c0216"), LIMIT).is_err(), "checksum");
         assert!(decode_zlib(&hex("789ccb48cdc9c907"), LIMIT).is_err(), "truncated data");
+        for without in ["789ccb48cdc9c90700", "789ccb48cdc9c90700062c"] {
+            assert_eq!(decode_zlib(&hex(without), LIMIT).unwrap(), b"hello", "missing checksum");
+        }
     }
 
     #[test]

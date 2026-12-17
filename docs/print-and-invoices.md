@@ -9,13 +9,13 @@ Last checked against the code on 2026-12-17.
 | Step | Needed for | State | Blocked by |
 |---|---|---|---|
 | X1 Rules of PDF/X-4 from public sources | PDF/X-4 | done (M40, ADR 0033) | — |
-| X2 Checks that are known to be missing | PDF/X-4 | open | partly the text of ISO 15930-7 |
+| X2 Checks that were known to be missing | PDF/X-4 | done (M48) | — |
 | X3 RGB to CMYK (M47) | PDF/X-4, convenience | done (ADR 0035) | — |
 | X4 Comparison with the standard and a preflight program | claim of conformance | open | ISO 15930-7:2010; Acrobat Pro or pdfToolbox |
 | A1 Read attachments of faulty files | ZUGFeRD, reading | open | — |
-| A2 Associated files in PDF 1.7 | PDF/A-3 | open | — |
-| A3 XMP extension schemas, prefix `fx` | PDF/A-3, ZUGFeRD | open | — |
-| A4 PDF/A-3 and PDF/A-4f: writing and checking (first half of M48) | ZUGFeRD | open | A2, A3 |
+| A2 Associated files in PDF 1.7 | PDF/A-3 | done (M48) | — |
+| A3 XMP extension schemas, prefix `fx` | PDF/A-3, ZUGFeRD | done (M48) | — |
+| A4 PDF/A-3 and PDF/A-4f: writing and checking (first half of M48) | ZUGFeRD | done (M48, ADR 0036) | — |
 | Z1 Reading invoices (M49) | ZUGFeRD | open | A1 |
 | Z2 Writing invoices (M49) | ZUGFeRD | open | A4 |
 | Z3 Checking invoices (M49) | ZUGFeRD | open | Z1, A4 |
@@ -32,7 +32,7 @@ PDF/A-4, 4e, PDF/UA-2 and the older levels are **not** needed for ZUGFeRD and co
 paint, spot colours, embedded fonts, graphics states, interaction, forbidden features. Of 16 files written by OpenPDF,
 the 7 sound ones got no message and the 9 faulty ones all did.
 
-### X2: checks that are missing
+### X2: checks that were missing (done)
 
 1. **Glyphs missing in embedded fonts:** for each code that is shown, the program shall have a glyph other than
    `.notdef`. `font_program` finds glyphs of codes. The same check is needed for PDF/A (A4), so write it once, outside of `pdfx`.

@@ -40,6 +40,7 @@ pub mod collection_reader;
 pub mod color;
 pub mod color_reader;
 pub mod content;
+mod content_use;
 pub mod conversion;
 pub mod decode;
 pub mod drawing;
@@ -50,6 +51,7 @@ pub mod fdf;
 pub mod fdf_exchange;
 mod field_font;
 pub mod fields;
+mod font_check;
 mod font_program;
 pub mod form;
 mod form_check;
@@ -87,6 +89,10 @@ pub mod output_intent;
 pub mod page_piece;
 pub mod part;
 pub mod pattern;
+pub mod pdfa;
+mod pdfa_content;
+mod pdfa_syntax;
+pub mod pdfua;
 pub mod pdfx;
 mod pdfx_content;
 pub mod presentation;
@@ -123,10 +129,10 @@ mod type3_check;
 pub mod verify;
 pub mod view3d;
 pub mod wtpdf;
-mod wtpdf_fonts;
 mod wtpdf_table;
 mod xml;
 pub mod xmp;
+mod xmp_schema;
 
 pub use action::{
     Action, DocumentEvent, EcmaScript, EmbeddedStep, FieldEvent, HideTarget, LayerChange, NamedAction, PageEvent,
@@ -224,6 +230,7 @@ pub use output_intent::{OutputIntent, OutputIntentSubtype, ProfileReference, Spe
 pub use page_piece::{PagePiece, PieceInfo};
 pub use part::{DocumentPart, PartId, PartInfo, PartTree, PartValue};
 pub use pattern::{TilingPattern, TilingType};
+pub use pdfa::PdfaLevel;
 pub use pdfx::PdfxReport;
 pub use presentation::{
     Article, ArticleId, Duplex, Guideline, Motion, PageBox, PageLayout, PageMode, PresentationStep, PrintScaling,
@@ -263,3 +270,4 @@ pub use view3d::{
 };
 pub use wtpdf::WtpdfLevel;
 pub use xmp::{Xmp, XmpItem, XmpProperty, XmpValue};
+pub use xmp_schema::{XmpCategory, XmpPropertyDescription, XmpSchema, XmpTypeDescription};

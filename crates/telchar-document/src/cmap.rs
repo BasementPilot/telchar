@@ -21,6 +21,29 @@ const COLLECTIONS: [(&str, &[&str]); 5] = [
     ("KR", &[]),
 ];
 
+/// The character collection of a predefined CMap (Table 116) other than those
+/// for identity: its ordering and supplement, as the CMap files state them.
+pub(crate) fn collection_of(name: &[u8]) -> Option<(&'static str, i64)> {
+    let of = |(_, prefixes): &&(&str, &[&str])| prefixes.iter().any(|p| name.starts_with(p.as_bytes()));
+    let (ordering, _) = COLLECTIONS.iter().find(of)?;
+    let starts = |prefixes: &[&str]| prefixes.iter().any(|p| name.starts_with(p.as_bytes()));
+    let supplement = match *ordering {
+        "GB1" if starts(&["GBK2K-", "UniGB-UTF16-"]) => 6,
+        "GB1" if starts(&["UniGB-"]) => 4,
+        "GB1" if starts(&["GBK"]) => 2,
+        "CNS1" if starts(&["UniCNS-UTF16-"]) => 7,
+        "CNS1" if starts(&["HKscs-"]) => 6,
+        "CNS1" if starts(&["UniCNS-"]) => 3,
+        "Japan1" if starts(&["UniJIS-UTF16-"]) => 7,
+        "Japan1" if starts(&["UniJIS-"]) => 4,
+        "Japan1" if starts(&["90ms", "Ext-"]) => 2,
+        "Japan1" => 1,
+        "Korea1" if starts(&["KSCms-", "UniKS-"]) => 1,
+        _ => 0,
+    };
+    Some((ordering, supplement))
+}
+
 /// CMaps that are based on others (`UseCMap`), one after the other.
 const MAX_DEPTH: usize = 8;
 
