@@ -79,6 +79,7 @@ fn bad(message: impl Into<String>) -> Error {
 
 /// The value of a property.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum XmpValue {
     /// Text, which can stand for a number, a date and so on.
     Text(String),

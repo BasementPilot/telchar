@@ -16,6 +16,7 @@ use telchar_syntax::{
 
 /// A name tree of the name dictionary (Table 32).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[non_exhaustive]
 pub enum NameTree {
     /// `Dests`: named destinations.
     Destinations,

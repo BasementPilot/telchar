@@ -20,6 +20,7 @@ use telchar_syntax::{Dictionary, Object, ObjectId, Result};
 
 /// The conformance levels of WTPDF 1.0 (6.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WtpdfLevel {
     /// Conformance level for reuse (6.1.2).
     Reuse,

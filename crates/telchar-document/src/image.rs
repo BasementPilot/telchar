@@ -17,6 +17,7 @@ use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Object, ObjectI
 
 /// An image ready to be embedded.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum ImageSource {
     /// Decoded samples (from PNG or built in memory).
     Raw(Image),

@@ -44,6 +44,7 @@ const MAX_FIELDS: usize = 1_000_000;
 
 /// The value of a field in an FDF file.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FdfValue {
     /// The text of a text field, or the selected option of a choice field.
     /// Empty if there is no value.

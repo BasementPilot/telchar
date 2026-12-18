@@ -42,6 +42,7 @@ use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, Result, encode_
 
 /// The kind of rich media (Tables 342 and 343).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RichMediaKind {
     /// 3D artwork.
     Artwork,

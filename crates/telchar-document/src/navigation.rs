@@ -99,6 +99,7 @@ impl View {
 
 /// What a link or outline item points to.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum Target {
     /// An explicit destination in this document.
     Destination(Destination),

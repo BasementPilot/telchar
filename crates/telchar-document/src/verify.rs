@@ -22,6 +22,7 @@ use telchar_syntax::{Dictionary, IndirectBody, Name, Object, ObjectId, PdfDate, 
 
 /// The types of signatures (12.8.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SignatureKind {
     /// An approval signature.
     Approval,
@@ -103,6 +104,7 @@ pub struct VerificationOptions {
 
 /// Where the time of a check comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TimeSource {
     /// The time of verification; nothing proves an earlier one.
     Verification,

@@ -26,6 +26,7 @@ use telchar_syntax::{Dictionary, Name, Object, Result, decode_text_string, encod
 /// A feature that a document needs (Table 275).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(clippy::upper_case_acronyms)]
+#[non_exhaustive]
 pub enum RequirementKind {
     /// Showing the list of layers, and actions that switch them.
     Layers,

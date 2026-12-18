@@ -37,6 +37,7 @@ const CLAUSE: &str = "14.13";
 
 /// How much of an invoice the XML contains.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
 pub enum InvoiceProfile {
     /// Only what is needed to book the invoice. Under the German VAT law,
     /// this is not an electronic invoice.

@@ -29,6 +29,7 @@ pub struct TrailerInfo {
 
 /// How cross-reference information and objects are stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum XrefMode {
     /// A classic cross-reference table and trailer (7.5.4, 7.5.5).
     #[default]

@@ -85,6 +85,7 @@ fn strings(doc: &Document<'_>, object: &Object) -> Option<[Vec<u8>; 2]> {
 
 /// Whether a file is the target of a reference (14.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TargetMatch {
     /// It is, in the version that the reference was made for.
     Same,

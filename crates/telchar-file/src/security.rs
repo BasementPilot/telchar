@@ -26,6 +26,7 @@ pub(crate) fn invalid(message: impl Into<String>) -> Error {
 
 /// How a crypt filter encrypts data (Table 25 `CFM`, Table 26).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum CryptMethod {
     /// Not encrypted.
     Identity,
@@ -134,6 +135,7 @@ impl Permissions {
 
 /// What somebody needs to open a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SecurityHandler {
     /// A password (7.6.4).
     Standard,
@@ -210,6 +212,7 @@ impl EncryptionInfo {
 
 /// The encryption of new files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum EncryptionAlgorithm {
     /// AES-256 in CBC mode: `AESV3`, `V` 5, `R` 6 (PDF 2.0).
     #[default]

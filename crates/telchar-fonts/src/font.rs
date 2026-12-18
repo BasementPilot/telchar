@@ -69,6 +69,7 @@ impl Permissions {
 
 /// The outline technology of a font program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Outlines {
     /// TrueType outlines (`glyf`/`loca`); embedded as FontFile2 (Table 124).
     TrueType,

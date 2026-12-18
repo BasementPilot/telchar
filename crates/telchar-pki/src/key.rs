@@ -9,6 +9,7 @@ use telchar_crypto::{Hash, Random};
 
 /// A signature algorithm of ISO 32000-2 Table 260 and ISO/TS 32002.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SignatureAlgorithm {
     /// RSA with the padding of PKCS #1 v1.5.
     RsaPkcs1(Hash),
@@ -185,6 +186,7 @@ pub fn hash_name(hash: Hash) -> &'static str {
 
 /// A public key.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PublicKey {
     /// RSA.
     Rsa(rsa::PublicKey),
@@ -341,6 +343,7 @@ fn parse_ecdsa(bytes: &[u8]) -> Result<ecdsa::Signature> {
 
 /// A private key.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum PrivateKey {
     /// RSA.
     Rsa(Box<rsa::PrivateKey>),

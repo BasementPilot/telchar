@@ -72,6 +72,7 @@ pub struct ConfigurationInfo {
 
 /// What an annotation plays or shows.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum MultimediaKind {
     /// A screen annotation: what the actions of the document can play in it,
     /// in the order in which viewers try it.

@@ -1,25 +1,19 @@
 # Releasing
 
-Nothing has been released yet. This is what a release takes. Publishing to
-crates.io is permanent: versions can be yanked, but not deleted.
+This is what a release takes. Publishing to crates.io is permanent: versions can
+be yanked, but not deleted.
 
-## Before the first release
-
-1. Look through the API once more. Before 1.0, changes that break programs need
-   a new minor version (0.2.0). Open questions:
-   - 205 public enumerations are exhaustive, so a new variant breaks programs.
-     Those that describe what was read should be `#[non_exhaustive]`; those
-     with a closed list in the standard need not be.
-   - About 490 functions return a `Result` without a section `# Errors`.
-2. Check with `cargo publish --workspace --dry-run` that the names of the crates
-   are free on crates.io.
+Before 1.0, changes that break programs need a new minor version (0.2.0). New
+variants do not break programs if the enumeration is `#[non_exhaustive]`, as
+those are that are likely to grow.
 
 ## Each release
 
 1. All checks of AGENTS.md pass, also those in `tools/`.
 2. Set the version in `[workspace.package]` and `[workspace.dependencies]`. The
    producer of PDF files contains it: run the examples again.
-3. Change "Unreleased" in CHANGELOG.md to `## [0.1.0] - <date>`.
+3. In CHANGELOG.md, add `## [0.1.0] - <date>` below "Unreleased" and its link at
+   the end. The section becomes the text of the release on GitHub.
 4. `cargo publish --workspace --dry-run`, then, with the approval of the
    owner, `cargo publish --workspace`.
 5. Tag the commit (`v0.1.0`) and push the tag: `release.yml` builds the program

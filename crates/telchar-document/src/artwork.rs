@@ -47,6 +47,7 @@ use telchar_syntax::{Dictionary, Object, ObjectId, PdfString, Result, encode_tex
 
 /// The format of a model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ArtworkFormat {
     /// Universal 3D (ECMA-363).
     U3d,

@@ -300,6 +300,7 @@ impl StampName {
 
 /// What a rubber stamp shows (12.5.6.12).
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum Stamp {
     /// Text in a frame, scaled to the rectangle.
     Text {
@@ -505,6 +506,7 @@ pub enum AnnotationBlend {
 
 /// The type of an annotation, with the entries specific to it.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum AnnotationKind {
     /// A sticky note (12.5.6.4). It keeps its size and orientation when the
     /// page is magnified or rotated.

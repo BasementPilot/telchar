@@ -6,6 +6,7 @@ use telchar_syntax::{Error, ErrorKind, Result};
 
 /// What the samples of a pixel are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PngColor {
     /// One byte.
     Gray,

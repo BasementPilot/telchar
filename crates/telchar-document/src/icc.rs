@@ -53,6 +53,7 @@ pub struct IccProfile {
 
 /// The transfer curve of a generated profile: device value to linear light.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum ToneCurve {
     /// `Y = X^gamma`
     Gamma(f64),

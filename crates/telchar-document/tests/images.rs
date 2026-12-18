@@ -357,7 +357,7 @@ fn inline_images_round_trip() {
             ImageSource::Jpeg { data, .. } => assert_eq!(&image.data, data),
             ImageSource::Fax { data, .. } => assert_eq!(&image.data, data),
             ImageSource::Jbig2(jbig2) => assert_eq!(image.data, jbig2.data),
-            ImageSource::Jpeg2000 { .. } => panic!("no inline image"),
+            _ => panic!("no inline image"),
         }
     }
     assert!(found[8].dict.contains_key("DecodeParms") && found[8].data.len() < 200);

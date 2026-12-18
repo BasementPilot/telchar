@@ -370,6 +370,7 @@ pub enum PrintState {
 
 /// An attribute object (14.7.6, 14.8.5).
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum Attributes {
     /// Owner `Layout`.
     Layout(Box<Layout>),

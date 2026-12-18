@@ -56,6 +56,7 @@ use telchar_syntax::{Error, ErrorKind, ObjectId, Result};
 
 /// How large a picture is.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum Size {
     /// Pixels per inch of the page.
     Dpi(f64),
@@ -83,6 +84,7 @@ pub struct RenderFont {
 
 /// What a picture is for. It decides which annotations and layers are there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Purpose {
     /// The page as viewers show it.
     #[default]

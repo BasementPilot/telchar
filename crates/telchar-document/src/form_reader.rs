@@ -51,6 +51,7 @@ impl Form {
 
 /// The type of an existing field.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum FieldType {
     /// A text field.
     Text {

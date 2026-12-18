@@ -55,6 +55,7 @@ fn err(m: impl Into<String>) -> Error {
 /// The accessible level PDF/A-3a is not here: for accessible files there is
 /// PDF/UA.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
 pub enum PdfaLevel {
     /// PDF/A-3b, based on PDF 1.7: the look is preserved. Files of any
     /// format can be embedded.

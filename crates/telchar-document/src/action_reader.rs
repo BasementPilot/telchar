@@ -14,6 +14,7 @@ const MAX_SEQUENCE: usize = 10_000;
 
 /// What triggers an action.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ActionPlace {
     /// Opening the document (`OpenAction`).
     Open,

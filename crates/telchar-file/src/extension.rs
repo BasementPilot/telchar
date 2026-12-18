@@ -127,6 +127,7 @@ impl DeveloperExtension {
 
 /// An extension of PDF 2.0 that ISO published as a technical specification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum IsoExtension {
     /// ISO/TS 32001: SHA-3 and SHAKE256.
     HashAlgorithms,

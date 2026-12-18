@@ -61,6 +61,7 @@ impl<'a> Reader<'a> {
 
 /// What the samples of a channel are (I.5.3.6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum JpxChannelKind {
     /// A colour component; the first one is 0.
     Color(u16),
@@ -89,6 +90,7 @@ pub struct JpxChannel {
 
 /// How a file specifies its colour space (I.5.3.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum JpxColorSpace {
     /// The number of a colour space: 16 is sRGB, 17 gray with the tone curve of
     /// sRGB, 18 sYCC. Files for PDF may also have 12, CMYK, and others.

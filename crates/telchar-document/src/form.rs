@@ -452,6 +452,7 @@ pub struct PushButton {
 
 /// The type of a field with its value.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum FieldKind {
     /// Text.
     Text(TextField),

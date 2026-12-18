@@ -30,6 +30,7 @@ pub(crate) fn invalid(message: impl Into<String>) -> Error {
 
 /// The format of a signature value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum SignatureFormat {
     /// `ETSI.CAdES.detached` (PAdES), introduced with PDF 2.0.
     #[default]
@@ -52,6 +53,7 @@ impl SignatureFormat {
 
 /// How the signer proved to the application who they are (`Prop_AuthType`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AuthenticationMethod {
     /// A number.
     Pin,

@@ -97,7 +97,8 @@ After each meaningful increment:
 6. Regenerate examples: `cargo run -p telchar --example <name>` and verify:
    `python -I tools/verify_pdf.py <png-dir> examples/output/*.pdf`
    (development only; MuPDF and pypdf act as independent readers)
-7. Update CONFORMANCE.md, ROADMAP.md, docs/implementation-plan.md, CHANGELOG.md
+7. Update CONFORMANCE.md, ROADMAP.md, docs/implementation-plan.md, CHANGELOG.md (short, for users;
+   `docs/development-log.md` has the steps until 0.1.0)
 
 Every feature needs positive, negative, edge-case and error tests, using the
 specification's own examples where it has them. Put clause references in

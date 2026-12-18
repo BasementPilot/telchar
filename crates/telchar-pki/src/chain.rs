@@ -11,6 +11,7 @@ use crate::{Certificate, Time, oid, policy};
 
 /// What the end certificate is used for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Purpose {
     /// Signing documents.
     Signing,

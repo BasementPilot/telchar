@@ -547,6 +547,7 @@ fn format_converted(value: f64, formats: &[NumberFormat]) -> Option<String> {
 /// The coordinate system of a region of a page, an image or a form
 /// (Table 266).
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum Measure {
     /// Perpendicular, linear axes.
     Rectilinear(RectilinearMeasure),

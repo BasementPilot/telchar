@@ -511,6 +511,7 @@ fn print_report(report: &SignatureReport, with_trust: bool) {
         TimeSource::Verification => "now",
         TimeSource::SignatureTimeStamp => "time-stamp of the signature",
         TimeSource::DocumentTimeStamp => "document time-stamp",
+        _ => "another source",
     };
     println!("  trusted: {} (on {}, {source})", if report.is_trusted() { "yes" } else { "NO" }, report.time);
     if let Some(validation) = &report.validation {
@@ -541,6 +542,7 @@ fn describe_measure(measure: &Measure) -> String {
             format!("{system}, {}", positions.join(" "))
         }
         Measure::Other(subtype) => format!("type {}", printable(subtype)),
+        _ => "unknown".into(),
     }
 }
 
@@ -689,6 +691,7 @@ fn print_field(field: &FieldInfo) {
         FieldType::Choice { .. } => "combo box",
         FieldType::Button => "push-button",
         FieldType::Signature => "signature",
+        _ => "unknown type",
     };
     print!("{} ({kind}", printable(&field.name));
     for (set, text) in [
@@ -953,6 +956,7 @@ fn run(
                     match e.handler {
                         SecurityHandler::Standard => print!(", revision {}", e.revision),
                         SecurityHandler::PublicKey => print!(", for holders of certificates"),
+                        _ => print!(", unknown handler"),
                     }
                     println!(", opened as {:?}", e.access);
                     println!("allowed:   {}", allowed(e.allowed()));
@@ -1325,6 +1329,7 @@ fn run(
                             }
                             print_views(views, None);
                         }
+                        _ => println!("page {}, other media {title}", index + 1),
                     }
                 }
             }

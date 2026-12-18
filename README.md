@@ -3,6 +3,8 @@
 *Born in Franconia. Forged in Rust.*
 
 [![CI](https://github.com/BasementPilot/telchar/actions/workflows/ci.yml/badge.svg)](https://github.com/BasementPilot/telchar/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/telchar.svg)](https://crates.io/crates/telchar)
+[![docs.rs](https://img.shields.io/docsrs/telchar)](https://docs.rs/telchar)
 ![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-blue)
 ![License: MIT or Apache-2.0](https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-blue)
 
@@ -13,8 +15,8 @@ Telchar writes, reads, checks, changes, signs and draws PDF files, as a library
 and on the command line. The code is safe, stable Rust with **zero third-party
 dependencies**: fonts, compression, images and cryptography are part of it.
 
-> **Status:** not released yet. Telchar is new and not widely used, and its API
-> can still change. What cannot be done fails with a clear error instead of a
+> **Status:** 0.1, the first release. Telchar is new and not widely used, its
+> cryptography has not been audited, and its API can still change. What cannot be done fails with a clear error instead of a
 > wrong result. [CONFORMANCE.md](CONFORMANCE.md) says clause by clause what is
 > done and what is not; Telchar does **not** claim conformance.
 
@@ -33,11 +35,17 @@ dependencies**: fonts, compression, images and cryptography are part of it.
 
 ## Installation
 
-Until the first release, from GitHub:
+The library:
 
 ```text
-cargo add telchar --git https://github.com/BasementPilot/telchar
-cargo install telchar-cli --git https://github.com/BasementPilot/telchar
+cargo add telchar
+```
+
+The program, from source or as a file from the
+[releases](https://github.com/BasementPilot/telchar/releases):
+
+```text
+cargo install telchar-cli
 ```
 
 Rust 1.88 or later is needed. Telchar also compiles for `wasm32-unknown-unknown`.
@@ -89,7 +97,7 @@ fn main() -> telchar::Result<()> {
 }
 ```
 
-More: the [guide](crates/telchar/src/guide.md), and
+More: the [guide](https://docs.rs/telchar/latest/telchar/guide/), and
 [examples](crates/telchar/examples) for each area. One of them,
 [letter.rs](crates/telchar/examples/letter.rs), makes an accessible letter with
 an invoice over several pages. Run it with `cargo run -p telchar --example letter`.

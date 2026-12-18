@@ -438,6 +438,7 @@ pub enum MediaSource {
 
 /// The data of a clip, or a part of another clip (13.2.4).
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum MediaClipKind {
     /// Media clip data (Table 285).
     Data {
@@ -879,6 +880,7 @@ pub struct MediaRendition {
 
 /// A single medium, or a choice (13.2.3).
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum RenditionKind {
     /// A media rendition (Table 282).
     Media(Box<MediaRendition>),

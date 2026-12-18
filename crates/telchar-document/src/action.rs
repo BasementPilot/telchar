@@ -36,6 +36,7 @@ use telchar_syntax::{Dictionary, Object, ObjectId, PdfString, Result, encode_tex
 /// Something that happens when a link, a button or an outline item is
 /// activated, or when an event occurs.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum Action {
     /// Goes to a place in this document (12.6.4.2) or opens a URI (12.6.4.8).
     Go(Target),
