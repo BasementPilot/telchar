@@ -39,7 +39,8 @@ that, for an accessible letter with an invoice over several pages.
 - [Examples](crates/telchar/examples), one for each area; run one with
   `cargo run -p telchar --example letter`. They write to `examples/output/`.
 - The documentation of the API: `cargo doc --workspace --no-deps --open`
-- The program: `cargo run -p telchar-cli -- check file.pdf`
+- The program: `cargo run -p telchar-cli -- --help` lists its commands, such as
+  `check`, `text`, `render`, `assemble` and `repair`
 - [How it is built](docs/architecture.md) and [why](docs/decisions)
 
 Rust 1.88 or later is needed.

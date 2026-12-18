@@ -1,94 +1,10 @@
-//! `telchar`: inspect and check PDF files.
+//! `telchar`: inspect, check and change PDF files.
 //!
-//! ```text
-//! telchar info <file>      version, objects, pages
-//! telchar check <file>     conformance diagnostics (exit code 1 if any)
-//! telchar wtpdf <file>     check, plus the machine-checkable rules of
-//!                           Well-Tagged PDF 1.0 for accessibility
-//! telchar pdfx <file>      the known rules of PDF/X-4 for print production
-//! telchar pdfa <file> [--level 3b|3u|4|4e|4f]
-//!                           the rules of PDF/A for long-term preservation, for
-//!                           the level that the file claims or another one
-//! telchar invoice <file> [--output <file.xml>]
-//!                           the electronic invoice (ZUGFeRD, Factur-X) with
-//!                           its profile, and the rules for the PDF file;
-//!                           writes the XML, whose amounts are not checked
-//! telchar pdfua <file>     the machine-checkable rules of PDF/UA-2 for
-//!                           accessibility
-//! telchar tags <file>      the structure tree (tagged PDF)
-//! telchar pages <file>     page boxes and rotation
-//! telchar objects <file>   every indirect object
-//! telchar metadata <file>  the metadata (XMP) of the document and of objects,
-//!                           private data of applications, and extensions
-//! telchar names <file>     the named objects, pages and templates
-//! telchar files <file> [--extract <folder>]
-//!                           attached files; writes them to the folder
-//! telchar collection <file>
-//!                           the collection (portfolio): fields, folders, files
-//! telchar layers <file>    the layers (optional content) and their states
-//! telchar parts <file>     the document parts with their metadata
-//! telchar requirements <file>
-//!                           what the file requires of programs
-//! telchar measures <file>  the scales of drawings and the positions of maps
-//! telchar annotations <file>
-//!                           the annotations of each page
-//! telchar media <file>     sound, video and 3D artwork, with the views;
-//!                           `files --extract` writes the files
-//! telchar actions <file>   what the file does when it is opened, printed,
-//!                           clicked and so on, with its scripts; nothing
-//!                           is executed
-//! telchar fields <file>    the form fields with their values
-//! telchar fill <file> <name>=<value>... --output <new file> [--font <file>]
-//!                           fills in the form. Check boxes are "on" or
-//!                           "off"; repeat a name to select several options;
-//!                           an empty value clears a field. The font is for
-//!                           characters that the form's fonts do not have
-//! telchar export <file> --output <new file.fdf>
-//!                           writes form data and annotations as FDF file
-//! telchar import <file> <data.fdf> --output <new file> [--font <file>]
-//!                           takes over form data and annotations
-//! telchar text <file> [--page <number>] [--annotations] [--positions]
-//!                           the text of the pages, also of annotations and
-//!                           form fields if wanted; with --positions a line
-//!                           for each word: page, area and text
-//! telchar assemble <file>[=<pages>]... --output <new file>
-//!                 [--remove-signatures] [--decrypt]
-//!                           a new document with the pages of one or several
-//!                           others, all or such as "1-3,7,12-", in this order
-//! telchar repair <file> --output <new file>
-//!                           a file that can be read, if the structure of this
-//!                           one is damaged, and what was wrong
-//! telchar redact <file> --output <new file> [--remove-signatures]
-//!                 [--remove-undecodable-images] [--decrypt]
-//!                           removes what the redaction annotations mark and
-//!                           lists where the removed text still occurs (exit
-//!                           code 1 if it does)
-//! telchar render <file> [--page <number>] [--dpi <number> | --fit <width>x<height>]
-//!                 [--box media|crop|bleed|trim|art] [--transparent]
-//!                 [--font <file>] [--cmyk <profile.icc>] [--output <picture.png>]
-//!                 [--print] [--proof] [--guidelines] [--no-annotations]
-//!                           draws a page (the first one, 96 dpi) as PNG file
-//!                           and lists what it does not show exactly. The
-//!                           font is for text whose font is not embedded,
-//!                           the profile for DeviceCMYK without output intent.
-//!                           --print shows the annotations and layers of the
-//!                           printed page, --proof what overprints, and
-//!                           --guidelines the page boundaries
-//! telchar render <file> --plates <folder> [...]
-//!                           writes a PNG file for each ink of the page
-//! telchar signatures <file> [--trust <certificates.pem>]
-//!                           checks the signatures (exit code 1 unless all
-//!                           are valid and, with --trust, trusted)
-//! ```
-//!
-//! `--password <password>` opens an encrypted file. Other users of the
-//! computer may be able to see command lines; alternatively set the
-//! environment variable `TELCHAR_PASSWORD`.
-//!
-//! `--key <file>` opens a file that is encrypted for the holder of a
-//! certificate. The file contains the private key and the certificate, in PEM
-//! or PKCS #12; the password is the one of this file.
+//! `telchar --help` lists the commands, and `telchar help <command>` explains
+//! one of them. The texts are in `help.rs`.
 #![forbid(unsafe_code)]
+
+mod help;
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -108,6 +24,11 @@ use telchar::syntax::{IndirectBody, Object, decode_text_string, read_text_string
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("--version" | "-V") => return show(help::VERSION),
+        Some("--help" | "-h" | "help") => return show_help(args.get(1)),
+        _ => {}
+    }
     let mut flag = |name: &str| {
         let before = args.len();
         args.retain(|a| a != name);
@@ -156,10 +77,16 @@ fn main() -> ExitCode {
     }
     let [password, key, trust, folder, output, font, page, dpi, fit, page_box, cmyk, plates, level] = options;
     let password = password.or_else(|| std::env::var("TELCHAR_PASSWORD").ok()).unwrap_or_default();
-    let (Some(command), Some(path)) = (args.first(), args.get(1)) else {
-        eprintln!(
-            "usage: telchar <info|check|wtpdf|pdfx|pdfa|invoice|pdfua|tags|pages|objects|metadata|names|files|collection|layers|parts|requirements|measures|annotations|media|actions|fields|fill|export|import|text|assemble|repair|redact|render|signatures> <file.pdf> [<name>=<value>...|<data.fdf>] [--password <password>] [--key <file>] [--trust <certificates.pem>] [--extract <folder>] [--output <file.pdf>] [--font <file>]"
-        );
+    let Some(command) = args.first() else {
+        eprint!("{}", help::overview());
+        return ExitCode::from(2);
+    };
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        return show_help(Some(command));
+    }
+    let Some(known) = help::find(command) else { return unknown(command) };
+    let Some(path) = args.get(1) else {
+        eprint!("error: `telchar {command}` needs a file\n{}", known.usage());
         return ExitCode::from(2);
     };
     if command == "assemble" {
@@ -235,6 +162,26 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// Writes a text to the standard output.
+fn show(text: &str) -> ExitCode {
+    // The reader of a pipe may have seen enough.
+    let _ = std::io::stdout().write_all(text.as_bytes());
+    ExitCode::SUCCESS
+}
+
+/// Shows the help about a command, or about the program.
+fn show_help(command: Option<&String>) -> ExitCode {
+    match command.filter(|c| !c.starts_with('-')) {
+        None => show(&help::overview()),
+        Some(name) => help::find(name).map_or_else(|| unknown(name), |c| show(&c.help())),
+    }
+}
+
+fn unknown(command: &str) -> ExitCode {
+    eprintln!("error: there is no command `{command}`; `telchar --help` lists them");
+    ExitCode::from(2)
 }
 
 /// Checks the rules of PDF/A.

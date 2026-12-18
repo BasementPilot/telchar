@@ -1,0 +1,250 @@
+//! What `telchar --help` shows: the commands and their options.
+
+/// A command of the program.
+pub(crate) struct Command {
+    pub(crate) name: &'static str,
+    /// What follows the name.
+    arguments: &'static str,
+    /// One line for the list of commands.
+    summary: &'static str,
+    /// Further lines for the help about this command.
+    details: &'static str,
+}
+
+const fn command(name: &'static str, arguments: &'static str, summary: &'static str, details: &'static str) -> Command {
+    Command { name, arguments, summary, details }
+}
+
+/// The commands in the order of the list, in groups with a title.
+pub(crate) const GROUPS: [(&str, &[Command]); 4] = [
+    (
+        "Look at a file",
+        &[
+            command("info", "<file>", "version, pages, encryption and document information", ""),
+            command(
+                "text",
+                "<file> [--page <number>] [--annotations] [--positions]",
+                "the text of the pages",
+                "--page <number>  only this page\n\
+                 --annotations    also the text of annotations and form fields\n\
+                 --positions      a line for each word: page, area and text",
+            ),
+            command(
+                "render",
+                "<file> [options]",
+                "draw a page as PNG picture",
+                "Draws the first page with 96 dpi to page.png, unless options say otherwise,\n\
+                 and lists what the picture does not show exactly.\n\n\
+                 --output <picture.png>  the new file\n\
+                 --page <number>         the page\n\
+                 --dpi <number>          the resolution\n\
+                 --fit <width>x<height>  the largest size in pixels, instead of --dpi\n\
+                 --box <box>             the area: media, crop, bleed, trim or art\n\
+                 --transparent           without white paper\n\
+                 --no-annotations        without annotations and form fields\n\
+                 --print                 annotations and layers of the printed page\n\
+                 --proof                 show what overprints\n\
+                 --guidelines            show the page boundaries\n\
+                 --font <file>           for text whose font is not embedded\n\
+                 --cmyk <profile.icc>    for DeviceCMYK without output intent\n\
+                 --plates <folder>       a picture for each ink instead of one picture",
+            ),
+            command("pages", "<file>", "page boxes and rotation", ""),
+            command("tags", "<file>", "the structure tree of a tagged file", ""),
+            command("objects", "<file>", "every indirect object", ""),
+            command(
+                "metadata",
+                "<file>",
+                "metadata (XMP), private data and extensions",
+                "Shows the metadata of the document and of objects, private data of\n\
+                 applications, and the extensions that the file uses.",
+            ),
+            command("names", "<file>", "named objects, pages and templates", ""),
+            command(
+                "files",
+                "<file> [--extract <folder>]",
+                "attached files",
+                "--extract <folder>  write the attached files to this folder",
+            ),
+            command("collection", "<file>", "the collection (portfolio): fields, folders and files", ""),
+            command("layers", "<file>", "layers (optional content) and their states", ""),
+            command("parts", "<file>", "document parts with their metadata", ""),
+            command("requirements", "<file>", "what the file requires of programs", ""),
+            command("measures", "<file>", "scales of drawings and positions of maps", ""),
+            command("annotations", "<file>", "annotations of each page", ""),
+            command(
+                "media",
+                "<file>",
+                "sound, video and 3D artwork",
+                "Also lists the views of 3D artwork. `telchar files <file> --extract <folder>`\n\
+                 writes the files.",
+            ),
+            command(
+                "actions",
+                "<file>",
+                "what the file does when it is opened, clicked and so on",
+                "Also shows scripts. Nothing is executed.",
+            ),
+        ],
+    ),
+    (
+        "Check a file (exit code 1 if there are problems)",
+        &[
+            command("check", "<file>", "the rules of PDF 2.0 (ISO 32000-2)", ""),
+            command(
+                "pdfa",
+                "<file> [--level 3b|3u|4|4e|4f]",
+                "PDF/A for long-term preservation",
+                "--level <level>  this level instead of the one that the file claims\n\n\
+                 The rules are those of veraPDF, not from the text of ISO 19005.",
+            ),
+            command(
+                "pdfua",
+                "<file>",
+                "PDF/UA-2 for accessibility",
+                "Covers the rules that a program can check. Many others need human judgement.",
+            ),
+            command(
+                "wtpdf",
+                "<file>",
+                "Well-Tagged PDF 1.0 for accessibility",
+                "Covers the rules that a program can check. Many others need human judgement.",
+            ),
+            command(
+                "pdfx",
+                "<file>",
+                "PDF/X-4 for print production",
+                "The rules come from public sources, not from the text of ISO 15930-7.",
+            ),
+            command(
+                "invoice",
+                "<file> [--output <file.xml>]",
+                "electronic invoice (ZUGFeRD, Factur-X)",
+                "Shows the profile and checks the rules for the PDF file. The amounts in the\n\
+                 invoice are not checked.\n\n\
+                 --output <file.xml>  write the XML of the invoice",
+            ),
+            command(
+                "signatures",
+                "<file> [--trust <certificates.pem>]",
+                "the signatures",
+                "The exit code is 0 only if all signatures are valid and, with --trust,\n\
+                 trusted.\n\n\
+                 --trust <certificates.pem>  the certificates to trust",
+            ),
+        ],
+    ),
+    (
+        "Forms",
+        &[
+            command("fields", "<file>", "form fields with their values", ""),
+            command(
+                "fill",
+                "<file> <name>=<value>... --output <new file> [--font <file>]",
+                "fill in a form",
+                "Check boxes are \"on\" or \"off\". Repeat a name to select several options. An\n\
+                 empty value clears a field.\n\n\
+                 --output <new file>  the filled in form\n\
+                 --font <file>        for characters that the fonts of the form do not have",
+            ),
+            command(
+                "export",
+                "<file> --output <new file.fdf>",
+                "write form data and annotations as FDF file",
+                "--output <new file.fdf>  the new file",
+            ),
+            command(
+                "import",
+                "<file> <data.fdf> --output <new file> [--font <file>]",
+                "take over form data and annotations of an FDF file",
+                "--output <new file>  the filled in form\n\
+                 --font <file>        for characters that the fonts of the form do not have",
+            ),
+        ],
+    ),
+    (
+        "Make a new file (the old one is not changed)",
+        &[
+            command(
+                "assemble",
+                "<file>[=<pages>]... --output <new file> [options]",
+                "merge, split and reorder pages of one or several files",
+                "Pages are all, or such as \"1-3,7,12-\", in this order:\n\
+                 telchar assemble a.pdf=1-3 b.pdf --output new.pdf\n\n\
+                 --output <new file>  the new file\n\
+                 --remove-signatures  permit that signatures are lost\n\
+                 --decrypt            permit that the new file is not encrypted",
+            ),
+            command(
+                "redact",
+                "<file> --output <new file> [options]",
+                "remove what redaction annotations mark",
+                "Lists where the removed text still occurs, with exit code 1 if it does.\n\n\
+                 --output <new file>          the new file\n\
+                 --remove-undecodable-images  remove marked images as a whole if their data\n                             \
+                 are damaged\n\
+                 --remove-signatures          permit that signatures are lost\n\
+                 --decrypt                    permit that the new file is not encrypted",
+            ),
+            command(
+                "repair",
+                "<file> --output <new file>",
+                "make a file with a damaged structure readable",
+                "Also says what was wrong.\n\n\
+                 --output <new file>  the new file",
+            ),
+        ],
+    ),
+];
+
+/// The version of the program.
+pub(crate) const VERSION: &str = concat!("telchar ", env!("CARGO_PKG_VERSION"), "\n");
+
+const ENCRYPTED: &str = "\
+Encrypted files:
+  --password <password>  the password. Others on the computer may see it in the
+                         command line; the variable TELCHAR_PASSWORD is safer
+  --key <file>           private key and certificate (PEM or PKCS #12) for files
+                         that are encrypted for their holder; the password is
+                         then the one of this file
+";
+
+pub(crate) fn find(name: &str) -> Option<&'static Command> {
+    GROUPS.iter().flat_map(|(_, commands)| *commands).find(|c| c.name == name)
+}
+
+/// The help about the program.
+pub(crate) fn overview() -> String {
+    let mut out = String::from(
+        "Telchar reads, checks, changes and draws PDF files.\n\n\
+         Usage: telchar <command> <file> [options]\n",
+    );
+    for (title, commands) in GROUPS {
+        out.push_str(&format!("\n{title}:\n"));
+        for c in commands {
+            out.push_str(&format!("  {:<13} {}\n", c.name, c.summary));
+        }
+    }
+    out.push_str(&format!(
+        "\n{ENCRYPTED}\n\
+         `telchar help <command>` explains a command, `telchar --version` shows the version.\n\
+         Exit codes: 0 if all is well, 1 if problems were found, 2 for errors.\n"
+    ));
+    out
+}
+
+impl Command {
+    /// How the command is called.
+    pub(crate) fn usage(&self) -> String {
+        format!("Usage: telchar {} {}\n", self.name, self.arguments)
+    }
+
+    /// The help about the command.
+    pub(crate) fn help(&self) -> String {
+        let mut out = format!("telchar {}: {}\n\n{}\n", self.name, self.summary, self.usage());
+        if !self.details.is_empty() {
+            out.push_str(&format!("{}\n\n", self.details));
+        }
+        out + ENCRYPTED
+    }
+}
