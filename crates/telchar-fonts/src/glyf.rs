@@ -155,11 +155,13 @@ impl Shape {
     }
 
     /// The record, with coordinates rounded to whole units. `bbox` is
-    /// xMin, yMin, xMax, yMax.
-    pub(crate) fn write(&self, bbox: [i16; 4]) -> Vec<u8> {
+    /// xMin, yMin, xMax, yMax. Fails if a point is too far away for the format,
+    /// or too far from the one before.
+    pub(crate) fn write(&self, bbox: [i16; 4]) -> Result<Vec<u8>> {
+        let too_far = || font_error("the points of a glyph are too far apart");
         let mut out = Vec::new();
         let contours = match self {
-            Self::Simple { ends, .. } if ends.is_empty() => return out,
+            Self::Simple { ends, .. } if ends.is_empty() => return Ok(out),
             Self::Simple { ends, .. } => ends.len() as i16,
             Self::Composite { .. } => -1,
         };
@@ -177,7 +179,7 @@ impl Shape {
                     let at = [round(point.x), round(point.y)];
                     for (axis, out) in [&mut xs, &mut ys].into_iter().enumerate() {
                         let (short, same) = ((2u8 << axis), (16u8 << axis));
-                        match at[axis] - last[axis] {
+                        match at[axis].saturating_sub(last[axis]) {
                             0 => flag |= same,
                             d @ 1..=255 => {
                                 flag |= short | same;
@@ -187,7 +189,7 @@ impl Shape {
                                 flag |= short;
                                 out.push(-d as u8);
                             }
-                            d => out.extend((d as i16).to_be_bytes()),
+                            d => out.extend(i16::try_from(d).map_err(|_| too_far())?.to_be_bytes()),
                         }
                     }
                     last = at;
@@ -199,6 +201,10 @@ impl Shape {
             Self::Composite { components, instructions } => {
                 for c in components {
                     let args = c.args.map(round);
+                    let possible = if c.has_offset() { -32768..=32767 } else { 0..=65535 };
+                    if !args.iter().all(|a| possible.contains(a)) {
+                        return Err(too_far());
+                    }
                     let small = if c.has_offset() { -128..=127 } else { 0..=255 };
                     let is_small = args.iter().all(|a| small.contains(a));
                     out.extend((c.flags & !WORDS | if is_small { 0 } else { WORDS }).to_be_bytes());
@@ -221,7 +227,7 @@ impl Shape {
                 }
             }
         }
-        out
+        Ok(out)
     }
 }
 
@@ -350,14 +356,14 @@ mod tests {
             instructions: vec![1, 2, 3],
             overlap: true,
         };
-        let data = shape.write([1, 2, 3, 4]);
+        let data = shape.write([1, 2, 3, 4]).unwrap();
         assert_eq!(Shape::parse(&data).unwrap(), shape);
         let outline = outline(0, &|_| Ok(&data[..])).unwrap();
         // The second contour has no point on the curve.
         assert_eq!(outline.segments.len(), 3 + 3);
         assert_eq!(outline.segments[3], Segment::Move([15.0, 5.0]));
         assert_eq!(outline.bbox(), Some([0.0, -400.0, 310.0, 10.0]));
-        assert_eq!(Shape::parse(&[]).unwrap().write([0; 4]), []);
+        assert_eq!(Shape::parse(&[]).unwrap().write([0; 4]).unwrap(), []);
         for n in 1..data.len() {
             assert!(Shape::parse(&data[..n]).is_err(), "{n}");
         }
@@ -382,7 +388,7 @@ mod tests {
             ],
             instructions: vec![9],
         };
-        let (square, data) = (square.write([0; 4]), shape.write([0; 4]));
+        let (square, data) = (square.write([0; 4]).unwrap(), shape.write([0; 4]).unwrap());
         assert_eq!(Shape::parse(&data).unwrap(), shape);
         let (points, ends) = flatten(1, &|g| Ok(if g == 0 { &square[..] } else { &data[..] }), 0, &mut 10).unwrap();
         assert_eq!(ends, [4, 8, 12, 16]);
@@ -393,5 +399,23 @@ mod tests {
         assert_eq!((at(13), at(12)), ((310.0, 15.0), (305.0, 15.0)));
         // A glyph that contains itself.
         assert!(outline(0, &|_| Ok(&data[..])).is_err());
+    }
+
+    #[test]
+    fn points_that_the_format_cannot_hold() {
+        let simple = |points: &[(f64, f64)]| {
+            let points: Vec<Point> = points.iter().map(|&(x, y)| point(x, y, true)).collect();
+            Shape::Simple { ends: vec![points.len()], points, instructions: Vec::new(), overlap: false }.write([0; 4])
+        };
+        assert!(simple(&[(-16384.0, 0.0), (16383.0, 0.0)]).is_ok());
+        for points in [[(0.0, 0.0), (40000.0, 0.0)], [(-30000.0, 0.0), (30000.0, 0.0)], [(1e30, 0.0), (-1e30, 0.0)]] {
+            assert!(simple(&points).is_err(), "{points:?}");
+        }
+        let composite = |flags, x| {
+            let component = Component { flags, glyph: 0, args: [x, 0.0], matrix: [1.0, 0.0, 0.0, 1.0] };
+            Shape::Composite { components: vec![component], instructions: Vec::new() }.write([0; 4])
+        };
+        assert!(composite(ARE_OFFSETS, 32767.0).is_ok() && composite(0, 65535.0).is_ok());
+        assert!(composite(ARE_OFFSETS, 32768.0).is_err() && composite(0, -1.0).is_err());
     }
 }

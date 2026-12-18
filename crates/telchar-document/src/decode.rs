@@ -1,6 +1,7 @@
 //! Stream decoding entry point (ISO 32000-2 7.4).
 
-use crate::reader::Document;
+use crate::reader::{Document, PageInfo};
+use telchar_file::PdfFile;
 use telchar_filters::{DecodeLimits, FilterSpec, filter_pipeline};
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Object, ObjectId, Result, Stream};
 
@@ -27,6 +28,16 @@ impl Objects for Document<'_> {
 
     fn body(&self, id: ObjectId) -> Result<Option<IndirectBody>> {
         self.file().get(id)
+    }
+}
+
+impl Objects for PdfFile<'_> {
+    fn follow(&self, object: &Object) -> Result<Object> {
+        self.resolve(object)
+    }
+
+    fn body(&self, id: ObjectId) -> Result<Option<IndirectBody>> {
+        self.get(id)
     }
 }
 
@@ -99,7 +110,39 @@ pub(crate) fn decode_with(objects: &dyn Objects, stream: &Stream) -> Result<Vec<
     telchar_filters::decode_data(&stream.data, &pipeline, &DecodeLimits::default())
 }
 
+/// [`decode_with`] as far as possible, and what is wrong.
+pub(crate) fn decode_damaged_with(objects: &dyn Objects, stream: &Stream) -> (Vec<u8>, Option<Error>) {
+    if stream.is_external() {
+        return (Vec::new(), decode_stream(stream).err());
+    }
+    match resolved_pipeline(objects, &stream.dict, ["Filter", "DecodeParms"]) {
+        Ok(pipeline) => telchar_filters::decode_damaged_data(&stream.data, &pipeline, &DecodeLimits::default()),
+        Err(error) => (Vec::new(), Some(error)),
+    }
+}
+
 impl Document<'_> {
+    /// [`Document::stream_data`] as far as a damaged stream can be decoded, and
+    /// what is wrong with it. This is for showing files.
+    #[must_use]
+    pub fn damaged_stream_data(&self, stream: &Stream) -> (Vec<u8>, Option<Error>) {
+        decode_damaged_with(self, stream)
+    }
+
+    /// [`Document::page_content`] as far as damaged streams can be decoded, and
+    /// what is wrong with them.
+    pub fn damaged_page_content(&self, page: &PageInfo) -> Result<(Vec<u8>, Vec<Error>)> {
+        let mut data = Vec::new();
+        let mut errors = Vec::new();
+        for stream in self.content_streams(page)? {
+            let (part, error) = self.damaged_stream_data(&stream);
+            data.extend_from_slice(&part);
+            data.push(b'\n');
+            errors.extend(error);
+        }
+        Ok((data, errors))
+    }
+
     /// The decoded data of a stream of this document, for example the samples
     /// of an image. The filters and their parameters can be indirect objects
     /// (7.4.1), among them the global segments of JBIG2 data (7.4.7).

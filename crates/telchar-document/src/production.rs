@@ -13,7 +13,7 @@ use crate::reader::{Document, PageInfo};
 use crate::tags::Push;
 use telchar_file::Version;
 use telchar_syntax::{
-    Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result, decode_text_string, encode_text_string,
+    Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result, encode_text_string, read_text_string,
 };
 
 fn bad(m: impl Into<String>) -> Error {
@@ -222,7 +222,7 @@ impl Document<'_> {
             group.ok_or_else(|| bad("Pages of a separation shall contain pages of the document (Table 400)"))?;
         let colorant = match get("DeviceColorant")? {
             Object::Name(name) => String::from_utf8_lossy(name.as_bytes()).into_owned(),
-            Object::String(name) => decode_text_string(name.as_bytes())?.text,
+            Object::String(name) => read_text_string(name.as_bytes()),
             _ => return Err(bad("DeviceColorant shall be a name or a string (Table 400)")),
         };
         let color_space = match d.get("ColorSpace") {
@@ -269,7 +269,7 @@ impl Document<'_> {
         };
         let style = match stream.dict.get("MarkStyle").map(|o| self.file().resolve(o)).transpose()? {
             None | Some(Object::Null) => None,
-            Some(Object::String(s)) => Some(decode_text_string(s.as_bytes())?.text),
+            Some(Object::String(s)) => Some(read_text_string(s.as_bytes())),
             Some(_) => return Err(bad("MarkStyle shall be a text string (Table 399)")),
         };
         Ok(MarkDetails { style, colorants: self.colorants(&stream.dict)? })

@@ -11,7 +11,13 @@ fn err(message: impl Into<String>) -> Error {
 /// final digit is followed by an assumed 0, and any other byte is an error.
 /// Data ending without `>` is accepted as ending at EOD.
 pub fn decode_ascii_hex(data: &[u8]) -> Result<Vec<u8>> {
-    let mut out = Vec::with_capacity(data.len() / 2);
+    let mut out = Vec::new();
+    ascii_hex_into(data, &mut out).map(|()| out)
+}
+
+/// What comes before an error is in `out`.
+pub(crate) fn ascii_hex_into(data: &[u8], out: &mut Vec<u8>) -> Result<()> {
+    out.reserve(data.len() / 2);
     let mut high: Option<u8> = None;
     for &b in data {
         if b == b'>' {
@@ -29,7 +35,7 @@ pub fn decode_ascii_hex(data: &[u8]) -> Result<Vec<u8>> {
     if let Some(h) = high {
         out.push(h << 4);
     }
-    Ok(out)
+    Ok(())
 }
 
 /// Encodes data for ASCIIHexDecode, with a line break every 64 digits and `>` as EOD.
@@ -54,7 +60,13 @@ pub fn encode_ascii_hex(data: &[u8]) -> Vec<u8> {
 /// groups whose value exceeds 2^32 - 1, `z` inside a group, a final partial
 /// group of one character, and `~` not followed by `>`.
 pub fn decode_ascii85(data: &[u8]) -> Result<Vec<u8>> {
-    let mut out = Vec::with_capacity(data.len() * 4 / 5);
+    let mut out = Vec::new();
+    ascii85_into(data, &mut out).map(|()| out)
+}
+
+/// What comes before an error is in `out`.
+pub(crate) fn ascii85_into(data: &[u8], out: &mut Vec<u8>) -> Result<()> {
+    out.reserve(data.len() * 4 / 5);
     let mut group = [0u8; 5];
     let mut n = 0usize;
     let mut i = 0usize;
@@ -99,7 +111,7 @@ pub fn decode_ascii85(data: &[u8]) -> Result<Vec<u8>> {
             out.extend_from_slice(&value.to_be_bytes()[..n - 1]);
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 fn group_value(group: &[u8; 5]) -> Result<u32> {

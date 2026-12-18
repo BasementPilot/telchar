@@ -611,6 +611,9 @@ impl Comparison<'_, '_> {
             return Ok(false);
         }
         let (Ok(Some(old)), Ok(Some(new))) = (signed.structure(), current.structure()) else { return Ok(false) };
+        if !old.problems.is_empty() || !new.problems.is_empty() {
+            return Ok(false);
+        }
         if old.root != new.root {
             return Ok(false);
         }

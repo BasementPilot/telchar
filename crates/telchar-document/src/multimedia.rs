@@ -5,13 +5,12 @@
 use crate::annotation::AnnotationId;
 use crate::annotation_reader::{annotation_list, text};
 use crate::attachment::FileEntry;
-use crate::decode::decode_stream;
 use crate::geometry::Rect;
 use crate::names::NameTree;
 use crate::navigation::read_tree;
 use crate::reader::{Document, PageInfo};
 use crate::structure::err;
-use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, Result, Stream, decode_text_string};
+use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, Result, Stream, read_text_string};
 use std::collections::BTreeSet;
 
 /// How many renditions and clips are followed, so that damaged files do not
@@ -166,7 +165,7 @@ impl Document<'_> {
     pub fn renditions(&self) -> Result<Vec<(String, Vec<MediaInfo>)>> {
         let mut out = Vec::new();
         for (name, value) in self.name_tree(NameTree::Renditions)? {
-            out.push((decode_text_string(&name)?.text, self.media_of(&value)?));
+            out.push((read_text_string(&name), self.media_of(&value)?));
         }
         Ok(out)
     }
@@ -273,7 +272,7 @@ impl Document<'_> {
     /// The file with 3D artwork, as it is in the document.
     pub fn artwork_data(&self, artwork: &ArtworkInfo) -> Result<Vec<u8>> {
         match self.stream_object(artwork.stream)? {
-            Some((_, stream)) => decode_stream(&stream),
+            Some((_, stream)) => self.stream_data(&stream),
             None => Err(err(format!("the 3D artwork {} is not a stream (13.6.3)", artwork.stream))),
         }
     }
@@ -308,7 +307,7 @@ impl Document<'_> {
         Ok(match self.file().resolve(value)? {
             Object::Integer(index) => usize::try_from(index).ok().filter(|i| *i < views.len()),
             Object::String(name) => {
-                let name = decode_text_string(name.as_bytes())?.text;
+                let name = read_text_string(name.as_bytes());
                 views.iter().position(|v| *v.internal_name.as_ref().unwrap_or(&v.name) == name)
             }
             Object::Name(name) if name == "F" && !views.is_empty() => Some(0),
@@ -332,7 +331,7 @@ impl Document<'_> {
         let Some(tree) = content.get("Assets") else { return Ok(out) };
         for (key, value) in read_tree(self.file(), tree, false)? {
             let Object::String(key) = key else { continue };
-            out.push((decode_text_string(key.as_bytes())?.text, self.file_entry(&value)?));
+            out.push((read_text_string(key.as_bytes()), self.file_entry(&value)?));
         }
         Ok(out)
     }

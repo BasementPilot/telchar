@@ -11,6 +11,36 @@ use crate::tags::Push;
 use telchar_file::{DeveloperExtension, Version};
 use telchar_syntax::{Dictionary, IndirectBody, Object, Result, decode_text_string};
 
+/// Entries that are text strings in all dictionaries that have them as a
+/// string. `Lang` and others have checks of their own.
+const TEXT_ENTRIES: [&str; 25] = [
+    "ActualText",
+    "Alt",
+    "Author",
+    "CA",
+    "Contents",
+    "Creator",
+    "Desc",
+    "E",
+    "Info",
+    "Keywords",
+    "NM",
+    "OutputCondition",
+    "Phoneme",
+    "Producer",
+    "RC",
+    "Reason",
+    "Subj",
+    "Subject",
+    "T",
+    "TM",
+    "TU",
+    "Title",
+    "UF",
+    "AC",
+    "Location",
+];
+
 /// The type of an entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -187,6 +217,47 @@ impl Document<'_> {
             let clause = if number_tree { "7.9.7" } else { "7.9.6" };
             // Trees that cannot be read are reported by those who need them.
             let _ = walk_tree(self.file(), root, number_tree, &mut |note| push(clause, format!("{key}: {note}")));
+        }
+    }
+
+    /// Text strings (7.9.2.2) that cannot be decoded completely. The names of
+    /// the entries say that they are text wherever they occur as a string.
+    pub(crate) fn check_text_strings(&self, push: &mut Push<'_>) {
+        let mut look = |place: &str, object: &Object| {
+            let mut open = vec![object];
+            while let Some(object) = open.pop() {
+                let dict = match object {
+                    Object::Array(items) => {
+                        open.extend(items);
+                        continue;
+                    }
+                    Object::Dictionary(dict) => dict,
+                    _ => continue,
+                };
+                for (key, value) in dict.iter() {
+                    let Object::String(text) = value else {
+                        open.push(value);
+                        continue;
+                    };
+                    let is_signature = *key == "Contents" && dict.contains_key("ByteRange");
+                    if TEXT_ENTRIES.iter().any(|name| *key == **name)
+                        && !is_signature
+                        && let Err(error) = decode_text_string(text.as_bytes())
+                    {
+                        push("7.9.2.2", format!("{key:?} of {place}: {}", error.message));
+                    }
+                }
+            }
+        };
+        look("the trailer", &Object::Dictionary(self.file().trailer().clone()));
+        for id in self.file().object_ids() {
+            match self.file().get(id) {
+                Ok(Some(IndirectBody::Object(object))) => look(&format!("object {id}"), &object),
+                Ok(Some(IndirectBody::Stream(stream))) => {
+                    look(&format!("object {id}"), &Object::Dictionary(stream.dict));
+                }
+                _ => {}
+            }
         }
     }
 

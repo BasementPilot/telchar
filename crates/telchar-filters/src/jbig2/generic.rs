@@ -6,6 +6,9 @@ use crate::ccitt::decode_mmr;
 use crate::mq::{Context, MqDecoder};
 use telchar_syntax::Result;
 
+/// After how many pixels of a row decoding stops if the data have ended.
+const LONG_ROW: usize = 1 << 16;
+
 /// The place of an adaptive pixel of a template, relative to the current
 /// pixel.
 pub(super) type Place = (i8, i8);
@@ -118,6 +121,10 @@ pub(super) fn decode_generic(
             }
         }
         for x in 0..width {
+            // Rows can be very long.
+            if x % LONG_ROW == LONG_ROW - 1 && mq.is_over() {
+                return Err(bad("the arithmetic coded data end too early"));
+            }
             let mut context = 0;
             for (window, (dy, first, last)) in windows.iter_mut().zip(template.rows) {
                 let next = match dy {
@@ -222,6 +229,9 @@ pub(super) fn decode_refinement(
             predicted ^= mq.decode(&mut contexts[typical]) == 1;
         }
         for x in 0..width as i64 {
+            if x % LONG_ROW as i64 == LONG_ROW as i64 - 1 && mq.is_over() {
+                return Err(bad("the arithmetic coded data end too early"));
+            }
             let (rx, ry) = (x.saturating_sub(dx), y.saturating_sub(dy));
             let at = |(dx, dy): &(i64, i64)| reference.get(rx.saturating_add(*dx), ry.saturating_add(*dy));
             let mut value = None;

@@ -335,7 +335,7 @@ impl Document<'_> {
     ) -> Result<()> {
         let is = |names: &[&str]| annotation.get_name("Subtype").is_some_and(|s| names.iter().any(|n| *s == **n));
         let contents = match annotation.get("Contents").map(|o| self.file().resolve(o)).transpose()? {
-            Some(Object::String(text)) => Some(telchar_syntax::decode_text_string(text.as_bytes())?.text),
+            Some(Object::String(text)) => Some(telchar_syntax::read_text_string(text.as_bytes())),
             _ => None,
         };
         let described = contents.as_ref().is_some_and(|c| !c.trim().is_empty());
@@ -392,7 +392,7 @@ impl Document<'_> {
             push("WTPDF 8.10.1", format!("{label} shall enclose at most one widget annotation"));
         }
         let described = match widget.get("Contents").map(|o| self.file().resolve(o)).transpose()? {
-            Some(Object::String(text)) => !telchar_syntax::decode_text_string(text.as_bytes())?.text.trim().is_empty(),
+            Some(Object::String(text)) => !telchar_syntax::read_text_string(text.as_bytes()).trim().is_empty(),
             _ => false,
         };
         let labelled = tree.child_elements(owner).any(|i| tree.elements[i].standard == Some(T::Lbl));

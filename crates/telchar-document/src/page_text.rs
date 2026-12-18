@@ -203,7 +203,7 @@ impl TextReader<'_, '_> {
     /// The text of a page. Damaged parts are missing, which
     /// [`PageText::faults`] reports.
     pub fn page(&mut self, page: &PageInfo) -> Result<PageText> {
-        let data = self.doc.page_content(page)?;
+        let (data, errors) = self.doc.damaged_page_content(page)?;
         let with_annotations = self.annotations;
         let mut walk = Walk {
             reader: self,
@@ -212,6 +212,7 @@ impl TextReader<'_, '_> {
             active: Vec::new(),
             marks: Vec::new(),
         };
+        errors.into_iter().for_each(|error| walk.fault(error.message));
         walk.content(&data, &page.resources, State::new(Matrix::IDENTITY), None)?;
         if with_annotations {
             walk.annotations(page)?;
@@ -420,13 +421,10 @@ impl Walk<'_, '_, '_> {
             self.fault(format!("the form XObject {id} contains itself or is nested too deeply (8.10.1)"));
             return Ok(());
         }
-        let data = match self.reader.doc.stream_data(stream) {
-            Ok(data) => data,
-            Err(error) => {
-                self.fault(error.message);
-                return Ok(());
-            }
-        };
+        let (data, error) = self.reader.doc.damaged_stream_data(stream);
+        if let Some(error) = error {
+            self.fault(error.message);
+        }
         // Old files let forms use the resources of the page.
         let own = match self.entry(&stream.dict, "Resources")? {
             Object::Dictionary(own) => own,
@@ -622,6 +620,21 @@ fn placed(glyph: Glyph, rendering: &Matrix, is_vertical: bool, font: usize, mode
     }
 }
 
+/// How many glyphs before one are looked at to find whether it is a copy.
+const RECENT_GLYPHS: usize = 48;
+
+/// Whether a glyph shows the same as another one at almost the same place: no
+/// further away than a tenth of its size.
+fn is_copy(glyph: &TextGlyph, other: &TextGlyph) -> bool {
+    let near = 0.1 * glyph.size;
+    let distance = (glyph.from.0 - other.from.0).hypot(glyph.from.1 - other.from.1);
+    glyph.text == other.text
+        && glyph.font == other.font
+        && (glyph.size - other.size).abs() <= 0.01 * glyph.size
+        && distance <= near
+        && glyph.is_painted == other.is_painted
+}
+
 /// Glyphs with one text.
 struct Unit<'t> {
     text: &'t str,
@@ -650,8 +663,10 @@ fn around(quads: &[Quad], along: Point) -> Quad {
 }
 
 impl PageText {
+    /// The texts of the glyphs. A glyph that is shown again at almost the same
+    /// place, as programs do to imitate bold text, counts once.
     fn units(&self) -> Vec<Unit<'_>> {
-        let mut units = Vec::new();
+        let mut units: Vec<Unit<'_>> = Vec::new();
         let mut replacements = self.replacements.iter().peekable();
         let mut at = 0;
         while let Some(glyph) = self.glyphs.get(at) {
@@ -660,7 +675,13 @@ impl PageText {
                 Some((range, text)) => (text.as_str(), range.end.max(at + 1).min(self.glyphs.len())),
                 None => (glyph.text.as_deref().unwrap_or("\u{FFFD}"), at + 1),
             };
-            units.push(Unit { text, glyphs: at..end, is_replaced: next.is_some() });
+            let is_copy = next.is_none() && !text.trim().is_empty() && {
+                let recent = units.iter().rev().take(RECENT_GLYPHS).filter(|unit| !unit.is_replaced);
+                recent.map(|unit| &self.glyphs[unit.glyphs.start]).any(|other| is_copy(glyph, other))
+            };
+            if !is_copy {
+                units.push(Unit { text, glyphs: at..end, is_replaced: next.is_some() });
+            }
             at = end;
         }
         units

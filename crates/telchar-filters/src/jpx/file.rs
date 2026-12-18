@@ -63,10 +63,17 @@ pub(super) fn split(data: &[u8]) -> Result<(Headers, &[u8])> {
     }
     let mut headers = Headers { is_file: true, ..Headers::default() };
     let mut r = Reader(data);
+    let (mut header, mut stray) = (None, None);
     while !r.rest().is_empty() {
         match next_box(&mut r)? {
-            (kind, contents) if kind == *b"jp2h" => headers.read(contents)?,
-            (kind, contents) if kind == *b"jp2c" => return Ok((headers, contents)),
+            (kind, contents) if kind == *b"jp2h" => header = Some(contents),
+            // Some writers put the Component Mapping box after the header,
+            // where it can mean nothing else (I.5.3.5).
+            (kind, contents) if kind == *b"cmap" => stray = Some(contents),
+            (kind, contents) if kind == *b"jp2c" => {
+                headers.read(header.unwrap_or_default(), stray)?;
+                return Ok((headers, contents));
+            }
             _ => {}
         }
     }
@@ -74,8 +81,18 @@ pub(super) fn split(data: &[u8]) -> Result<(Headers, &[u8])> {
 }
 
 impl Headers {
+    /// The Component Mapping box (I.5.3.5).
+    fn read_mapping(&mut self, contents: &[u8]) -> Result<()> {
+        let mut c = Reader(contents);
+        while !c.rest().is_empty() {
+            let (component, kind, column) = (c.u16()?, c.u8()?, c.u8()?);
+            self.mapping.push((component, (kind == 1).then_some(column)));
+        }
+        Ok(())
+    }
+
     /// Reads the contents of the JP2 Header box (I.5.3).
-    fn read(&mut self, data: &[u8]) -> Result<()> {
+    fn read(&mut self, data: &[u8], stray_mapping: Option<&[u8]>) -> Result<()> {
         let mut r = Reader(data);
         // Precedence and approximation of each colour space.
         let mut spaces: Vec<(i8, u8, JpxColorSpace)> = Vec::new();
@@ -120,12 +137,7 @@ impl Headers {
                     }
                     self.palette = Some(Palette { columns, entries });
                 }
-                b"cmap" => {
-                    while !c.rest().is_empty() {
-                        let (component, kind, column) = (c.u16()?, c.u8()?, c.u8()?);
-                        self.mapping.push((component, (kind == 1).then_some(column)));
-                    }
-                }
+                b"cmap" => self.read_mapping(contents)?,
                 b"cdef" => {
                     for _ in 0..c.u16()? {
                         let (channel, kind, association) = (c.u16()?, c.u16()?, c.u16()?);
@@ -134,6 +146,9 @@ impl Headers {
                 }
                 _ => {}
             }
+        }
+        if let Some(mapping) = stray_mapping.filter(|_| self.mapping.is_empty() && self.palette.is_some()) {
+            self.read_mapping(mapping)?;
         }
         if self.palette.is_some() == self.mapping.is_empty() {
             return Err(bad("a palette and a component mapping need each other"));

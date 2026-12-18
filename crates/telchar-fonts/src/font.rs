@@ -982,6 +982,12 @@ pub(crate) fn parse_cmap_subtable(sub: &[u8], valid: &mut impl FnMut(u16) -> boo
     let mut map = BTreeMap::new();
     let mut r = Reader::new(sub);
     let format = r.u16()?;
+    // Ranges do not overlap, so a damaged table has more characters than exist.
+    let mut characters = 0;
+    let mut count = |range: u32| {
+        characters += range;
+        if characters > 0x11_0000 { Err(font_error("the ranges of a cmap subtable overlap")) } else { Ok(()) }
+    };
     match format {
         0 => {
             r.skip(4)?;
@@ -1007,6 +1013,7 @@ pub(crate) fn parse_cmap_subtable(sub: &[u8], valid: &mut impl FnMut(u16) -> boo
                 if start > end {
                     continue;
                 }
+                count(u32::from(end - start) + 1)?;
                 for c in start..=end {
                     if c == 0xFFFF {
                         break;
@@ -1045,6 +1052,7 @@ pub(crate) fn parse_cmap_subtable(sub: &[u8], valid: &mut impl FnMut(u16) -> boo
                 if start > end || end > 0x10_FFFF || end - start > 0x10_FFFF {
                     return Err(font_error("invalid cmap format 12 group"));
                 }
+                count(end - start + 1)?;
                 for (i, c) in (start..=end).enumerate() {
                     let Ok(g) = u16::try_from(u64::from(glyph) + i as u64) else { break };
                     if g != 0 && valid(g) {

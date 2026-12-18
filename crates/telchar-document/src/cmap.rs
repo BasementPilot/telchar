@@ -1,7 +1,7 @@
 //! Reading CMaps (ISO 32000-2 9.7.5): how the strings of a Type 0 font are
 //! split into codes, the CIDs of the codes, and the characters of CIDs.
 
-use crate::decode::decode_stream;
+use crate::decode::decode_with;
 use crate::field_font::FontReader;
 use crate::structure::err;
 use telchar_file::PdfFile;
@@ -301,7 +301,7 @@ impl CMap {
             Some(Object::Name(name)) => Some(Self::predefined(name)?),
             _ => None,
         };
-        let mut map = Self::parse(&decode_stream(&stream)?, base)?;
+        let mut map = Self::parse(&decode_with(file, &stream)?, base)?;
         if let Some(mode) = stream.dict.get("WMode").map(|o| file.resolve(o)).transpose()? {
             map.is_vertical = mode == Object::Integer(1);
         }
@@ -421,7 +421,7 @@ pub(crate) fn to_unicode(file: &PdfFile<'_>, font: &telchar_syntax::Dictionary) 
         }
         let Some(IndirectBody::Stream(stream)) = file.get(id)? else { break };
         next = stream.dict.get_reference("UseCMap");
-        chain.push(decode_stream(&stream)?);
+        chain.push(decode_with(file, &stream)?);
     }
     let mut out = BTreeMap::new();
     chain.iter().rev().try_for_each(|data| read_unicode(data, &mut out))?;

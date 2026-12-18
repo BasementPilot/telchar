@@ -629,7 +629,7 @@ impl PageLabel {
             ),
         };
         let prefix = match d.get("P").map(|p| file.resolve(p)).transpose()? {
-            Some(Object::String(s)) => Some(telchar_syntax::decode_text_string(s.as_bytes())?.text),
+            Some(Object::String(s)) => Some(telchar_syntax::read_text_string(s.as_bytes())),
             _ => None,
         };
         let start = match d.get("St") {
@@ -647,9 +647,10 @@ impl PageLabel {
 /// Reads all key/value pairs of a name or number tree in order, checking
 /// that the keys are sorted (7.9.6, 7.9.7). Iterative, cycle-checked.
 ///
-/// Errors in the entries that only speed up the search, such as `Limits`, do
-/// not prevent reading; [`Document::check`](crate::Document::check) reports
-/// them.
+/// Errors in the entries that only speed up the search, such as `Limits`, and
+/// keys in a wrong order do not prevent reading: names are in the order of the
+/// file then, and numbers are sorted. A number repeated with another value is
+/// an error. [`Document::check`](crate::Document::check) reports them.
 pub fn read_tree(file: &PdfFile<'_>, root: &Object, number_tree: bool) -> Result<Vec<(Object, Object)>> {
     walk_tree(file, root, number_tree, &mut |_| {})
 }
@@ -661,7 +662,7 @@ pub(crate) fn walk_tree(
     number_tree: bool,
     report: &mut dyn FnMut(String),
 ) -> Result<Vec<(Object, Object)>> {
-    let out = walk_unsorted(file, root, number_tree, report)?;
+    let mut out = walk_unsorted(file, root, number_tree, report)?;
     let bad = |m: &str| Error::new(ErrorKind::InvalidDocument, m);
     // Keys sorted ascending: bytes for name trees, integers for number trees.
     for w in out.windows(2) {
@@ -670,9 +671,22 @@ pub(crate) fn walk_tree(
             (Object::String(a), Object::String(b)) if !number_tree => a.as_bytes() < b.as_bytes(),
             _ => return Err(bad("tree keys have the wrong type")),
         };
-        if !ordered {
-            return Err(bad("tree keys shall be sorted and unique"));
+        if ordered {
+            continue;
         }
+        let message = "tree keys shall be sorted and unique";
+        report(message.into());
+        if number_tree {
+            // Each number still means one thing unless it is repeated with
+            // another value, which could give pages or elements what is not
+            // theirs.
+            out.sort_by_key(|(key, _)| key.as_integer());
+            out.dedup();
+            if out.windows(2).any(|w| w[0].0 == w[1].0) {
+                return Err(bad(message));
+            }
+        }
+        break;
     }
     Ok(out)
 }
@@ -750,6 +764,7 @@ pub(crate) fn walk_unsorted(
                 let Object::Array(kids) = file.resolve(kids)? else { return Err(bad("Kids shall be an array".into())) };
                 stack.extend(kids.into_iter().rev().map(|k| Step::Node(k, false)));
             }
+            (None, None) if !number_tree => report(format!("a tree node has neither {key} nor Kids")),
             _ => return Err(bad(format!("a tree node shall have exactly one of {key} and Kids"))),
         }
     }

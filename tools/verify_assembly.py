@@ -12,6 +12,8 @@ pages again. Then
 1. qpdf finds no error in the structure of the file, and pypdf opens it in
    strict mode with the right number of pages;
 2. MuPDF draws each page like the page that it comes from, with the same text;
+   where output intents moved to the pages, which MuPDF does not read there,
+   Telchar draws them alike;
 3. the links of each page are the same, and lead to the same pages (MuPDF),
    apart from those whose page is missing;
 4. the outline has the items of the documents whose pages are there;
@@ -61,16 +63,19 @@ def types(reader, page):
                 return found
         return None
 
+    def empty(value):
+        return value is None or isinstance(value.get_object(), pypdf.generic.NullObject)
+
     def path(element):
         out = []
         element = element.get_object()
-        while element is not None and "/S" in element:
+        while not empty(element) and "/S" in element:
             out.append(re.sub(r"_\d+$", "", element["/S"]))
             element = element["/P"].get_object() if "/P" in element else None
         return out[0]
 
     found = find(root["/ParentTree"])
-    return [] if found is None else [None if e.get_object() is None else path(e) for e in found]
+    return [] if empty(found) else [None if empty(e) else path(e) for e in found]
 
 
 def widgets(page):
@@ -112,6 +117,24 @@ def goal(document, link):
     page = link.get("page", -1)
     page = int(page) - 1 if isinstance(page, str) else page
     return page if page >= 0 else None
+
+
+def drawn(path, page, folder):
+    """A picture of a page by Telchar, which reads output intents of pages."""
+    picture = os.path.join(folder, "page.png")
+    if os.path.exists(picture):
+        os.remove(picture)
+    command = [TOOL, "render", path, "--page", str(page + 1), "--dpi", "40", "--output", picture]
+    subprocess.run(command, capture_output=True, timeout=600, check=True)
+    return fitz.Pixmap(picture).samples
+
+
+def leads_nowhere(document, link):
+    """Whether a link goes to a destination that the document does not have;
+    Telchar removes it."""
+    # MuPDF gives actions such as NextPage either kind.
+    named = document.xref_get_key(link["xref"], "A/S")[1] == "/Named"
+    return link["kind"] in (fitz.LINK_GOTO, fitz.LINK_NAMED) and not named and goal(document, link) is None
 
 
 def open_all(path, strict=False):
@@ -165,12 +188,15 @@ def compare(path, folder, checks):
                 if one != other:
                     # Without profiles, MuPDF still blends in another space.
                     most = max(abs(a - b) for a, b in zip(one, other))
+                    if moved and most > 8:
+                        most = max(abs(a - b) for a, b in zip(drawn(path, page, folder), drawn(target, index, folder)))
                     assert moved and most <= 8, ("picture", most, *where)
             # The looks of signatures are removed with them.
             assert has_signatures or before.get_text() == after.get_text(), ("text", *where)
             checks["pages"] += 1
 
-            kept = [link for link in links(before) if goal(old, link) is None or goal(old, link) in place]
+            kept = [link for link in links(before) if not leads_nowhere(old, link)]
+            kept = [link for link in kept if goal(old, link) is None or goal(old, link) in place]
             found = links(after)
             assert len(kept) == len(found), ("links", *where, kept, found)
             for one, other in zip(kept, found):

@@ -57,7 +57,11 @@ impl Annotator<'_, '_> {
 
     /// The structure.
     pub(crate) fn structure_to_change(&self) -> Result<StructureTree> {
-        self.document.structure()?.ok_or_else(|| err("the document has no logical structure (14.7)"))
+        let tree = self.document.structure()?.ok_or_else(|| err("the document has no logical structure (14.7)"))?;
+        match tree.problems.first() {
+            Some(problem) => Err(err(problem)),
+            None => Ok(tree),
+        }
     }
 
     /// Gives the new annotations that belong to elements their keys of the

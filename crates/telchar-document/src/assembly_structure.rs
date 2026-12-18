@@ -5,7 +5,6 @@ use crate::assembly::{Part, unused};
 use crate::navigation::{build_tree, walk_tree};
 use crate::reader::Document;
 use crate::standard::{NAMESPACE_PDF_1_7, NAMESPACE_PDF_2_0, StandardType};
-use crate::structure::err;
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, PdfString, Result};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -72,6 +71,8 @@ struct Plan {
     ids: BTreeMap<Vec<u8>, Vec<u8>>,
     /// The elements with identifiers.
     identified: Vec<(Vec<u8>, ObjectId)>,
+    /// How many children were elements that occur earlier in the tree.
+    repeated: usize,
 }
 
 /// The entries of the parent tree by key (14.7.5.4).
@@ -142,6 +143,12 @@ impl Structure {
         for kid in kid_list(part, &root)? {
             kids.extend(self.kid(part, &mut plan, &kid, None, 0)?.0);
         }
+        if plan.repeated > 0 {
+            let count = plan.repeated;
+            part.notes.push(format!(
+                "{count} structure elements are in the tree more than once; their first place is kept (14.7.2)"
+            ));
+        }
         for kid in &mut kids {
             let set = |dict: &mut Dictionary| {
                 dict.set("P", id);
@@ -159,8 +166,10 @@ impl Structure {
                 _ => {}
             }
         }
+        // Now all elements are known: references to others are removed.
+        let is_kept = |id: ObjectId| plan.seen.contains(&id) && !plan.deleted.contains(&id);
         for (_, dict) in &mut plan.changed {
-            finish_element(part, &plan.deleted, &plan.ids, dict)?;
+            finish_element(part, &is_kept, &plan.ids, dict)?;
         }
 
         let mut namespaces = Vec::new();
@@ -278,8 +287,11 @@ impl Structure {
         let id = kid.as_reference();
         let start = plan.order.len();
         if let Some(id) = id {
+            // An element has one parent (14.7.2); like the reader, only its
+            // first place counts.
             if !plan.seen.insert(id) {
-                return Err(err(format!("the structure element {id} occurs twice (14.7.2)")));
+                plan.repeated += 1;
+                return Ok((None, State::Empty));
             }
             plan.order.push(id);
         }
@@ -293,6 +305,14 @@ impl Structure {
         if state == State::Lost {
             plan.deleted.extend(plan.order[start..].iter().copied());
             return Ok((None, State::Lost));
+        }
+        // The parent where an element is kept, also if it named another one.
+        if let Some(id) = id {
+            for kid in kids.iter().filter_map(Object::as_reference) {
+                if let Some((_, kid)) = plan.changed.iter_mut().find(|(changed, _)| *changed == kid) {
+                    kid.set("P", id);
+                }
+            }
         }
         match kids.len() {
             0 => drop(dict.remove(b"K")),
@@ -333,7 +353,7 @@ impl Structure {
                 (Some(kid.clone()), state)
             }
             None => {
-                finish_element(part, &plan.deleted, &plan.ids, &mut dict)?;
+                finish_element(part, &|id| !plan.deleted.contains(&id), &plan.ids, &mut dict)?;
                 (Some(dict.into()), state)
             }
         })
@@ -510,13 +530,13 @@ fn kid_list(part: &Part<'_, '_>, dict: &Dictionary) -> Result<Vec<Object>> {
 /// identifiers of header cells.
 fn finish_element(
     part: &Part<'_, '_>,
-    deleted: &BTreeSet<ObjectId>,
+    is_kept: &dyn Fn(ObjectId) -> bool,
     ids: &BTreeMap<Vec<u8>, Vec<u8>>,
     dict: &mut Dictionary,
 ) -> Result<()> {
     if dict.contains_key("Ref") {
         let mut items = part.list(dict, "Ref")?;
-        items.retain(|o| !o.as_reference().is_some_and(|id| deleted.contains(&id)));
+        items.retain(|o| o.as_reference().is_none_or(is_kept));
         if items.is_empty() {
             dict.remove(b"Ref");
         } else {

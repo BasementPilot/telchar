@@ -127,6 +127,10 @@ pub fn check_file(file: &PdfFile<'_>) -> Vec<Diagnostic> {
         }
     }
 
+    // 7.5.4: two numbers separated by one SPACE, then an EOL marker.
+    for at in file.sections().iter().filter_map(|section| section.spaces) {
+        push("7.5.4", format!("the first line of a subsection has a space too much at byte {at}"));
+    }
     // 7.5.4: object 0 heads the free list, in a table with generation 65535.
     // In a stream, the default of the generation is 0 (Table 18).
     let in_table = file

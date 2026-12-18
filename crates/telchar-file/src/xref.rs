@@ -62,8 +62,21 @@ pub type XrefSection = BTreeMap<u32, XrefEntry>;
 const MAX_FIELD: u64 = 9_999_999_999;
 
 /// Parses a cross-reference section starting at the `xref` keyword at `pos`.
-/// Returns the section and the offset just after the last entry.
+/// Returns the section and the offset just after the last entry. White-space
+/// in other places than the standard says is an error.
 pub fn parse_xref_section(input: &[u8], pos: usize) -> Result<(XrefSection, usize)> {
+    let mut spaces = None;
+    let parsed = read_xref_section(input, pos, &mut spaces)?;
+    match spaces {
+        None => Ok(parsed),
+        Some(at) => Err(Error::at(ErrorKind::InvalidXref, at, "subsection header: white-space that is not permitted")),
+    }
+}
+
+/// Parses a section in which the lines with the numbers of a subsection can
+/// have further spaces, as many programs write one at the end. `spaces` is
+/// where the first one is.
+pub(crate) fn read_xref_section(input: &[u8], pos: usize, spaces: &mut Option<usize>) -> Result<(XrefSection, usize)> {
     if !input.get(pos..).is_some_and(|s| s.starts_with(b"xref")) {
         return Err(Error::at(ErrorKind::InvalidXref, pos, "expected 'xref'"));
     }
@@ -86,8 +99,17 @@ pub fn parse_xref_section(input: &[u8], pos: usize) -> Result<(XrefSection, usiz
         if input.get(after_first) != Some(&b' ') {
             return Err(Error::at(ErrorKind::InvalidXref, after_first, "subsection header: SPACE expected"));
         }
-        let (count, after_count) = digits(input, after_first + 1)
-            .ok_or_else(|| Error::at(ErrorKind::InvalidXref, after_first + 1, "subsection header: entry count"))?;
+        let mut skip_spaces = |from: usize| {
+            let end = skip_blanks(input, from);
+            if end > from {
+                spaces.get_or_insert(from);
+            }
+            end
+        };
+        let count_start = skip_spaces(after_first + 1);
+        let (count, after_count) = digits(input, count_start)
+            .ok_or_else(|| Error::at(ErrorKind::InvalidXref, count_start, "subsection header: entry count"))?;
+        let after_count = skip_spaces(after_count);
         subsections = true;
         p = eol(input, after_count)
             .ok_or_else(|| Error::at(ErrorKind::InvalidXref, after_count, "subsection header: EOL expected"))?;
@@ -148,6 +170,11 @@ fn eol(input: &[u8], p: usize) -> Option<usize> {
         (Some(b'\r' | b'\n'), _) => Some(p + 1),
         _ => None,
     }
+}
+
+/// Skips spaces and tabs.
+fn skip_blanks(input: &[u8], p: usize) -> usize {
+    p + input.get(p..).unwrap_or_default().iter().take_while(|b| matches!(b, b' ' | b'\t')).count()
 }
 
 fn skip_ws(input: &[u8], mut p: usize) -> usize {
@@ -389,6 +416,24 @@ mod tests {
         for c in cases {
             assert_eq!(parse_xref_section(c.as_bytes(), 0).unwrap_err().kind, ErrorKind::InvalidXref, "{c:?}");
         }
+    }
+
+    /// Distiller and others write a space at the end of these lines.
+    #[test]
+    fn spaces_in_subsection_headers() {
+        for (text, at) in [
+            ("xref\n0 1 \n0000000000 65535 f \ntrailer", 8),
+            ("xref\r0 1 \t \r0000000000 65535 f\r\ntrailer", 8),
+            ("xref\n0   1\n0000000000 65535 f \ntrailer", 7),
+        ] {
+            let mut spaces = None;
+            let (section, end) = read_xref_section(text.as_bytes(), 0, &mut spaces).unwrap();
+            assert_eq!((section.len(), end, spaces), (1, text.len() - 7, Some(at)), "{text:?}");
+            assert_eq!(parse_xref_section(text.as_bytes(), 0).unwrap_err().offset, Some(at as u64));
+        }
+        let mut spaces = None;
+        read_xref_section(b"xref\n0 1\n0000000000 65535 f \ntrailer", 0, &mut spaces).unwrap();
+        assert_eq!(spaces, None);
     }
 
     #[test]

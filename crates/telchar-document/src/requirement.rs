@@ -20,7 +20,7 @@ use crate::signature::SignatureFormat;
 use crate::structure::err;
 use crate::tags::Push;
 use telchar_file::{DeveloperExtension, Encryption, Version};
-use telchar_syntax::{Dictionary, Name, Object, Result, decode_text_string, encode_text_string};
+use telchar_syntax::{Dictionary, Name, Object, Result, decode_text_string, encode_text_string, read_text_string};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A feature that a document needs (Table 275).
@@ -475,7 +475,7 @@ impl Document<'_> {
                 if handler.get_name("S").is_some_and(|s| *s == "JS")
                     && let Some(Object::String(script)) = handler.get("Script").map(|o| file.resolve(o)).transpose()?
                 {
-                    scripts.push(decode_text_string(script.as_bytes())?.text);
+                    scripts.push(read_text_string(script.as_bytes()));
                 }
             }
             out.push(RequirementInfo { kind, version, extension, penalty, scripts, dict });

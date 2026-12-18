@@ -29,12 +29,42 @@ fitz.TOOLS.mupdf_display_errors(False)
 TOOL = os.path.abspath(os.environ.get("TELCHAR") or "target/debug/telchar" + (".exe" if os.name == "nt" else ""))
 # What is different for a reason: the file, and what it is.
 EXPLAINED = {}
+# Names of glyphs that say nothing about their character, such as c81, g3 or
+# G4a (hexadecimal).
+CODE_NAME = re.compile(r"/[A-Za-z]{1,3}[0-9][0-9A-Fa-f]*\b")
+
+
+def unknown_fonts(doc, page):
+    """The fonts of a page that do not tell which characters their codes are
+    (9.10.2): no ToUnicode, and names of glyphs such as c81. MuPDF and pdfminer
+    take the codes as characters then, and Telchar gives U+FFFD."""
+    names = set()
+    for xref, _, kind, name, *_ in page.get_fonts(full=True):
+        if xref <= 0 or kind not in ("Type3", "Type1", "TrueType", "MMType1"):
+            continue
+        if doc.xref_get_key(xref, "ToUnicode")[0] != "null":
+            continue
+        encoding = doc.xref_get_key(xref, "Encoding")
+        if encoding[0] == "xref":
+            encoding = ("dict", doc.xref_object(int(encoding[1].split()[0])))
+        if encoding[0] == "dict" and CODE_NAME.search(encoding[1]):
+            names.add(name)
+    return names
+
+
+# Characters of the Symbol font that MuPDF takes from Adobe's private area
+# (Adobe Glyph List), and Telchar from Unicode.
+ADOBE_PRIVATE = str.maketrans(
+    "\uf8e9\uf6d9\uf8e8\uf6da\uf8ea\uf6db\uf8ee\uf8ef\uf8f0\uf8f9\uf8fa\uf8fb\uf8eb\uf8ec\uf8ed\uf8f6\uf8f7\uf8f8"
+    "\uf8f1\uf8f2\uf8f3\uf8f4\uf8fc\uf8fd\uf8fe",
+    "©©®®™™⎡⎢⎣⎤⎥⎦⎛⎜⎝⎞⎟⎠⎧⎨⎩⎪⎫⎬⎭",
+)
 
 
 def plain(text):
     """The characters without white space, in the compatibility form."""
     # MuPDF makes a soft hyphen of the one at the end of a line.
-    text = unicodedata.normalize("NFKC", text).replace("\N{SOFT HYPHEN}", "-")
+    text = unicodedata.normalize("NFKC", text.translate(ADOBE_PRIVATE)).replace("\N{SOFT HYPHEN}", "-")
     return collections.Counter(c for c in text if unicodedata.category(c) != "Cc" and not c.isspace() and c not in "­​﻿‎‏")
 
 
@@ -84,7 +114,10 @@ def check(path, show):
         if doc.needs_pass:
             return "encrypted"
         for page in doc:
-            page.remove_rotation()
+            # Characters of turned pages are where they would be without the
+            # turn, from the corner of the crop box. remove_rotation and
+            # transformation_matrix forget where the crop box begins then.
+            turned = page.rotation != 0
             number = page.number
             words = pages[number]
             flags = fitz.TEXT_PRESERVE_LIGATURES | fitz.TEXT_PRESERVE_WHITESPACE
@@ -100,8 +133,46 @@ def check(path, show):
             mine, theirs = plain("".join(t for _, t in words)), plain("".join(c for c, _, _ in chars))
             if mine != theirs:
                 other = plain(miner(path, number))
+                more, less = mine - theirs, theirs - mine
+                guessed = set(more) == {"\ufffd"} and more["\ufffd"] == sum(less.values())
+                if guessed:
+                    fonts = unknown_fonts(doc, page)
+                    spans = [
+                        span
+                        for block in raw["blocks"]
+                        for line in block.get("lines", [])
+                        for span in line["spans"]
+                        if span["font"] in fonts
+                    ]
+                    if not less - plain("".join(c["c"] for span in spans for c in span["chars"])):
+                        if show:
+                            names = sorted({span["font"] for span in spans})
+                            found.append(f"    note: page {number + 1}: the codes of {names} are no characters (9.10.2)")
+                        continue
+                # MuPDF and pdfminer take the codes of ZapfDingbats as letters;
+                # Telchar follows its own list of glyph names (Annex D.6).
+                dingbats = "".join(
+                    c["c"]
+                    for block in raw["blocks"]
+                    for line in block.get("lines", [])
+                    for span in line["spans"]
+                    if "Dingbats" in span["font"]
+                    for c in span["chars"]
+                )
+                if dingbats and sum(more.values()) == sum(less.values()) and not less - plain(dingbats):
+                    found.append(f"    note: page {number + 1}: ZapfDingbats gives {dict(more)} for {dict(less)}")
+                    continue
+                # Telchar leaves out text in hidden layers (8.11.3), both others
+                # do not.
+                hidden = any(not layer["on"] for layer in doc.get_ocgs().values())
+                if hidden and not more and not mine - other:
+                    found.append(f"    note: page {number + 1}: {sum(less.values())} characters can be in layers that are off")
+                    continue
+                # Both others ignore ActualText (14.9.4), which can replace glyphs.
+                if b"/ActualText" in page.read_contents() and set(mine - other) <= set(more) and len(more) <= 3:
+                    found.append(f"    note: page {number + 1}: ActualText can give {dict(more)} for other glyphs")
+                    continue
                 if mine != other:
-                    more, less = mine - theirs, theirs - mine
                     found.append(f"page {number + 1}: {sum(more.values())} more, {sum(less.values())} fewer of {sum(theirs.values())}")
                     if show:
                         found.append(f"    more {dict(more.most_common(12))} fewer {dict(less.most_common(12))}")
@@ -109,6 +180,9 @@ def check(path, show):
                     continue
             # The same place: words are turned to the space of MuPDF.
             matrix = page.transformation_matrix
+            if turned:
+                box = page.cropbox
+                matrix = fitz.Matrix(1, 0, 0, -1, -box.x0, page.mediabox.y1 - box.y0)
             lost = 0
             for area, text in words:
                 area = area * matrix
@@ -143,7 +217,8 @@ def main():
             skipped += 1
             continue
         reason = EXPLAINED.get(os.path.basename(path)) if own else None
-        if result and not reason:
+        # Notes are no differences.
+        if any(line and not line.lstrip().startswith("note:") for line in result.split("\n")) and not reason:
             wrong += 1
             print(f"{path}:\n  " + result.replace("\n", "\n  "))
     print(f"{len(files) - skipped} files compared, {wrong} with differences")

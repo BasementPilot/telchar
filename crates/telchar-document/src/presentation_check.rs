@@ -7,7 +7,7 @@ use crate::reader::{Document, PageInfo};
 use crate::structure::err;
 use crate::tags::Push;
 use telchar_file::PdfFile;
-use telchar_syntax::{Dictionary, Object, ObjectId, Result, decode_text_string};
+use telchar_syntax::{Dictionary, Object, ObjectId, Result, read_text_string};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// An article of a document (12.4.3).
@@ -89,7 +89,7 @@ impl Document<'_> {
             }
             let title = match dict.get("I").map(|o| file.resolve(o)).transpose()? {
                 Some(Object::Dictionary(info)) => match info.get("Title").map(|o| file.resolve(o)).transpose()? {
-                    Some(Object::String(s)) => Some(decode_text_string(s.as_bytes())?.text),
+                    Some(Object::String(s)) => Some(read_text_string(s.as_bytes())),
                     _ => None,
                 },
                 _ => None,

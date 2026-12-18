@@ -28,6 +28,12 @@ fn code_width(next: usize, early_change: bool) -> u32 {
 
 /// Decodes LZW data. `max_output` bounds the decoded size.
 pub fn decode_lzw(data: &[u8], early_change: bool, max_output: usize) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    lzw_into(data, early_change, max_output, &mut out).map(|()| out)
+}
+
+/// What comes before an error is in `out`.
+pub(crate) fn lzw_into(data: &[u8], early_change: bool, max_output: usize, out: &mut Vec<u8>) -> Result<()> {
     // Table entries as (prefix code, last byte, length); 0..=255 are literals.
     let mut prefix = vec![0u16; MAX_CODE];
     let mut suffix = vec![0u8; MAX_CODE];
@@ -38,7 +44,7 @@ pub fn decode_lzw(data: &[u8], early_change: bool, max_output: usize) -> Result<
     }
     let mut next = 258usize;
     let mut previous: Option<u16> = None;
-    let mut out = Vec::with_capacity(data.len() * 3);
+    out.reserve(data.len() * 3);
     let mut bits: u32 = 0;
     let mut nbits: u32 = 0;
     let mut pos = 0usize;
@@ -48,7 +54,7 @@ pub fn decode_lzw(data: &[u8], early_change: bool, max_output: usize) -> Result<
         while nbits < width {
             let Some(&b) = data.get(pos) else {
                 // Missing EOD: the data simply ends.
-                return Ok(out);
+                return Ok(());
             };
             pos += 1;
             bits = (bits << 8) | u32::from(b);
@@ -63,7 +69,7 @@ pub fn decode_lzw(data: &[u8], early_change: bool, max_output: usize) -> Result<
                 previous = None;
                 continue;
             }
-            EOD => return Ok(out),
+            EOD => return Ok(()),
             _ => {}
         }
         let c = usize::from(code);

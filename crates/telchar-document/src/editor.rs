@@ -17,7 +17,7 @@ use crate::requirement::Requirement;
 use crate::structure::{Resolved, err};
 use telchar_file::{Access, IncrementalUpdate, Random, Version};
 use telchar_syntax::{
-    Dictionary, Error, ErrorKind, Name, Object, ObjectId, PdfString, Result, decode_text_string, encode_text_string,
+    Dictionary, Error, ErrorKind, Name, Object, ObjectId, PdfString, Result, encode_text_string, read_text_string,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -220,8 +220,10 @@ impl DocumentEditor<'_, '_> {
             if !self.builder.files.added.iter().any(|(other, _)| *other == id) {
                 self.builder.files.added.push((id, entry.stream.is_none() || entry.modified.is_some()));
             }
-            names.insert(decode_text_string(&key)?.text, id);
-            attached.insert(key, id);
+            names.insert(read_text_string(&key), id);
+            if attached.insert(key, id).is_some() {
+                return Err(err("two attachments of the document have the same name (7.9.6)"));
+            }
         }
         let mut files = ExistingFiles { attached, values: BTreeMap::new(), folder_values: BTreeMap::new() };
         self.builder.files.attached.clone_from(&files.attached);
@@ -283,7 +285,7 @@ impl DocumentEditor<'_, '_> {
     fn key(&mut self, name: &str) -> Result<Option<Vec<u8>>> {
         self.files()?;
         for key in self.builder.files.attached.keys() {
-            if decode_text_string(key)?.text == name {
+            if read_text_string(key) == name {
                 return Ok(Some(key.clone()));
             }
         }
@@ -491,7 +493,7 @@ impl DocumentEditor<'_, '_> {
         let folders = &self.builder.collections.folders;
         let mut used = folders.iter().any(|f| f.parent == Some(id.0) && !f.removed);
         for key in self.builder.files.attached.keys() {
-            used |= split_folder(&decode_text_string(key)?.text).is_some_and(|(n, _)| n == number);
+            used |= split_folder(&read_text_string(key)).is_some_and(|(n, _)| n == number);
         }
         if used || id.0 == 0 {
             return Err(err("only empty folders can be removed, and not the one that contains all others"));

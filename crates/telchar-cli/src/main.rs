@@ -55,6 +55,9 @@
 //!                 [--remove-signatures] [--decrypt]
 //!                           a new document with the pages of one or several
 //!                           others, all or such as "1-3,7,12-", in this order
+//! telchar repair <file> --output <new file>
+//!                           a file that can be read, if the structure of this
+//!                           one is damaged, and what was wrong
 //! telchar redact <file> --output <new file> [--remove-signatures]
 //!                 [--remove-undecodable-images] [--decrypt]
 //!                           removes what the redaction annotations mark and
@@ -99,7 +102,7 @@ use telchar::file::{CryptMethod, Random, SecurityHandler};
 use telchar::fonts::Font;
 use telchar::pki::{Certificate, chain::Store, envelope::KeyRecipient, pkcs12::KeyStore};
 use telchar::render::{Purpose, RenderFont, RenderOptions, Size, render_page, separate_page};
-use telchar::syntax::{IndirectBody, Object, decode_text_string, to_vec};
+use telchar::syntax::{IndirectBody, Object, decode_text_string, read_text_string, to_vec};
 use std::io::Write;
 use std::process::ExitCode;
 
@@ -155,7 +158,7 @@ fn main() -> ExitCode {
     let password = password.or_else(|| std::env::var("TELCHAR_PASSWORD").ok()).unwrap_or_default();
     let (Some(command), Some(path)) = (args.first(), args.get(1)) else {
         eprintln!(
-            "usage: telchar <info|check|wtpdf|pdfx|pdfa|invoice|pdfua|tags|pages|objects|metadata|names|files|collection|layers|parts|requirements|measures|annotations|media|actions|fields|fill|export|import|text|assemble|redact|render|signatures> <file.pdf> [<name>=<value>...|<data.fdf>] [--password <password>] [--key <file>] [--trust <certificates.pem>] [--extract <folder>] [--output <file.pdf>] [--font <file>]"
+            "usage: telchar <info|check|wtpdf|pdfx|pdfa|invoice|pdfua|tags|pages|objects|metadata|names|files|collection|layers|parts|requirements|measures|annotations|media|actions|fields|fill|export|import|text|assemble|repair|redact|render|signatures> <file.pdf> [<name>=<value>...|<data.fdf>] [--password <password>] [--key <file>] [--trust <certificates.pem>] [--extract <folder>] [--output <file.pdf>] [--font <file>]"
         );
         return ExitCode::from(2);
     };
@@ -191,7 +194,9 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let result = if command == "fill" {
+    let result = if command == "repair" {
+        repair(&bytes, &access, output.as_deref())
+    } else if command == "fill" {
         fill(&bytes, &access, &args[2..], output.as_deref(), font.as_deref())
     } else if command == "render" {
         let what = Picture { page, dpi, fit, page_box, switches, font, cmyk };
@@ -223,6 +228,10 @@ fn main() -> ExitCode {
         Ok(code) => code,
         Err(e) => {
             eprintln!("error: {e}");
+            use telchar::ErrorKind::{InvalidHeader, InvalidTrailer, InvalidXref};
+            if command != "repair" && matches!(e.kind, InvalidHeader | InvalidTrailer | InvalidXref) {
+                eprintln!("note: `telchar repair` can put files with a damaged structure together again");
+            }
             ExitCode::from(2)
         }
     }
@@ -839,6 +848,25 @@ fn write_new(path: &str, bytes: &[u8]) -> telchar::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Puts a file with a damaged structure together again.
+fn repair(bytes: &[u8], access: &Access, output: Option<&str>) -> telchar::Result<ExitCode> {
+    let Some(output) = output else {
+        eprintln!("error: name the new file with --output");
+        return Ok(ExitCode::from(2));
+    };
+    let repaired = match &access.key {
+        Some(key) => telchar::file::repair_with_recipient(bytes, &mut key.clone())?,
+        None => telchar::file::repair(bytes, &access.password)?,
+    };
+    for note in &repaired.notes {
+        println!("{note}");
+    }
+    if repaired.notes.is_empty() {
+        println!("the structure is not damaged");
+    }
+    write_new(output, &repaired.pdf)
+}
+
 /// Writes the values of the form and the annotations as form data.
 fn export(bytes: &[u8], access: &Access, output: Option<&str>) -> telchar::Result<ExitCode> {
     let Some(output) = output else {
@@ -1080,8 +1108,18 @@ fn run(
             Ok(ExitCode::SUCCESS)
         }
         "objects" => {
+            let mut code = ExitCode::SUCCESS;
             for id in doc.file().object_ids() {
-                match doc.file().get(id)? {
+                let body = match doc.file().get(id) {
+                    Ok(body) => body,
+                    Err(error) => {
+                        println!("{} {} obj", id.number, id.generation);
+                        eprintln!("error: object {id}: {error}");
+                        code = ExitCode::FAILURE;
+                        continue;
+                    }
+                };
+                match body {
                     Some(IndirectBody::Object(o)) => {
                         println!("{} {} obj {}", id.number, id.generation, String::from_utf8_lossy(&to_vec(&o)?));
                     }
@@ -1095,15 +1133,20 @@ fn run(
                     None => {}
                 }
             }
-            Ok(ExitCode::SUCCESS)
+            Ok(code)
         }
         "metadata" => {
-            match doc.xmp()? {
-                Some(xmp) => {
+            let mut code = ExitCode::SUCCESS;
+            match doc.xmp() {
+                Ok(Some(xmp)) => {
                     println!("the document");
                     print_properties(&xmp.properties);
                 }
-                None => println!("no metadata of the document"),
+                Ok(None) => println!("no metadata of the document"),
+                Err(error) => {
+                    eprintln!("error: the metadata of the document: {error}");
+                    code = ExitCode::FAILURE;
+                }
             }
             for found in doc.object_metadata() {
                 println!("object {}", found.object);
@@ -1117,7 +1160,8 @@ fn run(
                 print_pieces(&format!("page {}", index + 1), &doc.page_pieces(page)?);
             }
             for id in doc.file().object_ids() {
-                if let Some(IndirectBody::Stream(form)) = doc.file().get(id)?
+                // Damaged objects are no reason to leave out the others.
+                if let Ok(Some(IndirectBody::Stream(form))) = doc.file().get(id)
                     && form.dict.get_name("Subtype").is_some_and(|name| *name == "Form")
                 {
                     print_pieces(&format!("form {id}"), &doc.form_pieces(id)?);
@@ -1128,15 +1172,20 @@ fn run(
                 print!(", level {}", extension.level);
                 println!("  {}", printable(&extension.url));
             }
-            Ok(ExitCode::SUCCESS)
+            Ok(code)
         }
         "names" => {
             let mut found = false;
+            let mut code = ExitCode::SUCCESS;
             for tree in NameTree::ALL {
-                for (name, value) in doc.name_tree(tree)? {
+                let entries = doc.name_tree(tree).unwrap_or_else(|error| {
+                    eprintln!("error: {}: {error}", tree.key());
+                    (found, code) = (true, ExitCode::FAILURE);
+                    Vec::new()
+                });
+                for (name, value) in entries {
                     found = true;
-                    let name = decode_text_string(&name)
-                        .map_or_else(|_| String::from_utf8_lossy(&name).into_owned(), |text| text.text);
+                    let name = read_text_string(&name);
                     print!("{}: {}", tree.key(), printable(&name));
                     match value.as_reference() {
                         Some(id) => println!("  {id}"),
@@ -1147,7 +1196,7 @@ fn run(
             if !found {
                 println!("no names");
             }
-            Ok(ExitCode::SUCCESS)
+            Ok(code)
         }
         "files" => {
             let files = doc.attachments()?;

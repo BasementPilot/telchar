@@ -238,7 +238,8 @@ impl<'a> Document<'a> {
                 Object::Dictionary(d) => d,
                 _ => return Err(Error::new(ErrorKind::InvalidDocument, format!("Resources of page {id}"))),
             },
-            None => return Err(Error::new(ErrorKind::InvalidDocument, format!("page {id} has no Resources"))),
+            // Reported by `check`, as content that uses none is complete.
+            None => Dictionary::new(),
         };
         Ok(PageInfo { id, dict, media_box, crop_box, rotate, resources })
     }
@@ -295,7 +296,7 @@ impl<'a> Document<'a> {
             if i > 0 {
                 data.push(b'\n');
             }
-            data.extend_from_slice(&crate::decode::decode_stream(s)?);
+            data.extend_from_slice(&self.stream_data(s)?);
         }
         Ok(data)
     }
@@ -311,7 +312,7 @@ impl<'a> Document<'a> {
         for (k, v) in d.iter() {
             let key = String::from_utf8_lossy(k.as_bytes()).into_owned();
             if let Object::String(s) = self.file.resolve(v)? {
-                out.push((key, telchar_syntax::decode_text_string(s.as_bytes())?.text));
+                out.push((key, telchar_syntax::read_text_string(s.as_bytes())));
             }
         }
         Ok(out)
@@ -368,7 +369,7 @@ impl<'a> Document<'a> {
                 return Err(outline_error(format!("Prev of outline item {id} is wrong")));
             }
             let title = match d.get("Title").map(|t| self.file.resolve(t)).transpose()? {
-                Some(Object::String(s)) => telchar_syntax::decode_text_string(s.as_bytes())?.text,
+                Some(Object::String(s)) => telchar_syntax::read_text_string(s.as_bytes()),
                 _ => return Err(outline_error(format!("outline item {id} has no text string Title"))),
             };
             if d.contains_key("Dest") && d.contains_key("A") {
@@ -442,6 +443,7 @@ impl<'a> Document<'a> {
     pub fn check(&self) -> Vec<Diagnostic> {
         let mut out = check_file(&self.file);
         let mut push = |clause: &'static str, message: String| out.push(Diagnostic { clause, message });
+        self.check_text_strings(&mut push);
         self.check_metadata(&mut push);
         self.check_pieces(&mut push);
         self.check_signatures(&mut push);
@@ -483,6 +485,9 @@ impl<'a> Document<'a> {
                     if page.rotate % 90 != 0 {
                         push("7.7.3.3", format!("Rotate of page {} shall be a multiple of 90", page.id));
                     }
+                    if page.resources.is_empty() && !self.has_resources(&page.dict) {
+                        push("7.7.3.3", format!("page {} has no Resources (Table 31)", page.id));
+                    }
                     if let Some(Object::Array(a)) = page.dict.get("Contents")
                         && a.is_empty()
                     {
@@ -519,6 +524,19 @@ impl<'a> Document<'a> {
             }
         }
         out
+    }
+
+    /// Whether a page or a node above it has `Resources`.
+    fn has_resources(&self, page: &Dictionary) -> bool {
+        let mut seen = BTreeSet::new();
+        let mut parent = page.get_reference("Parent");
+        let mut has = page.contains_key("Resources");
+        while let Some(id) = parent.filter(|id| !has && seen.insert(*id)) {
+            let Ok(node) = self.file.get_dictionary(id) else { break };
+            has = node.contains_key("Resources");
+            parent = node.get_reference("Parent");
+        }
+        has
     }
 
     /// Verifies every page tree node's `Count` against its descendants (Table 30).

@@ -25,7 +25,7 @@ use crate::structure::err;
 use telchar_file::Version;
 use telchar_syntax::{
     Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result, Stream, decode_text_string,
-    encode_text_string,
+    encode_text_string, read_text_string,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -694,7 +694,7 @@ pub struct Layers {
 
 fn text(doc: &Document<'_>, d: &Dictionary, key: &str) -> Result<Option<String>> {
     match d.get(key).map(|o| doc.file().resolve(o)).transpose()? {
-        Some(Object::String(s)) => Ok(Some(decode_text_string(s.as_bytes())?.text)),
+        Some(Object::String(s)) => Ok(Some(read_text_string(s.as_bytes()))),
         _ => Ok(None),
     }
 }
@@ -1386,7 +1386,7 @@ impl Document<'_> {
             else {
                 continue;
             };
-            let operations = crate::decode::decode_stream(&s).and_then(|data| crate::content::parse_content(&data));
+            let operations = self.stream_data(&s).and_then(|data| crate::content::parse_content(&data));
             if let Ok(operations) = operations {
                 let place = format!("{} {id}", if is_form { "form" } else { "pattern" });
                 self.check_property_lists(&place, &resources, &operations, &known, push);

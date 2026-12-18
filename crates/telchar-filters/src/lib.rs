@@ -31,7 +31,10 @@ pub mod run_length;
 
 pub use ascii::{decode_ascii_hex, decode_ascii85, encode_ascii_hex, encode_ascii85};
 pub use ccitt::{CcittParams, decode_ccitt, encode_ccitt};
-pub use chain::{DecodeLimits, FilterSpec, decode_data, decode_stream, filter_pipeline, flate_stream, is_image_filter};
+pub use chain::{
+    DecodeLimits, FilterSpec, decode_damaged_data, decode_data, decode_stream, filter_pipeline, flate_stream,
+    is_image_filter,
+};
 pub use dct::{JpegSamples, decode_jpeg, jpeg_color_transform};
 pub use deflate::{Level, deflate, encode_zlib};
 pub use inflate::{adler32, decode_zlib, inflate};

@@ -14,7 +14,7 @@ use crate::rich_text::RichText;
 use crate::structure::err;
 use crate::tags::Push;
 use telchar_file::Version;
-use telchar_syntax::{Dictionary, IndirectBody, Name, Object, ObjectId, Result, decode_text_string};
+use telchar_syntax::{Dictionary, IndirectBody, Name, Object, ObjectId, Result, read_text_string};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The line endings of Table 179.
@@ -135,7 +135,7 @@ impl Document<'_> {
                 continue;
             };
             if let Some(Object::String(unique)) = dict.get("NM").map(|o| file.resolve(o)).transpose()?
-                && !names.insert(decode_text_string(unique.as_bytes())?.text)
+                && !names.insert(read_text_string(unique.as_bytes()))
             {
                 push("12.5.2", format!("the name NM of {name} shall be unique on the page (Table 166)"));
             }
@@ -353,7 +353,7 @@ impl Checked<'_, '_> {
         if self.is(&["Text"]) && (self.dict.contains_key("State") || self.dict.contains_key("StateModel")) {
             let text = |key: &str| -> Result<Option<String>> {
                 match self.get(key)? {
-                    Some(Object::String(s)) => Ok(Some(decode_text_string(s.as_bytes())?.text)),
+                    Some(Object::String(s)) => Ok(Some(read_text_string(s.as_bytes()))),
                     _ => Ok(None),
                 }
             };

@@ -12,7 +12,7 @@ use crate::reader::{Document, PageInfo};
 use crate::structure::err;
 use crate::tags::Push;
 use telchar_file::PdfFile;
-use telchar_syntax::{Dictionary, IndirectBody, Name, Object, Result, decode_text_string};
+use telchar_syntax::{Dictionary, IndirectBody, Name, Object, Result, read_text_string};
 
 impl Document<'_> {
     /// The regions of a page that have their own scale (12.9.1), in drawing
@@ -443,7 +443,7 @@ impl Reader<'_, '_, '_> {
                     (None, other) => {
                         wrong_type |= PointData::NUMBERS.contains(&name.as_str());
                         match other {
-                            Object::String(text) => PointValue::Text(decode_text_string(text.as_bytes())?.text),
+                            Object::String(text) => PointValue::Text(read_text_string(text.as_bytes())),
                             other => PointValue::Other(other),
                         }
                     }

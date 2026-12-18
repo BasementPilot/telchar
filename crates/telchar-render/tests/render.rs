@@ -428,3 +428,35 @@ fn work_is_limited() {
     let picture = drawn(&file("", data.as_bytes(), &[]), &options);
     assert_eq!(clauses(&picture), ["10.7"]);
 }
+
+/// A page shows what comes before an error in its data, like in other
+/// programs.
+#[test]
+fn damaged_data_are_shown_as_far_as_possible() {
+    let hex = |data: &[u8]| data.iter().map(|b| format!("{b:02x}")).collect::<String>() + "ZZ00";
+    let filter = "/Filter/ASCIIHexDecode>>";
+    let content = hex(b"1 0 0 rg 0 0 10 10 re f");
+    let mut bytes = file(
+        "",
+        b"",
+        &[
+            (&format!("<<{filter}"), Some(content.as_bytes())),
+            ("<<>>", Some(b"0 0 1 rg 10 0 5 10 re f")),
+            ("[5 0 R 6 0 R]", None),
+        ],
+    );
+    let at = bytes.windows(10).position(|w| w == b"/Contents ").unwrap() + 10;
+    bytes[at] = b'7';
+    let picture = drawn(&bytes, &plain());
+    assert_eq!([picture.pixel(5, 5), picture.pixel(12, 5), picture.pixel(17, 5)], [RED, BLUE, WHITE]);
+    assert!(picture.warnings[0].message.contains("invalid byte"), "{:?}", picture.warnings);
+
+    // The lower half of the image is missing, which is 0 then.
+    let samples = hex(&[255; 100]);
+    let image = format!("<</Subtype/Image/Width 20/Height 10/ColorSpace/DeviceGray/BitsPerComponent 8{filter}");
+    let page = "/Resources<</XObject<</I 5 0 R>>>>";
+    let bytes = file(page, b"20 0 0 10 0 0 cm /I Do", &[(&image, Some(samples.as_bytes()))]);
+    let picture = drawn(&bytes, &plain());
+    assert_eq!([picture.pixel(0, 0), picture.pixel(19, 9)], [WHITE, BLACK]);
+    assert!(picture.warnings[0].message.contains("the data of an image are damaged"), "{:?}", picture.warnings);
+}

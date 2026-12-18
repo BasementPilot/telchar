@@ -237,8 +237,14 @@ fn dynamic_tables(bits: &mut Bits<'_>) -> Result<(Huffman, Huffman)> {
 
 /// Inflates raw deflate data. Returns the output and the number of input bytes consumed.
 pub fn inflate(data: &[u8], max_output: usize) -> Result<(Vec<u8>, usize)> {
+    let mut out = Vec::new();
+    inflate_into(data, max_output, &mut out).map(|used| (out, used))
+}
+
+/// The number of bytes used. What comes before an error is in `out`.
+fn inflate_into(data: &[u8], max_output: usize, out: &mut Vec<u8>) -> Result<usize> {
     let mut bits = Bits::new(data);
-    let mut out: Vec<u8> = Vec::with_capacity(data.len().saturating_mul(4).min(max_output));
+    out.reserve(data.len().saturating_mul(4).min(max_output));
     let mut fixed: Option<(Huffman, Huffman)> = None;
     loop {
         let last = bits.bits(1)? == 1;
@@ -262,12 +268,12 @@ pub fn inflate(data: &[u8], max_output: usize) -> Result<(Vec<u8>, usize)> {
                     fixed = Some(fixed_tables()?);
                 }
                 if let Some((lit, dist)) = &fixed {
-                    codes(&mut bits, &mut out, lit, dist, max_output)?;
+                    codes(&mut bits, out, lit, dist, max_output)?;
                 }
             }
             2 => {
                 let (lit, dist) = dynamic_tables(&mut bits)?;
-                codes(&mut bits, &mut out, &lit, &dist, max_output)?;
+                codes(&mut bits, out, &lit, &dist, max_output)?;
             }
             _ => return Err(err("invalid block type 3")),
         }
@@ -275,7 +281,7 @@ pub fn inflate(data: &[u8], max_output: usize) -> Result<(Vec<u8>, usize)> {
             return Err(Error::new(ErrorKind::LimitExceeded, "FlateDecode: decoded data exceeds the limit"));
         }
         if last {
-            return Ok((out, bits.byte_position()));
+            return Ok(bits.byte_position());
         }
     }
 }
@@ -337,6 +343,12 @@ pub fn adler32(data: &[u8]) -> u32 {
 /// data say themselves where they end: there are PDF files whose streams stop
 /// there.
 pub fn decode_zlib(data: &[u8], max_output: usize) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    zlib_into(data, max_output, &mut out).map(|()| out)
+}
+
+/// What comes before an error is in `out`.
+pub(crate) fn zlib_into(data: &[u8], max_output: usize, out: &mut Vec<u8>) -> Result<()> {
     let [cmf, flg, ..] = *data else { return Err(err("truncated zlib header")) };
     if cmf & 0x0F != 8 || cmf >> 4 > 7 {
         return Err(err("zlib header: compression method shall be deflate with a window of at most 32 KiB"));
@@ -347,13 +359,13 @@ pub fn decode_zlib(data: &[u8], max_output: usize) -> Result<Vec<u8>> {
     if flg & 0x20 != 0 {
         return Err(err("zlib preset dictionaries are not permitted"));
     }
-    let (out, used) = inflate(&data[2..], max_output)?;
+    let used = inflate_into(&data[2..], max_output, out)?;
     if let Some(&[a, b, c, d]) = data.get(2 + used..2 + used + 4)
-        && adler32(&out) != u32::from_be_bytes([a, b, c, d])
+        && adler32(out) != u32::from_be_bytes([a, b, c, d])
     {
         return Err(err("Adler-32 checksum mismatch"));
     }
-    Ok(out)
+    Ok(())
 }
 
 #[cfg(test)]

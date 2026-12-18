@@ -144,6 +144,16 @@ attached files and structure. `Document::page_text` returns the glyphs of a page
 places of a text. Commands `assemble` and `text`, example `assembled.pdf`, `tools/verify_assembly.py` and
 `tools/verify_text.py`.
 
+### Done: audit with damaged and foreign files (ADR 0002, addendum)
+
+307 files of other programs went through all commands and were compared with MuPDF, PDFium and pdfminer; millions of
+damaged files and decoder inputs (with overflow checks) found no panic. Fixed what refused whole documents for one bad
+value, what showed blank pages for damaged stream data, streams with indirect filters, and slow or wrong fonts. New:
+`repair` and `tools/verify_repair.py`. Damaged values that identify something stay errors. A second round compared
+text, pictures and assembled pages of the same files again: differences that remain come from other programs (MuPDF
+does not read output intents of pages, takes ZapfDingbats codes as letters) or from documented choices (gray as black
+ink of a CMYK output intent, images enlarged without `Interpolate` are not smoothed).
+
 ### Done: drawing whole pages faster. Next: reading fonts
 
 Measured in December 2026 with the first 300 pages of the PDF 2.0 standard at 96 dpi, on one core: the pictures of

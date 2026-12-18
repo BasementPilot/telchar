@@ -235,7 +235,10 @@ impl Interpreter<'_, '_, '_> {
         let Object::Dictionary(resources) = self.entry(dict, "Resources")? else {
             return Err(bad("a tiling pattern needs resources (Table 74)"));
         };
-        let data = self.doc.stream_data(stream)?;
+        let (data, error) = self.doc.damaged_stream_data(stream);
+        if let Some(error) = error {
+            self.damaged(&error);
+        }
 
         let picture = std::mem::replace(&mut self.picture, Picture::new(self.blending.clone()));
         let was_knockout = std::mem::replace(&mut self.in_knockout, false);

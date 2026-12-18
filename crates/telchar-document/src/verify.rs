@@ -17,7 +17,6 @@ use telchar_file::pki::cms::{self, SignedData};
 use telchar_file::pki::revocation::{OcspResponse, RevocationList};
 use telchar_file::pki::tsp::Token;
 use telchar_file::pki::{Certificate, SignatureAlgorithm, Time};
-use telchar_filters::{DecodeLimits, decode_stream};
 use telchar_syntax::{
     Dictionary, IndirectBody, Name, Object, ObjectId, PdfDate, Result, UtOffset, decode_text_string,
 };
@@ -558,7 +557,7 @@ impl<'a> Document<'a> {
         let mut out = Vec::new();
         for id in list.as_ref().and_then(Object::as_array).unwrap_or_default().iter().filter_map(Object::as_reference) {
             if let Ok(Some(IndirectBody::Stream(stream))) = self.file().get(id)
-                && let Ok(data) = decode_stream(&stream, &DecodeLimits::default())
+                && let Ok(data) = self.stream_data(&stream)
             {
                 out.push((id, data));
             }
@@ -607,7 +606,7 @@ impl<'a> Document<'a> {
     fn record_token(&self, record: &Dictionary) -> Option<Token> {
         let id = record.get_reference("TS")?;
         let Ok(Some(IndirectBody::Stream(stream))) = self.file().get(id) else { return None };
-        Token::from_der(&decode_stream(&stream, &DecodeLimits::default()).ok()?).ok()
+        Token::from_der(&self.stream_data(&stream).ok()?).ok()
     }
 
     /// What the document security store says about when the validation data

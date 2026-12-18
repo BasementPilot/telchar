@@ -100,7 +100,8 @@ UTF-8 with `\n` line endings.
 
 - Errors (`ErrorKind::clause()`): `crates/telchar-syntax/src/error.rs`
 - Objects / lexer / parser / serializer: `crates/telchar-syntax/src/`
-- Xref, trailer, reader, writer, update, checks: `crates/telchar-file/src/`
+- Xref, trailer, reader, writer, update, checks: `crates/telchar-file/src/`; files with damaged
+  cross-reference information: `repair.rs` (ADR 0002), `python -I tools/verify_repair.py`
 - Encryption: primitives in `crates/telchar-crypto/src/`, security handler in
   `crates/telchar-file/src/security.rs` (ADR 0006); check with
   `python -I tools/verify_encryption.py`; fixtures of other writers from

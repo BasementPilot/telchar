@@ -152,7 +152,7 @@ impl Document<'_> {
             Some(IndirectBody::Stream(stream)) => stream,
             _ => return Err(err("the description shall be a content stream (Table 110)")),
         };
-        let operations = parse_content(&crate::decode::decode_stream(&stream)?)?;
+        let operations = parse_content(&self.stream_data(&stream)?)?;
         check_nesting(&operations)?;
         let Some((metrics, rest)) =
             operations.split_first().filter(|(first, _)| matches!(first.operator.as_slice(), b"d0" | b"d1"))

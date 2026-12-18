@@ -465,7 +465,16 @@ fn types_with_another_role_get_a_new_name() {
 
 #[test]
 fn damaged_structures_are_left_out() {
+    // An element in two places is kept in the first.
     let file = String::from_utf8(tagged("de")).unwrap().replace("/K[10 0 R 11 0 R 12 0 R]", "/K[10 0 R 10 0 R 12 0 R]");
+    let (new, notes) = assemble(&[(file.as_bytes(), &[0, 1])]);
+    assert!(notes[0].contains("1 structure elements are in the tree more than once"), "{notes:?}");
+    assert!(!tree(&new).is_empty());
+    let doc = Document::open(&new).unwrap();
+    assert!(doc.check().iter().all(|d| !d.clause.starts_with("14.7")), "{:?}", doc.check());
+
+    // A number of the parent tree with two meanings.
+    let file = String::from_utf8(tagged("de")).unwrap().replace("1[14 0 R 12 0 R]3", "0[14 0 R 12 0 R]3");
     let (new, notes) = assemble(&[(file.as_bytes(), &[0, 1])]);
     assert_eq!(tree(&new), "");
     assert!(notes[0].contains("the logical structure cannot be read and is missing"), "{notes:?}");

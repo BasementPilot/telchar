@@ -352,6 +352,21 @@ fn images_under_a_mark_disappear() {
     assert!(result.report.pages[0].images_removed == 0 && all_streams(&result.pdf).contains("not a real"));
 }
 
+/// An image that claims two billion rows is treated like one that cannot be
+/// decoded, instead of being examined row by row.
+#[test]
+fn images_with_too_many_rows() {
+    let image = "<</Type/XObject/Subtype/Image/Width 13/Height 2147483647/BitsPerComponent 8/ColorSpace/DeviceGray>>";
+    let page = "q 40 0 0 40 100 100 cm /I Do Q";
+    let mut source = Source::new(page, "/XObject<</I 10 0 R>>", "100 100 120 120");
+    source.stream(10, image, &[7; 117]);
+    let start = std::time::Instant::now();
+    assert!(matches!(source.apply_with(&RedactionOptions::new()).unwrap_err().kind, ErrorKind::Unsupported(_)));
+    let result = source.apply_with(&RedactionOptions::new().remove_undecodable_images()).unwrap();
+    assert_eq!(result.report.pages[0].images_removed, 1);
+    assert!(start.elapsed() < std::time::Duration::from_secs(5));
+}
+
 /// The box of a Type 3 glyph has no room around the glyph, unlike the height
 /// of a font. An image in it must not stay visible at the edge of a mark.
 #[test]

@@ -33,7 +33,7 @@ impl Document<'_> {
             let name = format!("field {:?} ({})", field.name, field.id);
             match field.dict.get("T").map(|o| file.resolve(o)).transpose()? {
                 Some(Object::String(partial)) => {
-                    if telchar_syntax::decode_text_string(partial.as_bytes())?.text.contains('.') {
+                    if telchar_syntax::read_text_string(partial.as_bytes()).contains('.') {
                         push("12.7.4.2", format!("the partial name of {name} shall not contain a period"));
                     }
                 }

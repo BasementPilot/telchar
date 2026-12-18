@@ -5,7 +5,13 @@ use telchar_syntax::{Error, ErrorKind, Result};
 /// Decodes RunLengthDecode data. Length 0-127: copy length+1 bytes;
 /// 129-255: repeat the next byte 257-length times; 128: EOD.
 pub fn decode_run_length(data: &[u8]) -> Result<Vec<u8>> {
-    let mut out = Vec::with_capacity(data.len() * 2);
+    let mut out = Vec::new();
+    run_length_into(data, &mut out).map(|()| out)
+}
+
+/// What comes before an error is in `out`.
+pub(crate) fn run_length_into(data: &[u8], out: &mut Vec<u8>) -> Result<()> {
+    out.reserve(data.len() * 2);
     let mut i = 0usize;
     while let Some(&len) = data.get(i) {
         i += 1;
@@ -18,7 +24,7 @@ pub fn decode_run_length(data: &[u8]) -> Result<Vec<u8>> {
                 out.extend_from_slice(run);
                 i += n;
             }
-            128 => return Ok(out),
+            128 => return Ok(()),
             _ => {
                 let b = *data
                     .get(i)
@@ -28,7 +34,7 @@ pub fn decode_run_length(data: &[u8]) -> Result<Vec<u8>> {
             }
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 /// Encodes data for RunLengthDecode, terminated by EOD.

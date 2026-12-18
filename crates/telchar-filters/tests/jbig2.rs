@@ -161,6 +161,17 @@ fn damaged_data() {
     }
 }
 
+/// A row of 64 million pixels whose data end after two bytes.
+#[test]
+fn long_rows_without_data() {
+    let data = hex("00000000 30 00 01 00000013  04000000 00000001 00000000 00000000 00 0000
+         00000001 26 00 01 0000001C  04000000 00000001 00000000 00000000 00  00 03FFFDFF02FEFEFE  0000");
+    let start = std::time::Instant::now();
+    let error = decode_jbig2(&data, None, 1 << 26).unwrap_err();
+    assert!(error.message.contains("end too early"), "{error:?}");
+    assert!(start.elapsed() < std::time::Duration::from_millis(500), "{:?}", start.elapsed());
+}
+
 /// Two pages with global segments.
 #[test]
 fn pages_of_a_file() {

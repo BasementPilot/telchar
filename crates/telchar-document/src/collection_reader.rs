@@ -12,7 +12,7 @@ use crate::reader::Document;
 use crate::structure::err;
 use crate::tags::Push;
 use telchar_file::PdfFile;
-use telchar_syntax::{Dictionary, Object, ObjectId, PdfDate, Result, decode_text_string};
+use telchar_syntax::{Dictionary, Object, ObjectId, PdfDate, Result, decode_text_string, read_text_string};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The collection of an existing document.
@@ -115,7 +115,7 @@ impl Document<'_> {
 
     fn text_of(&self, dict: &Dictionary, key: &str) -> Result<Option<String>> {
         match self.value_of(dict, key)? {
-            Object::String(s) => Ok(Some(decode_text_string(s.as_bytes())?.text)),
+            Object::String(s) => Ok(Some(read_text_string(s.as_bytes()))),
             _ => Ok(None),
         }
     }
@@ -127,7 +127,7 @@ impl Document<'_> {
         let view = self.read_view(&dict, push)?;
         let initial = match self.value_of(&dict, "D")? {
             Object::Null => None,
-            Object::String(s) => Some(decode_text_string(s.as_bytes())?.text),
+            Object::String(s) => Some(read_text_string(s.as_bytes())),
             _ => {
                 push("12.3.5.1", "D of the collection shall be a string (Table 153)".into());
                 None
@@ -351,7 +351,7 @@ impl Document<'_> {
                 Object::Integer(v) => Some(CollectionValue::Integer(v)),
                 Object::Real(v) => Some(CollectionValue::Real(v)),
                 Object::String(s) => {
-                    let text = decode_text_string(s.as_bytes())?.text;
+                    let text = read_text_string(s.as_bytes());
                     let date = PdfDate::parse(&text).ok().filter(|_| kind == Some(CollectionFieldKind::Date));
                     Some(date.map_or(CollectionValue::Text(text), CollectionValue::Date))
                 }
@@ -482,7 +482,7 @@ impl Document<'_> {
         let mut files = Vec::new();
         for (key, value) in tree.unwrap_or_default() {
             let Object::String(key) = key else { continue };
-            let key = decode_text_string(key.as_bytes())?.text;
+            let key = read_text_string(key.as_bytes());
             let mut folder = (!folders.is_empty()).then_some(0);
             if let Some((number, name)) = split_folder(&key)
                 && !folders.is_empty()

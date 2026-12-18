@@ -9,8 +9,8 @@ use crate::tags::Push;
 use crate::xml::{Token, XmlReader};
 use telchar_file::{Version, md5::md5};
 use telchar_syntax::{
-    Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, PdfString, Result, decode_text_string,
-    encode_text_string,
+    Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, PdfString, Result, encode_text_string,
+    read_text_string,
 };
 use std::sync::Arc;
 
@@ -361,7 +361,7 @@ impl Document<'_> {
     fn intent_text(&self, d: &Dictionary, key: &str) -> Result<Option<String>> {
         match d.get(key).map(|o| self.file().resolve(o)).transpose()? {
             None | Some(Object::Null) => Ok(None),
-            Some(Object::String(s)) => Ok(Some(decode_text_string(s.as_bytes())?.text)),
+            Some(Object::String(s)) => Ok(Some(read_text_string(s.as_bytes()))),
             Some(_) => Err(bad(format!("{key} shall be a text string (Tables 401, 402)"))),
         }
     }

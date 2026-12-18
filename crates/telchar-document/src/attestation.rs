@@ -4,7 +4,7 @@
 use crate::reader::Document;
 use crate::tags::Push;
 use telchar_file::{IncrementalUpdate, PdfFile};
-use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, Result, decode_text_string, encode_text_string};
+use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, Result, encode_text_string, read_text_string};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Contents that are counted in a legal attestation dictionary (Table 264).
@@ -339,7 +339,7 @@ impl Document<'_> {
             contents: LegalContent::ALL.into_iter().filter_map(count).collect(),
             optional_content: get("OptionalContent") == Some(Object::Boolean(true)),
             attestation: match get("Attestation") {
-                Some(Object::String(s)) => Some(decode_text_string(s.as_bytes())?.text),
+                Some(Object::String(s)) => Some(read_text_string(s.as_bytes())),
                 _ => None,
             },
         }))

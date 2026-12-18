@@ -5,7 +5,7 @@ use crate::header::{Header, Version, parse_header, rfind};
 use crate::identity::{Identity, ObjectKey};
 use crate::security::{Credential, EncryptionInfo, Security};
 use crate::writer::FileWriter;
-use crate::xref::{XrefEntry, XrefSection, XrefStreamLayout, parse_xref_section, parse_xref_stream_data};
+use crate::xref::{XrefEntry, XrefSection, XrefStreamLayout, parse_xref_stream_data, read_xref_section};
 use telchar_filters::{DecodeLimits, decode_stream};
 use telchar_pki::envelope::Recipient;
 use telchar_syntax::{
@@ -48,6 +48,9 @@ pub struct Section {
     /// hybrid-reference file (7.5.8.4); searched after `entries` and before
     /// the previous section.
     pub hybrid: Option<XrefSection>,
+    /// Where the first space is that should not be in a line with the numbers
+    /// of a subsection (7.5.4).
+    pub(crate) spaces: Option<usize>,
 }
 
 /// A decoded object stream (7.5.7).
@@ -106,7 +109,14 @@ impl<'a> PdfFile<'a> {
             header: Header { base: 0, version: base.version(), end: 0, has_binary_comment: true },
             startxref: 0,
             xref: entries.clone(),
-            sections: vec![Section { offset: 0, kind: SectionKind::Table, entries, trailer, hybrid: None }],
+            sections: vec![Section {
+                offset: 0,
+                kind: SectionKind::Table,
+                entries,
+                trailer,
+                hybrid: None,
+                spaces: None,
+            }],
             limits: DecodeLimits::default(),
             object_streams: RefCell::new(BTreeMap::new()),
             kept: Cell::new(0),
@@ -182,7 +192,7 @@ impl<'a> PdfFile<'a> {
         Ok(file)
     }
 
-    fn parse_sections(input: &'a [u8], limits: DecodeLimits) -> Result<Self> {
+    pub(crate) fn parse_sections(input: &'a [u8], limits: DecodeLimits) -> Result<Self> {
         let header = parse_header(input)?;
         let startxref = parse_startxref(input)?;
         let mut sections = Vec::new();
@@ -281,7 +291,7 @@ impl<'a> PdfFile<'a> {
     }
 
     /// Sets up decryption if the trailer has an `Encrypt` entry (7.6.2).
-    fn unlock(&mut self, credential: Credential<'_>) -> Result<()> {
+    pub(crate) fn unlock(&mut self, credential: Credential<'_>) -> Result<()> {
         let Some((dict, id)) = self.encryption_dictionary()? else { return Ok(()) };
         let file_id = match self.trailer().get_array("ID").and_then(<[Object]>::first) {
             Some(Object::String(s)) => s.as_bytes(),
@@ -317,7 +327,9 @@ impl<'a> PdfFile<'a> {
         self.kept.set(0);
         self.security = Some(security);
         if !encrypt_metadata {
-            let metadata = self.get_dictionary(self.root()?)?.get_reference("Metadata");
+            // Without a catalog, the file can still be repaired.
+            let catalog = self.root().and_then(|root| self.get_dictionary(root));
+            let metadata = catalog.ok().and_then(|catalog| catalog.get_reference("Metadata"));
             if let Some(s) = &mut self.security {
                 s.metadata = metadata;
             }
@@ -506,6 +518,11 @@ impl<'a> PdfFile<'a> {
         Ok(obj)
     }
 
+    /// The numbers of the objects in an object stream.
+    pub(crate) fn objects_in_stream(&self, number: u32) -> Result<Vec<u32>> {
+        Ok(self.object_stream(number, true)?.objects.iter().map(|o| o.0).collect())
+    }
+
     fn object_stream(&self, number: u32, allow: bool) -> Result<Rc<ObjectStream>> {
         if let Some(s) = self.object_streams.borrow().get(&number) {
             return Ok(Rc::clone(s));
@@ -623,7 +640,8 @@ fn read_section(input: &[u8], base: usize, offset: u64, limits: &DecodeLimits) -
         .filter(|&p| p < input.len())
         .ok_or_else(|| Error::new(ErrorKind::InvalidTrailer, format!("xref offset {offset} is beyond the file")))?;
     if input[pos..].starts_with(b"xref") {
-        let (entries, trailer_pos) = parse_xref_section(input, pos)?;
+        let mut spaces = None;
+        let (entries, trailer_pos) = read_xref_section(input, pos, &mut spaces)?;
         let mut parser = Parser::at(input, trailer_pos + 7);
         let trailer = match parser.parse_object()? {
             Object::Dictionary(d) => d,
@@ -635,7 +653,7 @@ fn read_section(input: &[u8], base: usize, offset: u64, limits: &DecodeLimits) -
                 ));
             }
         };
-        return Ok(Section { offset, kind: SectionKind::Table, entries, trailer, hybrid: None });
+        return Ok(Section { offset, kind: SectionKind::Table, entries, trailer, hybrid: None, spaces });
     }
     // Otherwise a cross-reference stream object (7.5.8).
     let mut parser = Parser::at(input, pos);
@@ -666,7 +684,7 @@ fn read_section(input: &[u8], base: usize, offset: u64, limits: &DecodeLimits) -
     let layout = XrefStreamLayout::from_dict(&stream.dict).map_err(|e| e.with_offset(pos))?;
     let data = decode_stream(&stream, limits)?;
     let entries = parse_xref_stream_data(&data, &layout)?;
-    Ok(Section { offset, kind: SectionKind::Stream(obj.id), entries, trailer: stream.dict, hybrid: None })
+    Ok(Section { offset, kind: SectionKind::Stream(obj.id), entries, trailer: stream.dict, hybrid: None, spaces: None })
 }
 
 /// Parses the final `startxref` / offset / `%%EOF` lines (7.5.5).

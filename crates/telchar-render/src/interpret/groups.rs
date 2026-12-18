@@ -111,7 +111,10 @@ impl Interpreter<'_, '_, '_> {
             Object::Dictionary(own) => own,
             _ => run.resources.clone(),
         };
-        let data = self.doc.stream_data(form)?;
+        let (data, error) = self.doc.damaged_stream_data(form);
+        if let Some(error) = error {
+            self.damaged(&error);
+        }
         let mut root = None;
         if let &[a, b, c, d] = self.numbers(&form.dict, "BBox")?.as_slice() {
             let area = vec![(Path::rect(&Rect::new(a, b, c, d)).shared(), state.ctm, Rule::NonZero)];

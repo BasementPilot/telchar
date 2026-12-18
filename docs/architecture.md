@@ -30,7 +30,7 @@ telchar-pki         12.8.3,    ASN.1, X.509, CRL, OCSP, CMS, time-stamps,
 telchar-file        7.5, 7.6,  header, xref table, trailer, PdfFile reader,
       ^              14.4       FileWriter, IncrementalUpdate, encryption,
                                 byte ranges and MACs, linearization (Annex F),
-                                check_file
+                                check_file, repair of damaged files
 telchar-filters     7.4        ASCIIHex, ASCII85, LZW, Flate, RunLength,
       ^                         predictors, pipelines, DecodeLimits
 telchar-fonts       9          TrueType, CFF and Type 1 fonts, metrics, shaping,

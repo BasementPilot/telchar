@@ -588,7 +588,7 @@ fn vary_glyphs(
             vertical[index].0 = round(at[count + 2][1] - at[count + 3][1]).clamp(0, 65535) as u16;
         }
         origins.push((at[count][0], at[count + 2][1]));
-        records.push(shape.write([0; 4]));
+        records.push(shape.write([0; 4])?);
     }
 
     // With all glyphs known, also the boxes of the composite ones.

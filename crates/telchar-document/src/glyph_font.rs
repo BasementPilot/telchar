@@ -3,7 +3,7 @@
 
 use crate::cmap::{CMap, to_unicode};
 use crate::content::parse_content;
-use crate::decode::decode_stream;
+use crate::decode::decode_with;
 use crate::field_font::{FontReader, glyph_character};
 use crate::geometry::{Matrix, Rect};
 use crate::structure::err;
@@ -165,10 +165,10 @@ impl GlyphFont {
                     if let Some(stream) = procedure.as_ref() {
                         shown.insert(index);
                         // Damaged glyphs show nothing.
-                        let content = stream.as_stream().and_then(|stream| decode_stream(stream).ok());
+                        let content = stream.as_stream().and_then(|stream| decode_with(reader.file, stream).ok());
                         contents.insert(index, content.unwrap_or_default());
                     }
-                    if let Some(area) = procedure.as_ref().and_then(stated_box).or(default) {
+                    if let Some(area) = procedure.as_ref().and_then(|p| stated_box(reader.file, p)).or(default) {
                         boxes.insert(index, area);
                     }
                 }
@@ -303,8 +303,8 @@ impl GlyphFont {
 }
 
 /// The box that a glyph description of a Type 3 font states (Table 111).
-fn stated_box(procedure: &IndirectBody) -> Option<Rect> {
-    let data = decode_stream(procedure.as_stream()?).ok()?;
+fn stated_box(file: &PdfFile<'_>, procedure: &IndirectBody) -> Option<Rect> {
+    let data = decode_with(file, procedure.as_stream()?).ok()?;
     let op = parse_content(&data).ok()?.into_iter().find(|op| op.operator == b"d1")?;
     let v: Vec<f64> = op.operands.iter().map(Object::as_number).collect::<Option<_>>()?;
     let area = Rect::new(v[2], v[3], v[4], v[5]);

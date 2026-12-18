@@ -66,7 +66,7 @@ impl PredictorParams {
 
     /// Bytes per complete pixel, at least 1 (PNG "bpp").
     fn pixel_bytes(&self) -> usize {
-        (self.colors * self.bits_per_component).div_ceil(8).max(1)
+        self.colors.saturating_mul(self.bits_per_component).div_ceil(8).max(1)
     }
 }
 
@@ -83,9 +83,11 @@ fn decode_png(data: &[u8], p: &PredictorParams) -> Result<Vec<u8>> {
     let row = p.row_bytes()?;
     let bpp = p.pixel_bytes();
     let mut out = Vec::with_capacity(data.len());
-    let mut prev = vec![0u8; row];
-    let mut cur = vec![0u8; row];
-    for chunk in data.chunks(row + 1) {
+    // A row cannot be longer than the data, whatever the parameters say.
+    let width = row.min(data.len());
+    let mut prev = vec![0u8; width];
+    let mut cur = vec![0u8; width];
+    for chunk in data.chunks(row.saturating_add(1)) {
         let (&tag, bytes) = chunk.split_first().ok_or_else(|| err("empty PNG predictor row"))?;
         // A short final row is decoded as far as it goes.
         cur[..bytes.len()].copy_from_slice(bytes);
@@ -270,5 +272,14 @@ mod tests {
         ] {
             assert!(PredictorParams::from_dict(Some(&bad)).is_err());
         }
+    }
+
+    #[test]
+    fn rows_longer_than_the_data() {
+        // Only the data are decoded; the stated row would need 160 GiB.
+        let p = params(12, 1 << 32, 8, 40);
+        assert_eq!(decode_predictor(&[2, 1, 2, 3], &p).unwrap(), [1, 2, 3]);
+        let p = params(2, 1 << 32, 8, 40);
+        assert_eq!(decode_predictor(&[1, 2, 3], &p).unwrap(), [1, 2, 3]);
     }
 }

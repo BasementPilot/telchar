@@ -36,7 +36,7 @@ use telchar_file::{Version, md5};
 use telchar_filters::flate_stream;
 use telchar_syntax::{
     Dictionary, IndirectBody, Name, Object, ObjectId, PdfDate, PdfString, Result, Stream, decode_text_string,
-    encode_text_string,
+    encode_text_string, read_text_string,
 };
 
 /// How a file relates to the part of the document that refers to it
@@ -640,7 +640,7 @@ impl Document<'_> {
         let mut out = Vec::new();
         for (key, value) in walk_unsorted(self.file(), tree, false, &mut |_| {})? {
             let Object::String(key) = key else { continue };
-            out.push((decode_text_string(key.as_bytes())?.text, self.file_entry(&value)?));
+            out.push((read_text_string(key.as_bytes()), self.file_entry(&value)?));
         }
         Ok(out)
     }
@@ -703,7 +703,7 @@ impl Document<'_> {
         };
         let text = |d: &Dictionary, key: &str| -> Result<Option<String>> {
             match d.get(key).map(|o| self.file().resolve(o)).transpose()? {
-                Some(Object::String(s)) => Ok(Some(decode_text_string(s.as_bytes())?.text)),
+                Some(Object::String(s)) => Ok(Some(read_text_string(s.as_bytes()))),
                 None | Some(Object::Null) => Ok(None),
                 Some(_) => Err(err(format!("{key} of a file specification shall be a string (Table 43)"))),
             }
@@ -817,7 +817,7 @@ impl Document<'_> {
     /// [related file](FileEntry::related).
     pub fn embedded_data(&self, id: ObjectId) -> Result<Vec<u8>> {
         match self.file().get(id)? {
-            Some(IndirectBody::Stream(s)) => crate::decode::decode_stream(&s),
+            Some(IndirectBody::Stream(s)) => self.stream_data(&s),
             _ => Err(err(format!("the embedded file {id} is not a stream (7.11.4)"))),
         }
     }

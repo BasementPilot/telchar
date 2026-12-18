@@ -10,7 +10,9 @@ use crate::standard::{
     NAMESPACE_MATHML, NAMESPACE_PDF_1_7, NAMESPACE_PDF_2_0, RuleKid, RuleNode, StandardType, check_rules,
 };
 use crate::structure::PhoneticAlphabet;
-use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result, decode_text_string};
+use telchar_syntax::{
+    Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result, decode_text_string, read_text_string,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Upper bound on structure elements, guarding against malicious files.
@@ -196,6 +198,8 @@ pub struct StructureTree {
     pub roots: Vec<usize>,
     /// The structure tree root dictionary.
     pub(crate) dict: Dictionary,
+    /// Children that were left out, and why.
+    pub(crate) problems: Vec<String>,
 }
 
 impl StructureTree {
@@ -375,34 +379,48 @@ impl Document<'_> {
         Ok(info.as_ref().and_then(Object::as_dictionary).and_then(|d| d.get("Marked")) == Some(&Object::Boolean(true)))
     }
 
-    /// The logical structure (14.7.2), or `None` if the document has none.
+    /// The logical structure (14.7.2), or `None` if the document has none. An
+    /// element that has two parents belongs to the first one, and children
+    /// that are no elements are left out; [`Document::check`] reports both.
     pub fn structure(&self) -> Result<Option<StructureTree>> {
         let Some(entry) = self.catalog().get("StructTreeRoot") else { return Ok(None) };
         let root =
             entry.as_reference().ok_or_else(|| bad("StructTreeRoot shall be an indirect reference (Table 355 P)"))?;
         let dict = self.file().get_dictionary(root)?;
-        let mut tree = StructureTree { root, elements: Vec::new(), roots: Vec::new(), dict };
+        let mut tree = StructureTree { root, elements: Vec::new(), roots: Vec::new(), dict, problems: Vec::new() };
         let mut seen = BTreeSet::new();
         // (element, parent, position among the parent's children); the stack
         // is filled in reverse so that elements are stored depth first.
         let mut stack: Vec<(Object, Option<usize>, usize)> = Vec::new();
         let top = self.kid_list(tree.dict.get("K"))?;
-        tree.roots = vec![0; top.len()];
+        tree.roots = vec![usize::MAX; top.len()];
         stack.extend(top.into_iter().enumerate().rev().map(|(i, o)| (o, None, i)));
         while let Some((object, parent, position)) = stack.pop() {
             let id = object.as_reference();
-            if id.is_some_and(|i| !seen.insert(i)) || tree.elements.len() >= MAX_ELEMENTS {
-                return Err(bad(format!("structure element {object:?} occurs more than once in the tree (14.7.2)")));
+            if tree.elements.len() >= MAX_ELEMENTS {
+                return Err(Error::new(ErrorKind::LimitExceeded, "too many structure elements"));
+            }
+            let name = id.map_or_else(|| "a direct object".to_owned(), |id| id.to_string());
+            if id.is_some_and(|i| !seen.insert(i)) {
+                tree.problems.push(format!("structure element {name} occurs more than once in the tree (14.7.2)"));
+                continue;
             }
             let Object::Dictionary(d) = self.file().resolve(&object)? else {
-                return Err(bad(format!("structure element {object:?} is not a dictionary (Table 355)")));
+                tree.problems.push(format!("structure element {name} is not a dictionary (Table 355)"));
+                continue;
+            };
+            let mut element = match self.read_element(id, &d, parent, &tree.dict) {
+                Ok(element) => element,
+                Err(error) => {
+                    tree.problems.push(format!("structure element {name} cannot be read: {}", error.message));
+                    continue;
+                }
             };
             let index = tree.elements.len();
             match parent {
                 None => tree.roots[position] = index,
                 Some(p) => tree.elements[p].kids[position] = StructureKid::Element(index),
             }
-            let mut element = self.read_element(id, &d, parent, &tree.dict)?;
             let pg = d.get_reference("Pg");
             let mut children = Vec::new();
             for kid in self.kid_list(d.get("K"))? {
@@ -421,6 +439,12 @@ impl Document<'_> {
             }
             tree.elements.push(element);
             stack.extend(children.into_iter().rev());
+        }
+        if !tree.problems.is_empty() {
+            tree.roots.retain(|&root| root != usize::MAX);
+            for element in &mut tree.elements {
+                element.kids.retain(|kid| *kid != StructureKid::Element(usize::MAX));
+            }
         }
         Ok(Some(tree))
     }
@@ -487,7 +511,7 @@ impl Document<'_> {
         let text = |key: &str| -> Result<Option<String>> {
             match d.get(key).map(|o| self.file().resolve(o)).transpose()? {
                 None | Some(Object::Null) => Ok(None),
-                Some(Object::String(s)) => Ok(Some(decode_text_string(s.as_bytes())?.text)),
+                Some(Object::String(s)) => Ok(Some(read_text_string(s.as_bytes()))),
                 Some(_) => Err(bad(format!("structure element entry {key} shall be a text string (Table 355)"))),
             }
         };
@@ -613,7 +637,7 @@ impl Document<'_> {
             return Err(bad("NS shall refer to a namespace dictionary (Table 355)"));
         };
         match d.get("NS").map(|n| self.file().resolve(n)).transpose()? {
-            Some(Object::String(s)) => Ok((decode_text_string(s.as_bytes())?.text, d)),
+            Some(Object::String(s)) => Ok((read_text_string(s.as_bytes()), d)),
             _ => Err(bad("a namespace dictionary shall have a text string NS (Table 356)")),
         }
     }
@@ -677,7 +701,7 @@ impl Document<'_> {
                 };
                 let own = s.dict.get("Resources").map(|r| self.file().resolve(r)).transpose()?;
                 let resources = own.as_ref().and_then(Object::as_dictionary).unwrap_or(&page.resources).clone();
-                (crate::decode::decode_stream(&s)?, resources)
+                (self.stream_data(&s)?, resources)
             }
         };
         let lookup = |category: &str, name: &Name| -> Option<Resource> {
@@ -724,6 +748,7 @@ impl Document<'_> {
         if !tree.dict.has_type("StructTreeRoot") {
             push("14.7.2", "the structure tree root shall have Type StructTreeRoot".into());
         }
+        tree.problems.iter().for_each(|problem| push("14.7.2", problem.clone()));
         self.check_elements(&tree, tagged, push);
         if let Err(e) = self.check_root(&tree, push) {
             push("14.7.2", e.to_string());

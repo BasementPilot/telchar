@@ -114,7 +114,7 @@ impl Document<'_> {
             metadata.trapped = info.get_name("Trapped").and_then(|n| n.as_str()).and_then(Trapped::from_name);
         }
         if let Some(Object::String(s)) = self.catalog().get("Lang").map(|l| self.file().resolve(l)).transpose()? {
-            metadata.language = Some(telchar_syntax::decode_text_string(s.as_bytes())?.text);
+            metadata.language = Some(telchar_syntax::read_text_string(s.as_bytes()));
         }
         Ok(metadata)
     }
@@ -157,7 +157,7 @@ impl Document<'_> {
         let Some(IndirectBody::Stream(stream)) = self.file().get(id)? else {
             return Err(err(format!("the metadata {id} shall be a stream (14.3.2)")));
         };
-        String::from_utf8(crate::decode::decode_stream(&stream)?)
+        String::from_utf8(self.stream_data(&stream)?)
             .map_err(|_| err(format!("the metadata stream {id} is not valid UTF-8 (14.3.2)")))
     }
 

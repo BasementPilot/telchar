@@ -129,7 +129,7 @@ const TYPES: [(&str, &str, &[&str]); 20] = [
 
 fn stream_data(doc: &Document<'_>, id: ObjectId) -> Result<Vec<u8>> {
     match doc.file().get(id)? {
-        Some(IndirectBody::Stream(stream)) => crate::decode::decode_stream(&stream),
+        Some(IndirectBody::Stream(stream)) => doc.stream_data(&stream),
         _ => Err(crate::structure::err(format!("object {id} is not a stream"))),
     }
 }

@@ -30,6 +30,10 @@ pub struct EmbeddedProgram {
     vertical: Vec<(f64, Option<f64>)>,
 }
 
+/// Fonts have a few `cmap` subtables. Damaged ones can have thousands, each
+/// with all characters.
+const MAX_SUBTABLES: u16 = 64;
+
 impl EmbeddedProgram {
     /// Reads a TrueType, OpenType, CFF or Type 1 font program.
     pub fn parse(data: &[u8]) -> Result<Self> {
@@ -49,7 +53,7 @@ impl EmbeddedProgram {
         out.vertical = vertical_metrics(&table, out.num_glyphs).unwrap_or_default();
         if let Some(cmap) = table(b"cmap") {
             let mut r = Reader::at(cmap, 2);
-            for _ in 0..r.u16()? {
+            for _ in 0..r.u16()?.min(MAX_SUBTABLES) {
                 let key = (r.u16()?, r.u16()?);
                 let at = r.u32()? as usize;
                 let num_glyphs = out.num_glyphs;

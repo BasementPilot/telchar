@@ -11,7 +11,7 @@ use crate::reader::{Document, PageInfo};
 use crate::rich_media::{RichMediaKind, asset_name_problem};
 use crate::tags::Push;
 use crate::view3d::{Lighting, RenderStyle};
-use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, Result, decode_text_string};
+use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, Result, decode_text_string, read_text_string};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -1035,7 +1035,7 @@ impl Checker<'_, '_, '_> {
                     valid = false;
                     break;
                 };
-                let text = decode_text_string(text.as_bytes())?.text;
+                let text = read_text_string(text.as_bytes());
                 valid &= crate::language::is_language_identifier(&text);
             }
             if !valid {
@@ -1293,7 +1293,7 @@ impl Checker<'_, '_, '_> {
             return Ok(());
         }
         self.artwork(&stream.dict, &views)?;
-        let data = crate::decode::decode_stream(&stream)?;
+        let data = self.document.stream_data(&stream)?;
         let formats = [ArtworkFormat::U3d, ArtworkFormat::Prc];
         let format = formats.into_iter().find(|f| stream.dict.get_name("Subtype").is_some_and(|s| *s == *f.name()));
         if let Some(format) = format
@@ -1757,7 +1757,7 @@ impl Checker<'_, '_, '_> {
             self.table(&data, &COMMENT)?;
             let annotation = match self.get(&data, "3DA")? {
                 None => return Ok(()),
-                Some(Object::String(name)) => names.get(&decode_text_string(name.as_bytes())?.text).copied(),
+                Some(Object::String(name)) => names.get(&read_text_string(name.as_bytes())).copied(),
                 Some(_) => data.get_reference("3DA"),
             };
             // In practice, comments also belong to artwork in rich media.

@@ -1,15 +1,15 @@
 //! Filter pipelines (7.3.8.2 Table 5, 7.4.1 Table 6).
 
-use crate::ascii::{decode_ascii_hex, decode_ascii85};
+use crate::ascii::{ascii_hex_into, ascii85_into, decode_ascii_hex, decode_ascii85};
 use crate::ccitt::{CcittParams, decode_ccitt};
 use crate::dct::{decode_jpeg, jpeg_color_transform};
 use crate::deflate::{Level, encode_zlib};
-use crate::inflate::decode_zlib;
+use crate::inflate::{decode_zlib, zlib_into};
 use crate::jbig2::decode_jbig2;
 use crate::jpx::decode_jpx;
-use crate::lzw::decode_lzw;
+use crate::lzw::{decode_lzw, lzw_into};
 use crate::predictor::{PredictorParams, decode_predictor};
-use crate::run_length::decode_run_length;
+use crate::run_length::{decode_run_length, run_length_into};
 use telchar_syntax::{Dictionary, Error, ErrorKind, Name, Object, Result, Stream};
 
 /// Resource limits for decoding untrusted data.
@@ -98,6 +98,53 @@ pub fn decode_data(data: &[u8], pipeline: &[FilterSpec], limits: &DecodeLimits) 
         }
     }
     Ok(current)
+}
+
+/// Decodes `data` through `pipeline` as far as possible, for showing damaged
+/// files. The error says why the result is incomplete, or that a checksum is
+/// wrong. Data of image filters are complete or missing.
+#[must_use]
+pub fn decode_damaged_data(data: &[u8], pipeline: &[FilterSpec], limits: &DecodeLimits) -> (Vec<u8>, Option<Error>) {
+    if pipeline.len() > limits.max_filters {
+        return (Vec::new(), Some(Error::new(ErrorKind::LimitExceeded, "too many filters in one stream")));
+    }
+    let mut current = data.to_vec();
+    let mut first = None;
+    for spec in pipeline {
+        current = match decode_one(&current, spec, limits) {
+            Ok(next) => next,
+            Err(error) => {
+                first.get_or_insert(error);
+                decode_start(&current, spec, limits)
+            }
+        };
+        if current.len() > limits.max_output {
+            return (Vec::new(), Some(Error::new(ErrorKind::LimitExceeded, "decoded stream exceeds the size limit")));
+        }
+    }
+    (current, first)
+}
+
+/// What comes before the error in the data of a filter.
+fn decode_start(data: &[u8], spec: &FilterSpec, limits: &DecodeLimits) -> Vec<u8> {
+    let params = spec.params.as_ref();
+    let mut out = Vec::new();
+    // The errors are known.
+    let _ = match spec.name.as_bytes() {
+        b"ASCIIHexDecode" => ascii_hex_into(data, &mut out),
+        b"ASCII85Decode" => ascii85_into(data, &mut out),
+        b"RunLengthDecode" => run_length_into(data, &mut out),
+        b"FlateDecode" => zlib_into(data, limits.max_output, &mut out),
+        b"LZWDecode" => {
+            let early = params.and_then(|d| d.get("EarlyChange")) != Some(&Object::Integer(0));
+            lzw_into(data, early, limits.max_output, &mut out)
+        }
+        _ => return out,
+    };
+    if !matches!(spec.name.as_bytes(), b"FlateDecode" | b"LZWDecode") {
+        return out;
+    }
+    PredictorParams::from_dict(params).and_then(|p| decode_predictor(&out, &p)).unwrap_or_default()
 }
 
 fn decode_one(data: &[u8], spec: &FilterSpec, limits: &DecodeLimits) -> Result<Vec<u8>> {

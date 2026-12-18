@@ -114,6 +114,18 @@ fn words_and_lines_are_found() {
 }
 
 #[test]
+fn text_shown_twice_to_look_bold_counts_once() {
+    // A word again, a quarter of a point further, and in a third place.
+    let text = text_of("BT /F 10 Tf 10 200 Td (Bold) Tj 0.25 0 Td (Bold) Tj 0 -0.2 Td (Bold) Tj 30 0 Td (x) Tj ET");
+    assert_eq!(text.glyphs.len(), 13);
+    assert_eq!(lines(&text), ["Bold x"]);
+    // Not when the glyphs are further apart, or other ones.
+    let text = text_of("BT /F 10 Tf 10 200 Td (ll) Tj 1.1 0 Td (l) Tj 0.5 0 Td (I) Tj ET");
+    assert_eq!(text.text().trim(), "lllI");
+    assert_eq!(text_of("BT /F 10 Tf (a) Tj /F 20 Tf (a) Tj ET").text().trim(), "aa");
+}
+
+#[test]
 fn turned_text_has_turned_areas() {
     let text = text_of("BT /F 10 Tf 0 1 -1 0 100 50 Tm (Hi there) Tj ET");
     assert_eq!(lines(&text), ["Hi there"]);

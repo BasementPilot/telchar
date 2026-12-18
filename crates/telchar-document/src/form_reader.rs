@@ -7,7 +7,7 @@ use crate::appearance::{DefaultAppearance, Shown, VariableText, read_frame, rota
 use crate::builder::DocumentBuilder;
 use crate::button::NewButton;
 use crate::content::{ContentBuilder, Operation, parse_content};
-use crate::decode::decode_stream;
+use crate::decode::decode_with;
 use crate::field_font::{TextFont, read_font};
 use crate::fields::{FormField, form};
 use crate::form::{ChoiceKind, ChoiceOption, FieldSelection, check_text, choice_value, flags};
@@ -22,7 +22,7 @@ use telchar_file::{Access, IncrementalUpdate, PdfFile, Random};
 use telchar_filters::flate_stream;
 use telchar_fonts::Font;
 use telchar_syntax::{
-    Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result, decode_text_string, encode_text_string,
+    Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result, encode_text_string, read_text_string,
 };
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -160,10 +160,10 @@ pub(crate) fn text_of(file: &PdfFile<'_>, object: &Object) -> Result<Option<Stri
     if let Object::Reference(id) = object
         && let Some(IndirectBody::Stream(stream)) = file.get(*id)?
     {
-        return Ok(Some(decode_text_string(&decode_stream(&stream)?)?.text));
+        return Ok(Some(read_text_string(&decode_with(file, &stream)?)));
     }
     match file.resolve(object)? {
-        Object::String(s) => Ok(Some(decode_text_string(s.as_bytes())?.text)),
+        Object::String(s) => Ok(Some(read_text_string(s.as_bytes()))),
         _ => Ok(None),
     }
 }
@@ -1115,7 +1115,7 @@ impl<'d, 'a> FormFiller<'d, 'a> {
         // Everything but the text of the existing appearance is kept.
         let kept = existing.and_then(|stream| {
             let area = Rect::from_object(&file.resolve(stream.dict.get("BBox")?).ok()?).ok()?;
-            let parts = split_appearance(&decode_stream(&stream).ok()?)?;
+            let parts = split_appearance(&decode_with(file, &stream).ok()?)?;
             (area.width() > 0.0 && area.height() > 0.0).then_some((stream.dict, area, parts))
         });
         let mut content = ContentBuilder::new();

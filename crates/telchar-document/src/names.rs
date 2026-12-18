@@ -4,12 +4,14 @@
 use crate::builder::{DocumentBuilder, PageBuilder};
 use crate::content::{check_nesting, parse_content};
 use crate::media::utf16;
-use crate::navigation::{build_tree, walk_tree, walk_unsorted};
+use crate::navigation::{build_tree, walk_tree};
 use crate::reader::{Document, PageInfo};
 use crate::structure::err;
 use crate::tags::Push;
 use telchar_file::Version;
-use telchar_syntax::{Dictionary, Name, Object, ObjectId, PdfString, Result, decode_text_string, encode_text_string};
+use telchar_syntax::{
+    Dictionary, Name, Object, ObjectId, PdfString, Result, decode_text_string, encode_text_string, read_text_string,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A name tree of the name dictionary (Table 32).
@@ -191,16 +193,10 @@ fn string_keys(entries: Vec<(Object, Object)>) -> Vec<(Vec<u8>, Object)> {
 impl Document<'_> {
     /// The names and values in a tree of the name dictionary; empty if there
     /// is none. The encoding of names is not specified, but usually that of
-    /// text strings ([`telchar_syntax::decode_text_string`]).
+    /// text strings ([`telchar_syntax::read_text_string`]). If the file has
+    /// them in a wrong order, they are in that order here as well.
     pub fn name_tree(&self, tree: NameTree) -> Result<Vec<(Vec<u8>, Object)>> {
         self.walk_names(tree, &mut |_| {})
-    }
-
-    /// [`Document::name_tree`] in the order of the file, which can be wrong.
-    pub(crate) fn name_tree_unsorted(&self, tree: NameTree) -> Result<Vec<(Vec<u8>, Object)>> {
-        let names = self.resolved_dictionary(self.catalog(), "Names")?.unwrap_or_default();
-        let Some(root) = names.get(tree.key()).filter(|o| **o != Object::Null) else { return Ok(Vec::new()) };
-        Ok(string_keys(walk_unsorted(self.file(), root, false, &mut |_| {})?))
     }
 
     fn walk_names(&self, tree: NameTree, report: &mut dyn FnMut(String)) -> Result<Vec<(Vec<u8>, Object)>> {
@@ -215,7 +211,7 @@ impl Document<'_> {
         let pages = self.pages()?;
         let mut out = Vec::new();
         for (name, value) in self.name_tree(NameTree::Pages)? {
-            let name = decode_text_string(&name)?.text;
+            let name = read_text_string(&name);
             let index = pages.iter().position(|p| Some(p.id) == value.as_reference());
             let index =
                 index.ok_or_else(|| err(format!("the named page '{name}' is not in the page tree (12.7.7)")))?;
@@ -228,7 +224,7 @@ impl Document<'_> {
     pub fn templates(&self) -> Result<Vec<(String, PageInfo)>> {
         let mut out = Vec::new();
         for (name, value) in self.name_tree(NameTree::Templates)? {
-            let name = decode_text_string(&name)?.text;
+            let name = read_text_string(&name);
             let id =
                 value.as_reference().ok_or_else(|| err(format!("the template '{name}' shall be a page (12.7.7)")))?;
             out.push((name, self.standalone_page(id)?));
@@ -252,7 +248,7 @@ impl Document<'_> {
             let checked = matches!(tree, NameTree::Destinations | NameTree::Scripts);
             let entries = match entries {
                 Ok(entries) if !checked => entries,
-                // Other errors are reported with the attachments.
+                // Other errors are reported by the checks that need the tree.
                 Err(_) if checked || (tree == NameTree::EmbeddedFiles && self.attachments().is_err()) => continue,
                 Err(e) => {
                     push("7.9.6", format!("{key}: {}", e.message));

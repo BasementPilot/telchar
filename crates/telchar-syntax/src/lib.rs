@@ -28,4 +28,4 @@ pub use object::{
 };
 pub use parser::{Item, Parser, ParserOptions, parse_indirect_object, parse_object};
 pub use serialize::{to_vec, write_indirect_object, write_object};
-pub use text::{TextString, decode_text_string, encode_text_string};
+pub use text::{TextString, decode_text_string, encode_text_string, read_text_string};

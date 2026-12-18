@@ -260,3 +260,42 @@ fn outlines_of_embedded_programs() {
     let short = EmbeddedOutlines::parse(&inter[..3000]).unwrap();
     assert_eq!(short.get(&[40]), [None]);
 }
+
+/// Damaged fonts can have thousands of character tables, or ranges that
+/// overlap, each of which would be read in full.
+#[test]
+fn damaged_character_tables_do_not_take_long() {
+    let font = data("Inter-Regular.ttf");
+    let record = (0..).map(|i| 12 + 16 * i).find(|&at| &font[at..at + 4] == b"cmap").unwrap();
+    let with_cmap = |cmap: &[u8]| {
+        let mut font = font.clone();
+        let at = u32::try_from(font.len()).unwrap();
+        font[record + 8..record + 12].copy_from_slice(&at.to_be_bytes());
+        font[record + 12..record + 16].copy_from_slice(&u32::try_from(cmap.len()).unwrap().to_be_bytes());
+        font.extend_from_slice(cmap);
+        font
+    };
+    // One group of format 12 for all characters, again and again.
+    let groups = 20_000_u32;
+    let mut sub = vec![0, 12, 0, 0];
+    for value in [16 + 12 * groups, 0, groups] {
+        sub.extend_from_slice(&value.to_be_bytes());
+    }
+    for _ in 0..groups {
+        sub.extend([0_u32, 0x10_FFFF, 1].iter().flat_map(|v| v.to_be_bytes()));
+    }
+    let tables = u16::MAX;
+    let start = 4 + 8 * u32::from(tables);
+    let mut cmap = vec![0, 0];
+    cmap.extend_from_slice(&tables.to_be_bytes());
+    for i in 0..tables {
+        cmap.extend([3, i].iter().flat_map(|v| v.to_be_bytes()));
+        cmap.extend_from_slice(&start.to_be_bytes());
+    }
+    cmap.extend_from_slice(&sub);
+    let damaged = with_cmap(&cmap);
+    let started = std::time::Instant::now();
+    assert!(Font::parse(damaged.clone()).unwrap_err().message.contains("overlap"));
+    assert!(EmbeddedProgram::parse(&damaged).unwrap().subtable(3, 1).is_none());
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+}

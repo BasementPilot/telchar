@@ -117,6 +117,44 @@ fn channels() {
     assert_eq!(i32::from(packed[0] >> 4), indices.samples[0][0]);
 }
 
+/// Boxes at the top level of a file: their kind and where they are.
+fn top_boxes(data: &[u8]) -> Vec<([u8; 4], std::ops::Range<usize>)> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at + 8 <= data.len() {
+        let length = u32::from_be_bytes(data[at..at + 4].try_into().unwrap()) as usize;
+        let length = if length == 0 { data.len() - at } else { length };
+        out.push((data[at + 4..at + 8].try_into().unwrap(), at..at + length));
+        at += length;
+    }
+    out
+}
+
+/// Some writers put the Component Mapping box behind the header.
+#[test]
+fn a_component_mapping_after_the_header() {
+    let data = fixture("palette.jp2");
+    let boxes = top_boxes(&data);
+    let (_, header) = boxes.iter().find(|(kind, _)| kind == b"jp2h").unwrap().clone();
+    let inner = top_boxes(&data[header.start + 8..header.end]);
+    let (_, mapping) = inner.iter().find(|(kind, _)| kind == b"cmap").unwrap().clone();
+    let mapping = header.start + 8 + mapping.start..header.start + 8 + mapping.end;
+    let moved = |keep: bool| {
+        let mut out = data[..header.start].to_vec();
+        let length = u32::try_from(header.len() - mapping.len()).unwrap();
+        out.extend_from_slice(&length.to_be_bytes());
+        out.extend_from_slice(&data[header.start + 4..mapping.start]);
+        out.extend_from_slice(&data[mapping.end..header.end]);
+        if keep {
+            out.extend_from_slice(&data[mapping.clone()]);
+        }
+        out.extend_from_slice(&data[header.end..]);
+        out
+    };
+    assert_eq!(decode(&moved(true)).unwrap(), decode(&data).unwrap());
+    assert!(decode(&moved(false)).unwrap_err().message.contains("need each other"));
+}
+
 #[test]
 fn packed_samples() {
     let samples = decode(&fixture("depths.jp2")).unwrap();

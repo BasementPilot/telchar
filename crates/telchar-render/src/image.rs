@@ -397,6 +397,7 @@ mod tests {
             interpolate: false,
             color_key: None,
             mask: None,
+            fault: None,
         }
     }
 

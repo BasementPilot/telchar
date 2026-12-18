@@ -3,6 +3,7 @@
 //! of its images (8.9).
 
 use crate::color::ColorSpace;
+use crate::decode::decode_damaged_with;
 use crate::field_font::FontReader;
 use crate::font_program::{FontProgram, Selected, embedded};
 use crate::geometry::Rect;
@@ -165,6 +166,9 @@ pub struct DecodedImage {
     pub color_key: Option<Vec<[u16; 2]>>,
     /// What else is transparent.
     pub mask: Option<Box<DecodedMask>>,
+    /// Why samples are missing, which are 0 then, or can be wrong. The data of
+    /// the image are damaged.
+    pub fault: Option<String>,
 }
 
 impl DecodedImage {
@@ -270,7 +274,12 @@ fn samples(objects: &Rewrite<'_, '_>, stream: &Stream, components: usize, bits: 
     if length.is_none_or(|length| length > MAX_IMAGE) {
         return Err(Error::new(ErrorKind::LimitExceeded, "an image is too large to be decoded"));
     }
-    let Samples { data, width, height, components, bits } = Samples::read(objects, stream, components, bits)?;
+    let (data, fault) = decode_damaged_with(objects, stream);
+    if let Some(error) = fault.as_ref().filter(|_| data.is_empty()) {
+        return Err(error.clone());
+    }
+    let samples = Samples::of_data(objects, stream, components, bits, data)?;
+    let Samples { data, width, height, components, bits } = samples;
     let decode = objects.numbers(&stream.dict, "Decode")?;
     let decode = decode.map(|d| d.as_chunks::<2>().0.to_vec()).filter(|d| d.len() == components);
     let interpolate = objects.entry(&stream.dict, "Interpolate")? == Object::Boolean(true);
@@ -285,5 +294,6 @@ fn samples(objects: &Rewrite<'_, '_>, stream: &Stream, components: usize, bits: 
         interpolate,
         color_key: None,
         mask: None,
+        fault: fault.map(|error| error.message),
     })
 }

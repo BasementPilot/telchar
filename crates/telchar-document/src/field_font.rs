@@ -9,7 +9,7 @@
 
 use crate::builder::DocumentBuilder;
 use crate::cmap::{CMap, to_unicode};
-use crate::decode::decode_stream;
+use crate::decode::decode_with;
 use crate::drawing::DrawnFont;
 use crate::glyph_font::GlyphFont;
 use crate::simple_font::{SimpleFont, win_ansi_read};
@@ -359,7 +359,7 @@ impl FontReader<'_, '_> {
     /// programs say nothing.
     fn program_names(&self, program: ObjectId) -> Result<Option<BTreeMap<u8, String>>> {
         let program = self.file.get(program)?;
-        let data = program.as_ref().and_then(|p| p.as_stream()).and_then(|s| decode_stream(s).ok());
+        let data = program.as_ref().and_then(|p| p.as_stream()).and_then(|s| decode_with(self.file, s).ok());
         let program = data.and_then(|data| EmbeddedProgram::parse(&data).ok()).filter(EmbeddedProgram::is_cff);
         let names = program.map(|p| p.encoding().into_iter().map(|(code, n)| (code, n.to_owned())).collect());
         Ok(names.filter(|names: &BTreeMap<_, _>| !names.is_empty()))
@@ -524,7 +524,7 @@ impl FontReader<'_, '_> {
         let descriptor = self.dictionary(cid_font, "FontDescriptor")?;
         let stream = |dict: &Dictionary, key: &str| -> Result<Option<Vec<u8>>> {
             match dict.get_reference(key).map(|id| self.file.get(id)).transpose()?.flatten() {
-                Some(IndirectBody::Stream(stream)) => decode_stream(&stream).map(Some),
+                Some(IndirectBody::Stream(stream)) => decode_with(self.file, &stream).map(Some),
                 _ => Ok(None),
             }
         };

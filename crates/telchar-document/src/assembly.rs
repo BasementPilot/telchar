@@ -522,7 +522,7 @@ impl Part<'_, '_> {
 
     /// The entries of a name tree; nothing if it cannot be read.
     fn tree(&mut self, tree: NameTree) -> Vec<(Vec<u8>, Object)> {
-        self.doc.name_tree_unsorted(tree).unwrap_or_else(|error| {
+        self.doc.name_tree(tree).unwrap_or_else(|error| {
             self.notes.push(format!("the names {} cannot be read and are missing: {}", tree.key(), error.message));
             Vec::new()
         })

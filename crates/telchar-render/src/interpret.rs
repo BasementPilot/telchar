@@ -903,6 +903,10 @@ impl<'d, 'a, 'c> Interpreter<'d, 'a, 'c> {
     }
 
     fn image(&mut self, run: &Run<'_>, image: &Rc<SharedImage>) {
+        let masks = image.image.mask.as_ref().and_then(|mask| mask.image.fault.as_ref());
+        for fault in image.image.fault.iter().chain(masks) {
+            self.warn("8.9.5", format!("the data of an image are damaged: {fault}"));
+        }
         if image.is_replaced {
             self.warn("8.6.5.5", "an image has an ICC profile that cannot be used");
         }

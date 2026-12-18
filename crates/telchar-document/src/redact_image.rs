@@ -11,6 +11,15 @@ use telchar_filters::{DecodeLimits, decode_jpeg, flate_stream, jpeg_color_transf
 use telchar_images::{read_sample, row_bytes, write_sample};
 use telchar_syntax::{Dictionary, ErrorKind, Object, Result, Stream};
 
+/// Images with more samples or rows are treated like those that Telchar
+/// cannot decode: what is under a redaction is found row by row.
+const MAX_SAMPLES: u64 = 1 << 28;
+const MAX_ROWS: u32 = 1 << 20;
+
+fn is_too_large((width, height): (u32, u32)) -> bool {
+    height > MAX_ROWS || u64::from(width) * u64::from(height) > MAX_SAMPLES
+}
+
 pub(crate) enum CleanImage {
     Unchanged,
     /// Nothing is left, or Telchar cannot decode the image.
@@ -54,6 +63,18 @@ impl Samples {
         components: usize,
         bits: Option<u8>,
     ) -> Result<Self> {
+        Self::of_data(objects, stream, components, bits, objects.decode(stream)?)
+    }
+
+    /// The samples in `data`, the decoded data of the stream. Missing ones
+    /// are 0.
+    pub(crate) fn of_data(
+        objects: &Rewrite<'_, '_>,
+        stream: &Stream,
+        components: usize,
+        bits: Option<u8>,
+        mut data: Vec<u8>,
+    ) -> Result<Self> {
         let (width, height) = size(objects, &stream.dict)?;
         let bits = match bits {
             Some(bits) => bits,
@@ -64,7 +85,6 @@ impl Samples {
                 .filter(|b| matches!(b, 1 | 2 | 4 | 8 | 16))
                 .ok_or_else(|| err("BitsPerComponent shall be 1, 2, 4, 8 or 16 (Table 87)"))?,
         };
-        let mut data = objects.decode(stream)?;
         let length = row_bytes(width, components, bits)
             .checked_mul(height as usize)
             .filter(|&length| length <= 1 << 31)
@@ -214,6 +234,9 @@ pub(crate) fn clean_image(
         return Ok(CleanImage::Removed { undecodable: false });
     };
     let (width, height) = size(objects, &image.dict)?;
+    if is_too_large((width, height)) {
+        return Ok(CleanImage::Removed { undecodable: true });
+    }
     let spans = covered(regions, &to_unit, width, height);
     if spans.is_empty() {
         return Ok(CleanImage::Unchanged);
@@ -225,6 +248,9 @@ pub(crate) fn clean_image(
             let (w, h) = size(objects, &mask.dict)?;
             fine = (fine.0.max(w), fine.1.max(h));
         }
+    }
+    if is_too_large(fine) {
+        return Ok(CleanImage::Removed { undecodable: true });
     }
     if fine != (width, height) {
         spans = covered(regions, &to_unit, fine.0, fine.1);

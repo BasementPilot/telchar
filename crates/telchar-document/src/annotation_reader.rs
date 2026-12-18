@@ -16,7 +16,7 @@ use crate::rich_text::RichText;
 use crate::signature::AllowedChanges;
 use crate::structure::{Resolved, err};
 use telchar_file::{Access, IncrementalUpdate, PdfFile, Random};
-use telchar_syntax::{Dictionary, Error, ErrorKind, Name, Object, ObjectId, PdfDate, Result, decode_text_string};
+use telchar_syntax::{Dictionary, Error, ErrorKind, Name, Object, ObjectId, PdfDate, Result, read_text_string};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// An annotation as read from a page.
@@ -93,7 +93,7 @@ pub(crate) fn points(values: &[f64]) -> Vec<Point> {
 
 pub(crate) fn text(file: &PdfFile<'_>, dict: &Dictionary, key: &str) -> Result<Option<String>> {
     match dict.get(key).map(|o| file.resolve(o)).transpose()? {
-        Some(Object::String(s)) => Ok(Some(decode_text_string(s.as_bytes())?.text)),
+        Some(Object::String(s)) => Ok(Some(read_text_string(s.as_bytes()))),
         _ => Ok(None),
     }
 }
@@ -458,7 +458,7 @@ impl Annotator<'_, '_> {
         let view = view.and_then(Object::as_reference).ok_or_else(|| {
             err(format!("the 3D artwork {stream} has no view {} that a comment can refer to", comment.view))
         })?;
-        let checksum = telchar_file::md5::md5(&crate::decode::decode_stream(&artwork)?);
+        let checksum = telchar_file::md5::md5(&self.document.stream_data(&artwork)?);
         Ok(markup_data(self.placeholder(id), self.placeholder(view), checksum))
     }
 

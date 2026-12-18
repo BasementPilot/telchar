@@ -119,6 +119,43 @@ pub fn decode_text_string(bytes: &[u8]) -> Result<TextString> {
     Ok(TextString { text, languages })
 }
 
+/// Decodes a text string that a person will read. Unlike with
+/// [`decode_text_string`], what is damaged becomes U+FFFD, and language escape
+/// sequences are left out.
+///
+/// ```
+/// assert_eq!(telchar_syntax::read_text_string(b"Title\0"), "Title\u{FFFD}");
+/// ```
+#[must_use]
+pub fn read_text_string(bytes: &[u8]) -> String {
+    if let Ok(decoded) = decode_text_string(bytes) {
+        return decoded.text;
+    }
+    let raw: String = if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let units = rest.chunks(2).map(|c| c.try_into().map_or(0xFFFD, u16::from_be_bytes));
+        char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect()
+    } else if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        String::from_utf8_lossy(rest).into_owned()
+    } else {
+        bytes.iter().map(|&b| pdfdoc_to_char(b).unwrap_or(char::REPLACEMENT_CHARACTER)).collect()
+    };
+    // Only complete escape sequences are known to be no text.
+    let mut text = String::with_capacity(raw.len());
+    let mut rest = raw.as_str();
+    while let Some((before, after)) = rest.split_once('\u{1B}') {
+        text.push_str(before);
+        rest = match after.split_once('\u{1B}') {
+            Some((tag, behind)) if matches!(tag.len(), 2 | 4) && tag.is_ascii() => behind,
+            _ => {
+                text.push(char::REPLACEMENT_CHARACTER);
+                after
+            }
+        };
+    }
+    text.push_str(rest);
+    text
+}
+
 /// Encodes `text` as a text string: PDFDocEncoding when every character is
 /// representable (and the result does not start with a byte order mark),
 /// otherwise UTF-16BE with BOM.
@@ -142,6 +179,25 @@ pub fn encode_text_string(text: &str) -> PdfString {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn damaged_text_can_still_be_read() {
+        let cases: [(&[u8], &str); 9] = [
+            (b"plain", "plain"),
+            (b"a\x00b", "a\u{FFFD}b"),
+            (b"\xFE\xFF\x00a\x00", "a\u{FFFD}"),
+            (b"\xFE\xFF\xD8\x00\x00a", "\u{FFFD}a"),
+            (b"\xEF\xBB\xBFa\xFFb", "a\u{FFFD}b"),
+            // The first escape sequence is complete, and the second is not.
+            (b"\xFE\xFF\x00\x1B\x00d\x00e\x00\x1B\x00a\x00\x1B\x00b", "a\u{FFFD}b"),
+            (b"\xEF\xBB\xBF\x1Ba", "\u{FFFD}a"),
+            (b"\xEF\xBB\xBF\x1B\xC3\xA4\x1Bx", "\u{FFFD}\u{E4}\u{FFFD}x"),
+            (b"", ""),
+        ];
+        for (bytes, text) in cases {
+            assert_eq!(read_text_string(bytes), text, "{bytes:?}");
+        }
+    }
 
     #[test]
     fn spec_example_utf16() {

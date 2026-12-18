@@ -134,8 +134,11 @@ impl Preview {
     ) -> Result<Vec<PixelArea>> {
         let frame = Frame::new(doc, page, &self.options)?;
         let mut interpreter = Interpreter::new(doc, &self.options, frame.turns, &mut self.cache);
-        match doc.page_content(page) {
-            Ok(data) => interpreter.page(&data, page, self.options.cmyk_profile.as_ref()),
+        match doc.damaged_page_content(page) {
+            Ok((data, errors)) => {
+                errors.iter().for_each(|error| interpreter.damaged(error));
+                interpreter.page(&data, page, self.options.cmyk_profile.as_ref());
+            }
             Err(error) => interpreter.damaged(&error),
         }
         let (picture, mut warnings) = interpreter.finish();
