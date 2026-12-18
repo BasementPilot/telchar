@@ -171,6 +171,10 @@ could not was the source of these milestones. Its code is under the LGPL and MPL
 
 **What to build for PDF/X-4 and ZUGFeRD, step by step, and what is not needed:** [print-and-invoices.md](print-and-invoices.md).
 
+**Use by an application** was tried in December 2026 with the example `letter.rs` (letter and invoice over several pages,
+only with the public API). It led to `justified`, `draw_shaped_text`, `with_tag`, `with_artifact`, texts in forms and
+hyphens for fonts without them. Breaking lines and pages stays the work of the application or of a layout library.
+
 Without a date: PDF/X-6; XFDF; barcodes; GIF, BMP and TIFF as input; Brotli and encryption for recipients with ML-KEM, both
 outside of ISO 32000-2. Tables, page layout and HTML belong to a layout engine.
 

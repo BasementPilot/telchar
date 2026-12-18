@@ -20,6 +20,7 @@ use crate::function::Function;
 use crate::geometry::{Matrix, Rect, numbers};
 use crate::icc::{IccColorSpace, IccProfile};
 use crate::image::{AlternateImage, ImageOptions, ImageSource};
+use crate::marked::Artifact;
 use crate::media::MediaState;
 use crate::names::Names;
 use crate::navigation::{Destination, Link, OutlineItem, PageLabel, Target, Targets, View};
@@ -271,9 +272,23 @@ impl PageBuilder {
         text: &str,
     ) -> Result<f64> {
         let shaped = doc.shape(font, text)?;
-        let name = self.add_font(doc.font_object(font)?);
-        self.content.begin_text().font(&name, size).move_text(x, y).show(&shaped).end_text();
-        Ok(shaped.width(size))
+        self.draw_shaped_text(doc, font, size, x, y, &shaped)
+    }
+
+    /// Draws text that was shaped with `font`, like
+    /// [`PageBuilder::draw_text`], for example with ligatures
+    /// ([`DocumentBuilder::shape_with`]) or as a line of a justified
+    /// paragraph ([`ShapedText::justified`]).
+    pub fn draw_shaped_text(
+        &mut self,
+        doc: &mut DocumentBuilder,
+        font: FontId,
+        size: f64,
+        x: f64,
+        y: f64,
+        text: &ShapedText,
+    ) -> Result<f64> {
+        doc.show_text(&mut self.resources, &mut self.content, font, size, (x, y), text)
     }
 
     /// Draws `text` from top to bottom in a self-contained text object and
@@ -292,9 +307,7 @@ impl PageBuilder {
         text: &str,
     ) -> Result<f64> {
         let shaped = doc.shape_vertical(font, text)?;
-        let name = self.add_font(doc.vertical_font_object(font)?);
-        self.content.begin_text().font(&name, size).move_text(x, y).show(&shaped).end_text();
-        Ok(shaped.width(size))
+        self.draw_shaped_text(doc, font, size, x, y, &shaped)
     }
 
     /// Paints image XObject `image` into the rectangle (x, y, width, height)
@@ -519,6 +532,45 @@ impl PageBuilder {
     pub fn end_tag(&mut self) -> &mut Self {
         crate::tagged_form::end_tag(&mut self.content);
         self
+    }
+
+    /// Draws a content item of `element`: what `draw` paints is between
+    /// [`PageBuilder::begin_tag`] and [`PageBuilder::end_tag`].
+    ///
+    /// ```
+    /// use telchar_document::{DocumentBuilder, PageBuilder, Rect, StandardType};
+    ///
+    /// # fn main() -> telchar_syntax::Result<()> {
+    /// # let program = include_bytes!("../../../tests/fixtures/fonts/Inter-Regular.ttf");
+    /// let mut doc = DocumentBuilder::new();
+    /// let font = doc.add_font(&program[..])?;
+    /// let root = doc.add_element(None, StandardType::Document)?;
+    /// let paragraph = doc.add_element(Some(root), StandardType::P)?;
+    /// let mut page = PageBuilder::new(Rect::a4());
+    /// page.with_tag(&mut doc, paragraph, |page, doc| page.draw_text(doc, font, 11.0, 72.0, 700.0, "Text"))?;
+    /// doc.add_page(page)?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn with_tag<T>(
+        &mut self,
+        doc: &mut DocumentBuilder,
+        element: ElementId,
+        draw: impl FnOnce(&mut Self, &mut DocumentBuilder) -> Result<T>,
+    ) -> Result<T> {
+        self.begin_tag(doc, element)?;
+        let drawn = draw(self, doc);
+        self.end_tag();
+        drawn
+    }
+
+    /// Draws an artifact (14.8.2.2): what `draw` paints is not part of the
+    /// real content, such as page numbers and lines.
+    pub fn with_artifact<T>(&mut self, artifact: &Artifact, draw: impl FnOnce(&mut Self) -> T) -> T {
+        self.content.begin_artifact(artifact);
+        let drawn = draw(self);
+        self.content.end_marked_content();
+        drawn
     }
 
     /// Sets an additional page dictionary entry (for example `Annots`).
@@ -868,6 +920,22 @@ impl DocumentBuilder {
         }
     }
 
+    /// Shows text at a place in a text object of its own.
+    pub(crate) fn show_text(
+        &mut self,
+        resources: &mut Resources,
+        content: &mut ContentBuilder,
+        font: FontId,
+        size: f64,
+        (x, y): (f64, f64),
+        text: &ShapedText,
+    ) -> Result<f64> {
+        let object = if text.vertical { self.vertical_font_object(font)? } else { self.font_object(font)? };
+        let name = resources.add(ResourceKind::Font, object);
+        content.begin_text().font(&name, size).move_text(x, y).show(text).end_text();
+        Ok(text.width(size))
+    }
+
     /// Whether shaping applies the font's pair kerning (default: true).
     pub fn set_kerning(&mut self, kerning: bool) {
         self.kerning = kerning;
@@ -945,13 +1013,12 @@ impl DocumentBuilder {
         };
         let mut glyphs = Vec::with_capacity(text.len());
         for c in text.chars() {
-            glyphs.push(f.font.glyph_index(c).ok_or_else(|| {
-                Error::new(ErrorKind::InvalidContent, format!("character U+{:04X} is not in the font", u32::from(c)))
-            })?);
+            glyphs.push(f.glyph(c)?);
         }
         let advances: f64 = glyphs.iter().map(|&g| f.glyph_width(g)).sum();
         let kerning: f64 = f.kerning_for(&glyphs, self.kerning).iter().sum();
-        Ok((advances + kerning) * size / 1000.0)
+        // The sum of nothing is -0, which the last 0 makes positive.
+        Ok((advances + kerning + 0.0) * size / 1000.0)
     }
 
     /// Embeds an image as an image XObject (8.9.5), with its soft mask

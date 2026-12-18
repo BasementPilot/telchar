@@ -726,6 +726,20 @@ impl Font {
         self.cmap.get(&u32::from(c)).copied().filter(|&g| g != 0)
     }
 
+    /// The glyph that shows `c` in a text: its own, or for characters that
+    /// differ only in how lines are broken, the one that looks the same. Many
+    /// fonts have no glyphs for the soft hyphen (U+00AD), which ends lines
+    /// within a word, for the non-breaking hyphen (U+2011) and for the
+    /// no-break space (U+00A0).
+    #[must_use]
+    pub fn text_glyph(&self, c: char) -> Option<u16> {
+        self.glyph_index(c).or_else(|| match c {
+            '\u{A0}' => self.glyph_index(' '),
+            '\u{AD}' | '\u{2010}' | '\u{2011}' => self.glyph_index('\u{2010}').or_else(|| self.glyph_index('-')),
+            _ => None,
+        })
+    }
+
     /// The character map: Unicode scalar value to glyph index.
     #[must_use]
     pub fn cmap(&self) -> &BTreeMap<u32, u16> {

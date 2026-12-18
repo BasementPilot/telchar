@@ -9,6 +9,7 @@ use crate::optional::OptionalContent;
 use crate::production::MarkDetails;
 use crate::reference::PageReference;
 use crate::structure::PageTags;
+use crate::text::{FontId, ShapedText};
 use crate::transparency::{SoftMask, TransparencyGroup};
 use telchar_file::Version;
 use telchar_syntax::{Dictionary, Error, ErrorKind, Name, Object, ObjectId, Result};
@@ -323,6 +324,42 @@ impl FormBuilder {
     /// The form's own resources (an independent form XObject, 8.10.1).
     pub fn resources(&mut self) -> &mut Resources {
         &mut self.resources
+    }
+
+    /// Draws `text` like [`PageBuilder::draw_text`](crate::PageBuilder::draw_text).
+    pub fn draw_text(
+        &mut self,
+        doc: &mut DocumentBuilder,
+        font: FontId,
+        size: f64,
+        x: f64,
+        y: f64,
+        text: &str,
+    ) -> Result<f64> {
+        let shaped = doc.shape(font, text)?;
+        self.draw_shaped_text(doc, font, size, x, y, &shaped)
+    }
+
+    /// Draws text that was shaped with `font`, like
+    /// [`PageBuilder::draw_shaped_text`](crate::PageBuilder::draw_shaped_text).
+    pub fn draw_shaped_text(
+        &mut self,
+        doc: &mut DocumentBuilder,
+        font: FontId,
+        size: f64,
+        x: f64,
+        y: f64,
+        text: &ShapedText,
+    ) -> Result<f64> {
+        doc.show_text(&mut self.resources, &mut self.content, font, size, (x, y), text)
+    }
+
+    /// Paints an image into a rectangle like
+    /// [`PageBuilder::draw_image`](crate::PageBuilder::draw_image).
+    pub fn draw_image(&mut self, image: ObjectId, x: f64, y: f64, width: f64, height: f64) -> &mut Self {
+        let name = self.resources.add(ResourceKind::XObject, image);
+        self.content.draw_image(&name, x, y, width, height);
+        self
     }
 
     /// Begins content that is only visible if the layer is on, like

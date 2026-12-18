@@ -186,6 +186,6 @@ UTF-8 with `\n` line endings.
   `verapdf -f wt1a <declared.pdf>` and `-f wt1r`
 - All objects of the examples against the Arlington PDF Model (veraPDF build for it in `target/arlington`, see the first
   lines of the tool): `python -I tools/verify_arlington.py [<file.pdf>...]`; what is not followed is explained there
-- Examples: `crates/telchar/examples/` -> `examples/output/`
+- Examples: `crates/telchar/examples/` -> `examples/output/`; how an application uses the API: `letter.rs`; tests for it: `text_lines` in `crates/telchar-document/tests/`. The program in `README.md` is compiled as a doctest
 - Behaviour of viewers (Acrobat Reader), what could not be tested: `docs/viewers.md`
 - Next tasks: `docs/implementation-plan.md`

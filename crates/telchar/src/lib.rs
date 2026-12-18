@@ -37,3 +37,8 @@ pub use telchar_render as render;
 pub use telchar_syntax as syntax;
 
 pub use telchar_syntax::{Error, ErrorKind, Result};
+
+/// Compiles the program in the README.
+#[cfg(doctest)]
+#[doc = include_str!("../../../README.md")]
+struct Readme;

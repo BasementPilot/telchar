@@ -190,7 +190,7 @@ impl Font {
             characters.push((if to_left { mirrored(c) } else { c }, at..end));
         }
         for (c, range) in &characters {
-            let glyph = self.glyph_index(*c).ok_or_else(|| {
+            let glyph = self.text_glyph(*c).ok_or_else(|| {
                 let name = self.postscript_name().unwrap_or_default();
                 Error::new(
                     telchar_syntax::ErrorKind::InvalidContent,

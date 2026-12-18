@@ -49,9 +49,47 @@ pub struct ShapedText {
     /// this order as marked content with the tag `ReversedChars`
     /// (14.8.2.5.3).
     pub reversed_words: Vec<Range<usize>>,
+    /// The glyphs that are spaces between words (U+0020 and U+00A0), as
+    /// indices into `glyphs`, for [`ShapedText::justified`].
+    pub spaces: Vec<usize>,
 }
 
 impl ShapedText {
+    /// The text with wider or narrower spaces between the words, so that it
+    /// is `width` wide at font size `size`, as for a line of a justified
+    /// paragraph. A text without spaces, or with a width or size that is not
+    /// a usable number, stays as it is.
+    ///
+    /// The operator for word spacing (`Tw`) has no effect on fonts with codes
+    /// of two bytes (9.3.3); this changes the kerning after the spaces.
+    ///
+    /// ```
+    /// use telchar_document::{DocumentBuilder, PageBuilder, Rect};
+    ///
+    /// # fn main() -> telchar_syntax::Result<()> {
+    /// # let program = include_bytes!("../../../tests/fixtures/fonts/Inter-Regular.ttf");
+    /// let mut doc = DocumentBuilder::new();
+    /// let font = doc.add_font(&program[..])?;
+    /// let line = doc.shape(font, "a line of a paragraph")?.justified(11.0, 150.0);
+    /// let mut page = PageBuilder::new(Rect::a4());
+    /// let width = page.draw_shaped_text(&mut doc, font, 11.0, 72.0, 700.0, &line)?;
+    /// assert!((width - 150.0).abs() < 0.01);
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn justified(mut self, size: f64, width: f64) -> Self {
+        let extra = (width * 1000.0 / size - self.width_units()) / self.spaces.len() as f64;
+        if extra.is_finite() {
+            for &space in &self.spaces {
+                if let Some(kerning) = self.kerning.get_mut(space) {
+                    *kerning = round3(*kerning + extra);
+                }
+            }
+        }
+        self
+    }
+
     /// The text without kerning, for operators that cannot show it
     /// ([`ContentBuilder::show_next_line`]).
     #[must_use]
@@ -64,7 +102,8 @@ impl ShapedText {
     /// height of vertical text.
     #[must_use]
     pub fn width_units(&self) -> f64 {
-        self.advances.iter().sum::<f64>() + self.kerning.iter().sum::<f64>()
+        // The sum of nothing is -0, which the last 0 makes positive.
+        self.advances.iter().sum::<f64>() + self.kerning.iter().sum::<f64>() + 0.0
     }
 
     /// Whether any kerning adjustment is non-zero.
@@ -93,6 +132,11 @@ impl ShapedText {
         }
         PdfString::hex(codes.iter().flat_map(|g| g.to_be_bytes()).collect::<Vec<u8>>())
     }
+}
+
+/// The places of spaces in a text with one glyph for each character.
+pub(crate) fn spaces(text: impl Iterator<Item = char>) -> Vec<usize> {
+    text.enumerate().filter(|(_, c)| matches!(c, ' ' | '\u{A0}')).map(|(i, _)| i).collect()
 }
 
 /// A font embedded in the document being built.
@@ -264,6 +308,7 @@ impl EmbeddedFont {
             single_byte: self.simple,
             replacements: Vec::new(),
             reversed_words: Vec::new(),
+            spaces: spaces(text.chars()),
         })
     }
 
@@ -290,6 +335,7 @@ impl EmbeddedFont {
             single_byte: false,
             replacements: Vec::new(),
             reversed_words: Vec::new(),
+            spaces: spaces(text.chars()),
         })
     }
 
@@ -316,10 +362,13 @@ impl EmbeddedFont {
         }
         let (mut replacements, mut reversed_words) = (Vec::new(), Vec::new());
         let mut word = 0;
-        let (mut glyphs, mut codes) = (Vec::new(), Vec::new());
+        let (mut glyphs, mut codes, mut spaces) = (Vec::new(), Vec::new(), Vec::new());
         for cluster in &run.clusters {
             let part = text.get(cluster.text.clone()).unwrap_or_default();
             let start = glyphs.len();
+            if matches!(part, " " | "\u{A0}") {
+                spaces.push(start);
+            }
             let mut add = |g: u16, part: &str| -> Result<()> {
                 let code = self.code_for(g, part)?;
                 if vertical {
@@ -380,15 +429,17 @@ impl EmbeddedFont {
             single_byte: self.simple,
             replacements,
             reversed_words,
+            spaces,
         })
     }
 
     /// The glyph of a character, or an error if the font does not have it.
-    fn glyph(&self, c: char) -> Result<u16> {
-        self.font.glyph_index(c).ok_or_else(|| {
+    pub(crate) fn glyph(&self, c: char) -> Result<u16> {
+        self.font.text_glyph(c).ok_or_else(|| {
+            let hint = if c.is_control() { "; a text is one line without control characters" } else { "" };
             Error::new(
                 ErrorKind::InvalidContent,
-                format!("character U+{:04X} is not in font {}", u32::from(c), self.base_name()),
+                format!("character U+{:04X} is not in font {}{hint}", u32::from(c), self.base_name()),
             )
         })
     }
@@ -1050,6 +1101,7 @@ mod tests {
             single_byte: false,
             replacements: Vec::new(),
             reversed_words: Vec::new(),
+            spaces: Vec::new(),
         };
         let mut c = ContentBuilder::new();
         c.begin_text().show_adjusted(&t, &[0.0, -120.0]).end_text();
