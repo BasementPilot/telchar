@@ -20,8 +20,6 @@ edition = "2024"
 rust-version = "1.88"
 repository = "https://github.com/BasementPilot/telchar"
 license = "MIT OR Apache-2.0"
-# Until the first release (docs/releasing.md).
-publish = false
 # Their fixtures are outside of the packages.
 exclude = ["/tests", "/examples"]
 

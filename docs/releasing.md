@@ -11,8 +11,8 @@ crates.io is permanent: versions can be yanked, but not deleted.
      Those that describe what was read should be `#[non_exhaustive]`; those
      with a closed list in the standard need not be.
    - About 490 functions return a `Result` without a section `# Errors`.
-2. Remove `publish = false` from `Cargo.toml`, and check the packages with
-   `cargo package --workspace` (it asks crates.io for the names of the crates).
+2. Check with `cargo publish --workspace --dry-run` that the names of the crates
+   are free on crates.io.
 
 ## Each release
 
