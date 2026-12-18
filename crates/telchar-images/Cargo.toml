@@ -1,6 +1,6 @@
 [package]
 name = "telchar-images"
-description = "Native image engine for Telchar: PNG decoding, JPEG inspection, image samples for PDF image XObjects"
+description = "PNG and JPEG images for PDF files: samples, transparency and colour information"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "telchar-filters"
-description = "PDF stream filters: ASCIIHex, ASCII85, LZW, Flate (zlib/deflate), RunLength, predictors (ISO 32000-2 7.4)"
+description = "PDF stream filters: Flate, LZW, ASCII85, RunLength, CCITT fax, JBIG2, JPEG and JPEG 2000"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

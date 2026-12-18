@@ -8,12 +8,12 @@
 ![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-blue)
 ![License: MIT or Apache-2.0](https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-blue)
 
-A zero-dependency PDF processing engine written in pure Rust, targeting
-ISO 32000-2 (PDF 2.0).
+A zero-dependency PDF 2.0 engine (ISO 32000-2) in pure, safe Rust.
 
-Telchar writes, reads, checks, changes, signs and draws PDF files, as a library
-and on the command line. The code is safe, stable Rust with **zero third-party
-dependencies**: fonts, compression, images and cryptography are part of it.
+Telchar writes, reads, changes, signs, checks and renders PDF files, also as
+PDF/A, PDF/UA, PDF/X and ZUGFeRD, as a library and on the command line. Fonts,
+compression, images and cryptography are part of it: there are **no third-party
+dependencies**.
 
 > **Status:** 0.1, the first release. Telchar is new and not widely used, its
 > cryptography has not been audited, and its API can still change. What cannot be done fails with a clear error instead of a

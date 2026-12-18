@@ -1,6 +1,6 @@
 [package]
 name = "telchar-fonts"
-description = "Native TrueType/OpenType font engine for Telchar: parsing, metrics, cmap, subsetting"
+description = "Font engine for PDF: TrueType, OpenType, CFF, Type 1 and variable fonts, with metrics, shaping and subsetting"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

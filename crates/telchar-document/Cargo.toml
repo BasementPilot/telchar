@@ -1,6 +1,6 @@
 [package]
 name = "telchar-document"
-description = "PDF document structure and content streams (ISO 32000-2 clauses 7.7, 7.8 and 8)"
+description = "PDF documents: writing, reading and changing pages, text, graphics, forms, annotations, tags and signatures, with checks for PDF/A, PDF/UA and PDF/X"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

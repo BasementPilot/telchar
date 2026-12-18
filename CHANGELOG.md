@@ -7,6 +7,10 @@ What users of Telchar notice. The format is that of
 
 ## [Unreleased]
 
+### Changed
+
+- The descriptions of the crates say what they can do now.
+
 ## [0.1.0] - 2026-12-18
 
 The first release: a PDF 2.0 engine without dependencies and without `unsafe`

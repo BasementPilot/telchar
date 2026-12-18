@@ -1,16 +1,17 @@
-//! Telchar: a zero-dependency PDF processing engine written in pure Rust,
-//! targeting ISO 32000-2 (PDF 2.0).
+//! Telchar is a zero-dependency PDF 2.0 engine (ISO 32000-2) in pure, safe Rust.
+//! It writes, reads, changes, signs, checks and renders PDF files, also as PDF/A,
+//! PDF/UA, PDF/X and ZUGFeRD.
 //!
 //! This facade re-exports the layered crates:
 //!
 //! - [`syntax`](mod@syntax): objects, lexer, parser, serializer (7.2, 7.3)
-//! - [`file`](mod@file): header, cross-reference table, trailer, incremental updates (7.5), encryption (7.6)
-//! - [`filters`]: stream filters, Flate compression (7.4)
+//! - [`file`](mod@file): file structure, incremental updates, encryption, linearization, repair (7.5, 7.6)
+//! - [`filters`]: compression and image filters (7.4)
 //! - [`crypto`]: hash functions, AES, RSA, elliptic curves, random numbers
 //! - [`pki`]: keys, X.509 certificates, CMS signatures, time-stamps
-//! - [`fonts`]: native TrueType font engine: parsing, metrics, subsetting (9)
-//! - [`images`]: native image engine: PNG decoding, JPEG inspection (8.9)
-//! - [`document`](mod@document): catalog, page tree, content streams, graphics (7.7, 7.8, 8)
+//! - [`fonts`]: font engine: parsing, metrics, shaping, subsetting (9)
+//! - [`images`]: PNG and JPEG images (8.9)
+//! - [`document`](mod@document): pages, text, graphics, forms, annotations, tags, signatures, PDF/A, PDF/UA, PDF/X (7 to 14)
 //! - [`render`]: pictures of pages (8 to 11)
 //!
 //! The [guide](mod@guide) shows how to do common tasks.

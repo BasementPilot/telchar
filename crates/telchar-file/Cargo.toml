@@ -1,6 +1,6 @@
 [package]
 name = "telchar-file"
-description = "PDF file structure: header, cross-reference table, trailer, incremental updates (ISO 32000-2 clause 7.5)"
+description = "PDF file structure: cross-reference data, incremental updates, encryption, linearization and repair of damaged files"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

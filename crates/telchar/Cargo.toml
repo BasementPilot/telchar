@@ -1,6 +1,6 @@
 [package]
 name = "telchar"
-description = "A zero-dependency PDF processing engine written in pure Rust, targeting ISO 32000-2 (PDF 2.0)"
+description = "Zero-dependency PDF 2.0 engine in pure, safe Rust: write, read, change, sign, check and render PDF files, with PDF/A, PDF/UA, PDF/X and ZUGFeRD"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
