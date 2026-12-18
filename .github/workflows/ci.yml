@@ -26,14 +26,16 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install stable --profile minimal --no-self-update
-      - run: cargo +stable test --workspace --locked
+      - run: cargo +stable test --workspace --locked --no-fail-fast
 
   lint:
     name: Format, Clippy, documentation
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update
@@ -46,6 +48,7 @@ jobs:
   minimum-rust:
     name: Oldest supported Rust
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       # The same version as rust-version in Cargo.toml.
@@ -55,6 +58,7 @@ jobs:
   browser:
     name: WebAssembly
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown --no-self-update
@@ -63,10 +67,11 @@ jobs:
   packages:
     name: Packages and dependencies
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install stable --profile minimal --no-self-update
       - name: No third-party dependencies
         run: "! grep '^source = ' Cargo.lock"
-      - name: Contents of the packages
-        run: cargo +stable package --workspace --list --locked
+      - name: Every crate can be packaged
+        run: cargo +stable package --workspace --locked

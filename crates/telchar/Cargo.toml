@@ -4,6 +4,7 @@ description = "A zero-dependency PDF processing engine written in pure Rust, tar
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 repository.workspace = true
 publish.workspace = true
 exclude.workspace = true

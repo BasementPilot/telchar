@@ -4,6 +4,7 @@ description = "PDF lexical conventions and objects (ISO 32000-2 clauses 7.2 and 
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 repository.workspace = true
 publish.workspace = true
 exclude.workspace = true

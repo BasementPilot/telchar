@@ -1,0 +1,111 @@
+name: Release
+
+# A tag such as v0.1.0 makes a draft of a release. Started by hand, it only builds the files.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: stable
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
+  CARGO_PROFILE_RELEASE_STRIP: "symbols"
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: version
+        name: The versions agree
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          echo "Cargo.toml: $version, ref: $GITHUB_REF"
+          test -n "$version"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            test "$GITHUB_REF_NAME" = "v$version"
+            grep -qF "## [$version] - " CHANGELOG.md
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  program:
+    name: Program (${{ matrix.target }})
+    needs: version
+    strategy:
+      matrix:
+        include:
+          # An older system, so that the program runs on older ones too.
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: macos-latest, target: x86_64-apple-darwin }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      NAME: telchar-${{ needs.version.outputs.version }}-${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }} --no-self-update
+      - run: cargo build --release --locked -p telchar-cli --target ${{ matrix.target }}
+      - name: It runs
+        # The Intel program cannot be relied on to run on the ARM machine that builds it.
+        if: matrix.target != 'x86_64-apple-darwin'
+        run: target/${{ matrix.target }}/release/telchar check examples/output/letter.pdf
+      - name: Archive
+        run: |
+          mkdir -p "dist/$NAME/licenses"
+          cp crates/telchar-cli/README.md LICENSE-MIT LICENSE-APACHE THIRD-PARTY.md "dist/$NAME/"
+          cp crates/telchar-fonts/LICENSE-DATA.md "dist/$NAME/licenses/telchar-fonts.md"
+          cp crates/telchar-document/LICENSE-DATA.md "dist/$NAME/licenses/telchar-document.md"
+          cp crates/telchar-crypto/LICENSE-UNICODE.txt "dist/$NAME/licenses/telchar-crypto.txt"
+          head -n 40 crates/telchar-fonts/src/glyph_names.txt > "dist/$NAME/licenses/glyph-names.txt"
+          cd dist
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp "../target/${{ matrix.target }}/release/telchar.exe" "$NAME/"
+            7z a -bso0 "$NAME.zip" "$NAME"
+          else
+            cp "../target/${{ matrix.target }}/release/telchar" "$NAME/"
+            tar czf "$NAME.tar.gz" "$NAME"
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.NAME }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+          if-no-files-found: error
+
+  draft:
+    name: Draft of the release
+    if: github.ref_type == 'tag'
+    needs: [version, program]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          (cd dist && sha256sum * > SHA256SUMS)
+          awk -v start="## [$VERSION] - " 'index($0, "## [") == 1 { on = index($0, start) == 1; next } on' CHANGELOG.md > notes.md
+          test -s notes.md
+          gh release create "v$VERSION" dist/* --draft --verify-tag --title "Telchar $VERSION" --notes-file notes.md

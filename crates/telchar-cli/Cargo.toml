@@ -4,6 +4,7 @@ description = "The `telchar` command line program: inspects, checks, fills in, m
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 repository.workspace = true
 publish.workspace = true
 exclude.workspace = true

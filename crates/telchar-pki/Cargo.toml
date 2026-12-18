@@ -4,6 +4,7 @@ description = "Certificates, revocation data, CMS signatures and time-stamps for
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 repository.workspace = true
 publish.workspace = true
 exclude.workspace = true

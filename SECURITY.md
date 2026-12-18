@@ -21,12 +21,9 @@ Wrong output without such consequences is an ordinary bug.
 
 ## Known limits
 
-- The cryptography in `telchar-crypto` is written for this project. It is
-  tested with published vectors, but nobody has audited it. It is not hardened
-  against side channels, and keys are not wiped from memory.
-- Old algorithms (RC4, MD5, SHA-1, DES, RC2) exist only to read old files.
-- There is no time limit for a file. Services should set their own.
-- The private keys in `tests/fixtures` are public test data.
+[docs/security.md](docs/security.md) names the limits for files from strangers,
+what the application has to do itself, and the state of the cryptography. The
+private keys in `tests/fixtures` are public test data.
 
 ## Versions
 

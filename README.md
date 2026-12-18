@@ -1,15 +1,58 @@
 # Telchar
 
+*Born in Franconia. Forged in Rust.*
+
+[![CI](https://github.com/BasementPilot/telchar/actions/workflows/ci.yml/badge.svg)](https://github.com/BasementPilot/telchar/actions/workflows/ci.yml)
+![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-blue)
+![License: MIT or Apache-2.0](https://img.shields.io/badge/license-MIT%20or%20Apache--2.0-blue)
+
 A zero-dependency PDF processing engine written in pure Rust, targeting
 ISO 32000-2 (PDF 2.0).
 
-**Born in Franconia. Forged in Rust.**
+Telchar writes, reads, checks, changes, signs and draws PDF files, as a library
+and on the command line. The code is safe, stable Rust with **zero third-party
+dependencies**: fonts, compression, images and cryptography are part of it.
 
-Telchar writes, reads, checks, changes, signs and draws PDF files, without
-third-party crates and without `unsafe` code.
+> **Status:** not released yet. Telchar is new and not widely used, and its API
+> can still change. What cannot be done fails with a clear error instead of a
+> wrong result. [CONFORMANCE.md](CONFORMANCE.md) says clause by clause what is
+> done and what is not; Telchar does **not** claim conformance.
 
-It is not released yet, and its API can still change. What is done, and what
-is not, is stated clause by clause in [CONFORMANCE.md](CONFORMANCE.md).
+## What it does
+
+| Area | |
+|---|---|
+| Writing | Text in TrueType, OpenType and variable fonts as subsets, vector graphics, images, colour management, transparency, forms, annotations, attachments, layers |
+| Accessibility | Tagged PDF, checks for PDF/UA-2 and Well-Tagged PDF |
+| Archiving and invoices | PDF/A-3 and PDF/A-4, ZUGFeRD and Factur-X |
+| Print | PDF/X-4, CMYK, spot colours, overprinting, output intents |
+| Reading | Text with positions, metadata, structure, forms, repair of damaged files |
+| Changing | Merging, splitting, filling in forms, annotating, redacting |
+| Security | AES-256, signatures with time-stamps and long-term validation |
+| Drawing | Pages as pictures, proofs and plates |
+
+## Installation
+
+Until the first release, from GitHub:
+
+```text
+cargo add telchar --git https://github.com/BasementPilot/telchar
+cargo install telchar-cli --git https://github.com/BasementPilot/telchar
+```
+
+Rust 1.88 or later is needed. Telchar also compiles for `wasm32-unknown-unknown`.
+
+## Is it for you?
+
+Telchar fits if you need control over what is in a PDF file, in Rust or
+WebAssembly, without libraries in C, or if files come from others. Something
+else is the better choice if
+
+- you want to turn HTML or Markdown into PDF: Telchar places what it is told to
+  place, and leaves breaking lines and pages to the application;
+- you need a library that has been in production for years, or cryptography that
+  was audited;
+- you need OCR, or scripts and shapes for languages such as Hindi or Thai.
 
 ## A first file
 
@@ -28,33 +71,87 @@ fn main() -> telchar::Result<()> {
 }
 ```
 
-Telchar places what it is told to place: it measures text and justifies
-lines, but breaking paragraphs into lines and pages is the work of the
-application or of a layout library. The example
-[letter.rs](crates/telchar/examples/letter.rs) shows how an application does
-that, for an accessible letter with an invoice over several pages.
+Reading the text of a file, and drawing its first page:
 
-## More
+```rust,no_run
+use telchar::document::Document;
+use telchar::render::{RenderOptions, render_page};
 
-- [Examples](crates/telchar/examples), one for each area; run one with
-  `cargo run -p telchar --example letter`. They write to `examples/output/`.
-- [Guide](crates/telchar/src/guide.md): how to do common tasks
-- The documentation of the API with the guide: `cargo doc -p telchar --open`
-- The program: `cargo run -p telchar-cli -- --help` lists its commands, such as
-  `check`, `text`, `render`, `assemble` and `repair`
-- [How it is built](docs/architecture.md) and [why](docs/decisions)
+fn main() -> telchar::Result<()> {
+    let bytes = std::fs::read("file.pdf")?;
+    let doc = Document::open(&bytes)?;
+    let pages = doc.pages()?;
+    for page in &pages {
+        println!("{}", doc.page_text(page)?.text());
+    }
+    std::fs::write("page.png", render_page(&doc, &pages[0], &RenderOptions::default())?.to_png()?)?;
+    Ok(())
+}
+```
 
-Rust 1.88 or later is needed.
+More: the [guide](crates/telchar/src/guide.md), and
+[examples](crates/telchar/examples) for each area. One of them,
+[letter.rs](crates/telchar/examples/letter.rs), makes an accessible letter with
+an invoice over several pages. Run it with `cargo run -p telchar --example letter`.
 
-## Taking part
+## Command line
 
-[CONTRIBUTING.md](CONTRIBUTING.md) says how to build, test and change Telchar,
-and [SECURITY.md](SECURITY.md) how to report a vulnerability. Changes are
-listed in [CHANGELOG.md](CHANGELOG.md), plans in [ROADMAP.md](ROADMAP.md).
+```text
+telchar info file.pdf
+telchar text file.pdf
+telchar check file.pdf
+telchar pdfa file.pdf
+telchar render file.pdf --page 2 --dpi 150 --output page.png
+telchar fill form.pdf "Name=Mia Muster" --output filled.pdf
+telchar assemble a.pdf=1-3 b.pdf --output merged.pdf
+telchar signatures signed.pdf --trust certificates.pem
+telchar repair damaged.pdf --output repaired.pdf
+```
 
-## The name
+`telchar --help` lists all commands, `telchar help <command>` explains one. Exit
+codes: 0 if all is well, 1 if problems were found, 2 for errors.
+
+## Workspace
+
+| Crate | Purpose |
+|---|---|
+| `telchar` | All parts in one crate, with the guide |
+| `telchar-cli` | The `telchar` program |
+| `telchar-document` | Documents, pages, text, graphics, forms, tags, signatures, checks |
+| `telchar-render` | Pictures of pages |
+| `telchar-fonts` | Font engine: parsing, metrics, shaping, subsetting |
+| `telchar-images` | PNG and JPEG |
+| `telchar-filters` | Compression and image filters |
+| `telchar-file` | File structure, encryption, linearization, repair |
+| `telchar-syntax` | Objects, lexer, parser, serializer |
+| `telchar-pki` | Certificates, CMS, time-stamps |
+| `telchar-crypto` | Hash functions, AES, RSA, elliptic curves |
+
+[How it is built](docs/architecture.md) and [why](docs/decisions).
+
+## Contributing
+
+Contributions are welcome: [CONTRIBUTING.md](CONTRIBUTING.md). Vulnerabilities:
+[SECURITY.md](SECURITY.md). Changes: [CHANGELOG.md](CHANGELOG.md). Plans:
+[ROADMAP.md](ROADMAP.md).
+
+## Name
 
 Telchar takes its name from the legendary master smith of Nogrod in
 J.R.R. Tolkien's legendarium, reflecting precision, craftsmanship and the
 careful construction of complex documents. The project comes from Middle
 Franconia.
+
+## License
+
+Telchar is licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option. Some files are generated from data of Unicode, Inc. and Adobe,
+whose notices are in [THIRD-PARTY.md](THIRD-PARTY.md).
+
+Unless you explicitly state otherwise, any contribution intentionally submitted
+for inclusion in the work by you, as defined in the Apache-2.0 license, shall be
+dual licensed as above, without any additional terms or conditions.

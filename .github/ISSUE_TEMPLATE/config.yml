@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Vulnerability
+    url: https://github.com/BasementPilot/telchar/security/advisories/new
+    about: Please report problems of security privately

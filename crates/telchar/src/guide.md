@@ -333,7 +333,8 @@ stream can still have 512 MiB; the limits of pictures can be changed in
 [`RenderOptions`](crate::render::RenderOptions). There is no time limit: a
 server should set one for time and memory of its own.
 
-Telchar never runs scripts of a file and never opens what it refers to.
+Telchar never runs scripts of a file and never opens what it refers to. All
+limits are in `docs/security.md` of the repository.
 
 # Speed, threads and browsers
 

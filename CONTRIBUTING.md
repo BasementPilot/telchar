@@ -50,3 +50,10 @@ program, and are not needed for most changes. The maintainers run them.
 - has tests for right input, wrong input and the limits
 - updates the [changelog](CHANGELOG.md), and [CONFORMANCE.md](CONFORMANCE.md) if
   a limitation changes
+
+Unless you explicitly state otherwise, any contribution intentionally submitted
+for inclusion in the work by you, as defined in the Apache-2.0 license, shall be
+dual licensed as MIT or Apache-2.0, without any additional terms or conditions.
+
+Please be kind: the [code of conduct](CODE_OF_CONDUCT.md) applies everywhere in
+the project.
