@@ -1,9 +1,9 @@
 //! Building a PDF document: catalog (7.7.2), page tree (7.7.3), pages and
 //! their resources (7.8.3).
 //!
-//! This is the low-level API that higher-level layout engines (for example
-//! a layout library) build on: it accepts finished content streams and resources and
-//! takes care of the document structure.
+//! This is the low-level API that layout libraries can build on: it
+//! accepts finished content streams and resources and takes care of the
+//! document structure.
 
 use crate::action::Known;
 use crate::annotation::{Annotation, AnnotationId, AnnotationKind};

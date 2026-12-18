@@ -22,8 +22,8 @@ fn main() -> telchar::Result<()> {
     page.draw_text(&mut doc, inter, 28.0, left, 760.0, "Telchar — Text in PDF 2.0")?;
     page.content().stroke_rgb(0.85, 0.2, 0.1).line_width(1.5).move_to(left, 750.0).line_to(right, 750.0).stroke();
 
-    // Simple greedy line breaking with measured widths (layout engines such
-    // as a layout library do this properly; Telchar provides the measurement).
+    // Simple greedy line breaking with measured widths (layout
+    // libraries do this properly; Telchar provides the measurement).
     let size = 11.0;
     let mut y = 720.0;
     let mut line = String::new();

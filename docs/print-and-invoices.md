@@ -215,7 +215,7 @@ Document in the API that MINIMUM and BASIC WL are no electronic invoices under G
 
 - Making the XML from invoice data, an XML schema or Schematron validator in Rust, checking sums, taxes or code lists.
   This belongs to the application or to a crate above Telchar.
-- Making the visible invoice from the XML; tables and page layout (a layout library).
+- Making the visible invoice from the XML; tables and page layout.
 - Plain XRechnung without a PDF, Order-X, UBL, EDIFACT beyond attaching files.
 - ZUGFeRD 1.0, sending invoices (Peppol, portals), signatures, the ZUGFeRD logo (it has rules of its own).
 - PDF/A-1, PDF/A-2, level A and PDF/UA, RGB to CMYK, and everything of M44 and M45 (both done since).

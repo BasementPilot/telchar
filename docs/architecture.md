@@ -77,7 +77,7 @@ CIDFontType2 fonts. `telchar-images` supplies samples;
   identifier (MD5 of the content plus optional caller entropy). Encrypted
   files are the exception, unless the caller supplies the random numbers.
 - **Low-level, composable API.** `DocumentBuilder` accepts finished content
-  streams and resources; layout libraries build on it.
+  streams and resources; layout libraries can build on it.
 
 ## Reading pipeline
 

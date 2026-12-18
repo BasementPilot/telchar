@@ -800,8 +800,12 @@ impl Converter {
         let mut values = [0.0; 4];
         let is_ink = color.len() == 4;
         values.iter_mut().zip(color).for_each(|(v, &c)| *v = if is_ink { 1.0 - c } else { c });
-        match (self.quick(color.len()), &self.node) {
-            (Quick::Fast, Node::Icc(transform)) if let Some(fast) = transform.fast() => {
+        let fast = match &self.node {
+            Node::Icc(transform) => transform.fast().map(|fast| (transform, fast)),
+            _ => None,
+        };
+        match (self.quick(color.len()), fast) {
+            (Quick::Fast, Some((transform, fast))) => {
                 let inputs: [f32; 4] = std::array::from_fn(|i| transform.curve(i, f64::from(values[i])));
                 out.iter_mut().zip(fast.color(&inputs)).for_each(|(out, v)| *out = v / 255.0);
             }

@@ -27,7 +27,7 @@ bold or italic font, it strokes the outlines as well (3 % of the size) or slants
 **Appearances are laid out completely.** Word wrap at spaces, alignment, margins, indentation, line height, tab
 intervals, subscripts and superscripts, and lines below and through text. The automatic size
 of `DA` only concerns text without a size of its own. This is only as much
-layout as fields need; other layout belongs to a layout library (ADR 0001).
+layout as fields need; other layout belongs to layout libraries (ADR 0001).
 
 **Not supported:** lists and links. They are listed in `ignored`. Tab stops, `font-stretch` and `text-valign`: ADR 0028.
 
