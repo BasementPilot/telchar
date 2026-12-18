@@ -3,8 +3,8 @@
 
 use crate::glyf::{self, Shape, round};
 use crate::reader::{Reader, font_error, u16_at};
-use telchar_syntax::{Error, Result};
 use std::collections::BTreeMap;
+use telchar_syntax::{Error, Result};
 
 pub(crate) type Tables = BTreeMap<[u8; 4], Vec<u8>>;
 

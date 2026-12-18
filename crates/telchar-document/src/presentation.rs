@@ -8,11 +8,11 @@ use crate::geometry::{Rect, number, numbers};
 use crate::measure::Viewport;
 use crate::navigation::{Target, Targets, uri_ascii};
 use crate::structure::err;
+use std::collections::{BTreeMap, BTreeSet};
 use telchar_file::Version;
 use telchar_syntax::{
     Dictionary, IndirectBody, Object, ObjectId, PdfDate, PdfString, Result, Stream, encode_text_string,
 };
-use std::collections::{BTreeMap, BTreeSet};
 
 /// How pages are arranged when the document is opened (`PageLayout`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

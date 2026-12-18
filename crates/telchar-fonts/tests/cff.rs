@@ -2,8 +2,8 @@
 //! CFF outlines, subsets and vertical writing with the generated fixtures
 //! (`tools/make_cff_fixture.py`).
 
-use telchar_fonts::{Cff, Font, Outlines, cff};
 use std::collections::BTreeMap;
+use telchar_fonts::{Cff, Font, Outlines, cff};
 
 fn data(name: &str) -> Vec<u8> {
     std::fs::read(format!("{}/../../tests/fixtures/fonts/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()

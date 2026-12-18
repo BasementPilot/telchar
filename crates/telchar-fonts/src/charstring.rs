@@ -4,9 +4,9 @@
 use crate::cff::blend;
 use crate::outline::{Outline, Segment};
 use crate::reader::font_error;
-use telchar_syntax::Result;
 use std::collections::BTreeSet;
 use std::ops::Range;
+use telchar_syntax::Result;
 
 pub(crate) const RETURN: u8 = 11;
 const ENDCHAR: u8 = 14;

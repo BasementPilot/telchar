@@ -7,13 +7,13 @@ use crate::content::ContentBuilder;
 use crate::drawing::DrawnFont;
 use crate::marked::SpanProperties;
 use crate::simple_font::{SimpleFont, free_code};
-use telchar_filters::flate_stream;
-use telchar_fonts::{Cff, Font, Outlines, Shaping, subset};
-use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, PdfString, Result, Stream};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
+use telchar_filters::flate_stream;
+use telchar_fonts::{Cff, Font, Outlines, Shaping, subset};
+use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, PdfString, Result, Stream};
 
 /// A font registered with a [`crate::DocumentBuilder`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]

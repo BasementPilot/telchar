@@ -7,8 +7,8 @@ use crate::content::ContentBuilder;
 use crate::function::Function;
 use crate::geometry::{is_increasing, number, numbers};
 use crate::icc::{IccColorSpace, IccProfile};
-use telchar_syntax::{Dictionary, Error, ErrorKind, Name, Object, PdfString, Result};
 use std::sync::Arc;
+use telchar_syntax::{Dictionary, Error, ErrorKind, Name, Object, PdfString, Result};
 
 fn bad(m: impl Into<String>) -> Error {
     Error::new(ErrorKind::InvalidContent, m)

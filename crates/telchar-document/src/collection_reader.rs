@@ -11,9 +11,9 @@ use crate::presentation_check::is_thumbnail;
 use crate::reader::Document;
 use crate::structure::err;
 use crate::tags::Push;
+use std::collections::{BTreeMap, BTreeSet};
 use telchar_file::PdfFile;
 use telchar_syntax::{Dictionary, Object, ObjectId, PdfDate, Result, decode_text_string, read_text_string};
-use std::collections::{BTreeMap, BTreeSet};
 
 /// The collection of an existing document.
 #[derive(Debug, Clone, PartialEq)]

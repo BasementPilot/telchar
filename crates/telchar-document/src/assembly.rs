@@ -13,13 +13,13 @@ use crate::redaction::remove_signatures;
 use crate::rewrite::{Rewrite, renumbered, renumbered_entries};
 use crate::structure::err;
 use crate::xmp::Xmp;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::{DefaultHasher, Hasher};
 use telchar_file::{Access, DeveloperExtension, Encryption, FileWriter, SectionKind, TrailerInfo, Version, XrefMode};
 use telchar_syntax::{
     Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, PdfString, Result, Stream, decode_text_string,
     encode_text_string, to_vec,
 };
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::hash::{DefaultHasher, Hasher};
 
 /// The nesting of outlines and layer lists that is followed.
 const MAX_DEPTH: usize = 64;

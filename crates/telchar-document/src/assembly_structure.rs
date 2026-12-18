@@ -5,8 +5,8 @@ use crate::assembly::{Part, unused};
 use crate::navigation::{build_tree, walk_tree};
 use crate::reader::Document;
 use crate::standard::{NAMESPACE_PDF_1_7, NAMESPACE_PDF_2_0, StandardType};
-use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, PdfString, Result};
 use std::collections::{BTreeMap, BTreeSet};
+use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, PdfString, Result};
 
 /// The nesting of structure elements that is followed.
 const MAX_DEPTH: usize = 256;

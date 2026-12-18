@@ -7,9 +7,9 @@ use crate::navigation::{build_tree, read_tree};
 use crate::standard::{NAMESPACE_PDF_2_0, RuleKid, RuleNode, StandardType, check_rules};
 use crate::structure::err;
 use crate::tags::{StructureKid, StructureTree, describe};
+use std::collections::{BTreeMap, BTreeSet};
 use telchar_file::{IncrementalUpdate, PdfFile};
 use telchar_syntax::{Dictionary, Error, ErrorKind, Object, ObjectId, Result};
-use std::collections::{BTreeMap, BTreeSet};
 
 /// The elements of an array or a single value; nothing for null.
 fn list(value: Object) -> Vec<Object> {

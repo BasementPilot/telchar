@@ -7,12 +7,12 @@ use crate::navigation::uri_ascii;
 use crate::reader::{Document, PageInfo};
 use crate::tags::Push;
 use crate::xml::{Token, XmlReader};
+use std::sync::Arc;
 use telchar_file::{Version, md5::md5};
 use telchar_syntax::{
     Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, PdfString, Result, encode_text_string,
     read_text_string,
 };
-use std::sync::Arc;
 
 fn bad(m: impl Into<String>) -> Error {
     Error::new(ErrorKind::InvalidDocument, m)

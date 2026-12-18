@@ -1,8 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 //! Tests against Inter Regular (SIL OFL 1.1, tests/fixtures/fonts).
 
-use telchar_fonts::{Font, checksum, subset, subset_with_cmap};
 use std::collections::BTreeSet;
+use telchar_fonts::{Font, checksum, subset, subset_with_cmap};
 
 fn inter() -> Font {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/fonts/Inter-Regular.ttf");

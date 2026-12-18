@@ -14,9 +14,9 @@ use crate::geometry::Rect;
 use crate::reader::{Document, PageInfo};
 use crate::standard::{NAMESPACE_MATHML, NAMESPACE_PDF_2_0, StandardType as T};
 use crate::tags::{Push, StructureElement, StructureKid, StructureTree, describe};
+use std::collections::BTreeSet;
 use telchar_file::Diagnostic;
 use telchar_syntax::{Dictionary, Object, ObjectId, Result};
-use std::collections::BTreeSet;
 
 /// The conformance levels of WTPDF 1.0 (6.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

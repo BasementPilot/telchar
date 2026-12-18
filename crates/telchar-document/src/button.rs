@@ -23,10 +23,10 @@ use crate::form_reader::{FormFiller, text_of};
 use crate::geometry::{Matrix, Rect, number};
 use crate::reader::{Document, PageInfo};
 use crate::structure::err;
+use std::collections::BTreeMap;
 use telchar_file::{FdfFile, IncrementalUpdate, PdfFile};
 use telchar_filters::flate_stream;
 use telchar_syntax::{Dictionary, IndirectBody, Name, Object, ObjectId, Result, Stream};
-use std::collections::BTreeMap;
 
 /// Where the caption of a push-button is (`TP`, Table 192).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

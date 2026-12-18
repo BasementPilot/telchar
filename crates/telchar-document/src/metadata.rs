@@ -4,8 +4,8 @@
 
 use crate::production::Trapped;
 use crate::xmp::{PACKET_START, XmpProperty, write_description};
-use telchar_syntax::{Dictionary, Object, PdfDate, encode_text_string};
 use std::fmt::Write as _;
+use telchar_syntax::{Dictionary, Object, PdfDate, encode_text_string};
 
 /// Document-level metadata.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

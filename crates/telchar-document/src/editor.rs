@@ -15,11 +15,11 @@ use crate::part::{DocumentPart, PartId, PartInfo, Parts};
 use crate::reader::{Document, PageInfo};
 use crate::requirement::Requirement;
 use crate::structure::{Resolved, err};
+use std::collections::{BTreeMap, BTreeSet};
 use telchar_file::{Access, IncrementalUpdate, Random, Version};
 use telchar_syntax::{
     Dictionary, Error, ErrorKind, Name, Object, ObjectId, PdfString, Result, encode_text_string, read_text_string,
 };
-use std::collections::{BTreeMap, BTreeSet};
 
 /// The keys of a collection dictionary that Telchar knows (Table 153).
 const COLLECTION_KEYS: [&str; 9] = ["Type", "Schema", "D", "View", "Navigator", "Sort", "Colors", "Split", "Folders"];

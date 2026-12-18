@@ -16,10 +16,10 @@ use crate::language::select;
 use crate::metadata::{Metadata, xml_escape};
 use crate::production::Trapped;
 use crate::xml::{Token, XmlReader};
-use telchar_syntax::{Error, ErrorKind, PdfDate, Result};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
+use telchar_syntax::{Error, ErrorKind, PdfDate, Result};
 
 /// Names of common namespaces.
 pub mod namespace {

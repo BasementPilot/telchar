@@ -5,11 +5,11 @@ use crate::content::{check_mark_nesting, check_nesting, parse_content};
 use crate::drawing::DrawnFont;
 use crate::geometry::Rect;
 use crate::type3_check::sets_glyph_metrics;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use telchar_file::pki::envelope::Recipient;
 use telchar_file::{Diagnostic, PdfFile, Version, check_file};
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result};
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 /// Upper bound on page tree nodes visited, guarding against malicious files.
 const MAX_PAGE_TREE_NODES: usize = 10_000_000;

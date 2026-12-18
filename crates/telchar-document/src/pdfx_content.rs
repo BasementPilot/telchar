@@ -9,8 +9,8 @@ use crate::font_check::{Uses, is_embedded};
 use crate::icc::IccColorSpace;
 use crate::reader::{Document, PageInfo};
 use crate::tags::Push;
-use telchar_syntax::{Dictionary, Name, Object, ObjectId};
 use std::collections::BTreeSet;
+use telchar_syntax::{Dictionary, Name, Object, ObjectId};
 
 const COLOR: &str = "PDF/X-4 colour";
 const FONTS: &str = "PDF/X-4 fonts";

@@ -7,8 +7,8 @@
 use crate::metadata::Metadata;
 use crate::structure::err;
 use crate::xmp::{Xmp, XmpItem, XmpProperty, XmpValue, namespace};
-use telchar_syntax::{PdfDate, Result};
 use std::collections::BTreeMap;
+use telchar_syntax::{PdfDate, Result};
 
 pub(crate) const EXTENSION: &str = "http://www.aiim.org/pdfa/ns/extension/";
 pub(crate) const SCHEMA: &str = "http://www.aiim.org/pdfa/ns/schema#";

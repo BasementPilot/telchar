@@ -7,14 +7,14 @@ use crate::reader::{PdfFile, SectionKind};
 use crate::security::{Nonces, Security};
 use crate::writer::{Ending, OBJECTS_PER_STREAM, TrailerInfo, XrefMode, is_compressible, new_trailer, object_stream};
 use crate::xref::{XrefEntry, XrefSection, write_xref_section, write_xref_stream_data};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
 use telchar_crypto::md5::Md5;
 use telchar_filters::{DecodeLimits, decode_stream, flate_stream};
 use telchar_syntax::{
     Dictionary, Error, ErrorKind, IndirectBody, IndirectObject, MAX_GENERATION, Object, ObjectId, Parser, Result,
     Stream, chars::is_whitespace, write_indirect_object,
 };
-use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
 
 /// The parameter dictionary lies within the first bytes (F.3.3).
 const START: usize = 1024;

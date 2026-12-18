@@ -41,9 +41,9 @@ use crate::geospatial::GeoMeasure3D;
 use crate::media::{rgb, set, typed};
 use crate::structure::err;
 use crate::view3d::{Point3D, View3D, ViewContext, cross, length};
+use std::collections::BTreeMap;
 use telchar_file::md5::md5;
 use telchar_syntax::{Dictionary, Object, ObjectId, PdfString, Result, encode_text_string};
-use std::collections::BTreeMap;
 
 /// The format of a model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

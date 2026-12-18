@@ -7,16 +7,16 @@
 use crate::blend::luminosity;
 use crate::changes::hash_of;
 use crate::layer::MAX_CHANNELS;
+use std::collections::HashMap;
+use std::hash::Hash;
+use std::rc::Rc;
+use std::sync::OnceLock;
 use telchar_document::icc_transform::{
     D50, Fast, Grid, Matrix3, Reverse, Transform, Xyz, apply, srgb_of, xyz_of_lab, xyz_of_srgb,
 };
 use telchar_document::{ColorSpace, DecodedImage, Function, IccColorSpace, IccProfile, RenderingIntent};
 use telchar_images::read_sample;
 use telchar_syntax::Name;
-use std::collections::HashMap;
-use std::hash::Hash;
-use std::rc::Rc;
-use std::sync::OnceLock;
 
 /// Bytes of 0 and 255 are 0 and 1.
 pub(crate) fn part(v: f32) -> u8 {

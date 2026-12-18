@@ -1,8 +1,12 @@
 # Telchar
 
-A PDF 2.0 library (ISO 32000-2:2020 with errata) in pure Rust, without
-third-party dependencies and without `unsafe` code. It writes, reads, checks,
-changes, signs and draws PDF files.
+A zero-dependency PDF processing engine written in pure Rust, targeting
+ISO 32000-2 (PDF 2.0).
+
+**Born in Franconia. Forged in Rust.**
+
+Telchar writes, reads, checks, changes, signs and draws PDF files, without
+third-party crates and without `unsafe` code.
 
 It is not released yet, and its API can still change. What is done, and what
 is not, is stated clause by clause in [CONFORMANCE.md](CONFORMANCE.md).
@@ -39,3 +43,10 @@ that, for an accessible letter with an invoice over several pages.
 - [How it is built](docs/architecture.md) and [why](docs/decisions)
 
 Rust 1.88 or later is needed.
+
+## The name
+
+Telchar takes its name from the legendary master smith of Nogrod in
+J.R.R. Tolkien's legendarium, reflecting precision, craftsmanship and the
+careful construction of complex documents. The project comes from Middle
+Franconia.

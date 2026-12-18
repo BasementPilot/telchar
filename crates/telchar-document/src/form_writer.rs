@@ -19,9 +19,9 @@ use crate::rich_layout::{Face, RichFont, RichLayout};
 use crate::rich_text::{DefaultStyle, ParagraphAlign, RichText, TextFormat};
 use crate::signature::FieldLock;
 use crate::structure::err;
-use telchar_syntax::{Dictionary, Name, Object, ObjectId, PdfString, Result, encode_text_string};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use telchar_syntax::{Dictionary, Name, Object, ObjectId, PdfString, Result, encode_text_string};
 
 /// The type of a field, as far as its widgets need it.
 #[derive(Debug, Clone)]

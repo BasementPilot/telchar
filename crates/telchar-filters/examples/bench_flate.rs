@@ -1,7 +1,7 @@
 //! Rough throughput measurement for Flate (`cargo run --release -p telchar-filters --example bench_flate`).
 #![allow(clippy::unwrap_used, missing_docs)]
-use telchar_filters::{Level, decode_zlib, encode_zlib};
 use std::time::Instant;
+use telchar_filters::{Level, decode_zlib, encode_zlib};
 
 fn main() {
     let mut lcg = 1u32;

@@ -2,8 +2,8 @@
 //! graphics exercising paths, colours, line styles, clipping and transforms.
 #![allow(clippy::unwrap_used, missing_docs)]
 
-use telchar::document::{DocumentBuilder, FillRule, LineCap, LineJoin, Matrix, PageBuilder, Rect};
 use std::f64::consts::PI;
+use telchar::document::{DocumentBuilder, FillRule, LineCap, LineJoin, Matrix, PageBuilder, Rect};
 
 fn main() -> telchar::Result<()> {
     let mut doc = DocumentBuilder::new();

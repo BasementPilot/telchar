@@ -182,11 +182,6 @@ pub use content::{
 };
 pub use conversion::{ConversionOptions, InkConverter};
 pub use drawing::{DecodedImage, DecodedMask, DrawnFont, DrawnGlyph};
-pub use telchar_file::{
-    Access, DeveloperExtension, Encryption, EncryptionAlgorithm, EncryptionInfo, Permissions, XrefMode,
-};
-pub use telchar_filters::{CcittParams, Jbig2Image, JpxChannel, JpxChannelKind, JpxColorSpace, JpxImage};
-pub use telchar_images::StencilMask;
 pub use editor::DocumentEditor;
 pub use fdf::{Fdf, FdfAnnotation, FdfAppearance, FdfField, FdfPage, FdfScripts, FdfTemplate, FdfValue, FlagChange};
 pub use fdf_exchange::{FdfReport, ImportedAnnotations};
@@ -264,6 +259,11 @@ pub use signature::{AllowedChanges, AuthenticationMethod, FieldLock, SignatureFo
 pub use standard::StandardType;
 pub use structure::{Element, ElementId, ElementType, NamespaceId, PhoneticAlphabet};
 pub use tags::{AttributeObject, StructureElement, StructureKid, StructureTree};
+pub use telchar_file::{
+    Access, DeveloperExtension, Encryption, EncryptionAlgorithm, EncryptionInfo, Permissions, XrefMode,
+};
+pub use telchar_filters::{CcittParams, Jbig2Image, JpxChannel, JpxChannelKind, JpxColorSpace, JpxImage};
+pub use telchar_images::StencilMask;
 pub use template::{ImportedPages, InsertedPages, PageTemplate};
 pub use text::{FontId, ShapedText, TextRenderingMode};
 pub use transparency::{SoftMask, TransparencyGroup};

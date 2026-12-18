@@ -5,9 +5,9 @@ use crate::color::Converter;
 use crate::layer::{Cover, MAX_CHANNELS, Source};
 use crate::path::{Point, extent, scale_of};
 use crate::raster::Pixels;
-use telchar_document::{ColorFunction, DrawnShading, Geometry, Matrix, MeshEdge, MeshVertex, Patch};
 use std::hash::Hash;
 use std::rc::Rc;
+use telchar_document::{ColorFunction, DrawnShading, Geometry, Matrix, MeshEdge, MeshVertex, Patch};
 
 /// Steps of the colours along a shading.
 const STEPS: usize = 1024;

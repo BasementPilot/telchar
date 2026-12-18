@@ -40,14 +40,14 @@ use crate::text::{EmbeddedFont, FontId, ShapedText};
 use crate::transparency::TransparencyGroup;
 use crate::type3::Type3Entry;
 use crate::xmp::Xmp;
+use std::collections::BTreeMap;
+use std::sync::Arc;
 use telchar_file::{Encryption, FileWriter, IncrementalUpdate, PdfFile, TrailerInfo, Version, XrefMode};
 use telchar_filters::Jbig2Image;
 use telchar_filters::flate_stream;
 use telchar_fonts::{Font, Shaping};
 use telchar_images::StencilMask;
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, PdfDate, Result, Stream};
-use std::collections::BTreeMap;
-use std::sync::Arc;
 
 /// Maximum number of kids per page tree node; larger documents get a
 /// balanced multi-level tree (7.7.3.1 NOTE).

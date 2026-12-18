@@ -14,9 +14,9 @@ use crate::standard::StandardType;
 use crate::tags::{StructureKid, StructureTree};
 use crate::template::{annotations_of, is_widget, widget_field};
 use crate::verify::is_time_stamp;
+use std::collections::{BTreeMap, BTreeSet};
 use telchar_file::{PdfFile, Version};
 use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, Result, decode_text_string};
-use std::collections::{BTreeMap, BTreeSet};
 
 /// Differences that are listed at most.
 const MAX_CHANGES: usize = 50;

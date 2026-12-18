@@ -2,11 +2,11 @@
 //! header, indirect objects and a trailer, without cross-reference table.
 
 use crate::header::{Version, find};
+use std::collections::BTreeMap;
 use telchar_syntax::{
     Dictionary, Error, ErrorKind, IndirectBody, IndirectObject, Object, ObjectId, Parser, Result,
     write_indirect_object, write_object,
 };
-use std::collections::BTreeMap;
 
 /// Upper bound on chains of references.
 const MAX_REFERENCE_CHAIN: usize = 32;

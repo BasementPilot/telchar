@@ -8,9 +8,9 @@ use crate::font_check::{FontRule, FontRules, UnicodeRule, Uses};
 use crate::font_program::{FontProgram, embedded};
 use crate::pdfa::{Findings, PRIVATE_USE, PdfaLevel, TEXT, has_private_use};
 use crate::reader::{Document, PageInfo};
+use std::collections::BTreeSet;
 use telchar_fonts::embedded::EmbeddedProgram;
 use telchar_syntax::{Dictionary, IndirectBody, Name, Object, ObjectId, Result, decode_text_string};
-use std::collections::BTreeSet;
 
 const COLOR: &str = "PDF/A colour";
 const FONTS: &str = "PDF/A fonts";

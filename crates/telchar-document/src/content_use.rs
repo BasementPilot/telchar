@@ -8,9 +8,9 @@ use crate::content::{Operation, parse_content};
 use crate::function::Function;
 use crate::icc::IccColorSpace;
 use crate::reader::{Document, PageInfo};
-use telchar_syntax::{Dictionary, IndirectBody, Name, Object, ObjectId};
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use telchar_syntax::{Dictionary, IndirectBody, Name, Object, ObjectId};
 
 /// A set of device colour spaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

@@ -29,12 +29,12 @@
 use crate::attachment::{AttachedFile, FileId};
 use crate::builder::DocumentBuilder;
 use crate::structure::err;
+use std::collections::BTreeSet;
 use telchar_file::{PdfFile, Version};
 use telchar_syntax::{
     Dictionary, IndirectBody, Name, Object, ObjectId, PdfDate, PdfString, Result, decode_text_string,
     encode_text_string,
 };
-use std::collections::BTreeSet;
 
 /// The highest number of a folder that Telchar offers to other programs.
 const MAX_FOLDER_NUMBER: i64 = i32::MAX as i64;

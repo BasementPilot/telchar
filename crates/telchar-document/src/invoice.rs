@@ -17,9 +17,9 @@ use crate::structure::err;
 use crate::xml::{Token, XmlReader};
 use crate::xmp::{Xmp, XmpProperty, XmpValue};
 use crate::xmp_schema::{EXTENSION, SCHEMA, XmpCategory, XmpSchema};
+use std::collections::BTreeSet;
 use telchar_file::Diagnostic;
 use telchar_syntax::{Dictionary, Object, ObjectId, PdfDate, Result};
-use std::collections::BTreeSet;
 
 /// The namespace of the metadata. The number sign belongs to it.
 pub(crate) const FACTUR_X: &str = "urn:factur-x:pdfa:CrossIndustryDocument:invoice:1p0#";

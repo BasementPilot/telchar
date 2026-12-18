@@ -2,8 +2,8 @@
 //! (T.800, Annex A).
 
 use super::{Reader, bad, unsupported};
-use telchar_syntax::Result;
 use std::collections::BTreeMap;
+use telchar_syntax::Result;
 
 /// The first two markers of every codestream.
 pub(super) const START: [u8; 4] = [0xFF, 0x4F, 0xFF, 0x51];

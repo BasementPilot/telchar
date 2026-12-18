@@ -11,8 +11,8 @@ use crate::rich_text::RichText;
 use crate::structure::err;
 use crate::tags::Push;
 use crate::template::{annotations_of, is_widget, widget_field};
-use telchar_syntax::{Dictionary, Name, Object, ObjectId, Result};
 use std::collections::BTreeMap;
+use telchar_syntax::{Dictionary, Name, Object, ObjectId, Result};
 
 impl Document<'_> {
     pub(crate) fn check_form(&self, push: &mut Push<'_>) {

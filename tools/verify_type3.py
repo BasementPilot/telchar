@@ -15,8 +15,9 @@ from pypdf import PdfReader
 PATH = "examples/output/type3.pdf"
 HEIGHT = 419.53
 LETTERS = {
-    "D": "1E 11 11 11 11 11 1E", "U": "11 11 11 11 11 11 0E", "E": "1F 10 10 1E 10 10 1F",
-    "R": "1E 11 11 1E 14 12 11", "W": "11 11 11 15 15 1B 11", "K": "11 12 14 18 14 12 11",
+    "T": "1F 04 04 04 04 04 04", "E": "1F 10 10 1E 10 10 1F", "L": "10 10 10 10 10 10 1F",
+    "C": "0E 11 10 10 10 11 0E", "H": "11 11 11 1F 11 11 11", "A": "0E 11 11 1F 11 11 11",
+    "R": "1E 11 11 1E 14 12 11",
 }
 
 
@@ -62,10 +63,10 @@ def main():
     # Advances and word spacing: 6 pixels a letter, 4 for the space, 16/8 units each.
     spans = [s for b in page.get_text("rawdict")["blocks"] for l in b["lines"] for s in l["spans"]]
     chars = [c for s in spans for c in s["chars"] if s["origin"][0] >= 239 and abs(s["origin"][1] - (HEIGHT - 190)) < 1]
-    found = {c["origin"][0] for c in chars if c["c"] in "DW"}
+    found = {c["origin"][0] for c in chars if c["c"] in "HA"}
     for x in (240, 240 + 5 * 12 + 8 + 40):
         assert any(abs(x - f) < 0.1 for f in found), (x, found)
-    print("ok: colours, 280 pixels of the bitmap font, text in 3 programs")
+    print("ok: colours, 245 pixels of the bitmap font, text in 3 programs")
 
 
 if __name__ == "__main__":

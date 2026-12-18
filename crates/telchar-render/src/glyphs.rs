@@ -9,9 +9,9 @@
 
 use crate::path::{SharedPath, extent};
 use crate::raster::{Pixels, Rule, fill};
-use telchar_document::Matrix;
 use std::collections::HashMap;
 use std::rc::Rc;
+use telchar_document::Matrix;
 
 /// The places in a pixel, across and down. No glyph moves by more than a
 /// sixteenth of a pixel, which is also the height of the rows in which areas

@@ -6,15 +6,15 @@ use crate::identity::{Identity, ObjectKey};
 use crate::security::{Credential, EncryptionInfo, Security};
 use crate::writer::FileWriter;
 use crate::xref::{XrefEntry, XrefSection, XrefStreamLayout, parse_xref_stream_data, read_xref_section};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use telchar_filters::{DecodeLimits, decode_stream};
 use telchar_pki::envelope::Recipient;
 use telchar_syntax::{
     Dictionary, Error, ErrorKind, IndirectBody, Object, ObjectId, Parser, Result,
     chars::{is_eol, is_whitespace},
 };
-use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
-use std::rc::Rc;
 
 /// Maximum number of `Prev` links followed (guards against cycles and abuse).
 const MAX_SECTIONS: usize = 10_000;

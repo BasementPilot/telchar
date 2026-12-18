@@ -7,10 +7,10 @@ use crate::decode::decode_with;
 use crate::field_font::{FontReader, glyph_character};
 use crate::geometry::{Matrix, Rect};
 use crate::structure::err;
-use telchar_file::PdfFile;
-use telchar_syntax::{Dictionary, Error, IndirectBody, Name, Object, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use telchar_file::PdfFile;
+use telchar_syntax::{Dictionary, Error, IndirectBody, Name, Object, Result};
 
 /// Displacement and position vector of CIDs in vertical writing (`W2`), and
 /// the defaults (`DW2`).

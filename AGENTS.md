@@ -3,10 +3,18 @@
 Read this file first. It lets a new session continue without the original
 conversation. Keep it accurate.
 
+## Name (permanent decision)
+
+The project is called **Telchar**; its crates are `telchar` and `telchar-*`,
+its program is `telchar`. Motto: *Born in Franconia. Forged in Rust.* Technical
+names describe what things do: no fictional
+terms in the API.
+
 ## Mission
 
-Build Telchar: a production-grade, standards-driven PDF 2.0 library
-(ISO 32000-2:2020 with errata) in pure Rust. Telchar alone must be able to
+Build Telchar: a zero-dependency PDF processing engine written in pure Rust,
+targeting ISO 32000-2 (PDF 2.0, with errata), production-grade and
+standards-driven. Telchar alone must be able to
 produce complete PDFs with text, images and vector graphics.
 
 ## Independence (permanent decision, ADR 0001)

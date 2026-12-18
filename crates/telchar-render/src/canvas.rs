@@ -13,9 +13,9 @@ use crate::picture::{Area, Effect, Group, Item, Paint, Picture, Shape, SoftMask,
 use crate::raster::{Pixels, Row, Rule, fill, fill_pixels, upright_rectangle};
 use crate::shade::{MeshRaster, PlacedShade, place_number};
 use crate::stroke::{Style, stroke};
-use telchar_document::Matrix;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::rc::Rc;
+use telchar_document::Matrix;
 
 /// How far lines may be away from curves, in pixels.
 pub(crate) const TOLERANCE: f64 = 0.1;

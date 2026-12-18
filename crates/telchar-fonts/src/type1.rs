@@ -9,8 +9,8 @@ use crate::cff::{FontPart, Program, Strings, standard_name, write_entry};
 use crate::charstring::Glyph;
 use crate::outline::Segment;
 use crate::reader::font_error;
-use telchar_syntax::Result;
 use std::collections::BTreeMap;
+use telchar_syntax::Result;
 
 const MAX_DEPTH: usize = 32;
 const MAX_STACK: usize = 256;

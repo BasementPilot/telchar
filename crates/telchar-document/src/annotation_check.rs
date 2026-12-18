@@ -13,9 +13,9 @@ use crate::reader::{Document, PageInfo};
 use crate::rich_text::RichText;
 use crate::structure::err;
 use crate::tags::Push;
+use std::collections::{BTreeMap, BTreeSet};
 use telchar_file::Version;
 use telchar_syntax::{Dictionary, IndirectBody, Name, Object, ObjectId, Result, read_text_string};
-use std::collections::{BTreeMap, BTreeSet};
 
 /// The line endings of Table 179.
 const ENDINGS: [&str; 10] =

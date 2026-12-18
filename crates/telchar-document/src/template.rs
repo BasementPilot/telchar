@@ -14,14 +14,14 @@ use crate::form_writer::names_conflict;
 use crate::reader::{Document, PageInfo};
 use crate::signature::AllowedChanges;
 use crate::structure::err;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 use telchar_file::{Access, IncrementalUpdate, PdfFile};
 use telchar_filters::flate_stream;
 use telchar_syntax::{
     Dictionary, Error, IndirectBody, Name, Object, ObjectId, PdfString, Result, Stream, decode_text_string,
     encode_text_string,
 };
-use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
 
 /// Upper bound on the depth of the field tree, against malicious files.
 const MAX_DEPTH: usize = 64;

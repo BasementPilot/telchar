@@ -1,9 +1,9 @@
 //! Reading the field tree of interactive forms (ISO 32000-2 12.7.4).
 //! [`crate::form_reader`] interprets the types and values.
 
+use std::collections::BTreeSet;
 use telchar_file::PdfFile;
 use telchar_syntax::{Dictionary, Error, ErrorKind, Name, Object, ObjectId, Result, decode_text_string};
-use std::collections::BTreeSet;
 
 /// Upper bound on form fields, guarding against malicious files.
 const MAX_FIELDS: usize = 1_000_000;

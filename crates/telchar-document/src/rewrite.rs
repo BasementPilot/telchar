@@ -2,9 +2,9 @@
 //! longer in use: earlier revisions, unused objects and deleted ones.
 
 use crate::decode::{Objects, decode_with};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use telchar_file::{Encryption, FileWriter, PdfFile, TrailerInfo, Version, XrefMode};
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Object, ObjectId, Result, Stream};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// The objects of a file with changes.
 pub(crate) struct Rewrite<'f, 'a> {

@@ -11,8 +11,8 @@ mod tile;
 mod wavelet;
 
 use codestream::{Area, Codestream, Size};
-use telchar_syntax::{Error, ErrorKind, Result};
 use file::{Headers, Palette};
+use telchar_syntax::{Error, ErrorKind, Result};
 
 fn bad(message: impl Into<String>) -> Error {
     Error::new(ErrorKind::InvalidStream, message)

@@ -9,10 +9,10 @@ use crate::layer::{Cover, Source};
 use crate::path::{Point, extent};
 use crate::picture::SharedImage;
 use crate::raster::Pixels;
-use telchar_document::{DecodedImage, Matrix};
-use telchar_images::read_sample;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
+use telchar_document::{DecodedImage, Matrix};
+use telchar_images::read_sample;
 
 /// The bytes of all images that are kept in the resolution of the picture.
 const MAX_RASTERS: usize = 1 << 28;

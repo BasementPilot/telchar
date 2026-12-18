@@ -6,6 +6,7 @@
 //! messages with those of another program.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use telchar_document::{
     Annotation, AnnotationKind, AttachedFile, Document, DocumentBuilder, Field, FillRule, ImageSource, Layer, Metadata,
     NoteIcon, OutputIntent, OutputIntentSubtype, PageBuilder, PdfaLevel, Rect, Relationship, SignatureOptions, Target,
@@ -15,7 +16,6 @@ use telchar_file::pki::Time;
 use telchar_file::pki::cms::KeySigner;
 use telchar_file::{Encryption, FileWriter, IncrementalUpdate, Random, TrailerInfo, Version, XrefMode};
 use telchar_syntax::{Dictionary, Object, ObjectId, PdfDate, Stream, parse_object};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 const INTER: &[u8] = include_bytes!("../../../tests/fixtures/fonts/Inter-Regular.ttf");
 const CMYK: &[u8] = include_bytes!("../../../tests/fixtures/icc/TelcharTestCMYK.icc");

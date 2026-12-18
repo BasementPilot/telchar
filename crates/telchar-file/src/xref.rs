@@ -1,8 +1,8 @@
 //! Cross-reference table (ISO 32000-2 7.5.4).
 
-use telchar_syntax::{Dictionary, Error, ErrorKind, MAX_GENERATION, Object, Result};
 use std::collections::BTreeMap;
 use std::io::Write;
+use telchar_syntax::{Dictionary, Error, ErrorKind, MAX_GENERATION, Object, Result};
 
 /// One cross-reference entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

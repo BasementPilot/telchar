@@ -37,8 +37,8 @@ use crate::media::{set, typed};
 use crate::navigation::build_tree;
 use crate::structure::err;
 use crate::view3d::{InstanceIndex, View3D, ViewContext};
-use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, Result, encode_text_string};
 use std::collections::BTreeMap;
+use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, Result, encode_text_string};
 
 /// The kind of rich media (Tables 342 and 343).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

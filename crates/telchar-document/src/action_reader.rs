@@ -5,9 +5,9 @@ use crate::form::SubmitOptions;
 use crate::navigation::read_tree;
 use crate::reader::{Document, PageInfo};
 use crate::tags::Push;
+use std::collections::BTreeSet;
 use telchar_file::Version;
 use telchar_syntax::{Dictionary, IndirectBody, Name, Object, ObjectId, Result, decode_text_string};
-use std::collections::BTreeSet;
 
 /// Upper bound on the actions of one sequence, against malicious files.
 const MAX_SEQUENCE: usize = 10_000;

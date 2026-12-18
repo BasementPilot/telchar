@@ -11,10 +11,10 @@ use crate::reader::{Document, PageInfo};
 use crate::rich_media::{RichMediaKind, asset_name_problem};
 use crate::tags::Push;
 use crate::view3d::{Lighting, RenderStyle};
-use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, Result, decode_text_string, read_text_string};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, Result, decode_text_string, read_text_string};
 
 /// What a value shall be.
 #[derive(Clone, Copy)]
@@ -1235,9 +1235,7 @@ impl Checker<'_, '_, '_> {
         for (key, greatest) in [("Width", 576.0), ("Height", 432.0)] {
             let extent = self.dictionary(&window, key)?.unwrap_or_default();
             let value = |key: &str, otherwise: f64| {
-                Ok::<_, telchar_syntax::Error>(
-                    self.get(&extent, key)?.and_then(|v| v.as_number()).unwrap_or(otherwise),
-                )
+                Ok::<_, telchar_syntax::Error>(self.get(&extent, key)?.and_then(|v| v.as_number()).unwrap_or(otherwise))
             };
             if value("Min", 72.0)? > value("Max", greatest)? {
                 self.wrong(&EXTENT, format!("shall not have a Min that is greater than Max ({key})"));

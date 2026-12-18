@@ -8,8 +8,8 @@ use crate::redact_path::{Subpath, construct, values};
 use crate::structure::err;
 use crate::tags::Push;
 use crate::type3::paints_inline_picture;
-use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, Result};
 use std::collections::BTreeMap;
+use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, Result};
 
 /// Whether the operations contain `d0` or `d1`, which only belong to the
 /// start of glyph descriptions (Table 111).

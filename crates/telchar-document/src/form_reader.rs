@@ -18,14 +18,14 @@ use crate::rich_text::{DefaultStyle, RichText, TextFormat, TextRun};
 use crate::signature::AllowedChanges;
 use crate::structure::err;
 use crate::text::base_font_name;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use telchar_file::{Access, IncrementalUpdate, PdfFile, Random};
 use telchar_filters::flate_stream;
 use telchar_fonts::Font;
 use telchar_syntax::{
     Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result, encode_text_string, read_text_string,
 };
-use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
 
 /// Upper bound on the depth of the field tree when looking for inherited
 /// attributes.
@@ -671,11 +671,8 @@ impl<'d, 'a> FormFiller<'d, 'a> {
                 out.default = Some(out.fonts.len());
             }
             out.faces.push(Face::new(&String::from_utf8_lossy(base.as_bytes())));
-            let resource = if is_hidden {
-                Name::new(format!("TelcharDR{}", out.fonts.len()).into_bytes())?
-            } else {
-                name.clone()
-            };
+            let resource =
+                if is_hidden { Name::new(format!("TelcharDR{}", out.fonts.len()).into_bytes())? } else { name.clone() };
             out.fonts.push(ChosenFont { name: resource, add: is_hidden.then(|| font.clone()), text });
         }
         Ok(out)

@@ -4,9 +4,9 @@ use crate::color::Blending;
 use crate::path::Path;
 use crate::picture::{Item, Paint, Picture, Shape};
 use crate::stroke::{Cap, Join, Style};
+use std::rc::Rc;
 use telchar_document::{Document, Matrix, PageInfo, Rect};
 use telchar_syntax::{Dictionary, Object};
-use std::rc::Rc;
 
 /// The line around a page boundary.
 #[derive(Debug, Clone, PartialEq)]

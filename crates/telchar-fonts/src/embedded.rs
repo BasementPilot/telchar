@@ -6,8 +6,8 @@ use crate::cff::Cff;
 use crate::font::{Font, parse_cmap_subtable};
 use crate::outline::Outline;
 use crate::reader::{Reader, font_error};
-use telchar_syntax::Result;
 use std::collections::{BTreeMap, HashMap};
+use telchar_syntax::Result;
 
 /// An embedded font program, as far as it is necessary to find glyphs and
 /// their widths.

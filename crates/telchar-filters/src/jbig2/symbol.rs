@@ -6,8 +6,8 @@ use super::huffman::Huffman;
 use super::{bad, log2_ceil};
 use crate::bits::BitReader;
 use crate::mq::{Context, MqDecoder};
-use telchar_syntax::{Error, ErrorKind, Result};
 use std::rc::Rc;
+use telchar_syntax::{Error, ErrorKind, Result};
 
 /// The numbers that are coded with contexts of their own (Annex A).
 #[derive(Debug, Clone, Copy)]

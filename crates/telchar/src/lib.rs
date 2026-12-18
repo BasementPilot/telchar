@@ -1,5 +1,5 @@
-//! Telchar: a standards-driven PDF 2.0 (ISO 32000-2:2020) library in pure
-//! Rust with zero third-party dependencies.
+//! Telchar: a zero-dependency PDF processing engine written in pure Rust,
+//! targeting ISO 32000-2 (PDF 2.0).
 //!
 //! This facade re-exports the layered crates:
 //!

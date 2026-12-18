@@ -10,17 +10,17 @@ use crate::picture::{Area, Clip, Effect, Group, Item, Paint, Picture, Shape, Sha
 use crate::raster::Rule;
 use crate::stroke::{Cap, Join, Style};
 use crate::{Purpose, RenderFont, RenderOptions, Warning};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::Hash;
+use std::rc::Rc;
+use std::sync::Arc;
 use telchar_document::{
     ColorSpace, DecodedImage, Document, DrawnFont, DrawnGlyph, IccProfile, LayerContext, LayerEvent, Layers, Matrix,
     Operation, PageInfo, Rect, RenderingIntent, parse_damaged_content,
 };
 use telchar_file::ObjectKey;
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Object, ObjectId, Result, Stream};
-use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::hash::Hash;
-use std::rc::Rc;
-use std::sync::Arc;
 
 /// How deep form XObjects can be nested.
 const MAX_DEPTH: usize = 28;

@@ -47,12 +47,12 @@ mod raster;
 mod shade;
 mod stroke;
 
+use guides::Guide;
+pub use preview::{PixelArea, Preview};
 use telchar_document::{Document, DocumentBuilder, IccProfile, Matrix, PageBox, PageBuilder, PageInfo, Rect};
 use telchar_fonts::Font;
 use telchar_images::{PngColor, encode_png};
 use telchar_syntax::{Error, ErrorKind, ObjectId, Result};
-use guides::Guide;
-pub use preview::{PixelArea, Preview};
 
 /// How large a picture is.
 #[derive(Debug, Clone, Copy, PartialEq)]

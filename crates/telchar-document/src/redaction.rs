@@ -16,11 +16,11 @@ use crate::redact_image::plain_stream;
 use crate::redact_path::Region;
 use crate::rewrite::{Rewrite, longer};
 use crate::structure::err;
+use std::collections::{BTreeMap, BTreeSet};
 use telchar_file::{Access, Encryption, SectionKind, Version, XrefMode};
 use telchar_syntax::{
     Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result, Stream, decode_text_string,
 };
-use std::collections::{BTreeMap, BTreeSet};
 
 /// The nesting of structure elements that is followed.
 const MAX_STRUCTURE_DEPTH: usize = 256;

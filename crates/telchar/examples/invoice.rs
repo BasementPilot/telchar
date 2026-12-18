@@ -7,12 +7,12 @@
 //! calculating the amounts is the work of the application.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::fmt::Write;
 use telchar::document::{
     Document, DocumentBuilder, FillRule, FontId, Invoice, InvoiceProfile, Metadata, OutputIntent, PageBuilder,
     PdfaLevel, Rect,
 };
 use telchar::syntax::PdfDate;
-use std::fmt::Write;
 
 const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 const NUMBER: &str = "2026-0042";

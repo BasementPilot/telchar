@@ -11,8 +11,8 @@
 use crate::cff::Cff;
 use crate::font::Font;
 use crate::reader::font_error;
-use telchar_syntax::{Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
+use telchar_syntax::{Error, Result};
 
 /// Tables copied into a subset, in tag order (as the directory requires).
 const KEPT_TABLES: [&[u8; 4]; 9] = [b"cvt ", b"fpgm", b"glyf", b"head", b"hhea", b"hmtx", b"loca", b"maxp", b"prep"];

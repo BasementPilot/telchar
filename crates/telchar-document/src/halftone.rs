@@ -10,8 +10,8 @@ use crate::function::Function;
 use crate::geometry::number;
 use crate::reader::Document;
 use crate::tags::Push;
-use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, PdfString, Result};
 use std::collections::BTreeSet;
+use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, PdfString, Result};
 
 fn bad(m: impl Into<String>) -> Error {
     Error::new(ErrorKind::InvalidContent, m)

@@ -1,10 +1,10 @@
 //! Paths (ISO 32000-2 8.5.2), and lines in place of their curves.
 
 use crate::changes::{hash_numbers, hash_of};
-use telchar_document::{Matrix, Rect};
-use telchar_fonts::{Outline, Segment};
 use std::hash::Hasher;
 use std::rc::Rc;
+use telchar_document::{Matrix, Rect};
+use telchar_fonts::{Outline, Segment};
 
 pub(crate) type Point = (f64, f64);
 

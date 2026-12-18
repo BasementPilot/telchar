@@ -3,9 +3,9 @@
 
 use crate::reader::Document;
 use crate::tags::Push;
+use std::collections::{BTreeMap, BTreeSet};
 use telchar_file::{IncrementalUpdate, PdfFile};
 use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, Result, encode_text_string, read_text_string};
-use std::collections::{BTreeMap, BTreeSet};
 
 /// Contents that are counted in a legal attestation dictionary (Table 264).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

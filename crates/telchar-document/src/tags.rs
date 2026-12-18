@@ -10,10 +10,10 @@ use crate::standard::{
     NAMESPACE_MATHML, NAMESPACE_PDF_1_7, NAMESPACE_PDF_2_0, RuleKid, RuleNode, StandardType, check_rules,
 };
 use crate::structure::PhoneticAlphabet;
+use std::collections::{BTreeMap, BTreeSet};
 use telchar_syntax::{
     Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result, decode_text_string, read_text_string,
 };
-use std::collections::{BTreeMap, BTreeSet};
 
 /// Upper bound on structure elements, guarding against malicious files.
 const MAX_ELEMENTS: usize = 10_000_000;

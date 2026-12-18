@@ -9,8 +9,8 @@ use crate::graphics::FormBuilder;
 use crate::standard::StandardType;
 use crate::structure::{ElementId, PageTags, err};
 use crate::tags::{ContentScan, Surroundings};
-use telchar_syntax::{Dictionary, IndirectBody, Name, Object, ObjectId, Result};
 use std::collections::{BTreeMap, BTreeSet};
+use telchar_syntax::{Dictionary, IndirectBody, Name, Object, ObjectId, Result};
 
 pub(crate) fn begin_tag(
     doc: &mut DocumentBuilder,

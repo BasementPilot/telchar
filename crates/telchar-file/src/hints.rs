@@ -1,8 +1,8 @@
 //! Hint tables of linearized files (F.4), written and read.
 
 use crate::linearize::Category;
-use telchar_syntax::{Dictionary, Error, ErrorKind, Result, Stream};
 use std::collections::BTreeMap;
+use telchar_syntax::{Dictionary, Error, ErrorKind, Result, Stream};
 
 /// Denominator for the positions of shared objects in page contents
 /// (Table F.3 item 13). Finer steps would be meaningless (Table F.4 NOTE).

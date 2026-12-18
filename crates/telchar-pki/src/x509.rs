@@ -522,8 +522,8 @@ pub(crate) mod tests {
         assert!(matches!(pss.signature_algorithm(), Ok(SignatureAlgorithm::RsaPss(Hash::Sha256, 32))));
         // A changed certificate.
         let mut bytes = ca.der().to_vec();
-        let at = bytes.windows(8).position(|w| w == b"Telchar").unwrap();
-        bytes[at] = b'd';
+        let at = bytes.windows(7).position(|w| w == b"Telchar").unwrap();
+        bytes[at] = b't';
         let changed = Certificate::from_der(&bytes).unwrap();
         assert!(changed.may_be_issued_by(&root), "names ignore case");
         assert!(!changed.is_signed_by(&root));

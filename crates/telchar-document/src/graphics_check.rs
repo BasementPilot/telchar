@@ -7,8 +7,8 @@ use crate::reader::Document;
 use crate::structure::err;
 use crate::tags::Push;
 use crate::type3::{COLOR_OPERATORS, COLOR_STATE, paints_inline_picture};
-use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, Result, Stream};
 use std::collections::BTreeSet;
+use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, Result, Stream};
 
 /// How many operations of one uncoloured pattern are examined.
 const MAX_OPERATIONS: usize = 5_000_000;

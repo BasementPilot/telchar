@@ -90,6 +90,8 @@
 //! or PKCS #12; the password is the one of this file.
 #![forbid(unsafe_code)]
 
+use std::io::Write;
+use std::process::ExitCode;
 use telchar::document::{AllowedChanges, SignatureKind, SignatureReport, TimeSource, VerificationOptions};
 use telchar::document::{
     AnnotationInfo, ChoiceKind, CollectionFile, CollectionValue, Document, Fdf, FdfScripts, FieldInfo, FieldSelection,
@@ -103,8 +105,6 @@ use telchar::fonts::Font;
 use telchar::pki::{Certificate, chain::Store, envelope::KeyRecipient, pkcs12::KeyStore};
 use telchar::render::{Purpose, RenderFont, RenderOptions, Size, render_page, separate_page};
 use telchar::syntax::{IndirectBody, Object, decode_text_string, read_text_string, to_vec};
-use std::io::Write;
-use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let mut args: Vec<String> = std::env::args().skip(1).collect();

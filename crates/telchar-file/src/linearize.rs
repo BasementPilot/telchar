@@ -6,9 +6,9 @@
 //! them, and then everything that no page needs (ADR 0008).
 
 use crate::hints::DENOMINATOR;
+use std::collections::{BTreeMap, BTreeSet};
 use telchar_filters::{DecodeLimits, decode_stream};
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result};
-use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) type Objects = BTreeMap<u32, IndirectBody>;
 

@@ -28,14 +28,14 @@ use crate::decode::decode_stream;
 use crate::east_asian::EastAsian;
 use crate::rich_text::RichText;
 use crate::structure::err;
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use telchar_file::{FdfFile, IncrementalUpdate, PdfFile, Version};
 use telchar_filters::flate_stream;
 use telchar_syntax::{
     Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, PdfString, Result, decode_text_string,
     encode_text_string,
 };
-use std::collections::BTreeMap;
-use std::collections::btree_map::Entry;
 
 /// Upper bound on the depth of the field tree.
 const MAX_DEPTH: usize = 64;

@@ -170,8 +170,7 @@ fn name_keyed_subsets() {
 
 #[test]
 fn open_type_subsets() {
-    for (name, character) in
-        [("TelcharTestCFF.otf", 'B'), ("TelcharTestCID.otf", '口'), ("TelcharTestType1.pfb", 'E')]
+    for (name, character) in [("TelcharTestCFF.otf", 'B'), ("TelcharTestCID.otf", '口'), ("TelcharTestType1.pfb", 'E')]
     {
         let font = font(name);
         let glyph = font.glyph_index(character).unwrap();

@@ -6,8 +6,8 @@
 //! PDF 2.0 refers to (Table 66).
 
 use crate::color::ColorSpace;
-use telchar_syntax::{Error, ErrorKind, Name, Result};
 use std::sync::Arc;
+use telchar_syntax::{Error, ErrorKind, Name, Result};
 
 fn bad(m: impl Into<String>) -> Error {
     Error::new(ErrorKind::InvalidContent, m)

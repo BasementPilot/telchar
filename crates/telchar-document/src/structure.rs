@@ -13,9 +13,9 @@ use crate::navigation::build_tree;
 use crate::standard::{
     NAMESPACE_MATHML, NAMESPACE_PDF_1_7, NAMESPACE_PDF_2_0, RuleKid, RuleNode, StandardType, check_rules,
 };
+use std::collections::{BTreeMap, BTreeSet};
 use telchar_file::FileWriter;
 use telchar_syntax::{Dictionary, Error, ErrorKind, Name, Object, ObjectId, PdfString, Result, encode_text_string};
-use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn err(m: impl Into<String>) -> Error {
     Error::new(ErrorKind::InvalidDocument, m)

@@ -5,8 +5,8 @@ use crate::glyf::round;
 use crate::layout::{ClassDef, Coverage, feature_subtables};
 use crate::reader::{Reader, u16_at};
 use crate::variation::Store;
-use telchar_syntax::Result;
 use std::collections::BTreeMap;
+use telchar_syntax::Result;
 
 /// Kerning data: adjustments in font units, applied to the advance of the
 /// first glyph of a pair.

@@ -15,11 +15,11 @@ mod symbol;
 pub use file::Jbig2Image;
 
 use bitmap::{Bitmap, Budget, Operator};
-use telchar_syntax::{Error, ErrorKind, Result};
 use generic::{GenericParams, Place, RefinementParams, decode_generic, decode_generic_mmr, decode_refinement};
 use halftone::{HalftoneParams, decode_halftone, decode_patterns};
 use huffman::Huffman;
 use segment::{Decoder, Page};
+use telchar_syntax::{Error, ErrorKind, Result};
 
 fn bad(message: impl Into<String>) -> Error {
     Error::new(ErrorKind::InvalidStream, message)

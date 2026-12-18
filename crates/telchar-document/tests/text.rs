@@ -229,7 +229,7 @@ fn cff_fonts_embed_as_cidfonttype0() {
     assert_eq!(d.check(), vec![]);
     let (type0, cid, fd) = fonts_of(&d).remove(0);
     let base = cid.get_name("BaseFont").unwrap().as_str().unwrap().to_string();
-    assert!(base.ends_with("+TelcharTestCFF-Regular") && base.len() == 30, "{base}");
+    assert!(base.ends_with("+TelcharTestCFF-Regular") && base.len() == 29, "{base}");
     assert_eq!(type0.get_name("BaseFont").unwrap().as_str().unwrap(), format!("{base}-Identity-H"), "Table 119");
     assert_eq!(type0.get_name("Encoding").unwrap(), "Identity-H");
     assert_eq!(cid.get_name("Subtype").unwrap(), "CIDFontType0");

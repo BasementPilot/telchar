@@ -3,11 +3,11 @@
 
 use crate::reader::PdfFile;
 use crate::security::{Access, Security};
+use std::io::Write;
 use telchar_crypto::{Hash, Random};
 use telchar_pki::mac::{self, Integrity};
 use telchar_pki::{self as pki, cms};
 use telchar_syntax::{Dictionary, Error, ErrorKind, Object, ObjectId, PdfString, Result, write_object};
-use std::io::Write;
 
 fn invalid(message: impl Into<String>) -> Error {
     Error::new(ErrorKind::InvalidSignature, message)

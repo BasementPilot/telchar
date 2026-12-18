@@ -3,8 +3,8 @@
 
 use crate::layout::single_substitutions;
 use crate::reader::{Reader, u16_at};
-use telchar_syntax::Result;
 use std::collections::BTreeMap;
+use telchar_syntax::Result;
 
 /// Vertical data of a font. Everything is optional.
 #[derive(Debug, Clone, Default)]

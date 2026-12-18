@@ -13,9 +13,9 @@ use crate::geometry::{Rect, number, numbers};
 use crate::graphics::FormBuilder;
 use crate::optional::OptionalContent;
 use crate::structure::{ElementId, Resolved};
+use std::collections::BTreeSet;
 use telchar_file::PdfFile;
 use telchar_syntax::{Dictionary, Error, ErrorKind, Object, ObjectId, PdfString, Result, encode_text_string};
-use std::collections::BTreeSet;
 
 /// Maximum entries per name/number tree node written by Telchar.
 pub const TREE_FANOUT: usize = 64;

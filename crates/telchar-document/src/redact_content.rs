@@ -15,9 +15,9 @@ use crate::redact_path::{
 };
 use crate::rewrite::Rewrite;
 use crate::structure::err;
-use telchar_syntax::{Dictionary, Error, ErrorKind, Name, Object, ObjectId, PdfString, Result, Stream};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use telchar_syntax::{Dictionary, Error, ErrorKind, Name, Object, ObjectId, PdfString, Result, Stream};
 
 /// The operations of a page with everything that it uses.
 const MAX_OPERATIONS: usize = 20_000_000;

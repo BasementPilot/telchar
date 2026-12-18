@@ -5,8 +5,8 @@ use crate::color::{ColorSpace, DeviceN, DeviceNAttributes, MixingHints};
 use crate::icc::IccProfile;
 use crate::reader::Document;
 use crate::tags::Push;
-use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result};
 use std::collections::BTreeMap;
+use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result};
 
 /// Upper bounds against malicious files.
 const MAX_DEPTH: usize = 12;

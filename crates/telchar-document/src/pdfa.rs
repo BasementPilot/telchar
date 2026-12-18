@@ -17,9 +17,9 @@ use crate::pdfa_content::Target;
 use crate::reader::{Document, PageInfo};
 use crate::xmp::{Xmp, XmpProperty};
 use crate::xmp_schema::{self, Schemas, XmpSchema};
+use std::collections::BTreeSet;
 use telchar_file::{Diagnostic, Version};
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result};
-use std::collections::BTreeSet;
 
 /// The namespace of the identification.
 pub(crate) const PDFA_ID: &str = "http://www.aiim.org/pdfa/ns/id/";

@@ -8,10 +8,10 @@ use crate::form::{ChoiceKind, FieldSelection, flags};
 use crate::form_reader::{Change, FieldType, FieldValue, FormFiller, button_options, text_of};
 use crate::reader::Document;
 use crate::structure::err;
-use telchar_file::Access;
-use telchar_syntax::{Error, IndirectBody, Name, Object, ObjectId, Result, encode_text_string};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
+use telchar_file::Access;
+use telchar_syntax::{Error, IndirectBody, Name, Object, ObjectId, Result, encode_text_string};
 
 /// Types of annotations that FDF files shall not have (Table 246).
 const EXCLUDED: [&str; 6] = ["Link", "Movie", "Widget", "PrinterMark", "Screen", "TrapNet"];

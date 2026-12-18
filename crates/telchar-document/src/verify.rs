@@ -10,6 +10,7 @@ use crate::modification::forbidden_changes;
 use crate::reader::Document;
 use crate::seed_value::{Facts, SeedValues};
 use crate::signature::{AllowedChanges, AuthenticationMethod, FieldLock, invalid};
+use std::collections::BTreeSet;
 use telchar_file::Hash;
 use telchar_file::integrity::{ByteRange, signature_error};
 use telchar_file::pki::chain::{Purpose, Store, Validation};
@@ -17,10 +18,7 @@ use telchar_file::pki::cms::{self, SignedData};
 use telchar_file::pki::revocation::{OcspResponse, RevocationList};
 use telchar_file::pki::tsp::Token;
 use telchar_file::pki::{Certificate, SignatureAlgorithm, Time};
-use telchar_syntax::{
-    Dictionary, IndirectBody, Name, Object, ObjectId, PdfDate, Result, UtOffset, decode_text_string,
-};
-use std::collections::BTreeSet;
+use telchar_syntax::{Dictionary, IndirectBody, Name, Object, ObjectId, PdfDate, Result, UtOffset, decode_text_string};
 
 /// The types of signatures (12.8.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

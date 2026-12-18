@@ -20,24 +20,24 @@ or to a layout library on top.
 ## Crates
 
 ```
-telchar-syntax      7.2, 7.3   objects, lexer, parser, serializer, Error
+telchar-syntax       7.2, 7.3   objects, lexer, parser, serializer, Error
       ^
-telchar-crypto      7.6, 12.8  SHA-2, SHA-3, AES (CBC, GCM, key wrap), RC4,
+telchar-crypto       7.6, 12.8  SHA-2, SHA-3, AES (CBC, GCM, key wrap), RC4,
       ^                         MD5, RSA, ECDSA, EdDSA, SASLprep, random
                                 numbers; no dependencies
-telchar-pki         12.8.3,    ASN.1, X.509, CRL, OCSP, CMS, time-stamps,
+telchar-pki          12.8.3,    ASN.1, X.509, CRL, OCSP, CMS, time-stamps,
       ^              12.8.4     MAC tokens; uses only telchar-crypto
-telchar-file        7.5, 7.6,  header, xref table, trailer, PdfFile reader,
+telchar-file         7.5, 7.6,  header, xref table, trailer, PdfFile reader,
       ^              14.4       FileWriter, IncrementalUpdate, encryption,
                                 byte ranges and MACs, linearization (Annex F),
                                 check_file, repair of damaged files
-telchar-filters     7.4        ASCIIHex, ASCII85, LZW, Flate, RunLength,
+telchar-filters      7.4        ASCIIHex, ASCII85, LZW, Flate, RunLength,
       ^                         predictors, pipelines, DecodeLimits
-telchar-fonts       9          TrueType, CFF and Type 1 fonts, metrics, shaping,
+telchar-fonts        9          TrueType, CFF and Type 1 fonts, metrics, shaping,
       ^                         permissions, subsetting
-telchar-images      8.9        PNG decoding, JPEG inspection, image samples
+telchar-images       8.9        PNG decoding, JPEG inspection, image samples
       ^
-telchar-document    7.7, 7.8,  catalog, page tree (balanced), inheritance,
+telchar-document     7.7, 7.8,  catalog, page tree (balanced), inheritance,
       ^              8, 12.3,   resources, ContentBuilder, content parser,
                      14.6-14.9  navigation, structure tree, WTPDF checks,
                                 PDF/X-4, PDF/A, PDF/UA, invoices,
@@ -46,11 +46,11 @@ telchar-document    7.7, 7.8,  catalog, page tree (balanced), inheritance,
                                 patterns, transparency groups, soft masks,
                      12.8       signing, verification, change analysis
                      7.11, 8.11 attached files, layers
-telchar-render      8-11       pictures of pages: interpreter of content,
+telchar-render       8-11       pictures of pages: interpreter of content,
       ^                         scan conversion, colours, PNG
-telchar             facade     re-exports
+telchar              facade     re-exports
       ^
-telchar-cli         binary     info / check / wtpdf / pdfx / tags / pages /
+telchar-cli          binary     info / check / wtpdf / pdfx / tags / pages /
                                 objects / files / layers / render /
                                 signatures
 ```

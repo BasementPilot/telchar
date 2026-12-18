@@ -28,10 +28,10 @@ use crate::navigation::Targets;
 use crate::reader::{Document, PageInfo};
 use crate::structure::err;
 use crate::tags::Push;
-use telchar_file::Version;
-use telchar_syntax::{Dictionary, IndirectBody, Name, Object, ObjectId, PdfDate, Result, Stream, encode_text_string};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
+use telchar_file::Version;
+use telchar_syntax::{Dictionary, IndirectBody, Name, Object, ObjectId, PdfDate, Result, Stream, encode_text_string};
 
 /// Upper bound on the nesting of metadata and parts, against malicious files.
 const MAX_DEPTH: usize = 64;

@@ -1,7 +1,7 @@
 //! File header (ISO 32000-2 7.5.2).
 
-use telchar_syntax::{Error, ErrorKind, Result};
 use std::fmt;
+use telchar_syntax::{Error, ErrorKind, Result};
 
 /// A PDF version `major.minor`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

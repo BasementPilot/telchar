@@ -7,8 +7,8 @@
 
 use crate::bits::{BitReader, BitWriter};
 use crate::ccitt_tables::{BLACK, EXTENDED, WHITE};
-use telchar_syntax::{Dictionary, Error, ErrorKind, Object, Result};
 use std::sync::OnceLock;
+use telchar_syntax::{Dictionary, Error, ErrorKind, Object, Result};
 
 /// The parameters of CCITTFaxDecode (Table 11).
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -16,11 +16,11 @@ use crate::simple_font::{SimpleFont, win_ansi_read};
 use crate::standard_fonts as tables;
 use crate::structure::err;
 use crate::text::{EmbeddedFont, FontId, base_font_name, round3};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, OnceLock};
 use telchar_file::PdfFile;
 use telchar_fonts::{EmbeddedProgram, Font};
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, PdfString, Result};
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, OnceLock};
 
 /// A font for the text of form fields, see
 /// [`DocumentBuilder::add_field_font`].

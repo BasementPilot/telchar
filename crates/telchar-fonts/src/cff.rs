@@ -5,10 +5,10 @@ use crate::charstring::{self, Glyph, Subroutines, bias};
 use crate::outline::Outline;
 use crate::reader::{Reader, font_error};
 use crate::type1;
-use telchar_syntax::{Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::OnceLock;
+use telchar_syntax::{Error, Result};
 
 /// Facts about a CFF table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -6,9 +6,9 @@ use crate::presentation::{Duplex, PageBox, PageLayout, PageMode, is_thumbnail_sp
 use crate::reader::{Document, PageInfo};
 use crate::structure::err;
 use crate::tags::Push;
+use std::collections::{BTreeMap, BTreeSet};
 use telchar_file::PdfFile;
 use telchar_syntax::{Dictionary, Object, ObjectId, Result, read_text_string};
-use std::collections::{BTreeMap, BTreeSet};
 
 /// An article of a document (12.4.3).
 #[derive(Debug, Clone, PartialEq)]

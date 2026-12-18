@@ -19,9 +19,9 @@ use crate::reader::Document;
 use crate::signature::SignatureFormat;
 use crate::structure::err;
 use crate::tags::Push;
+use std::collections::{BTreeMap, BTreeSet};
 use telchar_file::{DeveloperExtension, Encryption, Version};
 use telchar_syntax::{Dictionary, Name, Object, Result, decode_text_string, encode_text_string, read_text_string};
-use std::collections::{BTreeMap, BTreeSet};
 
 /// A feature that a document needs (Table 275).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

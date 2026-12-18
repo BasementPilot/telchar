@@ -24,9 +24,9 @@ use crate::builder::{DocumentBuilder, Resources};
 use crate::content::{ContentBuilder, Operation, parse_content};
 use crate::geometry::{Matrix, Rect, number, numbers};
 use crate::text::{FontId, ShapedText, is_standard_latin, round3, unicode_cmap};
+use std::collections::{BTreeMap, BTreeSet};
 use telchar_file::Version;
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result};
-use std::collections::{BTreeMap, BTreeSet};
 
 fn err(message: impl Into<String>) -> Error {
     Error::new(ErrorKind::InvalidContent, message)

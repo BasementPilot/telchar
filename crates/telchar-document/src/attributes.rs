@@ -6,8 +6,8 @@ use crate::geometry::{Rect, number};
 use crate::marked::{ArtifactSubtype, ArtifactType};
 use crate::standard::StandardType;
 use crate::structure::{ElementId, NamespaceId, err};
-use telchar_syntax::{Dictionary, Name, Object, ObjectId, PdfString, Result, encode_text_string};
 use std::collections::BTreeMap;
+use telchar_syntax::{Dictionary, Name, Object, ObjectId, PdfString, Result, encode_text_string};
 
 macro_rules! name_enum {
     ($(#[$doc:meta])* $name:ident { $($variant:ident),* $(,)? }) => {

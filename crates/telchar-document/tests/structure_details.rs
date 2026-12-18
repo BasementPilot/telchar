@@ -258,7 +258,7 @@ fn pronunciation_and_files() {
     doc.associate_file_with_structure(notes);
     let root = doc.add_element(None, T::Document).unwrap();
     let p = doc.add_element(Some(root), T::P).unwrap();
-    let word = Element::new(T::Span).with_phoneme("ˈdyːɐ̯vɛɐ̯k", PhoneticAlphabet::Ipa);
+    let word = Element::new(T::Span).with_phoneme("ˈtɛlxar", PhoneticAlphabet::Ipa);
     let word = doc.add_element(Some(p), word).unwrap();
     doc.add_element(Some(word), T::Em).unwrap();
     let other = Element::new(T::Span).with_phoneme("dy:6", PhoneticAlphabet::XSampa);
@@ -270,7 +270,7 @@ fn pronunciation_and_files() {
     assert_eq!(d.pronunciation_lexicons().unwrap()[0].name, "words.pls");
     assert_eq!(d.structure_files().unwrap()[0].name, "notes.txt");
     let t = tree(&bytes);
-    assert_eq!(t.elements[2].phoneme.as_deref(), Some("ˈdyːɐ̯vɛɐ̯k"));
+    assert_eq!(t.elements[2].phoneme.as_deref(), Some("ˈtɛlxar"));
     let alphabets: Vec<_> = (2..5).map(|i| t.phonetic_alphabet(i)).collect();
     assert_eq!(alphabets, [PhoneticAlphabet::Ipa, PhoneticAlphabet::Ipa, PhoneticAlphabet::XSampa]);
 }

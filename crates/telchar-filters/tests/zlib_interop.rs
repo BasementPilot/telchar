@@ -1,8 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 //! Decoding zlib streams produced by the zlib reference implementation.
 
-use telchar_filters::{Level, decode_zlib, encode_zlib};
 use std::path::Path;
+use telchar_filters::{Level, decode_zlib, encode_zlib};
 
 fn data_dir() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data")

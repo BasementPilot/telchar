@@ -12,11 +12,11 @@
 // Clippy reports this although the value is `const`.
 #![allow(clippy::missing_const_for_thread_local)]
 
+use std::cell::RefCell;
+use std::process::ExitCode;
 use telchar_document::{DocumentBuilder, FontId, PageBuilder, Rect};
 use telchar_render::{PixelArea, Preview, RenderOptions};
 use telchar_syntax::Result;
-use std::cell::RefCell;
-use std::process::ExitCode;
 
 const FONT: &[u8] = include_bytes!("../../../tests/fixtures/fonts/Inter-Regular.ttf");
 const TEXT: &str =

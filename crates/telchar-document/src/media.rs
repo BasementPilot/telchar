@@ -40,10 +40,10 @@ use crate::builder::DocumentBuilder;
 use crate::geometry::{Rect, number, numbers};
 use crate::language::{MultiLanguageText, is_language_identifier};
 use crate::structure::err;
-use telchar_file::Version;
-use telchar_syntax::{Dictionary, Name, Object, ObjectId, PdfString, Result, encode_text_string};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+use telchar_file::Version;
+use telchar_syntax::{Dictionary, Name, Object, ObjectId, PdfString, Result, encode_text_string};
 
 /// Options in the two groups of 13.2.2. If a viewer cannot honour a required
 /// option, it does not play the media; it ignores preferred options that it

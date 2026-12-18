@@ -1,8 +1,8 @@
 //! What the OpenType layout tables GPOS and GSUB have in common.
 
 use crate::reader::{Reader, u16_at};
-use telchar_syntax::Result;
 use std::collections::BTreeMap;
+use telchar_syntax::Result;
 
 /// The glyphs to which a subtable applies.
 #[derive(Debug, Clone)]

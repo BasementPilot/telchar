@@ -8,11 +8,11 @@ use crate::navigation::{build_tree, walk_tree};
 use crate::reader::{Document, PageInfo};
 use crate::structure::err;
 use crate::tags::Push;
+use std::collections::{BTreeMap, BTreeSet};
 use telchar_file::Version;
 use telchar_syntax::{
     Dictionary, Name, Object, ObjectId, PdfString, Result, decode_text_string, encode_text_string, read_text_string,
 };
-use std::collections::{BTreeMap, BTreeSet};
 
 /// A name tree of the name dictionary (Table 32).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

@@ -22,12 +22,12 @@ use crate::builder::DocumentBuilder;
 use crate::content::{Operation, parse_content};
 use crate::reader::{Document, PageInfo};
 use crate::structure::err;
+use std::collections::{BTreeMap, BTreeSet};
 use telchar_file::Version;
 use telchar_syntax::{
     Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result, Stream, decode_text_string,
     encode_text_string, read_text_string,
 };
-use std::collections::{BTreeMap, BTreeSet};
 
 /// The clause of optional content, for diagnostics.
 const CLAUSE: &str = "8.11";

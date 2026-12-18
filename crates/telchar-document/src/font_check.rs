@@ -10,11 +10,11 @@ use crate::field_font::{FontReader, differences, is_symbol};
 use crate::font_program::{FontProgram, Selected};
 use crate::glyph_font::GlyphFont;
 use crate::reader::Document;
+use std::collections::{BTreeMap, BTreeSet};
 use telchar_fonts::glyph_name::is_listed;
 use telchar_syntax::{
     Dictionary, IndirectBody, Item, Name, Object, ObjectId, Parser, ParserOptions, PdfString, Result,
 };
-use std::collections::{BTreeMap, BTreeSet};
 
 /// What a message is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -11,9 +11,9 @@ use super::{
 };
 use crate::bits::BitReader;
 use crate::mq::MqDecoder;
-use telchar_syntax::{Error, Result};
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use telchar_syntax::{Error, Result};
 
 /// The header of a segment (7.2).
 #[derive(Debug, Clone, PartialEq, Eq)]

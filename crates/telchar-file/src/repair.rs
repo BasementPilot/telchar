@@ -8,13 +8,13 @@ use crate::header::{Version, parse_header, write_header};
 use crate::reader::{PdfFile, SectionKind};
 use crate::security::Credential;
 use crate::xref::{XrefEntry, XrefSection, write_xref_section, write_xref_stream_data};
+use std::collections::{BTreeMap, BTreeSet};
 use telchar_filters::{DecodeLimits, flate_stream};
 use telchar_pki::envelope::Recipient;
 use telchar_syntax::{
     Dictionary, Error, ErrorKind, IndirectBody, IndirectObject, MAX_GENERATION, Name, Object, ObjectId, Parser, Result,
     Stream, chars::is_whitespace, write_indirect_object, write_object,
 };
-use std::collections::{BTreeMap, BTreeSet};
 
 /// The result of [`repair`].
 #[derive(Debug, Clone, PartialEq, Eq)]

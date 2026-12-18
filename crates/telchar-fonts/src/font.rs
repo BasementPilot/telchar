@@ -12,8 +12,8 @@ use crate::subset::assemble;
 use crate::type1;
 use crate::variation::{self, Axis, NamedInstance, Store, Tables};
 use crate::vertical::Vertical;
-use telchar_syntax::{Error, Result};
 use std::collections::BTreeMap;
+use telchar_syntax::{Error, Result};
 
 /// A table record of the table directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

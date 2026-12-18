@@ -7,10 +7,10 @@ use crate::path::SharedPath;
 use crate::raster::Rule;
 use crate::shade::Shade;
 use crate::stroke::Style;
-use telchar_document::{DecodedImage, Matrix, Rect, RenderingIntent};
 use std::collections::BTreeSet;
 use std::hash::Hash;
 use std::rc::Rc;
+use telchar_document::{DecodedImage, Matrix, Rect, RenderingIntent};
 
 /// The shape of an item.
 #[derive(Debug, Clone)]

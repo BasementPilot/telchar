@@ -1,9 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
 //! What programs need to draw pages: fonts (ISO 32000-2 9) and images (8.9).
 
+use std::sync::Arc;
 use telchar_document::{DocumentBuilder, ImageSource, PageBuilder, Rect};
 use telchar_syntax::{ErrorKind, IndirectBody, Object, Stream, parse_object};
-use std::sync::Arc;
 
 const INTER: &[u8] = include_bytes!("../../../tests/fixtures/fonts/Inter-Regular.ttf");
 

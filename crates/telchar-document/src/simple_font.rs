@@ -5,9 +5,9 @@ use crate::builder::DocumentBuilder;
 use crate::geometry::number;
 use crate::standard_fonts as tables;
 use crate::text::{base_font_name, descriptor, is_standard_latin, round3, subset_tag, unicode_cmap};
+use std::collections::{BTreeMap, BTreeSet};
 use telchar_fonts::{Cff, Font, Outlines, glyph_name, open_type_with_names, subset_with_cmap, subset_with_codes};
 use telchar_syntax::{Dictionary, Name, Object, ObjectId, Result};
-use std::collections::{BTreeMap, BTreeSet};
 
 /// Codes that `WinAnsiEncoding` does not use or that others have, too, in
 /// the order in which further characters take them.

@@ -10,13 +10,13 @@ use crate::glyph_font::{Glyph, GlyphFont};
 use crate::optional::Layers;
 use crate::reader::{Document, PageInfo};
 use crate::structure::err;
-use telchar_syntax::{
-    Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result, Stream, decode_text_string,
-};
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
+use telchar_syntax::{
+    Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result, Stream, decode_text_string,
+};
 
 /// The nesting of form XObjects that is followed.
 const MAX_FORMS: usize = 32;

@@ -11,9 +11,9 @@ use crate::font::Font;
 use crate::joining::{Joining, composed, joining};
 use crate::layout::{ClassDef, Coverage};
 use crate::reader::{Reader, font_error, u16_at};
-use telchar_syntax::{Error, Result};
 use std::collections::BTreeMap;
 use std::ops::Range;
+use telchar_syntax::{Error, Result};
 
 /// How to shape a run of text.
 #[derive(Debug, Clone, Default, PartialEq)]

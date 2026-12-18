@@ -10,8 +10,8 @@ use crate::names::NameTree;
 use crate::navigation::read_tree;
 use crate::reader::{Document, PageInfo};
 use crate::structure::err;
-use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, Result, Stream, read_text_string};
 use std::collections::BTreeSet;
+use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, Result, Stream, read_text_string};
 
 /// How many renditions and clips are followed, so that damaged files do not
 /// take forever.

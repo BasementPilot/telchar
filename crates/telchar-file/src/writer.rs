@@ -9,14 +9,14 @@ use crate::linearized;
 use crate::reader::{PdfFile, SectionKind};
 use crate::security::{self, Access, CryptMethod, Encryption, Nonces, Security};
 use crate::xref::{XrefEntry, XrefSection, write_xref_section, write_xref_stream_data};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
 use telchar_crypto::{Random, md5::Md5};
 use telchar_filters::flate_stream;
 use telchar_syntax::{
     Dictionary, Error, ErrorKind, IndirectBody, IndirectObject, MAX_GENERATION, Object, ObjectId, PdfString, Result,
     Stream, write_indirect_object, write_object,
 };
-use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
 
 /// Entries the caller supplies for the trailer of a new file (Table 15).
 #[derive(Debug, Clone)]

@@ -90,7 +90,7 @@ fn main() -> telchar::Result<()> {
     let lexicon = concat!(
         r#"<lexicon version="1.0" xmlns="http://www.w3.org/2005/01/pronunciation-lexicon" "#,
         r#"alphabet="ipa" xml:lang="de"><lexeme><grapheme>Telchar</grapheme>"#,
-        "<phoneme>ˈdyːɐ̯vɛʁk</phoneme></lexeme></lexicon>"
+        "<phoneme>ˈtɛlxar</phoneme></lexeme></lexicon>"
     );
     let lexicon = AttachedFile::embedded("names.pls", lexicon)
         .with_media_type("application/pls+xml")
@@ -107,7 +107,7 @@ fn main() -> telchar::Result<()> {
     w.y -= 34.0;
 
     let p = w.doc.add_element(Some(root), Element::new(T::P).with_class("body"))?;
-    let word = Element::new(T::Span).with_language("de").with_phoneme("ˈdyːɐ̯vɛʁk", PhoneticAlphabet::Ipa);
+    let word = Element::new(T::Span).with_language("de").with_phoneme("ˈtɛlxar", PhoneticAlphabet::Ipa);
     let word = w.doc.add_element(Some(p), word)?;
     let x = LEFT + w.text(word, 11.0, LEFT, "Telchar")?;
     w.text(p, 11.0, x, " is a word with a pronunciation.")?;

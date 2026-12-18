@@ -3,6 +3,7 @@
 //! requirements of existing documents (ISO 32000-2 7.11.4, 12.3.5, 12.9,
 //! 12.11 and 14.12).
 
+use std::slice::from_ref;
 use telchar_document::{
     AttachedFile, Collection, CollectionField, CollectionFieldKind, CollectionItem, CollectionLayout, CollectionValue,
     CollectionView, Document, DocumentBuilder, DocumentEditor, DocumentPart, EncryptedPayload, Encryption, Folder,
@@ -11,7 +12,6 @@ use telchar_document::{
 use telchar_document::{Permissions, Rect};
 use telchar_file::{DeveloperExtension, IncrementalUpdate, Version};
 use telchar_syntax::{Dictionary, IndirectBody, Object, PdfDate, Result};
-use std::slice::from_ref;
 
 const NONE: [String; 0] = [];
 

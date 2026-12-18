@@ -15,9 +15,9 @@ use crate::reader::{Document, PageInfo};
 use crate::rich_text::RichText;
 use crate::signature::AllowedChanges;
 use crate::structure::{Resolved, err};
+use std::collections::{BTreeMap, BTreeSet};
 use telchar_file::{Access, IncrementalUpdate, PdfFile, Random};
 use telchar_syntax::{Dictionary, Error, ErrorKind, Name, Object, ObjectId, PdfDate, Result, read_text_string};
-use std::collections::{BTreeMap, BTreeSet};
 
 /// An annotation as read from a page.
 #[derive(Debug, Clone, PartialEq)]

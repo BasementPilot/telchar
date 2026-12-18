@@ -5,9 +5,9 @@ use crate::field_font::{FontReader, differences, glyph_character};
 use crate::reader::Document;
 use crate::simple_font::win_ansi_read;
 use crate::standard_fonts as tables;
+use std::collections::BTreeMap;
 use telchar_fonts::{EmbeddedProgram, glyph_name};
 use telchar_syntax::{Dictionary, IndirectBody, Name, Object, Result};
-use std::collections::BTreeMap;
 
 /// What Mac OS has besides `MacRomanEncoding` (Table 113).
 const MAC_OS: [(&str, u8); 15] = [

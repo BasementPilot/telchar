@@ -30,8 +30,8 @@ use crate::presentation::{ArticleId, Transition};
 use crate::rich_media::RichMediaCommand;
 use crate::structure::err;
 use crate::view3d::ViewTarget;
-use telchar_syntax::{Dictionary, Object, ObjectId, PdfString, Result, encode_text_string};
 use std::collections::{BTreeMap, BTreeSet};
+use telchar_syntax::{Dictionary, Object, ObjectId, PdfString, Result, encode_text_string};
 
 /// Something that happens when a link, a button or an outline item is
 /// activated, or when an event occurs.

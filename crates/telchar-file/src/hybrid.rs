@@ -3,8 +3,8 @@
 
 use crate::linearize::{Objects, PageTree, Planner, references};
 use crate::writer::is_compressible;
-use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, Result};
 use std::collections::BTreeSet;
+use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, Result};
 
 /// Entries of the catalog that such programs do not need: the logical
 /// structure, as in the example of the standard, and what is newer than the

@@ -74,13 +74,7 @@ fn items() -> Vec<(String, i64, i64)> {
 
 /// Breaks a paragraph into lines. A line that ends within a word ends with
 /// the soft hyphen, which tells readers that the word continues.
-fn break_lines(
-    doc: &DocumentBuilder,
-    font: FontId,
-    size: f64,
-    width: f64,
-    text: &str,
-) -> telchar::Result<Vec<String>> {
+fn break_lines(doc: &DocumentBuilder, font: FontId, size: f64, width: f64, text: &str) -> telchar::Result<Vec<String>> {
     let (mut lines, mut line) = (Vec::new(), String::new());
     for word in text.split(' ') {
         let parts: Vec<&str> = word.split('|').collect();
