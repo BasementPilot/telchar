@@ -13,6 +13,8 @@
 //! - [`document`](mod@document): catalog, page tree, content streams, graphics (7.7, 7.8, 8)
 //! - [`render`]: pictures of pages (8 to 11)
 //!
+//! The [guide](mod@guide) shows how to do common tasks.
+//!
 //! ```
 //! use telchar::document::{DocumentBuilder, FillRule, PageBuilder, Rect};
 //!
@@ -25,6 +27,10 @@
 //! # Ok::<(), telchar::Error>(())
 //! ```
 #![forbid(unsafe_code)]
+
+pub mod guide {
+    #![doc = include_str!("guide.md")]
+}
 
 pub use telchar_crypto as crypto;
 pub use telchar_document as document;

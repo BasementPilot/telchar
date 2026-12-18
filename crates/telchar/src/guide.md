@@ -1,0 +1,346 @@
+A guide through the tasks that Telchar can do for an application.
+
+Every program here is compiled with the tests of the library. Longer ones are
+in the folder `crates/telchar/examples` of the repository, one for each area.
+
+- [How a document is made](#how-a-document-is-made)
+- [Text](#text)
+- [Drawing and images](#drawing-and-images)
+- [Title, language and other metadata](#title-language-and-other-metadata)
+- [Accessible files](#accessible-files)
+- [Reading files](#reading-files)
+- [Merging, splitting and reordering](#merging-splitting-and-reordering)
+- [Forms](#forms)
+- [Encryption](#encryption)
+- [Signatures](#signatures)
+- [Pictures of pages](#pictures-of-pages)
+- [Checking files](#checking-files)
+- [Errors](#errors)
+- [Files from strangers](#files-from-strangers)
+- [Speed, threads and browsers](#speed-threads-and-browsers)
+
+# How a document is made
+
+A [`DocumentBuilder`](crate::document::DocumentBuilder) holds what belongs to
+the whole document, such as fonts and images. A
+[`PageBuilder`](crate::document::PageBuilder) holds one page. Pages are added
+in their order, and `finish` returns the bytes of the file. Telchar never
+opens files itself.
+
+Positions and lengths are points: 1/72 inch, counted from the **lower left**
+corner of the page, so `y` grows upwards. [`mm`](crate::document::mm) converts
+millimetres.
+
+```
+use telchar::document::{DocumentBuilder, FillRule, PageBuilder, Rect, mm};
+
+let mut doc = DocumentBuilder::new();
+for shade in [0.2, 0.5, 0.8] {
+    let mut page = PageBuilder::new(Rect::a4());
+    page.content().fill_rgb(shade, 0.3, 0.3).rect(mm(20.0), mm(20.0), mm(50.0), mm(30.0)).fill(FillRule::NonZero);
+    doc.add_page(page)?;
+}
+let pdf: Vec<u8> = doc.finish()?;
+# assert_eq!(telchar::document::Document::open(&pdf)?.pages()?.len(), 3);
+# Ok::<(), telchar::Error>(())
+```
+
+The same calls give the same bytes, which helps tests. Only encrypted files
+contain random numbers.
+
+# Text
+
+Fonts are added as the bytes of a TrueType or OpenType file. The PDF file
+contains only the glyphs that it shows. Check that the licence of a font
+permits embedding; a font that forbids it in its own data is an error.
+
+`draw_text` writes one line with its baseline at the position, and returns how
+wide it is. `measure` gives the width beforehand, for example to align text
+on the right:
+
+```no_run
+use telchar::document::{DocumentBuilder, PageBuilder, Rect};
+
+# fn main() -> telchar::Result<()> {
+let mut doc = DocumentBuilder::new();
+let font = doc.add_font(std::fs::read("font.ttf")?)?;
+let mut page = PageBuilder::new(Rect::a4());
+
+page.content().fill_rgb(0.1, 0.1, 0.1);
+page.draw_text(&mut doc, font, 12.0, 70.0, 700.0, "Grüße aus Franken")?;
+
+let price = "1.234,56 €";
+let width = doc.measure(font, price, 12.0)?;
+page.draw_text(&mut doc, font, 12.0, 525.0 - width, 700.0, price)?;
+# doc.add_page(page)?;
+# Ok(())
+# }
+```
+
+Breaking text into lines and pages is the work of the application, or of a
+layout library on top of Telchar. For simple paragraphs a few lines are enough:
+
+```no_run
+use telchar::document::{DocumentBuilder, FontId};
+
+/// Breaks text between words, so that no line is wider than `width`.
+fn break_lines(
+    doc: &DocumentBuilder,
+    font: FontId,
+    size: f64,
+    width: f64,
+    text: &str,
+) -> telchar::Result<Vec<String>> {
+    let (mut lines, mut line) = (Vec::new(), String::new());
+    for word in text.split_whitespace() {
+        let longer = if line.is_empty() { word.to_owned() } else { format!("{line} {word}") };
+        if !line.is_empty() && doc.measure(font, &longer, size)? > width {
+            lines.push(std::mem::replace(&mut line, word.to_owned()));
+        } else {
+            line = longer;
+        }
+    }
+    lines.push(line);
+    Ok(lines)
+}
+```
+
+The example `letter.rs` also justifies lines, hyphenates words and continues a
+table on further pages. Ligatures, small capitals and joined scripts such as
+Arabic need [`shape_with`](crate::document::DocumentBuilder::shape_with).
+
+# Drawing and images
+
+[`PageBuilder::content`](crate::document::PageBuilder::content) gives the
+operators of PDF for paths, colours and the graphics state. `save` and
+`restore` limit how far a change reaches.
+
+PNG and JPEG files are read by
+[`ImageSource`](crate::document::ImageSource). An image is added once and can
+then be drawn any number of times:
+
+```no_run
+use telchar::document::{DocumentBuilder, ImageSource, PageBuilder, Rect};
+
+# fn main() -> telchar::Result<()> {
+let mut doc = DocumentBuilder::new();
+let image = doc.add_image(&ImageSource::from_bytes(&std::fs::read("logo.png")?)?)?;
+let mut page = PageBuilder::new(Rect::a4());
+// Position, width and height in points.
+page.draw_image(image, 70.0, 750.0, 120.0, 40.0);
+# doc.add_page(page)?;
+# Ok(())
+# }
+```
+
+Spot colours, ICC profiles, gradients, patterns and transparency are in the
+examples `color.rs` and `graphics.rs`, printing with CMYK in `pdfx4.rs`.
+
+# Title, language and other metadata
+
+```
+use telchar::document::{Document, DocumentBuilder, Metadata, PageBuilder, Rect};
+
+let mut doc = DocumentBuilder::new();
+doc.set_metadata(&Metadata {
+    title: Some("Annual report".into()),
+    authors: vec!["Example GmbH".into()],
+    language: Some("en-GB".into()),
+    ..Metadata::default()
+})?;
+doc.add_page(PageBuilder::new(Rect::a4()))?;
+let pdf = doc.finish()?;
+
+assert!(Document::open(&pdf)?.metadata_xml()?.is_some());
+# Ok::<(), telchar::Error>(())
+```
+
+Telchar adds no dates of its own: set `created` and `modified` if the file
+shall have them.
+
+# Accessible files
+
+A tagged file says what its content is: headings, paragraphs, tables and the
+order of reading. Screen readers need that, and so do PDF/UA and many laws.
+Make an element, then draw its content with `with_tag`:
+
+```no_run
+use telchar::document::{DocumentBuilder, PageBuilder, Rect, StandardType};
+
+# fn main() -> telchar::Result<()> {
+# let mut doc = DocumentBuilder::new();
+# let font = doc.add_font(std::fs::read("font.ttf")?)?;
+# let mut page = PageBuilder::new(Rect::a4());
+let root = doc.add_element(None, StandardType::Document)?;
+let heading = doc.add_element(Some(root), StandardType::Heading(1))?;
+page.with_tag(&mut doc, heading, |page, doc| page.draw_text(doc, font, 18.0, 70.0, 750.0, "Results"))?;
+# doc.add_page(page)?;
+# Ok(())
+# }
+```
+
+The example `tagged.rs` has lists, tables, figures and footnotes.
+
+# Reading files
+
+[`Document`](crate::document::Document) borrows the bytes of the file. Objects
+are read when they are needed.
+
+```no_run
+use telchar::document::Document;
+
+# fn main() -> telchar::Result<()> {
+let bytes = std::fs::read("file.pdf")?;
+let doc = Document::open(&bytes)?;
+for (number, page) in doc.pages()?.iter().enumerate() {
+    let text = doc.page_text(page)?;
+    println!("page {}: {}", number + 1, text.text());
+}
+for (name, _file) in doc.attachments()? {
+    println!("attached: {name}");
+}
+# Ok(())
+# }
+```
+
+[`PageText`](crate::document::PageText) also has words with their positions and
+a search. For many pages, use one
+[`text_reader`](crate::document::Document::text_reader): it keeps the fonts.
+
+# Merging, splitting and reordering
+
+Pages are counted from 0 here.
+
+```
+use telchar::document::{Document, DocumentAssembly, PageSelection};
+# use telchar::document::{DocumentBuilder, PageBuilder, Rect};
+# fn file(pages: usize) -> telchar::Result<Vec<u8>> {
+#     let mut doc = DocumentBuilder::new();
+#     for _ in 0..pages { doc.add_page(PageBuilder::new(Rect::a4()))?; }
+#     doc.finish()
+# }
+# let (first, second) = (file(3)?, file(2)?);
+
+let mut assembly = DocumentAssembly::new();
+assembly.append(&Document::open(&first)?, &PageSelection::pages([2, 0]))?;
+assembly.append(&Document::open(&second)?, &PageSelection::all())?;
+let merged = assembly.finish()?;
+
+assert_eq!(Document::open(&merged.pdf)?.pages()?.len(), 4);
+# Ok::<(), telchar::Error>(())
+```
+
+Links, outlines, forms and tags come along as far as their pages do.
+
+# Forms
+
+```no_run
+use telchar::document::Document;
+
+# fn main() -> telchar::Result<()> {
+let bytes = std::fs::read("form.pdf")?;
+let doc = Document::open(&bytes)?;
+let mut form = doc.fill_form()?;
+form.set_text("Name", "Mia Muster")?.set_checked("Newsletter", false)?;
+std::fs::write("filled.pdf", form.finish()?)?;
+# Ok(())
+# }
+```
+
+The new file begins with the bytes of the old one, so that its signatures can
+still be checked. The same holds for
+[`annotate`](crate::document::Document::annotate) and
+[`edit`](crate::document::Document::edit). New forms: example `forms.rs`.
+
+# Encryption
+
+```
+use telchar::document::{Document, DocumentBuilder, PageBuilder, Rect};
+use telchar::file::Encryption;
+
+let mut doc = DocumentBuilder::new();
+// The first password opens the file, the second one also permits changes.
+doc.set_encryption(Encryption::new("reader", "owner"))?;
+doc.add_page(PageBuilder::new(Rect::a4()))?;
+let pdf = doc.finish()?;
+
+assert!(Document::open(&pdf).is_err());
+assert_eq!(Document::open_with_password(&pdf, "reader")?.pages()?.len(), 1);
+# Ok::<(), telchar::Error>(())
+```
+
+New files use AES-256. Permissions, such as that a file must not be printed,
+are only requests to the program that shows it.
+
+# Signatures
+
+`Document::sign` signs with a key that implements
+[`Signer`](crate::pki::cms::Signer): one from a file, or one that never leaves
+a smart card or a service. `Document::verify_signatures` says whether a
+signature is valid, whether its certificate is trusted, and what was changed
+afterwards. Telchar never opens network connections: the application fetches
+time-stamps and revocation lists. The example `signatures.rs` shows all of it.
+
+# Pictures of pages
+
+```
+use telchar::document::Document;
+use telchar::render::{RenderOptions, Size, render_page};
+# use telchar::document::{DocumentBuilder, PageBuilder, Rect};
+# let mut doc = DocumentBuilder::new();
+# doc.add_page(PageBuilder::new(Rect::from_size(72.0, 36.0)))?;
+# let bytes = doc.finish()?;
+
+let doc = Document::open(&bytes)?;
+let options = RenderOptions { size: Size::Dpi(150.0), ..RenderOptions::default() };
+let picture = render_page(&doc, &doc.pages()?[0], &options)?;
+assert_eq!((picture.width, picture.height), (150, 75));
+let png: Vec<u8> = picture.to_png()?;
+# Ok::<(), telchar::Error>(())
+```
+
+`picture.warnings` names what the picture does not show exactly, for example a
+font that is not embedded. [`Preview`](crate::render::Preview) is faster for
+many pages and for pages that change.
+
+# Checking files
+
+`Document::check` compares a file with the rules of PDF 2.0. `check_pdfa`,
+`check_pdfua`, `check_wtpdf`, `check_pdfx` and `check_invoice` do so for the
+standards built on it. Each message names the clause. Telchar finds what a
+program can find; whether a description fits its picture needs a human.
+
+# Errors
+
+Functions that can fail return [`telchar::Result`](crate::Result). An
+[`Error`](crate::Error) has a [`kind`](crate::ErrorKind), which can name the
+clause of the standard, and the position in the file if there is one.
+`ErrorKind::Unsupported` means that the file may be right but Telchar cannot
+do it. `telchar::pki` has an error type of its own.
+
+```
+use telchar::{ErrorKind, document::Document};
+
+let error = Document::open(b"not a PDF file").map(|_| ()).unwrap_err();
+assert_eq!(error.kind, ErrorKind::InvalidHeader);
+```
+
+# Files from strangers
+
+Telchar contains no `unsafe` code. Nesting, decoded sizes, pixels and painting
+have limits against small files that use up the memory. The decoded data of one
+stream can still have 512 MiB; the limits of pictures can be changed in
+[`RenderOptions`](crate::render::RenderOptions). There is no time limit: a
+server should set one for time and memory of its own.
+
+Telchar never runs scripts of a file and never opens what it refers to.
+
+# Speed, threads and browsers
+
+- Compile with `--release`; without optimization Telchar is 5 to 20 times slower.
+- To use several threads for one file, let each open its own `Document` with
+  the same bytes.
+- Telchar compiles for `wasm32-unknown-unknown`. There it has neither random
+  numbers nor a clock: pass random numbers to `Encryption::with_random` and
+  `SignatureOptions::random`, and the time to `SignatureOptions::time` and
+  `VerificationOptions`.

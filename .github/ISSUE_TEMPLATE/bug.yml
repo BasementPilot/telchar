@@ -1,0 +1,27 @@
+name: Something is wrong
+description: A wrong result, an error for a sound file, or a crash
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Please report vulnerabilities privately instead, as SECURITY.md describes.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens, and what should happen?
+      description: If you know it, name the clause of ISO 32000-2.
+    validations:
+      required: true
+  - type: textarea
+    id: how
+    attributes:
+      label: How can it be repeated?
+      description: A short program or a command, and a file if possible. Files here are public, so leave out private ones.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit, Rust version and operating system
+    validations:
+      required: true

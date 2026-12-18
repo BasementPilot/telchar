@@ -19,25 +19,29 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
 repository = "https://github.com/BasementPilot/telchar"
+# Until the project has a licence and a first release (docs/releasing.md).
 publish = false
+# Their fixtures are outside of the packages.
+exclude = ["/tests", "/examples"]
 
 # Telchar has a strict zero third-party dependency policy.
 # Only internal workspace crates may appear here.
 [workspace.dependencies]
-telchar = { path = "crates/telchar" }
-telchar-syntax = { path = "crates/telchar-syntax" }
-telchar-crypto = { path = "crates/telchar-crypto" }
-telchar-pki = { path = "crates/telchar-pki" }
-telchar-file = { path = "crates/telchar-file" }
-telchar-filters = { path = "crates/telchar-filters" }
-telchar-fonts = { path = "crates/telchar-fonts" }
-telchar-images = { path = "crates/telchar-images" }
-telchar-document = { path = "crates/telchar-document" }
-telchar-render = { path = "crates/telchar-render" }
+telchar = { version = "0.1.0", path = "crates/telchar" }
+telchar-syntax = { version = "0.1.0", path = "crates/telchar-syntax" }
+telchar-crypto = { version = "0.1.0", path = "crates/telchar-crypto" }
+telchar-pki = { version = "0.1.0", path = "crates/telchar-pki" }
+telchar-file = { version = "0.1.0", path = "crates/telchar-file" }
+telchar-filters = { version = "0.1.0", path = "crates/telchar-filters" }
+telchar-fonts = { version = "0.1.0", path = "crates/telchar-fonts" }
+telchar-images = { version = "0.1.0", path = "crates/telchar-images" }
+telchar-document = { version = "0.1.0", path = "crates/telchar-document" }
+telchar-render = { version = "0.1.0", path = "crates/telchar-render" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
 missing_docs = "warn"
+missing_debug_implementations = "warn"
 
 [workspace.lints.clippy]
 unwrap_used = "deny"

@@ -38,12 +38,19 @@ that, for an accessible letter with an invoice over several pages.
 
 - [Examples](crates/telchar/examples), one for each area; run one with
   `cargo run -p telchar --example letter`. They write to `examples/output/`.
-- The documentation of the API: `cargo doc --workspace --no-deps --open`
+- [Guide](crates/telchar/src/guide.md): how to do common tasks
+- The documentation of the API with the guide: `cargo doc -p telchar --open`
 - The program: `cargo run -p telchar-cli -- --help` lists its commands, such as
   `check`, `text`, `render`, `assemble` and `repair`
 - [How it is built](docs/architecture.md) and [why](docs/decisions)
 
 Rust 1.88 or later is needed.
+
+## Taking part
+
+[CONTRIBUTING.md](CONTRIBUTING.md) says how to build, test and change Telchar,
+and [SECURITY.md](SECURITY.md) how to report a vulnerability. Changes are
+listed in [CHANGELOG.md](CHANGELOG.md), plans in [ROADMAP.md](ROADMAP.md).
 
 ## The name
 

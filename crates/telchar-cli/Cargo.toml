@@ -1,11 +1,15 @@
 [package]
 name = "telchar-cli"
-description = "Command-line inspection tool for Telchar"
+description = "The `telchar` command line program: inspects, checks, fills in, merges, repairs and draws PDF files"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 publish.workspace = true
+exclude.workspace = true
+readme = "README.md"
+keywords = ["pdf", "cli", "pdfa", "validation"]
+categories = ["command-line-utilities"]
 
 [[bin]]
 name = "telchar"

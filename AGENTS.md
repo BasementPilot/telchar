@@ -195,6 +195,7 @@ UTF-8 with `\n` line endings.
 - All objects of the examples against the Arlington PDF Model (veraPDF build for it in `target/arlington`, see the first
   lines of the tool): `python -I tools/verify_arlington.py [<file.pdf>...]`; what is not followed is explained there
 - Command line program: `crates/telchar-cli/src/`; a new command also needs an entry in `help.rs`, which `tests/help.rs` compares with the program
+- Guide for users of the library: `crates/telchar/src/guide.md` (its programs are doctests); for contributors: `CONTRIBUTING.md`, `SECURITY.md`; releases: `docs/releasing.md`; CI: `.github/workflows/ci.yml`
 - Examples: `crates/telchar/examples/` -> `examples/output/`; how an application uses the API: `letter.rs`; tests for it: `text_lines` in `crates/telchar-document/tests/`. The program in `README.md` is compiled as a doctest
 - Behaviour of viewers (Acrobat Reader), what could not be tested: `docs/viewers.md`
 - Next tasks: `docs/implementation-plan.md`

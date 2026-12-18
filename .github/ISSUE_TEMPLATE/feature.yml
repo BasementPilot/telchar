@@ -1,0 +1,16 @@
+name: Something is missing
+description: A feature of PDF or of the API
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What do you want to do?
+      description: CONFORMANCE.md lists known limitations, and docs/implementation-plan.md what is left out on purpose.
+    validations:
+      required: true
+  - type: textarea
+    id: source
+    attributes:
+      label: Where is it defined?
+      description: The clause of the standard or another public source, if there is one.

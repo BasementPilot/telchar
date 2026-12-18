@@ -6,6 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 publish.workspace = true
+exclude.workspace = true
+readme = "README.md"
+keywords = ["png", "jpeg", "pdf", "image"]
+categories = ["multimedia::images"]
 
 [dependencies]
 telchar-syntax.workspace = true

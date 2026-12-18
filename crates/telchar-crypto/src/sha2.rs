@@ -5,6 +5,13 @@ use crate::sha2_constants::{H256, H384, H512, K256, K512};
 macro_rules! hasher {
     ($name:ident, $word:ty, $block:literal, $rounds:literal, $k:ident, $length:ty,
      $s0:expr, $s1:expr, $e0:expr, $e1:expr) => {
+        impl std::fmt::Debug for $name {
+            /// Without the state: the data may be secret.
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.debug_struct(stringify!($name)).finish_non_exhaustive()
+            }
+        }
+
         /// Incremental hasher.
         #[derive(Clone)]
         pub struct $name {

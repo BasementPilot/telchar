@@ -218,6 +218,13 @@ impl std::fmt::Debug for PrivateKey {
     }
 }
 
+impl std::fmt::Debug for PrivateNumbers<'_> {
+    /// Without the numbers, which are secret.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PrivateNumbers").finish_non_exhaustive()
+    }
+}
+
 /// The big-endian numbers of a private key (RFC 8017 3.2).
 #[derive(Clone, Copy)]
 pub struct PrivateNumbers<'a> {

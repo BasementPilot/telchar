@@ -6,6 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 publish.workspace = true
+exclude.workspace = true
+readme = "README.md"
+keywords = ["x509", "cms", "pkcs12", "timestamp", "ocsp"]
+categories = ["cryptography", "parser-implementations"]
 
 [dependencies]
 telchar-crypto = { workspace = true }
