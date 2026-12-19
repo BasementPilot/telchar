@@ -64,7 +64,7 @@ clause-level status.
 | M53 | Form data as XML (XFDF): fields and annotations | 12.7.8, ISO 19444-1 | Done without the text of ISO 19444-1 (ADR 0042) |
 | M54 | Smaller files (`Document::optimize`), JPEG encoder | 7.3 to 7.5, 8.9 | Done (ADR 0043) |
 | M55 | Comparing two documents: text and pictures of pages | 9.10 | Done (ADR 0044) |
-| M56 | GIF, BMP and TIFF files as input | 8.9 | Planned for 0.3.0 |
+| M56 | GIF, BMP and TIFF files as input | 8.9 | Done (ADR 0045) |
 | M57 | PDF/UA-1: writing and checking | ISO 14289-1 | Planned for 0.3.0 |
 | M58 | Converting existing files to PDF/A | ISO 19005 | Planned for 0.3.0 |
 | M59 | Scripts whose syllables are reordered: India, Khmer, Myanmar, Tibetan | 9.4 | Planned for 0.3.0 |

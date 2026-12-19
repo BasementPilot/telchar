@@ -3,7 +3,7 @@
 
 use telchar_document::{
     AlternateImage, AttachedFile, Document, DocumentBuilder, FormBuilder, IccProfile, ImageOptions, ImageSource,
-    InlineImage, Layer, Operation, PageBuilder, Rect, RenderingIntent, StencilMask, TilingPattern, ToneCurve,
+    InlineImage, Layer, Operation, PageBuilder, Rect, RenderingIntent, StencilMask, TiffFile, TilingPattern, ToneCurve,
 };
 use telchar_file::IncrementalUpdate;
 use telchar_filters::{DecodeLimits, decode_stream};
@@ -116,7 +116,7 @@ fn in_memory_images_and_errors() {
     let d = Document::open(&bytes).unwrap();
     assert_eq!(stream(&d, id).dict.get_name("ColorSpace").unwrap(), "DeviceCMYK");
     assert_eq!(d.check(), vec![]);
-    assert!(ImageSource::from_bytes(b"GIF89a").is_err());
+    assert!(ImageSource::from_bytes(b"GIF89a").is_err() && ImageSource::from_bytes(b"GIF88a").is_err());
 }
 
 #[test]
@@ -721,4 +721,32 @@ fn damaged_inline_images() {
     }
     let many = [&b"BI /F /Fl ID "[..], &b" EI (".repeat(50_000)].concat();
     assert!(telchar_document::parse_content(&many).is_err());
+}
+
+#[test]
+fn files_of_other_formats() {
+    let source = |name: &str| ImageSource::from_bytes(&fixture(&format!("files/{name}"))).unwrap();
+    // Nothing is lost, and what is compressed well stays so.
+    for (name, filter) in [
+        ("fax-huffman.tif", "CCITTFaxDecode"),
+        ("fax-group4-strips.tif", "CCITTFaxDecode"),
+        ("rgb-jpeg.tif", "DCTDecode"),
+        ("rgb8-lzw.tif", "FlateDecode"),
+        ("palette4.bmp", "FlateDecode"),
+        ("animation.gif", "FlateDecode"),
+    ] {
+        let (bytes, id) = embed(&source(name), true);
+        let d = Document::open(&bytes).unwrap();
+        assert_eq!(d.check(), vec![], "{name}");
+        assert_eq!(stream(&d, id).dict.get_name("Filter").unwrap(), filter, "{name}");
+    }
+    let (bytes, id) = embed(&source("interlaced-transparent.gif"), true);
+    let d = Document::open(&bytes).unwrap();
+    assert!(stream(&d, id).dict.contains_key("SMask"));
+    assert!(ImageSource::from_bytes(b"II*\0\x08\0\0\0").is_err() && ImageSource::from_bytes(b"BM").is_err());
+
+    let data = fixture("files/rgb-jpeg.tif");
+    let file = TiffFile::parse(&data).unwrap();
+    assert!(matches!(ImageSource::tiff_page(&file, 0).unwrap(), ImageSource::Jpeg { .. }));
+    assert!(ImageSource::tiff_page(&file, 1).is_err());
 }

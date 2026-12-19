@@ -31,7 +31,7 @@ third-party dependencies.
 | Operations of a page when drawing or reading text | 5,000,000 |
 | Glyphs of a page when reading text | 2,000,000 |
 | Pixels of a picture, pixels painted for it | 100,000,000; 5,000,000,000 (`RenderOptions`) |
-| Pixels of a PNG file | 268,435,456 |
+| Pixels of a PNG, GIF, BMP or TIFF file | 268,435,456 |
 | Steps of one glyph program | 1,000,000 |
 | Bits of an RSA key, certificates in a chain | 8192; 10 |
 | Rounds of password hashing in a key file | 10,000,000 |

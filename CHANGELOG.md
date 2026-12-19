@@ -17,6 +17,9 @@ What users of Telchar notice. The format is that of
 - `compare_documents` and the command `compare` find what is different between two
   files: changed words, places that look different, and pages that were added or
   removed. `draw_comparison` shows both versions side by side.
+- `ImageSource::from_bytes` also reads GIF, BMP and TIFF files. `TiffFile` and
+  `ImageSource::tiff_page` are for files with several pages, such as scans, and
+  tell their resolution.
 
 ### Fixed
 

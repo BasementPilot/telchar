@@ -1,6 +1,6 @@
 [package]
 name = "telchar-images"
-description = "PNG and JPEG images for PDF files: samples, transparency and colour information"
+description = "PNG, JPEG, TIFF, GIF and BMP images for PDF files: samples, transparency and colour information"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 exclude.workspace = true
 readme = "README.md"
-keywords = ["png", "jpeg", "pdf", "image"]
+keywords = ["png", "jpeg", "tiff", "pdf", "image"]
 categories = ["multimedia::images"]
 
 [dependencies]

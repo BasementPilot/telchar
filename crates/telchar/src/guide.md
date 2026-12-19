@@ -134,7 +134,7 @@ page.draw_shaped_text(&mut doc, font, 24.0, 72.0, 700.0, &text)?;
 operators of PDF for paths, colours and the graphics state. `save` and
 `restore` limit how far a change reaches.
 
-PNG and JPEG files are read by
+PNG, JPEG, JPEG 2000, JBIG2, TIFF, GIF and BMP files are read by
 [`ImageSource`](crate::document::ImageSource). An image is added once and can
 then be drawn any number of times:
 
@@ -148,6 +148,29 @@ let mut page = PageBuilder::new(Rect::a4());
 // Position, width and height in points.
 page.draw_image(image, 70.0, 750.0, 120.0, 40.0);
 # doc.add_page(page)?;
+# Ok(())
+# }
+```
+
+TIFF files can have many pages and say how large they are:
+
+```no_run
+use telchar::document::{DocumentBuilder, ImageSource, PageBuilder, Rect, TiffFile};
+
+# fn main() -> telchar::Result<()> {
+let mut doc = DocumentBuilder::new();
+let data = std::fs::read("scan.tif")?;
+let file = TiffFile::parse(&data)?;
+for number in 0..file.page_count() {
+    let image = ImageSource::tiff_page(&file, number)?;
+    let (x, y) = file.resolution(number).unwrap_or((300.0, 300.0));
+    let (width, height) = (f64::from(image.size().0) * 72.0 / x, f64::from(image.size().1) * 72.0 / y);
+    let image = doc.add_image(&image)?;
+    let mut page = PageBuilder::new(Rect::from_size(width, height));
+    page.draw_image(image, 0.0, 0.0, width, height);
+    doc.add_page(page)?;
+}
+std::fs::write("scan.pdf", doc.finish()?)?;
 # Ok(())
 # }
 ```

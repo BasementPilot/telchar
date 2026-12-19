@@ -269,7 +269,7 @@ pub use telchar_file::{
     Access, DeveloperExtension, Encryption, EncryptionAlgorithm, EncryptionInfo, Permissions, XrefMode,
 };
 pub use telchar_filters::{CcittParams, Jbig2Image, JpxChannel, JpxChannelKind, JpxColorSpace, JpxImage};
-pub use telchar_images::StencilMask;
+pub use telchar_images::{StencilMask, TiffFile};
 pub use template::{ImportedPages, InsertedPages, PageTemplate};
 pub use text::{FontId, ShapedText, TextRenderingMode};
 pub use transparency::{SoftMask, TransparencyGroup};

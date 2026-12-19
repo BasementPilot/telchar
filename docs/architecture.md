@@ -35,7 +35,7 @@ telchar-filters      7.4        ASCIIHex, ASCII85, LZW, Flate, RunLength,
       ^                         predictors, pipelines, DecodeLimits
 telchar-fonts        9          TrueType, CFF and Type 1 fonts, metrics, shaping,
       ^                         permissions, subsetting
-telchar-images       8.9        PNG decoding, JPEG inspection, image samples
+telchar-images       8.9        PNG, GIF, BMP, TIFF, JPEG inspection, samples
       ^
 telchar-barcodes     8.5        QR codes, Data Matrix, barcodes: modules, outlines
       ^

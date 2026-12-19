@@ -12,7 +12,7 @@ use telchar_filters::{
     CcittParams, DecodeLimits, Jbig2Image, JpxColorSpace, JpxImage, PredictorParams, decode_ccitt, decode_jbig2,
     encode_ccitt, encode_png, encode_zlib, jp2_from_codestream,
 };
-use telchar_images::{ColorChunks, ColorSpace, Image, JpegInfo, StencilMask, inspect_jpeg};
+use telchar_images::{ColorChunks, ColorSpace, Image, JpegInfo, StencilMask, TiffFile, inspect_jpeg};
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Object, ObjectId, PdfString, Result, Stream};
 
 /// An image ready to be embedded.
@@ -102,9 +102,9 @@ impl AlternateImage {
 }
 
 impl ImageSource {
-    /// Detects PNG, JPEG, JPEG 2000 or JBIG2 data and prepares it for embedding. Of
-    /// JBIG2 files it takes the first page; [`Jbig2Image::from_file`] is for
-    /// others.
+    /// Detects PNG, JPEG, JPEG 2000, JBIG2, TIFF, GIF or BMP data and prepares it
+    /// for embedding. Of files with several pages it takes the first one;
+    /// [`Jbig2Image::from_file`] and [`ImageSource::tiff_page`] are for others.
     pub fn from_bytes(data: &[u8]) -> Result<Self> {
         if telchar_images::is_png(data) {
             Ok(Self::Raw(telchar_images::decode_png(data, telchar_images::DEFAULT_MAX_PIXELS)?))
@@ -114,9 +114,32 @@ impl ImageSource {
             Self::jbig2(Jbig2Image::from_file(data, 1)?)
         } else if JpxImage::is_jpx(data) {
             Self::jpeg2000(data.to_vec())
+        } else if telchar_images::is_tiff(data) {
+            Self::tiff_page(&TiffFile::parse(data)?, 0)
+        } else if telchar_images::is_gif(data) {
+            Ok(Self::Raw(telchar_images::decode_gif(data, telchar_images::DEFAULT_MAX_PIXELS)?))
+        } else if telchar_images::is_bmp(data) {
+            Ok(Self::Raw(telchar_images::decode_bmp(data, telchar_images::DEFAULT_MAX_PIXELS)?))
         } else {
-            Err(Error::new(ErrorKind::InvalidContent, "image data is neither PNG nor JPEG nor JPEG 2000 nor JBIG2"))
+            let formats = "PNG, JPEG, JPEG 2000, JBIG2, TIFF, GIF or BMP";
+            Err(Error::new(ErrorKind::InvalidContent, format!("the data is not an image: {formats}")))
         }
+    }
+
+    /// A page of a TIFF file, counted from 0, without loss. Facsimiles become
+    /// Group 4 data, and a page that is a single JPEG image is embedded as it
+    /// is. All others are decoded.
+    pub fn tiff_page(file: &TiffFile<'_>, page: usize) -> Result<Self> {
+        if let Some(data) = file.jpeg(page)? {
+            let mut info = inspect_jpeg(&data)?;
+            info.icc_profile = file.icc_profile(page)?.or(info.icc_profile);
+            return Ok(Self::Jpeg { info, data });
+        }
+        let image = file.decode(page, telchar_images::DEFAULT_MAX_PIXELS)?;
+        if file.is_fax(page) && image.icc_profile.is_none() {
+            return Self::to_fax(&image);
+        }
+        Ok(Self::Raw(image))
     }
 
     /// Facsimile data (CCITT Group 3 or 4) to be embedded as they are, for

@@ -1,6 +1,6 @@
 # telchar-images
 
-Reads and writes PNG, inspects JPEG files, and provides samples for images in
+Reads and writes PNG, reads TIFF, GIF and BMP, inspects JPEG files, and provides samples for images in
 PDF files.
 
 This crate is a part of [Telchar](https://github.com/BasementPilot/telchar#readme), a zero-dependency PDF engine in

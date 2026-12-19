@@ -5,6 +5,9 @@
 *.otf binary
 *.png binary
 *.jpg binary
+*.tif binary
+*.gif binary
+*.bmp binary
 *.crl binary
 *.ocsp binary
 *.p7s binary

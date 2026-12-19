@@ -1,13 +1,11 @@
 # Implementation plan
 
-Current state: M1–M55 done, M40, M48 and M53 without the texts of their standards, with the limitations that CONFORMANCE.md lists.
+Current state: M1–M56 done, M40, M48 and M53 without the texts of their standards, with the limitations that CONFORMANCE.md lists.
 
 ## Next: version 0.3.0
 
-Decided on 2026-12-19: M54 and M55 (done) to M59 of ROADMAP.md, in this order. PDF/X-6 comes later.
+Decided on 2026-12-19: M54 to M56 (done) to M59 of ROADMAP.md, in this order. PDF/X-6 comes later.
 
-- M56 reads files into images as PNG files are read today. TIFF comes with many kinds of compression; those of `telchar-filters`
-  can be used.
 - M57 needs PDF 1.7. The rules come from veraPDF and the Matterhorn Protocol, since the standard is not in `spec/`.
 - M58 repairs what is certain, and reports what is not, such as fonts that are not embedded. The result has to pass
   `Document::check_pdfa` and veraPDF.
