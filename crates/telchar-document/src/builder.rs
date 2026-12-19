@@ -946,8 +946,9 @@ impl DocumentBuilder {
     /// applied unless disabled with [`DocumentBuilder::set_kerning`].
     ///
     /// Every character has its own glyph; for ligatures and others, and for
-    /// marks that have to be placed, use
-    /// [`DocumentBuilder::shape_with`].
+    /// marks that have to be placed, use [`DocumentBuilder::shape_with`].
+    /// Arabic, Devanagari and other scripts whose letters are joined or change
+    /// places always need it.
     pub fn shape(&mut self, font: FontId, text: &str) -> Result<ShapedText> {
         let kern = self.kerning;
         match self.fonts.get_mut(font.0).ok_or_else(|| unknown_font(font))? {
@@ -957,8 +958,9 @@ impl DocumentBuilder {
     }
 
     /// Maps `text` to glyphs with the substitutions of the font, such as
-    /// ligatures, contextual alternates and the forms of Arabic letters, and
-    /// marks them for embedding. Accents, vowel signs and other marks get the
+    /// ligatures, contextual alternates, the forms of Arabic letters and the
+    /// syllables of scripts such as Devanagari and Khmer, and marks them for
+    /// embedding. Accents, vowel signs and other marks get the
     /// places that the font defines. The text is a run with one direction. Text
     /// from right to left is marked as `ReversedChars` (14.8.2.5.3).
     ///

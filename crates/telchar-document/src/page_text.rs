@@ -665,6 +665,17 @@ fn around(quads: &[Quad], along: Point) -> Quad {
     Quad([place(low.0, low.1), place(high.0, low.1), place(high.0, high.1), place(low.0, high.1)])
 }
 
+/// The glyph of the line of `end` after which the text goes on. It need not be
+/// the last one: letters of some scripts change their order, and their marks
+/// are above or below.
+fn furthest<'a>(glyphs: &'a [TextGlyph], end: &'a TextGlyph) -> &'a TextGlyph {
+    let (x, y) = end.along;
+    let place = |glyph: &TextGlyph| glyph.to.0 * x + glyph.to.1 * y;
+    let height = |glyph: &TextGlyph| glyph.from.1 * x - glyph.from.0 * y;
+    let on_line = glyphs.iter().filter(|glyph| (height(glyph) - height(end)).abs() < end.size / 2.0);
+    on_line.fold(end, |best, glyph| if place(glyph) > place(best) { glyph } else { best })
+}
+
 impl PageText {
     /// The texts of the glyphs. A glyph that is shown again at almost the same
     /// place, as programs do to imitate bold text, counts once.
@@ -708,6 +719,7 @@ impl PageText {
             let Some(first) = glyphs.first() else { continue };
             let is_meant = |glyph: &&TextGlyph| glyph.text.as_deref() != Some(NOTHING);
             let Some(end) = glyphs.iter().rfind(is_meant).or(glyphs.last()) else { continue };
+            let end = if unit.is_replaced && !first.is_reversed { furthest(glyphs, end) } else { end };
             // The places of marks say nothing about words and lines, if they
             // are at the letter before.
             let is_mark = is_mark(unit.text);
@@ -722,6 +734,9 @@ impl PageText {
             }
             if !is_mark {
                 last = Some(end);
+            } else if unit.text == NOTHING && is_on_last {
+                // The text of several glyphs can belong to the first one.
+                last = last.map(|last| furthest(glyphs, last));
             } else if !is_on_last {
                 // The letter follows, which some programs show after the mark.
                 last = None;

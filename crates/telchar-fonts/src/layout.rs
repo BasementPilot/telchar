@@ -52,11 +52,6 @@ pub(crate) enum ClassDef {
 }
 
 impl ClassDef {
-    /// All glyphs belong to the class 0.
-    pub(crate) fn none() -> Self {
-        Self::Ranges(Vec::new())
-    }
-
     pub(crate) fn parse(data: &[u8], at: usize) -> Result<Self> {
         let mut r = Reader::at(data, at);
         match r.u16()? {

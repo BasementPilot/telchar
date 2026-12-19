@@ -7,7 +7,7 @@ pub(crate) fn font_error(message: impl Into<String>) -> Error {
 }
 
 /// A bounds-checked cursor over font data.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Reader<'a> {
     data: &'a [u8],
     pos: usize,

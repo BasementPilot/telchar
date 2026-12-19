@@ -33,4 +33,5 @@ mark, with or without `ActualText`. `Document::page_text` reads all.
 **Checked** with `tools/verify_shaping.py`: glyphs and places of HarfBuzz (in MuPDF) for the test fonts and about 30 fonts
 of Windows, with Arabic, Hebrew, Thai, Lao, Greek, Cyrillic and Latin words, before and after writing a file.
 
-**Not done:** places in vertical text, the bidirectional algorithm, and scripts whose signs change places.
+**Not done:** places in vertical text, and the bidirectional algorithm. Scripts whose signs change places followed with
+ADR 0048.

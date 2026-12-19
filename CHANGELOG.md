@@ -27,6 +27,9 @@ What users of Telchar notice. The format is that of
 - `Document::convert_to_pdfa` and the command `to-pdfa` convert existing files to
   PDF/A-3 or PDF/A-4. They say what was changed and what was lost. If something is
   in the way, such as fonts that are not embedded, they say so and write no file.
+- `shape_with` also shapes scripts in which letters are joined and change places:
+  those of India, Sinhala, Tibetan, Khmer, Myanmar, Javanese, Balinese and others.
+  Until now, they were an error.
 
 ### Changed
 
@@ -40,6 +43,8 @@ What users of Telchar notice. The format is that of
 - Redacting and merging without signatures also removes the legal attestation,
   which would count wrongly.
 - The check for PDF/A finds JPEG 2000 images that are in CMYK without a profile.
+- `Document::page_text` no longer finds a space after several glyphs of which the
+  first one has the whole text.
 
 ## [0.2.0] - 2026-12-19
 

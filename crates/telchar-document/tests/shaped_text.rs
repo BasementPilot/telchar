@@ -331,8 +331,12 @@ fn vertical_text_with_kerning() -> Result<()> {
 /// Text of the font with rules for marks, its content and what is read from
 /// it.
 fn with_marks(text: &str) -> (ShapedText, String, String) {
+    with_font("TelcharTestMarks.ttf", text)
+}
+
+fn with_font(name: &str, text: &str) -> (ShapedText, String, String) {
     let mut doc = DocumentBuilder::new();
-    let f = doc.add_font(data("TelcharTestMarks.ttf")).unwrap();
+    let f = doc.add_font(data(name)).unwrap();
     let shaped = doc.shape_with(f, text, &Shaping::default()).unwrap();
     let mut page = PageBuilder::new(Rect::a4());
     page.draw_shaped_text(&mut doc, f, 10.0, 50.0, 600.0, &shaped).unwrap();
@@ -362,6 +366,28 @@ fn marks_have_places() {
     assert!(text.offsets.is_empty() && !content.contains("Ts"));
     // Several marks, and a letter that the font divides.
     assert_eq!(with_marks("x\u{323}\u{302}\u{301} ab\u{301} dx").2, "x\u{323}\u{302}\u{301} ab\u{301} dx\n");
+}
+
+#[test]
+fn letters_change_places() {
+    let read = |text: &str| with_font("TelcharTestSyllables.ttf", text);
+    // Text is read in the order of writing, though the glyphs are in another.
+    for text in [
+        "\u{915}\u{93F}\u{924}\u{93F}",
+        "\u{930}\u{94D}\u{915}\u{94D}\u{937}\u{93F}\u{902} \u{915}\u{94D}\u{930}",
+        "\u{1780}\u{17D2}\u{179A}\u{17C4}\u{1780}",
+        "\u{1004}\u{103A}\u{1039}\u{1000}\u{1031} \u{1000}\u{103C}\u{102F}",
+        "\u{DBB}\u{DCA}\u{200D}\u{D9A}\u{DD9}",
+        "\u{A98F}\u{A9C0}\u{A9A0}\u{A9BA}\u{A9B4}",
+    ] {
+        let (shaped, content, found) = read(text);
+        assert_eq!(found, format!("{text}\n"), "{}", text.escape_unicode());
+        // The first glyph of a syllable has its text, and the others none.
+        assert!(shaped.replacements.is_empty() && !content.contains("ActualText"));
+    }
+    // The circle is seen, but not read.
+    let (shaped, _, found) = read("\u{93F}");
+    assert_eq!((shaped.glyphs.len(), found.as_str()), (2, "\u{93F}\n"));
 }
 
 #[test]

@@ -8,7 +8,9 @@ Run from the repository root after
     python -I tools/verify_shaping.py [<font file> <text>...]
 
 Without further arguments, the fonts of the tests and some texts are compared,
-and fonts of the system with the texts in SYSTEM, as far as they are installed.
+those in MuPDF with the texts in SYLLABLES, and fonts of the system with the
+texts in SYSTEM, as far as they are installed. `tools/verify_syllables.py`
+compares more of such texts.
 Each word is compared alone, because MuPDF shapes it alone: it does not apply
 kerning with spaces, or contexts that go beyond a word. The same places have to
 be in a PDF file that Telchar writes, and Telchar has to read the text again.
@@ -38,6 +40,10 @@ TEXTS = {
         "o\u0301\u0301x", "\u0301x", "dx", "d\u0301x"],
     "Inter-Regular.ttf": [
         "AVATAR Tokyo", "x\u0301 q\u0323 M\u0302\u0301", "i\u0301 j\u0308", "T\u0308o V\u0301a", "11:07 (a) 3x4"],
+    "TelcharTestSyllables.ttf": [
+        "क्षि र्कि र्कीं क्रि त्कि त्ति त्त क़ि कु र्क र् ि अि कर्कि ेक क्त्कि", "কে কো কেক ককো র্কে ক্রো র্কো ক্ক",
+        "ក្រ កោ ក្ក ក្រោ ក្កោ ្រ ករោ ក្រី េ", "ကေ ကြ ကြု င်္က င်္ကေ က္ကေ ကြေ ကာ ငေ ်",
+        "කෙ කො ර්\u200dක ර්\u200dකෙ ක්\u200dර ක්\u200dරෙ කොක ෙ ක්ක", "ꦏꦺ ꦏꦺꦴ ꦏ꧀ꦠ ꦏ꧀ꦠꦺ ꦏꦶ ꦺ ꧀ꦠ ꦏ꧀ꦏꦺꦴ ꦠ ꦠꦠꦠ ꦏꦠꦺ"],
 }
 WINDOWS = os.path.join(os.environ.get("WINDIR", "C:/Windows"), "Fonts")
 ARABIC = ["بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ", "مُحَمَّدٌ", "لَا إِلَٰهَ", "ٱلْكِتَـٰبُ", "كُلِّيَّةٌ", "لِّلَّذِينَ", "أُؤْمِنُ إِنَّ", "شَيْءٍ",
@@ -48,6 +54,25 @@ LATIN = ["x\u0301\u0323 q\u0302\u0301", "Việt Nam ế ộ", "e\u0328\u0301 ɔ\
 GREEK = ["ᾅ α\u0314\u0301\u0345", "Ρ\u0314 ΑΫ", "г\u0301 и\u0306 я\u0301"]
 THAI = ["น้ำ ที่ ปั้น", "กี่ ญู ฐุ", "ผู้ใหญ่ ป้า ฝั่ง", "ก็ เป็น นี้", "ซ้ำ ทำ"]
 LAO = ["ນ້ຳ ທີ່", "ບໍ່ ຢູ່", "ດຳ ນີ້"]
+# Texts of scripts in which letters change places, for the fonts that MuPDF
+# contains, by the name of the script in it.
+SYLLABLES = {
+    "DEVANAGARI": ["सभी मनुष्यों को गौरव और अधिकारों के मामले में जन्मजात स्वतन्त्रता", "र्कि क्षत्रिय प्रार्थना हिन्दी ट्विटर ज़िन्दगी कृष्ण श्री"],
+    "BENGALI": ["সমস্ত মানুষ স্বাধীনভাবে সমান মর্যাদা এবং অধিকার নিয়ে জন্মগ্রহণ করে", "কো ক্ষৌ র্ক্যে ড়ি"],
+    "GURMUKHI": ["ਸਾਰਾ ਮਨੁੱਖੀ ਪਰਿਵਾਰ ਆਪਣੀ ਮਹਿਮਾ ਸ਼ਾਨ ਅਤੇ ਹੱਕਾਂ ਦੇ ਪੱਖੋਂ", "ਸ੍ਰੀ ਪ੍ਰਿੰਸ ਪੜ੍ਹ"],
+    "GUJARATI": ["પ્રતિષ્ઠા અને અધિકારોની દૃષ્ટિએ સર્વ માનવો જન્મથી સ્વતંત્ર", "શ્રી ર્કિ ક્ષત્રિય"],
+    "ORIYA": ["ସମସ୍ତ ମନୁଷ୍ୟ ଜନ୍ମକାଳରୁ ସ୍ୱାଧୀନ ଏବଂ ମର୍ଯ୍ୟାଦା", "କୋ କୌ ର୍କ"],
+    "TAMIL": ["மனிதப் பிறிவியினர் சகலரும் சுதந்திரமாகவே பிறக்கின்றனர்", "கொ கோ கௌ ஸ்ரீ க்ஷெ"],
+    "TELUGU": ["ప్రతిపత్తిస్వత్వముల విషయమున మానవులెల్లరును జన్మతః స్వతంత్రులును", "క్ష్మి కై ర్క"],
+    "KANNADA": ["ಎಲ್ಲಾ ಮಾನವರೂ ಸ್ವತಂತ್ರರಾಗಿಯೇ ಜನಿಸಿದ್ದಾರೆ", "ರ್ಕಿ ಕೋ ಸೂರ್ಯ"],
+    "MALAYALAM": ["മനുഷ്യരെല്ലാവരും തുല്യാവകാശങ്ങളോടും അന്തസ്സോടും", "ക്രൊ പ്രോ സ്ത്രീ ന്‍റെ"],
+    "SINHALA": ["සියලු මනුෂ්\u200dයයෝ නිදහස්ව උපත ලබා ඇත", "ශ්\u200dරී කො ක්\u200dරෝ"],
+    # Programs divide lines, and MuPDF also runs, after each syllable.
+    "TIBETAN": ["འགྲོ་ བ་ མིའི་ རིགས་ རྒྱུད་ ཡོངས་ ལ་ སྐྱེས་ ཙམ་ ཉིད་ ནས", "བསྒྲུབས་ ཨོཾ་ སྤྱིར་"],
+    "MYANMAR": ["လူတိုင်းသည် တူညီ လွတ်လပ်သော ဂုဏ်သိက္ခာဖြင့်", "အင်္ဂလိပ် ကြွေး မြန်မာ ကျွန်ုပ်"],
+    "KHMER": ["មនុស្សទាំងអស់កើតមកមានសេរីភាព និងភាពស្មើគ្នា", "ស្ត្រី ក្រោម ខ្មែរ ព្រះ ញ្ញុំ"],
+    "BALINESE": ["ᬫᬦᬸᬱ᭄ᬬ ᬓᬾ ᬓᭀ"], "JAVANESE": ["ꦏꦧꦺꦃ ꦩꦤꦸꦁꦱ ꦏ꧀ꦫꦺꦴ ꦏꦿꦺ"], "CHAKMA": ["𑄌𑄋𑄴𑄟 𑄇𑄬 𑄇𑄮"],
+}
 SYSTEM = [
     (["NotoNaskhArabic-Regular.ttf", "NotoNaskhArabic-Bold.ttf", "NotoSansArabic-Regular.ttf", "NotoKufiArabic-Regular.ttf",
       "arial.ttf", "times.ttf", "segoeui.ttf", "tahoma.ttf", "calibri.ttf", "NotoNastaliqUrdu-Regular.ttf", "arabtype.ttf",
@@ -58,6 +83,10 @@ SYSTEM = [
       "consola.ttf", "DejaVuSans.ttf"], LATIN + GREEK),
     (["LeelawUI.ttf", "NotoSansThai-Regular.ttf", "tahoma.ttf"], THAI),
     (["LeelawUI.ttf", "NotoSansLao-Regular.ttf", "NotoSerifLao-Regular.ttf"], LAO),
+    (["LeelawUI.ttf", "LeelaUIb.ttf"], SYLLABLES["KHMER"]),
+    (["mmrtext.ttf", "mmrtextb.ttf"], SYLLABLES["MYANMAR"]),
+    (["himalaya.ttf"], SYLLABLES["TIBETAN"]),
+    (["javatext.ttf"], SYLLABLES["JAVANESE"]),
 ]
 # How far apart two places may be, in thousandths of the font size. MuPDF
 # rounds each step to the next glyph to thousandths, which adds up.
@@ -197,10 +226,16 @@ def main():
         paths = [(os.path.join(WINDOWS, name), texts) for names, texts in SYSTEM for name in names]
         jobs += [job for job in paths if os.path.exists(job[0])]
     good = True
-    with concurrent.futures.ProcessPoolExecutor(min(len(jobs), (os.cpu_count() or 2) // 2 or 1)) as pool:
-        for same_places, report in pool.map(compare, *zip(*jobs)):
-            good &= same_places
-            print("\n".join(report))
+    with tempfile.TemporaryDirectory() as folder:
+        for script, texts in SYLLABLES.items() if len(sys.argv) == 1 else []:
+            path = os.path.join(folder, script + ".otf")
+            with open(path, "wb") as f:
+                f.write(fitz.Font(ordering=-1, script=getattr(fitz.mupdf, f"UCDN_SCRIPT_{script}")).buffer)
+            jobs.append((path, texts))
+        with concurrent.futures.ProcessPoolExecutor(min(len(jobs), (os.cpu_count() or 2) // 2 or 1)) as pool:
+            for same_places, report in pool.map(compare, *zip(*jobs)):
+                good &= same_places
+                print("\n".join(report))
     sys.exit(not good)
 
 

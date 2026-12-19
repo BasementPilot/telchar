@@ -33,6 +33,7 @@ task, because they need paragraphs: the bidirectional algorithm, lines, fallback
 
 **Marks keep the place of their own metrics.** GPOS positions of marks are not applied. Scripts whose syllables have to be
 reordered (those of India, Tibetan, Myanmar, Khmer) and Syriac raise `Unsupported` instead of wrong glyphs.
+(Changed by ADR 0040 for marks, and by ADR 0048 for these scripts except Syriac.)
 
 **Glyphs that stand for other characters elsewhere** (a letter with two forms, one glyph for several letters) get a code of
 their own with `ToUnicode`, which can have several characters per code. Where a cluster has several glyphs, `ActualText`

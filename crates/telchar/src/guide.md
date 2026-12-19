@@ -109,7 +109,7 @@ fn break_lines(
 
 The example `letter.rs` also justifies lines, hyphenates words and continues a
 table on further pages. Ligatures, small capitals, joined scripts such as
-Arabic, and letters with accents or vowel signs of their own need
+Arabic, scripts in which letters change places, such as Devanagari and Khmer, and letters with accents or vowel signs of their own need
 [`shape_with`](crate::document::DocumentBuilder::shape_with):
 
 ```rust

@@ -1,12 +1,10 @@
 # Implementation plan
 
-Current state: M1–M58 done, M40, M48, M53, M57 and M58 without the texts of their standards, with the limitations that CONFORMANCE.md lists.
+Current state: M1–M59 done, M40, M48, M53, M57 and M58 without the texts of their standards, with the limitations that CONFORMANCE.md lists.
 
 ## Next: version 0.3.0
 
-Decided on 2026-12-19: M54 to M58 (done) and M59 of ROADMAP.md, in this order. PDF/X-6 comes later.
-
-- M59 follows the descriptions of the OpenType shaping engines; HarfBuzz (in MuPDF) is the comparison.
+Decided on 2026-12-19: M54 to M59 of ROADMAP.md, which are done. PDF/X-6 comes later. What remains is the release.
 
 ## (done) M4 Filters (7.4) — crate `telchar-filters`
 - ASCIIHexDecode, ASCII85Decode (encode + decode), RunLengthDecode, LZWDecode
@@ -154,7 +152,11 @@ places of a text. Commands `assemble` and `text`, example `assembled.pdf`, `tool
 
 `shape_with` applies GPOS. Glyphs and places are those of HarfBuzz for all words of `tools/verify_shaping.py`, with the test
 fonts and about 30 fonts of Windows, also in written files. The text of pages with marks is read again completely.
-To try next: scripts whose syllables are reordered, such as those of India, Khmer and Myanmar.
+
+### Done: M59, scripts whose syllables are reordered (ADR 0048)
+
+`shape_with` shapes 33 scripts of South and South East Asia. Made-up words have the glyphs and places of HarfBuzz with
+the fonts of MuPDF and Windows (`tools/verify_syllables.py`). `Document::page_text` reads the texts again completely.
 
 ### Done: audit with damaged and foreign files (ADR 0002, addendum)
 
@@ -203,8 +205,8 @@ outside of ISO 32000-2. Tables, page layout and HTML belong to a layout engine.
 - Work of a viewer: halftoning; running scripts, media and presentations (for rendering see above); evaluating requirements; converting colours between devices and coordinates between map projections.
 - Scripts and actions from form data: an import never adds them to a document (ADR 0018).
 - Work of a layout library: line breaking, bidirectional text, rotating Latin text in vertical lines.
-- Scripts whose syllables are reordered, which are an error (ADR 0031). So are `avar` version 2 and fonts with the expert
-  encoding of CFF.
+- Syriac, Hangul with single letters and a few rare scripts (ADR 0048), `avar` version 2 and fonts with the expert encoding
+  of CFF, which are an error.
 - Limits that protect against malicious files, and choices of the writer that the standard permits, such as encodings.
 - Opening other files that a document or form data name, such as appearances in them; lists and links in rich text, whose
   format is not part of PDF.

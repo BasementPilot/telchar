@@ -2,7 +2,7 @@
 //! their letters, on ligatures and on other marks, letters of cursive scripts
 //! that meet each other, and kerning.
 
-use super::{Buffer, Item, Lookup, Rules};
+use super::{Buffer, Feature, Item, Lookup, Rules};
 use crate::font::Font;
 use crate::kerning::{value, value_record_size};
 use crate::layout::{class_of, coverage_index};
@@ -296,6 +296,23 @@ fn turn_around(items: &mut [Item], mut child: usize, new_parent: usize) {
     }
 }
 
+/// The features for the places of glyphs.
+pub(super) fn features() -> Vec<Feature> {
+    // All of them are in the order of the lookups.
+    [b"abvm", b"blwm", b"mark", b"mkmk", b"curs", b"dist", b"kern"].map(|tag| Feature::new(tag, 0)).to_vec()
+}
+
+/// How much room marks take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum MarkWidth {
+    /// That of the glyph and of the rules.
+    Own,
+    /// That of the rules.
+    NoneBefore,
+    /// None, whatever the rules say.
+    NoneAfter,
+}
+
 /// Places the glyphs of a run, with the rules of the font if it has some.
 pub(super) fn place(
     font: &Font,
@@ -303,14 +320,16 @@ pub(super) fn place(
     rules: Option<&Rules<'_>>,
     kern: bool,
     right_to_left: bool,
+    width: MarkWidth,
 ) -> Result<()> {
+    let is_mark = |glyph| rules.is_some_and(|r| r.definitions.is_mark(glyph));
     for item in items.iter_mut() {
-        item.advance = i32::from(font.advance(item.glyph));
+        let has_none = width == MarkWidth::NoneBefore && is_mark(item.glyph);
+        item.advance = if has_none { 0 } else { i32::from(font.advance(item.glyph)) };
     }
     if let Some(rules) = rules {
-        rules.apply(items, font.num_glyphs())?;
+        rules.apply(items, font.num_glyphs(), |_, _| Ok(()))?;
     }
-    let is_mark = |glyph| rules.is_some_and(|r| r.definitions.is_mark(glyph));
     if kern && !rules.is_some_and(|r| r.has_kerning) {
         // The pairs of GPOS are for other scripts then, but the older table can
         // have some.
@@ -326,8 +345,7 @@ pub(super) fn place(
             }
         }
     }
-    // Marks take no room.
-    for item in items.iter_mut().filter(|i| is_mark(i.glyph)) {
+    for item in items.iter_mut().filter(|i| width == MarkWidth::NoneAfter && is_mark(i.glyph)) {
         item.advance = 0;
     }
     // From the place relative to another glyph to that relative to the pen.

@@ -1,5 +1,5 @@
 """Generates TelcharTestVF.ttf, TelcharTestVF.otf, TelcharTestType1.pfb,
-TelcharTestLayout.ttf and TelcharTestMarks.ttf in tests/fixtures/fonts/ (development tool).
+TelcharTestLayout.ttf, TelcharTestMarks.ttf and TelcharTestSyllables.ttf in tests/fixtures/fonts/ (development tool).
 
 Fonts created from scratch for Telchar's tests (no third-party font data).
 Requires fontTools.
@@ -15,7 +15,9 @@ encoding of its own.
 The layout font has boxes as glyphs, all with different widths, and rules for
 ligatures, contextual and chosen alternates, languages, the forms of Arabic
 letters, and kerning for vertical writing. The marks font has rules for
-positions of all types.
+positions of all types. The syllables font has some letters of scripts in which
+letters change their order or are joined: Devanagari, Bengali, Khmer, Myanmar,
+Sinhala and Javanese, and letters of Tamil and Balinese without rules.
 """
 import io
 import os
@@ -458,8 +460,120 @@ def marks():
     print(path, os.path.getsize(path))
 
 
+
+def syllables():
+    """Letters that change places or are joined in syllables, with the features
+    of each of these scripts."""
+    letters = {
+        " ": "space", "\u25CC": "circle", "\u200D": "joiner",
+        "\u0915": "dKa", "\u0937": "dSsa", "\u0930": "dRa", "\u0924": "dTa", "\u0928": "dNa", "\u0905": "dA",
+        "\u093E": "dAa", "\u0940": "dIi", "\u093F": "dI",
+        "\u0995": "bKa", "\u09B0": "bRa", "\u09C7": "bE", "\u09BE": "bAa",
+        "\u1780": "kKa", "\u179A": "kRo", "\u17C1": "kE", "\u17C4": "kOo",
+        "\u1000": "mKa", "\u1004": "mNga", "\u101B": "mRa", "\u1031": "mE", "\u103C": "mMedialRa", "\u102C": "mAa",
+        "\u0D9A": "sKa", "\u0DBB": "sRa", "\u0DD9": "sE", "\u0DCF": "sAa",
+        "\uA98F": "jKa", "\uA9A0": "jTa", "\uA9BA": "jE", "\uA9B4": "jTarung",
+        "\u0B95": "tKa", "\u0BC6": "tE", "\u0BBE": "tAa",
+        "\u1B13": "aKa", "\u1B3E": "aE",
+    }
+    signs = {
+        "\u094D": "dVirama", "\u093C": "dNukta", "\u0902": "dAnusvara", "\u0947": "dE", "\u0941": "dU",
+        "\u09CD": "bVirama", "\u17D2": "kCoeng", "\u17B8": "kIi", "\u1039": "mVirama", "\u103A": "mAsat", "\u102F": "mU",
+        "\u0DCA": "sVirama", "\uA9C0": "jVirama", "\uA9B6": "jWulu", "\u0BCD": "tVirama",
+    }
+    joined = ["dKa_dSsa", "dKa.half", "dTa.half", "dI.wide", "dKa_dRa", "bKa.half", "bE.first", "kRo.sub", "mMedialRa.wide",
+              "dTa_dTa", "jTa.init", "jTa.medi", "jTa.fina"]
+    joined_signs = ["dReph", "bReph", "bRa.sub", "kKa.sub", "mKinzi", "mKa.sub", "sReph", "sRa.sub", "jTa.sub"]
+    characters = {**letters, **signs}
+    marks = list(signs.values()) + joined_signs
+    order = [".notdef"] + list(letters.values()) + joined + marks
+    shapes, metrics = {}, {}
+    for i, name in enumerate(order):
+        pen = TTGlyphPen(None)
+        # All widths differ, so that a wrong glyph is also at a wrong place.
+        width = 0 if name in marks else 400 + 10 * i
+        left, right, bottom, top = (-200, -50, 500, 600) if name in marks else (50, width - 50, 0, 450)
+        if name != "space":
+            for j, point in enumerate([(left, bottom), (left, top), (right, top), (right, bottom)]):
+                pen.lineTo(point) if j else pen.moveTo(point)
+            pen.closePath()
+        shapes[name] = pen.glyph()
+        metrics[name] = (width, left)
+    fb = FontBuilder(1000, isTTF=True)
+    fb.setupGlyphOrder(order)
+    fb.setupCharacterMap({ord(c): name for c, name in characters.items()})
+    fb.setupGlyf(shapes)
+    fb.setupHorizontalMetrics(metrics)
+    fb.setupHorizontalHeader(ascent=880, descent=-120)
+    fb.setupNameTable({"familyName": "Telchar Test Syllables", "styleName": "Regular", "psName": "TelcharTestSyllables",
+                       "copyright": "Generated for Telchar tests; no restrictions"})
+    fb.setupOS2(sTypoAscender=880, sTypoDescender=-120, usWinAscent=880, usWinDescent=120, fsType=0, version=4)
+    fb.setupPost()
+    base = " ".join(n for n in letters.values() if n != "space")
+    addOpenTypeFeaturesFromString(fb.font, f"""
+        languagesystem dev2 dflt;
+        languagesystem bng2 dflt;
+        languagesystem khmr dflt;
+        languagesystem mym2 dflt;
+        languagesystem sinh dflt;
+        languagesystem java dflt;
+        table GDEF {{
+            GlyphClassDef [space {base} dKa.half dTa.half dI.wide bKa.half bE.first kRo.sub mMedialRa.wide jTa.init jTa.medi
+                jTa.fina],
+                [dKa_dSsa dKa_dRa dTa_dTa], [{" ".join(marks)}], ;
+        }} GDEF;
+        markClass [dReph dAnusvara bReph sReph] <anchor -125 500> @TOP;
+        feature akhn {{ script dev2; sub dKa dVirama dSsa by dKa_dSsa; }} akhn;
+        feature rphf {{
+            script dev2; sub dRa dVirama by dReph;
+            script bng2; sub bRa bVirama by bReph;
+            script mym2; sub mNga mAsat mVirama by mKinzi;
+            script sinh; sub sRa sVirama joiner by sReph;
+        }} rphf;
+        feature rkrf {{ script dev2; sub dKa dVirama dRa by dKa_dRa; }} rkrf;
+        feature pref {{ script khmr; sub kCoeng kRo by kRo.sub; }} pref;
+        feature blwf {{
+            script bng2; sub bVirama bRa by bRa.sub;
+            script khmr; sub kCoeng kKa by kKa.sub;
+            script mym2; sub mVirama mKa by mKa.sub;
+            script sinh; sub sVirama joiner sRa by sRa.sub;
+            script java; sub jVirama jTa by jTa.sub;
+        }} blwf;
+        feature half {{
+            script dev2; sub dKa dVirama by dKa.half; sub dTa dVirama by dTa.half;
+            script bng2; sub bKa bVirama by bKa.half;
+        }} half;
+        feature cjct {{ script dev2; sub dTa.half dTa by dTa_dTa; }} cjct;
+        feature init {{
+            script bng2; sub bE by bE.first;
+            script java; sub jTa by jTa.init;
+        }} init;
+        feature medi {{ script java; sub jTa by jTa.medi; }} medi;
+        feature fina {{ script java; sub jTa by jTa.fina; }} fina;
+        feature pres {{
+            script dev2; sub dI' [dKa.half dTa.half] by dI.wide;
+            script mym2; sub mMedialRa' mKa mU by mMedialRa.wide;
+        }} pres;
+        feature abvm {{
+            script dev2;
+            pos base [dKa dRa dTa dNa dSsa dKa_dSsa dAa dIi] <anchor 300 450> mark @TOP;
+            script bng2;
+            pos base [bKa bAa] <anchor 310 450> mark @TOP;
+            script sinh;
+            pos base [sKa sAa] <anchor 320 450> mark @TOP;
+        }} abvm;
+        feature dist {{ script java; pos jE jKa -30; }} dist;
+        """)
+    fb.font.recalcTimestamp = False
+    fb.font["head"].created = fb.font["head"].modified = 3_800_000_000
+    path = OUT + "TelcharTestSyllables.ttf"
+    fb.save(path)
+    print(path, os.path.getsize(path))
+
+
 layout()
 marks()
+syllables()
 variable(False)
 variable(True)
 type1()

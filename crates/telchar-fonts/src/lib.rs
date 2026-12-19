@@ -28,6 +28,7 @@ pub mod outline;
 mod reader;
 pub mod shape;
 pub mod subset;
+mod syllabic;
 mod type1;
 mod variation;
 mod vertical;

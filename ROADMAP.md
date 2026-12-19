@@ -67,4 +67,4 @@ clause-level status.
 | M56 | GIF, BMP and TIFF files as input | 8.9 | Done (ADR 0045) |
 | M57 | PDF/UA-1: writing and checking | ISO 14289-1 | Done (ADR 0046), without the text of the standard |
 | M58 | Converting existing files to PDF/A | ISO 19005 | Done (ADR 0047), without the texts of the standards |
-| M59 | Scripts whose syllables are reordered: India, Khmer, Myanmar, Tibetan | 9.4 | Planned for 0.3.0 |
+| M59 | Scripts whose syllables are reordered: India, Khmer, Myanmar, Tibetan and others | 9.4 | Done (ADR 0048) |
