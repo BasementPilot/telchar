@@ -327,3 +327,119 @@ fn vertical_text_with_kerning() -> Result<()> {
     assert!(!doc.shape_vertical(f, "一。")?.is_kerned());
     Ok(())
 }
+
+/// Text of the font with rules for marks, its content and what is read from
+/// it.
+fn with_marks(text: &str) -> (ShapedText, String, String) {
+    let mut doc = DocumentBuilder::new();
+    let f = doc.add_font(data("TelcharTestMarks.ttf")).unwrap();
+    let shaped = doc.shape_with(f, text, &Shaping::default()).unwrap();
+    let mut page = PageBuilder::new(Rect::a4());
+    page.draw_shaped_text(&mut doc, f, 10.0, 50.0, 600.0, &shaped).unwrap();
+    doc.add_page(page).unwrap();
+    let bytes = doc.finish().unwrap();
+    let doc = Document::open(&bytes).unwrap();
+    assert_eq!(doc.check(), vec![]);
+    let page = &doc.pages().unwrap()[0];
+    let content = String::from_utf8_lossy(&doc.page_content(page).unwrap()).into_owned();
+    (shaped, content, doc.page_text(page).unwrap().text())
+}
+
+#[test]
+fn marks_have_places() {
+    let (text, content, read) = with_marks("x\u{301}x");
+    assert_eq!(text.offsets, [(0.0, 0.0), (-400.0, 200.0), (0.0, 0.0)]);
+    // The mark takes back its own width.
+    assert_eq!((&text.advances[..], &text.kerning[..]), (&[500.0, 200.0, 500.0][..], &[0.0, -200.0, 0.0][..]));
+    assert_eq!(text.width(10.0), 10.0);
+    let code = |i: usize| format!("{:04X}", text.codes[i]);
+    let expected = format!("[<{}> 400] TJ\n2 Ts\n[<{}> -200] TJ\n0 Ts\n[<{}>] TJ\nET", code(0), code(1), code(2));
+    assert!(content.contains(&expected), "{content}\n{expected}");
+    assert_eq!(read, "x\u{301}x\n");
+
+    // Text without marks is as before.
+    let (text, content, _) = with_marks("xx");
+    assert!(text.offsets.is_empty() && !content.contains("Ts"));
+    // Several marks, and a letter that the font divides.
+    assert_eq!(with_marks("x\u{323}\u{302}\u{301} ab\u{301} dx").2, "x\u{323}\u{302}\u{301} ab\u{301} dx\n");
+}
+
+#[test]
+fn marks_from_right_to_left() {
+    let (text, content, read) = with_marks("ب\u{64E}ب ل\u{650}ن");
+    assert_eq!(read, "ب\u{64E}ب ل\u{650}ن\n");
+    assert_eq!(text.reversed_words.len(), 2);
+    // The letter is shown before its mark, and the height is restored.
+    let first = format!("<{:04X}>", text.codes[text.codes.len() - 1]);
+    let mark = format!("<{:04X}>", text.codes[text.codes.len() - 2]);
+    assert!(content.find(&first).unwrap() < content.find(&mark).unwrap());
+    assert!(content.contains("-0.2 Ts") && content.trim_end().contains("0 Ts"), "{content}");
+    // Letters that meet are at different heights, and can be read, too.
+    assert_eq!(with_marks("ينى بنن").2, "ينى بنن\n");
+}
+
+#[test]
+fn marks_and_the_text_state() {
+    let mut doc = DocumentBuilder::new();
+    let f = doc.add_font(data("TelcharTestMarks.ttf")).unwrap();
+    let text = doc.shape_with(f, "x\u{301}", &Shaping::default()).unwrap();
+    let word = doc.shape_with(f, "ب\u{64E}", &Shaping::default()).unwrap();
+    let name = telchar_syntax::Name::from_static("F0");
+    let content = |change: &dyn Fn(&mut ContentBuilder)| {
+        let mut content = ContentBuilder::new();
+        content.begin_text();
+        change(&mut content);
+        content.finish().map(|c| String::from_utf8(c).unwrap())
+    };
+    // The rise of the text itself remains.
+    let raised = content(&|c| {
+        c.font(&name, 20.0).text_rise(3.0).show(&text).end_text();
+    });
+    let expected = format!("7 Ts\n[<{:04X}> -200] TJ\n3 Ts\nET\n", text.codes[1]);
+    assert!(raised.as_ref().unwrap().ends_with(&expected), "{raised:?}");
+    // The font size is part of the graphics state.
+    let after = content(&|c| {
+        c.end_text().save().begin_text().font(&name, 20.0).end_text().restore().begin_text().show(&text).end_text();
+    });
+    assert!(after.unwrap_err().to_string().contains("font size"));
+    for text in [&text, &word] {
+        let spaced = content(&|c| {
+            c.font(&name, 20.0).character_spacing(1.0).show(text).end_text();
+        });
+        assert!(spaced.unwrap_err().to_string().contains("spacing"));
+        let line = content(&|c| {
+            c.font(&name, 20.0).show_next_line(text).end_text();
+        });
+        assert!(line.unwrap_err().to_string().contains("9.4.3"));
+        let wrong = ShapedText { offsets: vec![(0.0, 0.0)], ..text.clone() };
+        let wrong = content(&|c| {
+            c.font(&name, 20.0).show(&wrong).end_text();
+        });
+        assert!(wrong.unwrap_err().to_string().contains("offsets"));
+    }
+    // Without kerning, marks keep their own metrics, and ' can show them.
+    let plain = ShapedText { replacements: Vec::new(), ..text.without_kerning() };
+    assert!(
+        content(&|c| {
+            c.show_next_line(&plain).end_text();
+        })
+        .is_ok()
+    );
+}
+
+#[test]
+fn marks_without_kerning_and_in_justified_lines() {
+    let mut doc = DocumentBuilder::new();
+    let f = doc.add_font(data("TelcharTestMarks.ttf")).unwrap();
+    let wide = doc.shape_with(f, "V\u{301}o x\u{301}", &Shaping::default()).unwrap().justified(10.0, 30.0);
+    assert!((wide.width(10.0) - 30.0).abs() < 1e-6);
+    assert_eq!(wide.offsets.len(), 6);
+    // Switching kerning off does not change the places of marks.
+    doc.set_kerning(false);
+    let plain = doc.shape_with(f, "V\u{301}o", &Shaping::default()).unwrap();
+    assert_eq!((plain.width(10.0), plain.offsets[1]), (10.0, (-350.0, -50.0)));
+    // A simple font has no second font for other codes, but marks as well.
+    let simple = doc.add_simple_font(font("TelcharTestMarks.ttf")).unwrap();
+    let text = doc.shape_with(simple, "x\u{301}", &Shaping::default()).unwrap();
+    assert_eq!((text.single_byte, text.offsets[1]), (true, (-400.0, 200.0)));
+}

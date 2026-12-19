@@ -1,6 +1,6 @@
 # ADR 0031: Font formats, shaping, CMaps
 
-Date: 2026-12-16. Status: accepted. Extends ADR 0012, 0014, 0020, 0026 and 0028, and settles what these left out about
+Date: 2026-12-16. Status: accepted; ADR 0040 replaces what it says about marks. Extends ADR 0012, 0014, 0020, 0026 and 0028, and settles what these left out about
 fonts.
 
 ## Font programs

@@ -59,3 +59,4 @@ clause-level status.
 | M48 | PDF/A-3, PDF/A-4 and PDF/UA-2: writing and checking | ISO 19005, ISO 14289-2 | Rules of veraPDF done (ADR 0036); comparison with the texts of the standards is missing |
 | M49 | ZUGFeRD / Factur-X: electronic invoices: writing, reading and checking | 14.13, ISO 19005-3 | Done (ADR 0037) |
 | M50 | Merging, splitting and reordering files; text of pages with positions | 7.7, 9.10 | Done (ADR 0038, 0039) |
+| M51 | Places of combining marks (GPOS) | 9.3.7, 9.4 | Done (ADR 0040) |

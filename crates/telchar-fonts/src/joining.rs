@@ -132,6 +132,12 @@ pub(crate) fn composed(letter: char, mark: char) -> Option<char> {
     char::from_u32(COMPOSED.get(at)?.2)
 }
 
+/// The letter and the mark that a character consists of.
+pub(crate) fn decomposed(c: char) -> Option<(char, char)> {
+    let found = COMPOSED.iter().find(|parts| parts.2 == u32::from(c))?;
+    Some((char::from_u32(found.0)?, char::from_u32(found.1)?))
+}
+
 #[rustfmt::skip]
 const COMPOSED: &[(u32, u32, u32)] = &[
     (0x3C, 0x338, 0x226E), (0x3D, 0x338, 0x2260), (0x3E, 0x338, 0x226F), (0x41, 0x300, 0xC0), (0x41, 0x301, 0xC1),

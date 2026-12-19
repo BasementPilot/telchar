@@ -7,6 +7,7 @@ also as part of a program, keep these notices.
 ## Unicode data
 
 - `crates/telchar-fonts/src/joining.rs`, from the Unicode Character Database 18.0.0
+- `crates/telchar-fonts/src/combining.rs`, from the Unicode Character Database 14.0.0
 - `crates/telchar-crypto/src/stringprep_tables.rs`, from data of Unicode 3.2 and
   the tables of RFC 3454
 

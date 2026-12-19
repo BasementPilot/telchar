@@ -1,6 +1,6 @@
 # Implementation plan
 
-Current state: M1–M50 done, M40 and M48 without the texts of their standards, with the limitations that CONFORMANCE.md lists.
+Current state: M1–M51 done, M40 and M48 without the texts of their standards, with the limitations that CONFORMANCE.md lists.
 
 ## (done) M4 Filters (7.4) — crate `telchar-filters`
 - ASCIIHexDecode, ASCII85Decode (encode + decode), RunLengthDecode, LZWDecode
@@ -144,6 +144,12 @@ attached files and structure. `Document::page_text` returns the glyphs of a page
 places of a text. Commands `assemble` and `text`, example `assembled.pdf`, `tools/verify_assembly.py` and
 `tools/verify_text.py`.
 
+### Done: M51, places of combining marks (ADR 0040)
+
+`shape_with` applies GPOS. Glyphs and places are those of HarfBuzz for all words of `tools/verify_shaping.py`, with the test
+fonts and about 30 fonts of Windows, also in written files. The text of pages with marks is read again completely.
+To try next: scripts whose syllables are reordered, such as those of India, Khmer and Myanmar.
+
 ### Done: audit with damaged and foreign files (ADR 0002, addendum)
 
 307 files of other programs went through all commands and were compared with MuPDF, PDFium and pdfminer; millions of
@@ -187,9 +193,8 @@ outside of ISO 32000-2. Tables, page layout and HTML belong to a layout engine.
 - Work of a viewer: halftoning; running scripts, media and presentations (for rendering see above); evaluating requirements; converting colours between devices and coordinates between map projections.
 - Scripts and actions from form data: an import never adds them to a document (ADR 0018).
 - Work of a layout library: line breaking, bidirectional text, rotating Latin text in vertical lines.
-- Shaping beyond what PDF itself defines: positions of combining marks
-  (GPOS), and scripts whose syllables are reordered, which are an error (ADR 0031). So are `avar` version 2 and fonts
-  with the expert encoding of CFF.
+- Scripts whose syllables are reordered, which are an error (ADR 0031). So are `avar` version 2 and fonts with the expert
+  encoding of CFF.
 - Limits that protect against malicious files, and choices of the writer that the standard permits, such as encodings.
 - Opening other files that a document or form data name, such as appearances in them; lists and links in rich text, whose
   format is not part of PDF.

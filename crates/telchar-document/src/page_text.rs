@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
+use telchar_fonts::is_combining_mark;
 use telchar_syntax::{
     Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result, Stream, decode_text_string,
 };
@@ -26,6 +27,8 @@ const MAX_OPERATIONS: usize = 5_000_000;
 const MAX_GLYPHS: usize = 2_000_000;
 /// A gap of this part of the font size separates words.
 const WORD_GAP: f64 = 0.15;
+/// What glyphs stand for whose text belongs to another glyph (WORD JOINER).
+const NOTHING: &str = "\u{2060}";
 
 /// A glyph that a page shows. All positions are in the user space of the page
 /// before its rotation, like those of annotations.
@@ -702,8 +705,14 @@ impl PageText {
         let mut is_separate = true;
         for unit in self.units() {
             let glyphs = &self.glyphs[unit.glyphs.clone()];
-            let (Some(first), Some(end)) = (glyphs.first(), glyphs.last()) else { continue };
-            match last.map(|last| step(last, first, unit.text)) {
+            let Some(first) = glyphs.first() else { continue };
+            let is_meant = |glyph: &&TextGlyph| glyph.text.as_deref() != Some(NOTHING);
+            let Some(end) = glyphs.iter().rfind(is_meant).or(glyphs.last()) else { continue };
+            // The places of marks say nothing about words and lines, if they
+            // are at the letter before.
+            let is_mark = is_mark(unit.text);
+            let is_on_last = is_mark && last.is_none_or(|last| is_at(last, first));
+            match last.filter(|_| !is_on_last).map(|last| step(last, first, unit.text)) {
                 None => {}
                 Some(None) => {
                     lines.extend(complete(std::mem::take(&mut words)));
@@ -711,7 +720,18 @@ impl PageText {
                 }
                 Some(Some(gap)) => is_separate |= gap > WORD_GAP * first.size.max(1e-9),
             }
-            last = Some(end);
+            if !is_mark {
+                last = Some(end);
+            } else if !is_on_last {
+                // The letter follows, which some programs show after the mark.
+                last = None;
+            }
+            if unit.text == NOTHING {
+                if let Some(word) = words.last_mut() {
+                    word.glyphs.end = unit.glyphs.end;
+                }
+                continue;
+            }
             let along = if first.is_reversed { (-first.along.0, -first.along.1) } else { first.along };
             let quads: Vec<Quad> = glyphs.iter().map(|g| g.quad).collect();
             let quad = if unit.is_replaced { around(&quads, along) } else { first.quad };
@@ -804,6 +824,22 @@ impl PageText {
     }
 }
 
+/// Whether a text consists of marks that belong to a letter.
+fn is_mark(text: &str) -> bool {
+    text == NOTHING || !text.is_empty() && text.chars().all(is_combining_mark)
+}
+
+/// Whether a mark is above, below or in the glyph before it.
+fn is_at(last: &TextGlyph, mark: &TextGlyph) -> bool {
+    let (x, y) = last.along;
+    let (dx, dy) = (mark.from.0 - last.to.0, mark.from.1 - last.to.1);
+    let (forward, across) = (dx * x + dy * y, dy * x - dx * y);
+    let width = (last.to.0 - last.from.0).hypot(last.to.1 - last.from.1);
+    x * mark.along.0 + y * mark.along.1 >= 0.97
+        && across.abs() <= 1.5 * last.size
+        && (-width - 0.5 * last.size..=WORD_GAP * last.size).contains(&forward)
+}
+
 /// How far a glyph is from the one before it, or `None` if it is in another
 /// line.
 fn step(last: &TextGlyph, next: &TextGlyph, text: &str) -> Option<f64> {
@@ -840,7 +876,9 @@ fn complete(mut words: Vec<TextWord>) -> Option<TextLine> {
     // files. Then characters and words change their order.
     for word in &mut words {
         let is_rtl = word.characters.iter().any(|(c, _)| is_right_to_left(*c));
-        if is_rtl && word.characters.windows(2).any(|w| position(&w[0].1) < position(&w[1].1) - 1e-6) {
+        let letters = word.characters.iter().filter(|(c, _)| !is_combining_mark(*c));
+        let letters: Vec<f64> = letters.map(|(_, quad)| position(quad)).collect();
+        if is_rtl && letters.windows(2).any(|w| w[0] < w[1] - 1e-6) {
             reverse_characters(&mut word.characters);
         }
     }

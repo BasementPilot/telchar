@@ -1,17 +1,22 @@
 //! Shaping of text: which glyphs a run of text gets by the substitutions of
 //! the font (table GSUB of ISO/IEC 14496-22), such as ligatures, contextual
-//! alternates and the forms of Arabic letters.
+//! alternates and the forms of Arabic letters, and where they are (table
+//! GPOS), such as marks on their letters.
 //!
 //! A run has one font, one script and one direction. Dividing text into such
 //! runs (the bidirectional algorithm) and into lines is the task of a layout
-//! engine, and so is the placement of combining marks (GPOS), which keep the
-//! place that their own metrics give them.
+//! engine.
 
+mod position;
+
+use crate::combining::combining_class;
 use crate::font::Font;
-use crate::joining::{Joining, composed, joining};
-use crate::layout::{ClassDef, Coverage};
+use crate::joining::{Joining, composed, decomposed, joining};
+use crate::layout::{ClassDef, Coverage, coverage_index};
 use crate::reader::{Reader, font_error, u16_at};
-use std::collections::BTreeMap;
+use crate::variation::Store;
+use position::Attachment;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use telchar_syntax::{Error, Result};
 
@@ -22,14 +27,16 @@ pub struct Shaping {
     /// the number of an alternate. Features that typography needs for every
     /// text (`ccmp`, `locl`, `rlig`, `liga`, `clig`, `calt`, `rclt` and those
     /// for the forms of Arabic letters) are on unless they are switched off
-    /// here.
+    /// here, and so are those for positions (`mark`, `mkmk`, `abvm`, `blwm`,
+    /// `curs`, `dist` and `kern`).
     pub features: Vec<([u8; 4], u16)>,
     /// The OpenType tag of the script, such as `latn`. `None` takes the one
     /// of the first letter.
     pub script: Option<[u8; 4]>,
     /// The OpenType tag of the language, such as `TRK ` for Turkish.
     pub language: Option<[u8; 4]>,
-    /// Whether the text is for vertical writing.
+    /// Whether the text is for vertical writing. Then marks keep the place
+    /// of their own metrics.
     pub vertical: bool,
 }
 
@@ -43,6 +50,21 @@ impl Shaping {
     }
 }
 
+/// Where a glyph is, in font units.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Placement {
+    /// How far the glyph is to the right of the pen.
+    pub x: i32,
+    /// How far it is above the baseline.
+    pub y: i32,
+    /// How far the pen moves after the glyph, to the right or down, with
+    /// kerning. Marks take no room if the font has rules for positions (table
+    /// GPOS).
+    pub advance: i32,
+    /// Whether the glyph is a mark on another one, with which it moves.
+    pub is_attached: bool,
+}
+
 /// The glyphs for a part of the text that cannot be divided further.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cluster {
@@ -50,6 +72,15 @@ pub struct Cluster {
     pub text: Range<usize>,
     /// The glyphs. A ligature is one glyph for several characters.
     pub glyphs: Vec<u16>,
+    /// The place of each glyph. The pen moves from left to right, also in
+    /// text from right to left, where it begins with the last glyph of the
+    /// last cluster.
+    pub placements: Vec<Placement>,
+    /// The characters that each glyph stands for. Marks have their own ones,
+    /// if the characters of all glyphs together are equivalent to the text:
+    /// marks can be in another order. Otherwise the first glyph stands for
+    /// the whole text, and the others for nothing.
+    pub characters: Vec<String>,
 }
 
 /// A shaped run.
@@ -145,19 +176,146 @@ fn mirrored(c: char) -> char {
     PAIRS.iter().find_map(|&(a, b)| if c == a { Some(b) } else { (c == b).then_some(a) }).unwrap_or(c)
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct Item {
     glyph: u16,
     /// The characters that the glyph stands for, as a range of bytes.
     text: Range<usize>,
     /// The feature for the form of a letter that joins others.
     form: Option<[u8; 4]>,
+    /// The ligature that this is or to which the mark belongs, or 0.
+    ligature: usize,
+    /// The part of the ligature that the mark follows, from 1, or the number
+    /// among the glyphs that replace a single one. 0 for ligatures.
+    component: usize,
+    /// How many parts the ligature has; 0 for other glyphs.
+    parts: usize,
+    /// Whether it is one of several glyphs that replace a single one.
+    is_part: bool,
+    x: i32,
+    y: i32,
+    advance: i32,
+    attachment: Option<Attachment>,
+}
+
+impl Item {
+    fn placement(&self) -> Placement {
+        let is_attached = self.attachment.is_some_and(|a| !a.is_cursive);
+        Placement { x: self.x, y: self.y, advance: self.advance, is_attached }
+    }
+}
+
+/// The order of marks on a letter for shaping. Fonts expect another one for
+/// some Arabic and Hebrew marks than the canonical order: a shadda, a dagesh
+/// or the dot of a shin is nearer to the letter than vowels.
+fn mark_order(c: char) -> u8 {
+    match combining_class(c) {
+        // Hebrew
+        class @ 10..=26 => {
+            const ORDER: [u8; 17] = [22, 15, 16, 17, 23, 18, 19, 20, 21, 14, 24, 12, 25, 13, 10, 11, 26];
+            ORDER.get(usize::from(class - 10)).copied().unwrap_or(class)
+        }
+        // Arabic: first the shadda, then the vowels.
+        33 => 27,
+        class @ 27..=32 => class + 1,
+        // Thai: sara u and sara uu
+        103 => 3,
+        class => class,
+    }
+}
+
+/// Arabic marks that change the letter, such as a hamza, which come before
+/// vowels (UTR #53).
+fn changes_letter(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x654 | 0x655 | 0x658 | 0x6DC | 0x6E3 | 0x6E7 | 0x6E8 | 0x8CA | 0x8CB | 0x8CD..=0x8CF | 0x8D3 | 0x8F3
+    )
+}
+
+/// Characters and the part of the text that each one stands for.
+type Characters = Vec<(char, Range<usize>)>;
+
+/// Lets characters that changed places stand for their text together.
+fn merge(characters: &mut [(char, Range<usize>)]) {
+    let start = characters.iter().map(|c| c.1.start).min().unwrap_or(0);
+    let end = characters.iter().map(|c| c.1.end).max().unwrap_or(0);
+    characters.iter_mut().for_each(|c| c.1 = start..end);
+}
+
+/// Puts the marks of each letter into the order that fonts expect.
+fn order_marks(characters: &mut Characters) {
+    let mut start = 0;
+    while start < characters.len() {
+        let length = characters[start..].iter().take_while(|c| mark_order(c.0) != 0).count();
+        let marks = &mut characters[start..start + length];
+        if marks.len() > 1 {
+            let before: Vec<char> = marks.iter().map(|m| m.0).collect();
+            marks.sort_by_key(|m| mark_order(m.0));
+            let mut front = 0;
+            for class in [220, 230] {
+                let lower = marks[front..].iter().take_while(|m| mark_order(m.0) < class).count();
+                let changing = marks[front + lower..]
+                    .iter()
+                    .take_while(|m| mark_order(m.0) == class && changes_letter(m.0))
+                    .count();
+                marks[front..front + lower + changing].rotate_right(changing);
+                front += changing;
+            }
+            if marks.iter().map(|m| m.0).ne(before) {
+                merge(marks);
+            }
+        }
+        start += length + 1;
+    }
+}
+
+/// Whether two texts differ only in the order of marks that do not interact,
+/// such as one above and one below the letter.
+fn is_equivalent(a: &str, b: &str) -> bool {
+    let ordered = |text: &str| {
+        let mut characters: Vec<char> = text.chars().collect();
+        for marks in characters.split_mut(|&c| combining_class(c) == 0) {
+            marks.sort_by_key(|&c| combining_class(c));
+        }
+        characters
+    };
+    a == b || ordered(a) == ordered(b)
+}
+
+/// Divides the Thai and Lao vowels that consist of a ring above the letter and
+/// a glyph after it. Tone marks are above the ring.
+fn divide_vowels(characters: &mut Characters, has_glyph: impl Fn(char) -> bool) {
+    let mut at = 0;
+    while at < characters.len() {
+        let parts = match characters[at].0 {
+            '\u{E33}' => ('\u{E4D}', '\u{E32}'),
+            '\u{EB3}' => ('\u{ECD}', '\u{EB2}'),
+            _ => {
+                at += 1;
+                continue;
+            }
+        };
+        if has_glyph(parts.0) && has_glyph(parts.1) {
+            let is_above = |c: char| matches!(u32::from(c) & !0x80, 0xE31 | 0xE34..=0xE37 | 0xE3B | 0xE47..=0xE4E);
+            let above = characters[..at].iter().rev().take_while(|c| is_above(c.0)).count();
+            characters[at].0 = parts.1;
+            let range = characters[at].1.clone();
+            characters.insert(at - above, (parts.0, range));
+            merge(&mut characters[at - above..at + 2]);
+            at += 1;
+        }
+        at += 1;
+    }
 }
 
 impl Font {
     /// Shapes a run of text. Characters that the font does not cover are an
-    /// error, and so are scripts that need more than substitutions, and text
-    /// with letters or digits of both directions.
+    /// error, and so are scripts whose signs change places, and text with
+    /// letters or digits of both directions.
+    ///
+    /// Marks are placed by the rules of the font (table GPOS). A font without
+    /// such rules leaves them where their own metrics put them.
     pub fn shape(&self, text: &str, shaping: &Shaping) -> Result<ShapedRun> {
         let mut items = Vec::new();
         let (mut to_right, mut to_left) = (false, false);
@@ -177,18 +335,33 @@ impl Font {
                 "text with letters or digits of both directions needs the bidirectional algorithm; shape each run alone",
             ));
         }
-        let mut characters: Vec<(char, Range<usize>)> = Vec::new();
+        let script = shaping.script.or_else(|| script_of(text));
+        let gdef = self.table(b"GDEF");
+        let mut positions = match self.table(b"GPOS") {
+            Some(gpos) if !shaping.vertical => Some(Rules {
+                variations: self.layout_variations(),
+                right_to_left: to_left,
+                ..Rules::new(gpos, gdef, self.coordinates(), script, shaping, true)?
+            }),
+            _ => None,
+        };
+        let places_marks = positions.as_ref().is_some_and(|p| p.places_marks);
+
+        let mut characters: Characters = Vec::new();
         for (at, c) in text.char_indices() {
-            let end = at + c.len_utf8();
-            // A letter with a mark is better than both, if the font has it.
-            if let Some((letter, range)) = characters.last_mut()
-                && let Some(both) = composed(*letter, c).filter(|&both| self.glyph_index(both).is_some())
-            {
-                (*letter, range.end) = (both, end);
-                continue;
+            let range = at..at + c.len_utf8();
+            let c = if to_left { mirrored(c) } else { c };
+            if places_marks && self.text_glyph(c).is_none() {
+                self.divide(c, &mut characters, &range);
+            } else {
+                characters.push((c, range));
             }
-            characters.push((if to_left { mirrored(c) } else { c }, at..end));
         }
+        order_marks(&mut characters);
+        if places_marks {
+            divide_vowels(&mut characters, |c| self.glyph_index(c).is_some());
+        }
+        let characters = self.compose(characters);
         for (c, range) in &characters {
             let glyph = self.text_glyph(*c).ok_or_else(|| {
                 let name = self.postscript_name().unwrap_or_default();
@@ -197,14 +370,32 @@ impl Font {
                     format!("character U+{:04X} is not in font {name}", u32::from(*c)),
                 )
             })?;
-            items.push(Item { glyph, text: range.clone(), form: None });
+            items.push(Item { glyph, text: range.clone(), ..Item::default() });
         }
+        // What fonts do not say about their marks, characters do.
+        let marks: BTreeSet<u16> =
+            characters.iter().zip(&items).filter(|(c, _)| is_combining_mark(c.0)).map(|(_, i)| i.glyph).collect();
         let letters: Vec<char> = characters.iter().map(|c| c.0).collect();
         join(&letters, &mut items);
         if let Some(gsub) = self.table(b"GSUB") {
-            let script = shaping.script.or_else(|| script_of(text));
-            let rules = Rules::new(gsub, self.table(b"GDEF"), self.coordinates(), script, shaping)?;
+            let mut rules = Rules::new(gsub, gdef, self.coordinates(), script, shaping, false)?;
+            rules.places_marks = places_marks;
+            rules.definitions.marks.clone_from(&marks);
             rules.apply(&mut items, self.num_glyphs())?;
+        }
+        let wants = |tag: &[u8; 4]| !shaping.features.contains(&(*tag, 0));
+        if shaping.vertical {
+            for i in 0..items.len() {
+                let next = items.get(i + 1).filter(|_| wants(b"vkrn")).map(|n| n.glyph);
+                let glyph = items[i].glyph;
+                let kerning = next.map_or(0, |next| self.vertical_kerning(glyph, next));
+                items[i].advance = i32::from(self.vertical_advance(glyph)) + i32::from(kerning);
+            }
+        } else {
+            if let Some(positions) = &mut positions {
+                positions.definitions.marks = marks;
+            }
+            position::place(self, &mut items, positions.as_ref(), wants(b"kern"), to_left)?;
         }
 
         // Glyphs whose characters overlap belong together.
@@ -214,8 +405,14 @@ impl Font {
                 Some(last) if item.text.start < last.text.end => {
                     last.text.end = last.text.end.max(item.text.end);
                     last.glyphs.push(item.glyph);
+                    last.placements.push(item.placement());
                 }
-                _ => clusters.push(Cluster { text: item.text, glyphs: vec![item.glyph] }),
+                _ => clusters.push(Cluster {
+                    characters: Vec::new(),
+                    placements: vec![item.placement()],
+                    text: item.text,
+                    glyphs: vec![item.glyph],
+                }),
             }
         }
         // Characters without a glyph belong to the cluster before.
@@ -227,7 +424,78 @@ impl Font {
         if let Some(first) = clusters.first_mut() {
             first.text.start = 0;
         }
+        for cluster in &mut clusters {
+            cluster.characters = self.characters(text.get(cluster.text.clone()).unwrap_or_default(), &cluster.glyphs);
+        }
         Ok(ShapedRun { clusters, right_to_left: to_left })
+    }
+
+    /// Which characters each glyph of a cluster stands for.
+    fn characters(&self, text: &str, glyphs: &[u16]) -> Vec<String> {
+        let mut rest: Vec<char> = text.chars().collect();
+        let mut out = vec![String::new(); glyphs.len()];
+        for (own, &glyph) in out.iter_mut().zip(glyphs).skip(1) {
+            let is_own = |c: &char| is_combining_mark(*c) && self.glyph_index(*c) == Some(glyph);
+            if let Some(at) = rest.iter().position(is_own) {
+                own.push(rest.remove(at));
+            }
+        }
+        if let Some(first) = out.first_mut() {
+            *first = rest.into_iter().collect();
+        }
+        if !is_equivalent(&out.concat(), text) {
+            out.fill(String::new());
+        }
+        if out.iter().all(String::is_empty)
+            && let Some(first) = out.first_mut()
+        {
+            text.clone_into(first);
+        }
+        out
+    }
+
+    /// Divides a character without a glyph into a letter and marks, if the
+    /// font has glyphs for these.
+    fn divide(&self, c: char, characters: &mut Characters, range: &Range<usize>) {
+        let mut letter = c;
+        let mut marks = Vec::new();
+        while self.glyph_index(letter).is_none() {
+            match decomposed(letter) {
+                Some((first, mark)) if self.glyph_index(mark).is_some() => {
+                    letter = first;
+                    marks.push(mark);
+                }
+                _ => {
+                    (letter, marks) = (c, Vec::new());
+                    break;
+                }
+            }
+        }
+        characters.extend(std::iter::once(letter).chain(marks.into_iter().rev()).map(|c| (c, range.clone())));
+    }
+
+    /// Composes letters and marks: one glyph is better than two, if the font
+    /// has it.
+    fn compose(&self, characters: Characters) -> Characters {
+        let mut letter = 0;
+        let mut out: Characters = Vec::with_capacity(characters.len());
+        for (c, range) in characters {
+            let class = mark_order(c);
+            // A mark of the same kind between both stays nearer to the letter.
+            let is_next = out.len() == letter + 1 || out.last().is_some_and(|last| mark_order(last.0) < class);
+            if is_next
+                && let Some(first) = out.get_mut(letter)
+                && let Some(both) = composed(first.0, c).filter(|&both| self.glyph_index(both).is_some())
+            {
+                *first = (both, first.1.start.min(range.start)..first.1.end.max(range.end));
+                continue;
+            }
+            out.push((c, range));
+            if class == 0 {
+                letter = out.len() - 1;
+            }
+        }
+        out
     }
 }
 
@@ -263,16 +531,42 @@ const FORMS: [&[u8; 4]; 4] = [b"isol", b"fina", b"medi", b"init"];
 /// Features for every text.
 const DEFAULT: [&[u8; 4]; 8] = [b"rvrn", b"ccmp", b"locl", b"rlig", b"calt", b"clig", b"liga", b"rclt"];
 
+/// Features for the positions of every text.
+const POSITIONS: [&[u8; 4]; 7] = [b"abvm", b"blwm", b"mark", b"mkmk", b"curs", b"dist", b"kern"];
+
+/// Whether a character is a mark that stands above, below or in the letter
+/// before it.
+#[must_use]
+pub fn is_combining_mark(c: char) -> bool {
+    joining(c) == Some(Joining::Transparent) && !is_format(c)
+}
+
+/// Characters that control others and are no marks.
+fn is_format(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0xAD | 0x600..=0x605 | 0x61C | 0x6DD | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F | 0xFEFF
+    )
+}
+
 type Stage = BTreeMap<u16, (Option<[u8; 4]>, u16)>;
 
-/// The substitutions of a font that apply to a run.
+/// The substitutions or the positions of a font that apply to a run.
 struct Rules<'a> {
-    gsub: &'a [u8],
+    /// The table GSUB or GPOS.
+    table: &'a [u8],
+    has_positions: bool,
     lookup_list: usize,
     definitions: Definitions<'a>,
     /// The lookups of each stage with the form that they are for and the
     /// value of the feature.
     stages: Vec<Stage>,
+    /// Whether the font has rules for the places of marks.
+    places_marks: bool,
+    /// Whether it has rules for kerning.
+    has_kerning: bool,
+    right_to_left: bool,
+    variations: Store,
 }
 
 /// The table GDEF: which glyphs are marks.
@@ -282,6 +576,8 @@ struct Definitions<'a> {
     classes: Option<ClassDef>,
     mark_classes: Option<ClassDef>,
     mark_sets: usize,
+    /// The glyphs of characters that are marks, for fonts without classes.
+    marks: BTreeSet<u16>,
 }
 
 impl<'a> Definitions<'a> {
@@ -293,16 +589,25 @@ impl<'a> Definitions<'a> {
         let mark_classes = usize::from(r.u16()?);
         let mark_sets = if version >= 0x0001_0002 { usize::from(r.u16()?) } else { 0 };
         let class_def = |at: usize| if at == 0 { Ok(None) } else { ClassDef::parse(data, at).map(Some) };
-        Ok(Self { data, classes: class_def(classes)?, mark_classes: class_def(mark_classes)?, mark_sets })
+        let (classes, mark_classes) = (class_def(classes)?, class_def(mark_classes)?);
+        Ok(Self { data, classes, mark_classes, mark_sets, marks: BTreeSet::new() })
+    }
+
+    fn class(&self, glyph: u16) -> u16 {
+        match &self.classes {
+            Some(classes) => classes.class(glyph),
+            None if self.marks.contains(&glyph) => 3,
+            None => 0,
+        }
     }
 
     fn is_mark(&self, glyph: u16) -> bool {
-        self.classes.as_ref().is_some_and(|c| c.class(glyph) == 3)
+        self.class(glyph) == 3
     }
 
     /// Whether a lookup with these flags does not see a glyph.
     fn ignores(&self, flags: u16, mark_set: Option<u16>, glyph: u16) -> bool {
-        match self.classes.as_ref().map_or(0, |c| c.class(glyph)) {
+        match self.class(glyph) {
             1 => flags & 2 != 0,
             2 => flags & 4 != 0,
             3 if flags & 8 != 0 => true,
@@ -336,6 +641,8 @@ struct Buffer {
     items: Vec<Item>,
     operations: usize,
     limit: usize,
+    /// The number of the last ligature.
+    ligatures: usize,
 }
 
 const MAX_DEPTH: usize = 8;
@@ -347,6 +654,7 @@ impl<'a> Rules<'a> {
         coordinates: &[f64],
         script: Option<[u8; 4]>,
         shaping: &Shaping,
+        has_positions: bool,
     ) -> Result<Self> {
         let mut r = Reader::new(gsub);
         let version = r.u32()?;
@@ -370,19 +678,28 @@ impl<'a> Rules<'a> {
                 features.push((r.u16()?, false));
             }
         }
+        let (mut places_marks, mut has_kerning) = (false, false);
         let mut stages = vec![Stage::new(); 8];
         for (index, required) in features {
             let record = feature_list + 2 + usize::from(index) * 6;
             let tag: [u8; 4] = Reader::at(gsub, record).bytes(4)?.try_into().map_err(|_| font_error("tag"))?;
             let chosen = shaping.features.iter().find(|(t, _)| *t == tag).map(|f| f.1);
-            let is_default =
-                required || DEFAULT.contains(&&tag) || FORMS.contains(&&tag) || shaping.vertical && tag == *b"vert";
+            let is_default = required
+                || if has_positions {
+                    POSITIONS.contains(&&tag)
+                } else {
+                    DEFAULT.contains(&&tag) || FORMS.contains(&&tag) || shaping.vertical && tag == *b"vert"
+                };
+            has_kerning |= tag == *b"kern";
             let value = chosen.unwrap_or(u16::from(is_default));
             if value == 0 {
                 continue;
             }
-            let form = FORMS.iter().position(|f| **f == tag);
+            places_marks |= has_positions && matches!(&tag, b"mark" | b"abvm" | b"blwm");
+            let form = FORMS.iter().position(|f| **f == tag && !has_positions);
             let stage = match &tag {
+                // Positions are in the order of the lookups.
+                _ if has_positions => 0,
                 b"rvrn" => 0,
                 b"ccmp" | b"locl" => 1,
                 _ => match form {
@@ -400,18 +717,28 @@ impl<'a> Rules<'a> {
                 stages[stage].entry(r.u16()?).or_insert((form.map(|_| tag), value));
             }
         }
-        Ok(Self { gsub, lookup_list, definitions, stages })
+        Ok(Self {
+            table: gsub,
+            has_positions,
+            lookup_list,
+            definitions,
+            stages,
+            places_marks,
+            has_kerning,
+            right_to_left: false,
+            variations: Store::default(),
+        })
     }
 
     fn lookup(&self, index: u16, value: u16) -> Result<Lookup> {
-        let gsub = self.gsub;
+        let gsub = self.table;
         if index >= u16_at(gsub, self.lookup_list)? {
-            return Err(font_error("GSUB names a missing lookup"));
+            return Err(font_error("GSUB or GPOS names a missing lookup"));
         }
         let at = self.lookup_list + usize::from(u16_at(gsub, self.lookup_list + 2 + usize::from(index) * 2)?);
         let mut r = Reader::at(gsub, at);
         let (mut kind, flags, count) = (r.u16()?, r.u16()?, r.u16()?);
-        let is_extension = kind == 7;
+        let is_extension = kind == if self.has_positions { 9 } else { 7 };
         let mut subtables = Vec::with_capacity(usize::from(count));
         for _ in 0..count {
             let mut sub = at + usize::from(r.u16()?);
@@ -427,12 +754,12 @@ impl<'a> Rules<'a> {
 
     fn apply(&self, items: &mut Vec<Item>, num_glyphs: u16) -> Result<()> {
         let limit = items.len() * 64 + 1024;
-        let mut buffer = Buffer { items: std::mem::take(items), operations: limit * 256, limit };
+        let mut buffer = Buffer { items: std::mem::take(items), operations: limit * 256, limit, ligatures: 0 };
         for stage in &self.stages {
             for (&index, &(form, value)) in stage {
                 let lookup = self.lookup(index, value)?;
                 let allowed = |item: &Item| form.is_none() || item.form == form;
-                if lookup.kind == 8 {
+                if lookup.kind == 8 && !self.has_positions {
                     for at in (0..buffer.items.len()).rev() {
                         if allowed(&buffer.items[at]) {
                             self.apply_at(&lookup, &mut buffer, at, 0)?;
@@ -470,13 +797,14 @@ impl<'a> Rules<'a> {
     /// has matched.
     fn apply_at(&self, lookup: &Lookup, buffer: &mut Buffer, at: usize, depth: usize) -> Result<Option<usize>> {
         let left = buffer.operations.checked_sub(1);
-        buffer.operations = left.ok_or_else(|| font_error("the substitutions of the font do not end"))?;
+        buffer.operations = left.ok_or_else(|| font_error("the rules of the font do not end"))?;
         let glyph = buffer.items[at].glyph;
         if self.ignores(lookup, glyph) {
             return Ok(None);
         }
         for &sub in &lookup.subtables {
             let next = match lookup.kind {
+                _ if self.has_positions => self.position(lookup, buffer, at, sub, depth)?,
                 1 => self.single(buffer, at, sub)?,
                 2 => self.multiple(buffer, at, sub)?,
                 3 => self.alternate(buffer, at, sub, lookup.value)?,
@@ -493,16 +821,16 @@ impl<'a> Rules<'a> {
     }
 
     fn covered(&self, sub: usize, offset_at: usize, glyph: u16) -> Result<Option<usize>> {
-        let at = sub + usize::from(u16_at(self.gsub, offset_at)?);
-        Ok(Coverage::parse(self.gsub, at)?.index(glyph))
+        let at = sub + usize::from(u16_at(self.table, offset_at)?);
+        coverage_index(self.table, at, glyph)
     }
 
     fn single(&self, buffer: &mut Buffer, at: usize, sub: usize) -> Result<Option<usize>> {
         let glyph = buffer.items[at].glyph;
         let Some(index) = self.covered(sub, sub + 2, glyph)? else { return Ok(None) };
-        buffer.items[at].glyph = match u16_at(self.gsub, sub)? {
-            1 => glyph.wrapping_add(u16_at(self.gsub, sub + 4)?),
-            2 => u16_at(self.gsub, sub + 6 + index * 2)?,
+        buffer.items[at].glyph = match u16_at(self.table, sub)? {
+            1 => glyph.wrapping_add(u16_at(self.table, sub + 4)?),
+            2 => u16_at(self.table, sub + 6 + index * 2)?,
             _ => return Ok(None),
         };
         Ok(Some(at + 1))
@@ -510,38 +838,44 @@ impl<'a> Rules<'a> {
 
     fn multiple(&self, buffer: &mut Buffer, at: usize, sub: usize) -> Result<Option<usize>> {
         let Some(index) = self.covered(sub, sub + 2, buffer.items[at].glyph)? else { return Ok(None) };
-        let mut r = Reader::at(self.gsub, sub + usize::from(u16_at(self.gsub, sub + 6 + index * 2)?));
+        let mut r = Reader::at(self.table, sub + usize::from(u16_at(self.table, sub + 6 + index * 2)?));
         let count = r.u16()?;
         let glyphs = (0..count).map(|_| r.u16()).collect::<Result<Vec<u16>>>()?;
-        // A letter that becomes a letter and a mark would need the placement
-        // of the mark, so it remains as it is.
-        if glyphs.iter().skip(1).any(|&g| self.definitions.is_mark(g)) {
+        // A letter that becomes a letter and a mark remains as it is if
+        // nothing places the mark.
+        if !self.places_marks && glyphs.iter().skip(1).any(|&g| self.definitions.is_mark(g)) {
             return Ok(None);
         }
         let item = buffer.items[at].clone();
-        let new = glyphs.iter().map(|&glyph| Item { glyph, ..item.clone() });
+        let is_divided = glyphs.len() > 1;
+        let new = glyphs.iter().enumerate().map(|(i, &glyph)| {
+            // A mark on a ligature stays on its part.
+            let component = if is_divided && item.ligature == 0 { i } else { item.component };
+            let parts = if is_divided { 0 } else { item.parts };
+            Item { glyph, component, parts, is_part: is_divided || item.is_part, ..item.clone() }
+        });
         buffer.items.splice(at..=at, new);
         if buffer.items.len() > buffer.limit {
-            return Err(font_error("the substitutions of the font do not end"));
+            return Err(font_error("the rules of the font do not end"));
         }
         Ok(Some(at + glyphs.len()))
     }
 
     fn alternate(&self, buffer: &mut Buffer, at: usize, sub: usize, value: u16) -> Result<Option<usize>> {
         let Some(index) = self.covered(sub, sub + 2, buffer.items[at].glyph)? else { return Ok(None) };
-        let set = sub + usize::from(u16_at(self.gsub, sub + 6 + index * 2)?);
-        if value == 0 || value > u16_at(self.gsub, set)? {
+        let set = sub + usize::from(u16_at(self.table, sub + 6 + index * 2)?);
+        if value == 0 || value > u16_at(self.table, set)? {
             return Ok(None);
         }
-        buffer.items[at].glyph = u16_at(self.gsub, set + usize::from(value) * 2)?;
+        buffer.items[at].glyph = u16_at(self.table, set + usize::from(value) * 2)?;
         Ok(Some(at + 1))
     }
 
     fn ligature(&self, lookup: &Lookup, buffer: &mut Buffer, at: usize, sub: usize) -> Result<Option<usize>> {
         let Some(index) = self.covered(sub, sub + 2, buffer.items[at].glyph)? else { return Ok(None) };
-        let set = sub + usize::from(u16_at(self.gsub, sub + 6 + index * 2)?);
-        for i in 0..usize::from(u16_at(self.gsub, set)?) {
-            let mut r = Reader::at(self.gsub, set + usize::from(u16_at(self.gsub, set + 2 + i * 2)?));
+        let set = sub + usize::from(u16_at(self.table, sub + 6 + index * 2)?);
+        for i in 0..usize::from(u16_at(self.table, set)?) {
+            let mut r = Reader::at(self.table, set + usize::from(u16_at(self.table, set + 2 + i * 2)?));
             let glyph = r.u16()?;
             let count = r.u16()?;
             let mut matched = vec![at];
@@ -549,7 +883,12 @@ impl<'a> Rules<'a> {
                 let wanted = r.u16()?;
                 let last = matched.last().copied().unwrap_or(at);
                 match self.neighbour(lookup, &buffer.items, last, true) {
-                    Some(next) if buffer.items[next].glyph == wanted => matched.push(next),
+                    Some(next)
+                        if buffer.items[next].glyph == wanted
+                            && belong_together(&buffer.items[at], &buffer.items[next]) =>
+                    {
+                        matched.push(next);
+                    }
                     _ => break,
                 }
             }
@@ -563,6 +902,7 @@ impl<'a> Rules<'a> {
             let start = part.iter().map(|i| i.text.start).min().unwrap_or(0);
             let end = part.iter().map(|i| i.text.end).max().unwrap_or(0);
             buffer.items[at..=last].iter_mut().for_each(|i| i.text = start..end);
+            self.number_parts(buffer, &matched);
             buffer.items[at].glyph = glyph;
             for &gone in matched[1..].iter().rev() {
                 buffer.items.remove(gone);
@@ -570,6 +910,47 @@ impl<'a> Rules<'a> {
             return Ok(Some(at + 1));
         }
         Ok(None)
+    }
+
+    /// Numbers the parts of a new ligature, so that marks find their place on
+    /// it. Glyphs that replace only marks, or a letter and its marks, are no
+    /// ligatures in this sense.
+    fn number_parts(&self, buffer: &mut Buffer, matched: &[usize]) {
+        let Some((&at, rest)) = matched.split_first() else { return };
+        let items = &mut buffer.items;
+        let is_mark = self.definitions.is_mark(items[at].glyph);
+        let is_ligature = rest.iter().any(|&i| !self.definitions.is_mark(items[i].glyph));
+        // What the last part was before, and how many parts are before it.
+        let (mut old, mut count, mut before) = (items[at].ligature, items[at].parts.max(1), 0);
+        let component = |item: &Item, before: usize, count: usize| {
+            before + if item.component == 0 { count } else { item.component.min(count) }
+        };
+        if is_ligature {
+            buffer.ligatures += 1;
+            let parts = matched.iter().map(|&i| items[i].parts.max(1)).sum();
+            let first = &mut items[at];
+            (first.ligature, first.component, first.parts, first.is_part) = (buffer.ligatures, 0, parts, false);
+        }
+        for pair in matched.windows(2) {
+            if is_ligature {
+                for item in &mut items[pair[0] + 1..pair[1]] {
+                    item.component = component(item, before, count);
+                    item.ligature = buffer.ligatures;
+                }
+            }
+            before += count;
+            (old, count) = (items[pair[1]].ligature, items[pair[1]].parts.max(1));
+        }
+        if old == 0 || !is_ligature && is_mark {
+            return;
+        }
+        // Marks that were on the last part follow.
+        let last = matched.last().copied().unwrap_or(at);
+        let new = items[at].ligature;
+        for item in items.iter_mut().skip(last + 1).take_while(|i| i.ligature == old && i.component > 0) {
+            item.component = component(item, before, count);
+            item.ligature = new;
+        }
     }
 
     /// Finds glyphs after (or before) a position that fit `count` times.
@@ -604,8 +985,8 @@ impl<'a> Rules<'a> {
         sub: usize,
         depth: usize,
     ) -> Result<Option<usize>> {
-        let gsub = self.gsub;
-        let chained = lookup.kind == 6;
+        let gsub = self.table;
+        let chained = lookup.kind == if self.has_positions { 8 } else { 6 };
         let glyph = buffer.items[at].glyph;
         let format = u16_at(gsub, sub)?;
         if format == 3 {
@@ -752,7 +1133,7 @@ impl<'a> Rules<'a> {
 
     /// Reverse chaining single substitution (type 8).
     fn reverse(&self, lookup: &Lookup, buffer: &mut Buffer, at: usize, sub: usize) -> Result<Option<usize>> {
-        let gsub = self.gsub;
+        let gsub = self.table;
         let Some(index) = self.covered(sub, sub + 2, buffer.items[at].glyph)? else { return Ok(None) };
         let mut r = Reader::at(gsub, sub + 4);
         for forward in [false, true] {
@@ -770,6 +1151,16 @@ impl<'a> Rules<'a> {
         buffer.items[at].glyph = r.u16()?;
         Ok(Some(at + 1))
     }
+}
+
+/// Whether two glyphs can be parts of one ligature: marks on different parts
+/// of another ligature cannot.
+fn belong_together(first: &Item, next: &Item) -> bool {
+    let is_on_ligature = |item: &Item| item.ligature != 0 && item.component != 0;
+    if is_on_ligature(first) {
+        return (first.ligature, first.component) == (next.ligature, next.component);
+    }
+    !is_on_ligature(next) || first.ligature == next.ligature
 }
 
 /// Where the features for a script and a language are.

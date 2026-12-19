@@ -28,6 +28,9 @@ WEIGHTS = [100, 250, 400, 650, 900]
 LINES = [f"Weight {w}: Hamburgefonstiv" for w in WEIGHTS] + [
     "11:07 -> 14:30 (a) 3x4", "11:07 -> 14:30 (a) 3x4", "Illegal 0O1l 1/2 17/25", "1111 1234 tabular",
     "H2O with é and ä", "Words that are far apart, with Ω and Ж", "ÉIEIO", "affi baba"]
+# Readers begin a new word or line at marks that are raised, whatever the file
+# says, so this is compared without white space.
+MARKS = "x\u0301q\u0323M\u0302\u0301T\u0308o"
 ARABIC = "بببلا با"
 failed = False
 
@@ -53,6 +56,8 @@ def main():
         lines = [" ".join(line.split()) for line in text.splitlines()]
         missing = [line for line in LINES if lines.count(line) < LINES.count(line)]
         check(f"text in {name}", not missing, f"{missing} {lines}")
+        close = unicodedata.normalize("NFD", "".join(text.split()))
+        check(f"marks in {name}", MARKS in close, ascii(close[-60:]))
         # pypdf does not know ReversedChars, but has the words in order.
         joined = " ".join(text.split())
         check(f"text from right to left in {name}", any(a in joined for a in ARABIC) or name == "pypdf", ascii(joined[-40:]))

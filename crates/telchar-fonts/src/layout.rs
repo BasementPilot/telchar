@@ -97,6 +97,51 @@ fn range_of(ranges: &[(u16, u16, u16)], glyph: u16) -> Option<(u16, u16, u16)> {
     ranges.get(next.checked_sub(1)?).copied().filter(|(_, last, _)| glyph <= *last)
 }
 
+/// The last of `count` records of `size` bytes from `at` whose first number is
+/// not greater than `glyph`.
+fn record_for(data: &[u8], at: usize, count: u16, size: usize, glyph: u16) -> Result<Option<usize>> {
+    let (mut low, mut high) = (0, usize::from(count));
+    while low < high {
+        let middle = (low + high) / 2;
+        if u16_at(data, at + middle * size)? <= glyph { low = middle + 1 } else { high = middle }
+    }
+    Ok(low.checked_sub(1).map(|i| at + i * size))
+}
+
+/// The index of a glyph in a Coverage table, without reading all of it.
+pub(crate) fn coverage_index(data: &[u8], at: usize, glyph: u16) -> Result<Option<usize>> {
+    let (format, count) = (u16_at(data, at)?, u16_at(data, at + 2)?);
+    let size = match format {
+        1 => 2,
+        2 => 6,
+        _ => return Ok(None),
+    };
+    let Some(record) = record_for(data, at + 4, count, size, glyph)? else { return Ok(None) };
+    let first = u16_at(data, record)?;
+    if format == 1 {
+        return Ok((first == glyph).then_some((record - at - 4) / 2));
+    }
+    if glyph > u16_at(data, record + 2)? {
+        return Ok(None);
+    }
+    Ok(Some(usize::from(u16_at(data, record + 4)?) + usize::from(glyph - first)))
+}
+
+/// The class of a glyph in a ClassDef table, without reading all of it.
+pub(crate) fn class_of(data: &[u8], at: usize, glyph: u16) -> Result<u16> {
+    match u16_at(data, at)? {
+        1 => match glyph.checked_sub(u16_at(data, at + 2)?) {
+            Some(index) if index < u16_at(data, at + 4)? => u16_at(data, at + 6 + usize::from(index) * 2),
+            _ => Ok(0),
+        },
+        2 => match record_for(data, at + 4, u16_at(data, at + 2)?, 6, glyph)? {
+            Some(record) if glyph <= u16_at(data, record + 2)? => u16_at(data, record + 4),
+            _ => Ok(0),
+        },
+        _ => Ok(0),
+    }
+}
+
 /// The subtables of every lookup that a feature named `tag` refers to, in
 /// lookup order, with their types. `extension` is the lookup type for
 /// subtables that are elsewhere.
@@ -180,10 +225,28 @@ mod tests {
             let (classes, coverage) = (ClassDef::parse(&data, 0).unwrap(), Coverage::parse(&data, 0).unwrap());
             for glyph in 0..=u16::MAX {
                 let range = ranges.iter().find(|r| (r[0]..=r[1]).contains(&glyph));
+                if ranges.is_sorted() && ranges.iter().all(|r| r[0] <= r[1]) {
+                    assert_eq!(class_of(&data, 0, glyph).unwrap(), classes.class(glyph));
+                    assert_eq!(coverage_index(&data, 0, glyph).unwrap(), coverage.index(glyph));
+                }
                 assert_eq!(classes.class(glyph), range.map_or(0, |r| r[2]), "{glyph}");
                 assert_eq!(coverage.index(glyph), range.map(|r| usize::from(r[2]) + usize::from(glyph - r[0])));
             }
         }
         assert!(ClassDef::parse(&table(&ranges)[..20], 0).is_err(), "truncated");
+    }
+
+    #[test]
+    fn single_glyphs_are_found() {
+        let data = |numbers: &[u16]| numbers.iter().flat_map(|v| v.to_be_bytes()).collect::<Vec<u8>>();
+        let (coverage, classes) = (data(&[1, 3, 4, 9, 70]), data(&[1, 3, 3, 4, 9, 70]));
+        for glyph in 0..100 {
+            assert_eq!(coverage_index(&coverage, 0, glyph).unwrap(), [4, 9, 70].iter().position(|g| *g == glyph));
+            // The first glyph with a class is 3.
+            let class = [4, 9, 70].get(usize::from(glyph).wrapping_sub(3)).copied().unwrap_or(0);
+            assert_eq!(class_of(&classes, 0, glyph).unwrap(), class);
+        }
+        assert!(coverage_index(&coverage[..8], 0, 80).is_err(), "truncated");
+        assert_eq!((coverage_index(&[0, 9, 0, 0], 0, 1).unwrap(), class_of(&[0, 9], 0, 1).unwrap()), (None, 0));
     }
 }

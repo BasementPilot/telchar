@@ -106,8 +106,25 @@ fn break_lines(
 ```
 
 The example `letter.rs` also justifies lines, hyphenates words and continues a
-table on further pages. Ligatures, small capitals and joined scripts such as
-Arabic need [`shape_with`](crate::document::DocumentBuilder::shape_with).
+table on further pages. Ligatures, small capitals, joined scripts such as
+Arabic, and letters with accents or vowel signs of their own need
+[`shape_with`](crate::document::DocumentBuilder::shape_with):
+
+```rust
+use telchar::document::{DocumentBuilder, PageBuilder, Rect};
+use telchar::fonts::Shaping;
+
+# fn main() -> telchar::Result<()> {
+# let program = include_bytes!("../../../tests/fixtures/fonts/Inter-Regular.ttf");
+let mut doc = DocumentBuilder::new();
+let font = doc.add_font(&program[..])?;
+let mut page = PageBuilder::new(Rect::a4());
+// The font has no letter q with a dot below, but it says where the dot belongs.
+let text = doc.shape_with(font, "q\u{323}", &Shaping::default())?;
+page.draw_shaped_text(&mut doc, font, 24.0, 72.0, 700.0, &text)?;
+# Ok(())
+# }
+```
 
 # Drawing and images
 

@@ -164,6 +164,7 @@ impl Type3Entry {
             single_byte: true,
             replacements: Vec::new(),
             reversed_words: Vec::new(),
+            offsets: Vec::new(),
             spaces: crate::text::spaces(text.chars()),
         })
     }

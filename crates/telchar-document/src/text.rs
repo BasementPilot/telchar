@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 use telchar_filters::flate_stream;
-use telchar_fonts::{Cff, Font, Outlines, Shaping, subset};
+use telchar_fonts::{Cff, Font, Outlines, Placement, Shaping, subset};
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, PdfString, Result, Stream};
 
 /// A font registered with a [`crate::DocumentBuilder`].
@@ -34,6 +34,11 @@ pub struct ShapedText {
     /// Kerning after each glyph in glyph space units (negative tightens);
     /// shown as `TJ` adjustments.
     pub kerning: Vec<f64>,
+    /// How far each glyph is moved to the right and up in glyph space,
+    /// without effect on the glyphs after it, as for marks on letters. Empty
+    /// if none is. Glyphs are moved up with the text rise (9.3.7), for which
+    /// the font size of [`ContentBuilder::font`] counts.
+    pub offsets: Vec<(f64, f64)>,
     /// Whether this is for vertical writing. Such text needs the font
     /// resource from [`crate::DocumentBuilder::vertical_font_object`].
     pub vertical: bool,
@@ -91,10 +96,12 @@ impl ShapedText {
     }
 
     /// The text without kerning, for operators that cannot show it
-    /// ([`ContentBuilder::show_next_line`]).
+    /// ([`ContentBuilder::show_next_line`]). Marks are then where their own
+    /// metrics put them.
     #[must_use]
     pub fn without_kerning(mut self) -> Self {
         self.kerning.fill(0.0);
+        self.offsets.clear();
         self
     }
 
@@ -110,6 +117,11 @@ impl ShapedText {
     #[must_use]
     pub fn is_kerned(&self) -> bool {
         self.kerning.iter().any(|&k| k != 0.0)
+    }
+
+    /// How far a glyph is moved to the right and up.
+    fn offset(&self, glyph: usize) -> (f64, f64) {
+        self.offsets.get(glyph).copied().unwrap_or_default()
     }
 
     /// Width, or height of vertical text, in text space units for font size `size`, ignoring character
@@ -304,6 +316,7 @@ impl EmbeddedFont {
             codes,
             advances,
             kerning,
+            offsets: Vec::new(),
             vertical: false,
             single_byte: self.simple,
             replacements: Vec::new(),
@@ -331,6 +344,7 @@ impl EmbeddedFont {
             codes,
             advances,
             kerning,
+            offsets: Vec::new(),
             vertical: true,
             single_byte: false,
             replacements: Vec::new(),
@@ -353,7 +367,8 @@ impl EmbeddedFont {
         if vertical {
             self.require_vertical()?;
         }
-        let mut run = self.font.shape(text, shaping)?;
+        let without_kerning = shaping.clone().with_feature(b"kern", 0).with_feature(b"vkrn", 0);
+        let mut run = self.font.shape(text, if kern { shaping } else { &without_kerning })?;
         // Vertical text runs down in every script; other text is shown from
         // left to right.
         let backwards = run.right_to_left && !vertical;
@@ -363,6 +378,7 @@ impl EmbeddedFont {
         let (mut replacements, mut reversed_words) = (Vec::new(), Vec::new());
         let mut word = 0;
         let (mut glyphs, mut codes, mut spaces) = (Vec::new(), Vec::new(), Vec::new());
+        let mut placements: Vec<Placement> = Vec::new();
         for cluster in &run.clusters {
             let part = text.get(cluster.text.clone()).unwrap_or_default();
             let start = glyphs.len();
@@ -378,14 +394,19 @@ impl EmbeddedFont {
                 codes.push(code);
                 Ok(())
             };
-            // Further glyphs of a cluster stand for nothing (WORD JOINER).
-            let parts = |i: usize| if i == 0 { part } else { "\u{2060}" };
+            // Glyphs that stand for nothing have a WORD JOINER.
+            let parts = |i: usize| match cluster.characters.get(i) {
+                Some(own) if !own.is_empty() => own.as_str(),
+                _ => "\u{2060}",
+            };
             if backwards {
                 cluster.glyphs.iter().enumerate().rev().try_for_each(|(i, &g)| add(g, parts(i)))?;
+                placements.extend(cluster.placements.iter().rev());
             } else {
                 cluster.glyphs.iter().enumerate().try_for_each(|(i, &g)| add(g, parts(i)))?;
+                placements.extend(&cluster.placements);
             }
-            if cluster.glyphs.len() > 1 && !backwards {
+            if cluster.characters.concat() != part && !backwards {
                 replacements.push((start..glyphs.len(), part.to_owned()));
             }
             // White space is only at the ends of strings (14.8.2.5.3). At
@@ -400,31 +421,32 @@ impl EmbeddedFont {
             reversed_words.retain(|w| !w.is_empty());
             reversed_words.reverse();
         }
-        let wants = |tag: &[u8; 4]| kern && !shaping.features.contains(&(*tag, 0));
-        let (advances, kerning) = if vertical {
-            let advances = glyphs.iter().map(|&g| self.glyph_height(g)).collect();
-            (advances, self.vertical_kerning_for(&glyphs, wants(b"vkrn")))
-        } else {
-            let advances = glyphs.iter().map(|&g| self.glyph_width(g)).collect();
-            // Pairs are in the order of the text.
-            let kerning = if backwards {
-                glyphs.reverse();
-                let mut kerning = self.kerning_for(&glyphs, wants(b"kern"));
-                glyphs.reverse();
-                // What follows a glyph in the text is now before it.
-                kerning.reverse();
-                kerning.rotate_left(1);
-                kerning
-            } else {
-                self.kerning_for(&glyphs, wants(b"kern"))
-            };
-            (advances, kerning)
-        };
+        let scale = self.scale();
+        let units = |value: i32| round3(f64::from(value) * scale);
+        // Glyphs move by their widths; the rest is kerning.
+        let natural = |g: u16| if vertical { self.font.vertical_advance(g) } else { self.font.advance(g) };
+        let mut kerning: Vec<f64> =
+            glyphs.iter().zip(&placements).map(|(&g, at)| units(at.advance - i32::from(natural(g)))).collect();
+        let advances = glyphs.iter().map(|&g| if vertical { self.glyph_height(g) } else { self.glyph_width(g) });
+        let advances = advances.collect();
+        let mut offsets: Vec<(f64, f64)> = placements.iter().map(|at| (units(at.x), units(at.y))).collect();
+        // Letters that only move along the line are kerned on both sides.
+        for i in 1..offsets.len() {
+            if !placements[i].is_attached && offsets[i].1 == 0.0 {
+                let (x, _) = std::mem::take(&mut offsets[i]);
+                kerning[i - 1] = round3(kerning[i - 1] + x);
+                kerning[i] = round3(kerning[i] - x);
+            }
+        }
+        if offsets.iter().all(|&offset| offset == (0.0, 0.0)) {
+            offsets.clear();
+        }
         Ok(ShapedText {
             glyphs,
             codes,
             advances,
             kerning,
+            offsets,
             vertical,
             single_byte: self.simple,
             replacements,
@@ -802,6 +824,7 @@ impl ContentBuilder {
         self.name(font);
         self.raw(b" ");
         self.op(&[size], "Tf");
+        self.font_size = Some(size);
         self
     }
 
@@ -844,6 +867,7 @@ impl ContentBuilder {
     /// `Ts`: text rise (9.3.7).
     pub fn text_rise(&mut self, rise: f64) -> &mut Self {
         self.op(&[rise], "Ts");
+        self.rise = rise;
         self
     }
 
@@ -878,7 +902,8 @@ impl ContentBuilder {
 
     /// Shows shaped text (9.4.3): `Tj`, or `TJ` when the text is kerned
     /// (a kerning value k becomes the TJ number -k). Vertical text needs a
-    /// font for vertical writing.
+    /// font for vertical writing. Glyphs that are moved up or down, such as
+    /// marks, are shown with the text rise (`Ts`), which is then as before.
     pub fn show(&mut self, text: &ShapedText) -> &mut Self {
         // The numbers are subtracted from the position, which moves down in
         // vertical text.
@@ -912,6 +937,9 @@ impl ContentBuilder {
         if text.is_kerned() {
             self.fail(format!("{operator} cannot show kerned text; use T* and TJ, or text without kerning (9.4.3)"));
         }
+        if !text.offsets.is_empty() {
+            self.fail(format!("{operator} cannot move single glyphs; use T* and TJ, or text without kerning (9.4.3)"));
+        }
         if !text.replacements.is_empty() || !text.reversed_words.is_empty() {
             self.fail(format!("{operator} cannot show marked content; use T* and Tj for this text (14.6)"));
         }
@@ -923,7 +951,10 @@ impl ContentBuilder {
 
     /// `TJ`: shows glyphs with individual position adjustments. `adjust[i]`
     /// (in thousandths of a text space unit, subtracted from the position,
-    /// 9.4.3) is applied after glyph `i`.
+    /// 9.4.3) is applied after glyph `i`. It replaces the kerning, which for
+    /// text with marks also takes back their widths, so begin with the
+    /// negative values of [`ShapedText::kerning`] there. The glyphs are moved by
+    /// [`ShapedText::offsets`] in addition.
     pub fn show_adjusted(&mut self, text: &ShapedText, adjust: &[f64]) -> &mut Self {
         self.show_parts(text, adjust)
     }
@@ -933,6 +964,22 @@ impl ContentBuilder {
         if !text.reversed_words.is_empty() {
             return self.show_reversed(text, adjust);
         }
+        let moved;
+        let adjust = if text.offsets.is_empty() {
+            adjust
+        } else {
+            if !self.can_move_glyphs(text) {
+                return self;
+            }
+            // A glyph that is moved begins elsewhere, and the next one does
+            // not.
+            let after = |i: usize| {
+                let step = text.offset(i + 1).0 - text.offset(i).0;
+                round3(adjust.get(i).copied().unwrap_or(0.0) - step)
+            };
+            moved = (0..text.codes.len()).map(after).collect::<Vec<f64>>();
+            &moved
+        };
         let mut at = 0;
         for (range, replacement) in &text.replacements {
             if range.start < at || range.end > text.codes.len() || range.is_empty() {
@@ -948,6 +995,32 @@ impl ContentBuilder {
             self.show_range(text, adjust, at..text.codes.len());
         }
         self
+    }
+
+    /// Whether single glyphs of a text can be moved in the current state.
+    fn can_move_glyphs(&mut self, text: &ShapedText) -> bool {
+        if text.offsets.len() != text.codes.len() || text.vertical {
+            self.fail("the offsets of shaped text shall be those of all its glyphs, and horizontal");
+            return false;
+        }
+        // Spacing would separate a letter from its mark.
+        let is_moved = |i: usize| text.offset(i) != (0.0, 0.0);
+        let after_space = || text.single_byte && text.spaces.iter().any(|&i| is_moved(i + 1));
+        if self.spacing[0] || self.spacing[1] && after_space() {
+            self.fail("character spacing cannot apply to text with marks on letters; use show_adjusted");
+            return false;
+        }
+        if self.font_size.is_none() && text.offsets.iter().any(|offset| offset.1 != 0.0) {
+            self.fail("the marks of a text need the font size; choose the font first (9.3.1)");
+            return false;
+        }
+        true
+    }
+
+    /// Sets the text rise for a glyph that is moved up by `height` in glyph
+    /// space.
+    fn raise(&mut self, rise: f64, height: f64) {
+        self.op(&[rise + height / 1000.0 * self.font_size.unwrap_or(0.0)], "Ts");
     }
 
     /// Shows words from right to left in the order of reading, each from its
@@ -970,6 +1043,9 @@ impl ContentBuilder {
             return self
                 .fail_with("character and word spacing cannot apply to text from right to left; use show_adjusted");
         }
+        if !text.offsets.is_empty() && !self.can_move_glyphs(text) {
+            return self;
+        }
         self.require_text("TJ");
         let adjust_after = |i: usize| adjust.get(i).copied().unwrap_or(0.0);
         // The left ends of the glyphs, and the right end of the text.
@@ -978,7 +1054,8 @@ impl ContentBuilder {
             edges.push(edges[i] + advance - adjust_after(i));
         }
         self.begin_marked_content(&Name::from_static("ReversedChars"), None);
-        let mut pen = 0.0;
+        let (mut pen, mut height) = (0.0, 0.0);
+        let rise = self.rise;
         let move_to = |items: &mut Vec<Object>, pen: f64, to: f64| {
             let distance = round3(pen - to);
             if distance != 0.0 {
@@ -991,15 +1068,24 @@ impl ContentBuilder {
         for word in &text.reversed_words {
             let mut end = word.end;
             while end > word.start {
-                let start = (word.start..end - 1).rev().find(|&i| adjust_after(i) != 0.0).map_or(word.start, |i| i + 1);
+                let is_end = |&i: &usize| adjust_after(i) != 0.0 || text.offset(i) != text.offset(i + 1);
+                let start = (word.start..end - 1).rev().find(is_end).map_or(word.start, |i| i + 1);
+                let (x, y) = text.offset(start);
+                if y != height {
+                    self.raise(rise, y);
+                    height = y;
+                }
                 let mut items: Vec<Object> = Vec::new();
-                move_to(&mut items, pen, edges[start]);
+                move_to(&mut items, pen, edges[start] + x);
                 items.push(Object::String(text.string(&text.codes[start..end])));
                 self.object(&Object::Array(items));
                 self.raw(b" TJ\n");
-                pen = edges[end - 1] + text.advances[end - 1];
+                pen = edges[end - 1] + x + text.advances[end - 1];
                 end = start;
             }
+        }
+        if height != 0.0 {
+            self.raise(rise, 0.0);
         }
         let mut items = Vec::new();
         move_to(&mut items, pen, edges[text.codes.len()]);
@@ -1031,8 +1117,18 @@ impl ContentBuilder {
         }
         self.require_text("TJ");
         let mut items = Vec::new();
+        if range.start == 0 && text.offset(0).0 != 0.0 {
+            items.push(crate::geometry::number(-text.offset(0).0));
+        }
         let mut run: Vec<u16> = Vec::new();
+        let (rise, mut height) = (self.rise, 0.0);
         for (i, g) in codes.iter().enumerate() {
+            let y = text.offset(range.start + i).1;
+            if y != height {
+                self.show_items(text, &mut items, &mut run);
+                self.raise(rise, y);
+                height = y;
+            }
             run.push(*g);
             let a = adjust.get(i).copied().unwrap_or(0.0);
             if a != 0.0 {
@@ -1040,11 +1136,21 @@ impl ContentBuilder {
                 items.push(crate::geometry::number(round3(a)));
             }
         }
-        if !run.is_empty() {
-            items.push(Object::String(text.string(&run)));
+        self.show_items(text, &mut items, &mut run);
+        if height != 0.0 {
+            self.raise(rise, 0.0);
         }
-        self.object(&Object::Array(items));
-        self.raw(b" TJ\n");
+    }
+
+    /// `TJ` with the strings and numbers so far.
+    fn show_items(&mut self, text: &ShapedText, items: &mut Vec<Object>, run: &mut Vec<u16>) {
+        if !run.is_empty() {
+            items.push(Object::String(text.string(&std::mem::take(run))));
+        }
+        if !items.is_empty() {
+            self.object(&Object::Array(std::mem::take(items)));
+            self.raw(b" TJ\n");
+        }
     }
 
     /// Whether a text object is open.
@@ -1097,6 +1203,7 @@ mod tests {
             codes: vec![1, 2, 3],
             advances: vec![500.0; 3],
             kerning: vec![0.0; 3],
+            offsets: Vec::new(),
             vertical: false,
             single_byte: false,
             replacements: Vec::new(),

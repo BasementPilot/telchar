@@ -1,5 +1,5 @@
-"""Generates TelcharTestVF.ttf, TelcharTestVF.otf, TelcharTestType1.pfb and
-TelcharTestLayout.ttf in tests/fixtures/fonts/ (development tool).
+"""Generates TelcharTestVF.ttf, TelcharTestVF.otf, TelcharTestType1.pfb,
+TelcharTestLayout.ttf and TelcharTestMarks.ttf in tests/fixtures/fonts/ (development tool).
 
 Fonts created from scratch for Telchar's tests (no third-party font data).
 Requires fontTools.
@@ -7,14 +7,15 @@ Requires fontTools.
 The two variable fonts have the axes wght (100 to 900, with an avar table)
 and wdth (50 to 100) and the same letters, with the outlines in glyf and gvar,
 and in CFF2. Kerning and the metrics of the font vary, too, and bold text gets
-another x (feature rvrn).
+another x (feature rvrn). The ring is a mark on the O, higher in bold text.
 
 The Type 1 font uses subroutines, flex, hint replacement, seac, sbw, div and an
 encoding of its own.
 
 The layout font has boxes as glyphs, all with different widths, and rules for
 ligatures, contextual and chosen alternates, languages, the forms of Arabic
-letters, and kerning for vertical writing.
+letters, and kerning for vertical writing. The marks font has rules for
+positions of all types.
 """
 import io
 import os
@@ -141,7 +142,9 @@ def master(stem, scale, kern, cubic):
     fb.setupPost()
     addOpenTypeFeaturesFromString(fb.font, f"""
         languagesystem DFLT dflt;
-        feature kern {{ pos V O {kern}; pos [V Vring] [I x] {kern // 2}; }} kern;""")
+        feature kern {{ pos V O {kern}; pos [V Vring] [I x] {kern // 2}; }} kern;
+        markClass ring <anchor 180 500> @TOP;
+        feature mark {{ pos base O <anchor {round(350 * scale)} {700 + stem}> mark @TOP; }} mark;""")
     # varLib needs fonts that have been compiled.
     data = io.BytesIO()
     fb.font.save(data)
@@ -311,7 +314,7 @@ def layout():
         } GDEF;
         feature ccmp {
             sub a acutecomb by aacute;
-            # Not applied, because the place of the mark is not known.
+            # Not applied, because the font has no rules for the places of marks.
             sub aacute by a acutecomb;
         } ccmp;
         feature locl {
@@ -344,7 +347,7 @@ def layout():
         feature smcp { sub a by a.sc; } smcp;
         feature ss01 { rsub l x' by x.rev; } ss01;
         feature vert { sub stop by stop.vert; } vert;
-        feature kern { pos a b -50; pos f_i a -30; pos beh.init lam_alef.fina -20; } kern;
+        feature kern { pos a b -50; pos f_i a -30; pos beh.init lam_alef.fina <-20 0 -20 0>; } kern;
         feature vkrn { pos one <0 0 0 -80> stop.vert <0 0 0 0>; } vkrn;
         """.replace("feature calt {", "lookup AFTER { sub b by b.after; } AFTER;\n        feature calt {"))
     fb.font.recalcTimestamp = False
@@ -354,7 +357,109 @@ def layout():
     print(path, os.path.getsize(path))
 
 
+def marks():
+    """Positions of all types (GPOS): marks, cursive joins and kerning. The
+    places of the anchors are round numbers, so that tests can state them."""
+    characters = {
+        " ": "space", "a": "a", "b": "b", "d": "d", "o": "o", "V": "V", "x": "x", "\u00e9": "eacute", "e": "e",
+        "\u0301": "acutecomb", "\u0302": "circumflexcomb", "\u0323": "dotbelowcomb",
+        "\u0627": "alef", "\u0628": "beh", "\u0644": "lam", "\u0631": "reh", "\u0646": "noon", "\u064A": "yeh",
+        "\u0649": "alefMaksura", "\u064E": "fatha", "\u0650": "kasra", "\u0651": "shadda",
+        "\u05E9": "shin", "\u05C1": "shindot", "\u05B8": "qamats",
+        "\u0E19": "no", "\u0E49": "maitho", "\u0E4D": "nikhahit", "\u0E32": "saraaa", "\u0E33": "saraam",
+    }
+    names = list(characters.values()) + ["a_b", "lam_alef", "shadda_fatha", "dotlessd"]
+    combining = ["acutecomb", "circumflexcomb", "dotbelowcomb", "fatha", "kasra", "shadda", "shindot", "qamats", "maitho",
+                 "nikhahit", "shadda_fatha"]
+    order = [".notdef"] + names
+    shapes, metrics = {}, {}
+    for name in order:
+        pen = TTGlyphPen(None)
+        # A mark has a width of its own, which GPOS takes away.
+        width, left, bottom, top = (200, 50, 500, 600) if name in combining else (500, 50, 0, 450)
+        if name != "space":
+            for i, (x, y) in enumerate([(left, bottom), (left, top), (width - 50, top), (width - 50, bottom)]):
+                pen.lineTo((x, y)) if i else pen.moveTo((x, y))
+            pen.closePath()
+        shapes[name] = pen.glyph()
+        metrics[name] = (width, left)
+    metrics["a_b"] = (1000, 50)
+    fb = FontBuilder(1000, isTTF=True)
+    fb.setupGlyphOrder(order)
+    fb.setupCharacterMap({ord(c): name for c, name in characters.items()})
+    fb.setupGlyf(shapes)
+    fb.setupHorizontalMetrics(metrics)
+    fb.setupHorizontalHeader(ascent=880, descent=-120)
+    fb.setupNameTable({"familyName": "Telchar Test Marks", "styleName": "Regular", "psName": "TelcharTestMarks",
+                       "copyright": "Generated for Telchar tests; no restrictions"})
+    fb.setupOS2(sTypoAscender=880, sTypoDescender=-120, usWinAscent=880, usWinDescent=120, fsType=0, version=4)
+    fb.setupPost()
+    letters = " ".join(n for n in names if n not in combining + ["space", "a_b", "lam_alef"])
+    addOpenTypeFeaturesFromString(fb.font, f"""
+        languagesystem DFLT dflt;
+        languagesystem latn dflt;
+        languagesystem arab dflt;
+        languagesystem hebr dflt;
+        languagesystem thai dflt;
+        table GDEF {{
+            GlyphClassDef [space {letters}], [a_b lam_alef], [{" ".join(combining)}], ;
+        }} GDEF;
+        markClass [acutecomb circumflexcomb fatha shadda shadda_fatha shindot maitho nikhahit] <anchor 100 500> @TOP;
+        markClass [dotbelowcomb kasra qamats] <anchor 100 600> @BOTTOM;
+        feature ccmp {{
+            sub d by dotlessd acutecomb;
+            sub shadda fatha by shadda_fatha;
+        }} ccmp;
+        feature rlig {{ lookupflag IgnoreMarks; sub lam alef by lam_alef; }} rlig;
+        feature liga {{ lookupflag IgnoreMarks; sub a b by a_b; }} liga;
+        feature mark {{
+            lookup LETTERS {{
+                pos base [a b d dotlessd o e V] <anchor 250 450> mark @TOP <anchor 250 0> mark @BOTTOM;
+                pos base x <anchor 200 700> mark @TOP <anchor 300 -50> mark @BOTTOM;
+                pos base [beh lam alef reh noon yeh shin no] <anchor 260 480> mark @TOP <anchor 240 -20> mark @BOTTOM;
+            }} LETTERS;
+            lookup LIGATURES {{
+                pos ligature a_b <anchor 250 450> mark @TOP <anchor 250 0> mark @BOTTOM
+                    ligComponent <anchor 750 460> mark @TOP <anchor 750 10> mark @BOTTOM;
+                pos ligature lam_alef <anchor 400 450> mark @TOP <anchor 400 0> mark @BOTTOM
+                    ligComponent <anchor 100 470> mark @TOP <anchor NULL> mark @BOTTOM;
+            }} LIGATURES;
+        }} mark;
+        feature mkmk {{
+            lookup ABOVE {{
+                lookupflag MarkAttachmentType @TOP;
+                pos mark [acutecomb circumflexcomb fatha shadda nikhahit maitho] <anchor 110 620> mark @TOP;
+            }} ABOVE;
+            lookup BELOW {{
+                lookupflag MarkAttachmentType @BOTTOM;
+                pos mark dotbelowcomb <anchor 100 480> mark @BOTTOM;
+            }} BELOW;
+        }} mkmk;
+        feature curs {{
+            lookupflag RightToLeft IgnoreMarks;
+            pos cursive noon <anchor 480 100> <anchor 20 0>;
+            pos cursive yeh <anchor 470 200> <anchor 30 50>;
+            pos cursive alefMaksura <anchor 490 60> <anchor NULL>;
+        }} curs;
+        lookup LOWER {{ pos o <0 -30 0 0>; }} LOWER;
+        feature kern {{
+            lookupflag IgnoreMarks;
+            pos V o -80;
+            pos [V o] [x a] -40;
+            pos reh beh <-60 0 -60 0>;
+            pos V' V' lookup LOWER;
+            pos b o' lookup LOWER;
+        }} kern;
+        """)
+    fb.font.recalcTimestamp = False
+    fb.font["head"].created = fb.font["head"].modified = 3_800_000_000
+    path = OUT + "TelcharTestMarks.ttf"
+    fb.save(path)
+    print(path, os.path.getsize(path))
+
+
 layout()
+marks()
 variable(False)
 variable(True)
 type1()

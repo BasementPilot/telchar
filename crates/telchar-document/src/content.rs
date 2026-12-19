@@ -276,6 +276,10 @@ pub(crate) struct Mark {
     pub(crate) depth: usize,
 }
 
+/// What is restored with the graphics state: whether there is character and word
+/// spacing, the font size and the text rise.
+type TextState = ([bool; 2], Option<f64>, f64);
+
 /// Builds a content stream. Errors (invalid values, unbalanced `q`/`Q`,
 /// unpainted paths) are collected and reported by [`ContentBuilder::finish`].
 #[derive(Debug, Clone, Default)]
@@ -289,7 +293,10 @@ pub struct ContentBuilder {
     pub(crate) spaces: PaintSpaces,
     /// Whether character and word spacing are not 0.
     pub(crate) spacing: [bool; 2],
-    space_stack: Vec<(PaintSpaces, [bool; 2])>,
+    /// The font size, once a font was chosen, and the text rise.
+    pub(crate) font_size: Option<f64>,
+    pub(crate) rise: f64,
+    space_stack: Vec<(PaintSpaces, TextState)>,
     uncolored: bool,
 }
 
@@ -388,7 +395,7 @@ impl ContentBuilder {
     pub fn save(&mut self) -> &mut Self {
         if self.graphics_state_op("q") {
             self.q_depth += 1;
-            self.space_stack.push((self.spaces.clone(), self.spacing));
+            self.space_stack.push((self.spaces.clone(), (self.spacing, self.font_size, self.rise)));
             self.op(&[], "q");
         }
         self
@@ -405,7 +412,7 @@ impl ContentBuilder {
             self.fail("marked-content sequences and q/Q shall be properly nested (14.6.1, with errata)");
         } else {
             self.q_depth -= 1;
-            (self.spaces, self.spacing) = self.space_stack.pop().unwrap_or_default();
+            (self.spaces, (self.spacing, self.font_size, self.rise)) = self.space_stack.pop().unwrap_or_default();
             self.op(&[], "Q");
         }
         self

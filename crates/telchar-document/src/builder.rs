@@ -945,7 +945,8 @@ impl DocumentBuilder {
     /// Characters the font does not cover are an error. Pair kerning is
     /// applied unless disabled with [`DocumentBuilder::set_kerning`].
     ///
-    /// Every character has its own glyph; for ligatures and others, use
+    /// Every character has its own glyph; for ligatures and others, and for
+    /// marks that have to be placed, use
     /// [`DocumentBuilder::shape_with`].
     pub fn shape(&mut self, font: FontId, text: &str) -> Result<ShapedText> {
         let kern = self.kerning;
@@ -957,7 +958,8 @@ impl DocumentBuilder {
 
     /// Maps `text` to glyphs with the substitutions of the font, such as
     /// ligatures, contextual alternates and the forms of Arabic letters, and
-    /// marks them for embedding. The text is a run with one direction. Text
+    /// marks them for embedding. Accents, vowel signs and other marks get the
+    /// places that the font defines. The text is a run with one direction. Text
     /// from right to left is marked as `ReversedChars` (14.8.2.5.3).
     ///
     /// ```

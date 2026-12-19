@@ -908,6 +908,14 @@ impl Font {
         self.kerning.pair(left, right)
     }
 
+    /// The kerning without that of the table GPOS.
+    pub(crate) fn older_kerning(&self) -> std::borrow::Cow<'_, Kerning> {
+        if self.kerning.is_from_positions() {
+            return std::borrow::Cow::Owned(Kerning::load(None, self.table(b"kern"), &Store::default()));
+        }
+        std::borrow::Cow::Borrowed(&self.kerning)
+    }
+
     /// Pair kerning adjustment for vertical writing, from the GPOS feature
     /// `vkrn`: how much further (or less, if negative) the second glyph is
     /// below the first; 0 when none.

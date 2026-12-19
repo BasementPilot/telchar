@@ -7,6 +7,29 @@ What users of Telchar notice. The format is that of
 
 ## [Unreleased]
 
+### Added
+
+- `shape_with` places accents, vowel signs and other marks by the rules of the
+  font (OpenType GPOS): on letters, on ligatures and on other marks, for example
+  in Arabic, Hebrew, Thai and Vietnamese. Cursive letters meet each other, and
+  kerning goes across marks. `ShapedText::offsets` has the places, and
+  `Cluster::placements` of `telchar-fonts`.
+- A character that a font does not have is made from a letter and marks, if the
+  font has those.
+- `is_combining_mark` in `telchar-fonts`.
+
+### Changed
+
+- `ShapedText` has the new field `offsets`, and `Cluster` has `placements` and
+  `characters`. Programs that build these types themselves need to set them.
+- Text with marks cannot be shown with character spacing, or before a font is
+  chosen; both are errors.
+
+### Fixed
+
+- Text of pages: a mark above or below a letter no longer ends a word or a line.
+- Kerning that a font has only for other scripts is not applied by `shape_with`.
+
 ## [0.1.1] - 2026-12-18
 
 ### Changed

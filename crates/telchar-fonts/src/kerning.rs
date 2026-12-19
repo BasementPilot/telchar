@@ -16,6 +16,8 @@ pub struct Kerning {
     pairs: BTreeMap<(u16, u16), i16>,
     /// Format 2 (class-based) subtables, in lookup order.
     class_tables: Vec<ClassPairs>,
+    /// Whether the pairs come from the table GPOS.
+    from_positions: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -79,6 +81,12 @@ impl Kerning {
         self.pairs.is_empty() && self.class_tables.is_empty()
     }
 
+    /// Whether the pairs come from the table GPOS, which says for which scripts
+    /// they are.
+    pub(crate) fn is_from_positions(&self) -> bool {
+        self.from_positions
+    }
+
     /// Adds pairs whose glyphs are known.
     pub(crate) fn add_pairs(&mut self, pairs: impl IntoIterator<Item = ((u16, u16), i16)>) {
         self.pairs.extend(pairs);
@@ -93,6 +101,7 @@ impl Kerning {
             if k.load_gpos(g, store).is_err() {
                 k = Self::default();
             }
+            k.from_positions = !k.is_empty();
         }
         if k.is_empty()
             && let Some(t) = kern

@@ -1,5 +1,5 @@
 //! Writes a page with instances of a variable font, ligatures and other
-//! features, simple fonts, a Type 1 font, and text from right to left:
+//! features, simple fonts, a Type 1 font, marks, and text from right to left:
 //! `cargo run -p telchar --example typography`.
 
 use telchar::document::{DocumentBuilder, PageBuilder, Rect, ShapedText};
@@ -70,6 +70,16 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     for (font, text) in [(type1, "ÉIEIO"), (layout, "affi baba"), (layout, "بببلا با")] {
         let shaped = doc.shape_with(font, text, &Shaping::default())?;
         y = line(&mut page, doc.font_object(font)?, 24.0, y, &shaped);
+    }
+
+    // Marks have the places that the font defines for them: also two above each
+    // other, and on letters for which there is no glyph with the mark.
+    let text = doc.shape_with(regular, "x\u{301} q\u{323} M\u{302}\u{301} T\u{308}o", &Shaping::default())?;
+    y = line(&mut page, doc.font_object(regular)?, 24.0, y, &text);
+    let marks = doc.add_font(read("TelcharTestMarks.ttf")?)?;
+    for text in ["x\u{301}\u{323}\u{302} ab\u{301}", "بَب لَا"] {
+        let shaped = doc.shape_with(marks, text, &Shaping::default())?;
+        y = line(&mut page, doc.font_object(marks)?, 24.0, y, &shaped);
     }
 
     doc.add_page(page)?;
