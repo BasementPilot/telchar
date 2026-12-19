@@ -101,7 +101,11 @@ pub(crate) struct Glyph {
 
 impl GlyphFont {
     pub(crate) fn read(file: &PdfFile<'_>, dict: &Dictionary) -> Result<Self> {
-        let reader = FontReader { file, dict };
+        Self::with_reader(&FontReader::new(file, dict))
+    }
+
+    pub(crate) fn with_reader(reader: &FontReader<'_, '_>) -> Result<Self> {
+        let FontReader { file, dict, .. } = reader;
         let mut unicode = to_unicode(file, dict).unwrap_or_default();
         let per_thousand = Matrix::scale(0.001, 0.001);
         match dict.get_name("Subtype").map(Name::as_bytes) {
@@ -113,15 +117,15 @@ impl GlyphFont {
                 let kind = Kind::Simple(widths);
                 Ok(Self { kind, matrix: per_thousand, heights, boxes: BTreeMap::new(), descriptions: None, unicode })
             }
-            Some(b"Type3") => Self::type3(&reader, unicode),
+            Some(b"Type3") => Self::type3(reader, unicode),
             Some(b"Type0") => {
                 let cid_font = reader.cid_font()?;
                 let heights = reader.heights(&reader.dictionary(&cid_font, "FontDescriptor")?, (0.9, 0.25))?;
-                let map = CMap::read(&reader)?;
+                let map = CMap::read(reader)?;
                 let is_vertical = map.is_vertical;
                 let default = reader.get(&cid_font, "DW")?.as_number().unwrap_or(1000.0);
-                let vertical = is_vertical.then(|| vertical_metrics(&reader, &cid_font)).transpose()?;
-                let texts = map.texts(&reader, &cid_font)?;
+                let vertical = is_vertical.then(|| vertical_metrics(reader, &cid_font)).transpose()?;
+                let texts = map.texts(reader, &cid_font)?;
                 let kind = Kind::Composite { map, texts, widths: reader.cid_widths(&cid_font)?, default, vertical };
                 Ok(Self { kind, matrix: per_thousand, heights, boxes: BTreeMap::new(), descriptions: None, unicode })
             }

@@ -163,8 +163,8 @@ impl Document<'_> {
     /// codes have none.
     pub(crate) fn missing_glyphs(&self, uses: &Uses) -> Vec<(String, usize)> {
         let count = |used: &Use| {
-            let reader = FontReader { file: self.file(), dict: &used.dict };
-            let font = GlyphFont::read(self.file(), reader.dict).ok()?;
+            let reader = FontReader::new(self.file(), &used.dict);
+            let font = GlyphFont::with_reader(&reader).ok()?;
             let codes = self.codes(&reader, used, &font).ok()?.0;
             let missing = codes.values().filter(|c| c.glyph == Selected::Missing || c.is_not_defined).count();
             (missing > 0).then(|| (used.label(self), missing))
@@ -178,7 +178,7 @@ impl Document<'_> {
             if used.strings.is_empty() {
                 continue;
             }
-            let reader = FontReader { file: self.file(), dict: &used.dict };
+            let reader = FontReader::new(self.file(), &used.dict);
             let label = used.label(self);
             match used.dict.get_name("Subtype").map(Name::as_bytes) {
                 Some(b"Type0") => self.composite_font(&reader, used, &label, rules, push)?,
@@ -311,7 +311,7 @@ impl Document<'_> {
             push(FontRule::Unicode, format!("the ToUnicode CMap of {label} shall not map to U+0000, U+FEFF or U+FFFE"));
         }
         // Damaged CMaps and lists of widths have messages of their own.
-        let Ok(font) = GlyphFont::read(self.file(), reader.dict) else { return Ok(()) };
+        let Ok(font) = GlyphFont::with_reader(reader) else { return Ok(()) };
         let (codes, program) = self.codes(reader, used, &font)?;
         let (mut missing, mut undefined, mut different, mut vertical) = (0, 0, Vec::new(), 0);
         for (&code, shown) in &codes {

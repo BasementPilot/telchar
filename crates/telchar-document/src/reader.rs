@@ -2,9 +2,10 @@
 //! inherited attributes (7.7.3.4) and page content (7.8.2).
 
 use crate::content::{check_mark_nesting, check_nesting, parse_content};
-use crate::drawing::DrawnFont;
+use crate::drawing::{DrawnFont, RecentFonts};
 use crate::geometry::Rect;
 use crate::type3_check::sets_glyph_metrics;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use telchar_file::pki::envelope::Recipient;
@@ -68,6 +69,7 @@ pub struct Document<'a> {
     catalog: Dictionary,
     /// Fonts of a page that is not written, without objects.
     fonts: BTreeMap<ObjectId, Arc<DrawnFont>>,
+    pub(crate) recent_fonts: RefCell<RecentFonts>,
 }
 
 #[derive(Clone)]
@@ -101,7 +103,7 @@ impl<'a> Document<'a> {
     pub fn from_file(file: PdfFile<'a>) -> Result<Self> {
         let catalog_id = file.root()?;
         let catalog = file.get_dictionary(catalog_id)?;
-        Ok(Self { file, catalog_id, catalog, fonts: BTreeMap::new() })
+        Ok(Self { file, catalog_id, catalog, fonts: BTreeMap::new(), recent_fonts: RefCell::default() })
     }
 
     pub(crate) fn with_fonts(self, fonts: BTreeMap<ObjectId, Arc<DrawnFont>>) -> Self {

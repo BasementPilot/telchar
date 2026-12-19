@@ -122,7 +122,7 @@ impl Visitor for Rules<'_, '_> {
         if dict.get_name("Subtype").is_some_and(|s| *s == "Type3") {
             return;
         }
-        let reader = FontReader { file: self.doc.file(), dict };
+        let reader = FontReader::new(self.doc.file(), dict);
         let is_composite = dict.get_name("Subtype").is_some_and(|s| *s == "Type0");
         let owner = if is_composite { reader.cid_font().unwrap_or_default() } else { dict.clone() };
         if reader.dictionary(&owner, "FontDescriptor").is_ok_and(|d| is_embedded(&d)) {

@@ -5,16 +5,17 @@
 use crate::color::ColorSpace;
 use crate::decode::decode_damaged_with;
 use crate::field_font::FontReader;
-use crate::font_program::{FontProgram, Selected, embedded};
+use crate::font_program::{FontProgram, Selected};
 use crate::geometry::Rect;
 use crate::glyph_font::{GlyphDescriptions, GlyphFont};
 use crate::reader::Document;
 use crate::redact_image::{Samples, color_space, plain_image, size};
 use crate::rewrite::Rewrite;
 use crate::structure::err;
+use std::sync::Arc;
 use telchar_fonts::{EmbeddedOutlines, Outline};
 use telchar_images::{read_sample, row_bytes};
-use telchar_syntax::{Dictionary, Error, ErrorKind, Object, Result, Stream};
+use telchar_syntax::{Dictionary, Error, ErrorKind, Object, ObjectId, Result, Stream};
 
 /// The largest image that is decoded, in bytes.
 const MAX_IMAGE: usize = 1 << 29;
@@ -27,6 +28,38 @@ pub struct DrawnFont {
     glyphs: GlyphFont,
     program: FontProgram,
     outlines: Option<EmbeddedOutlines>,
+}
+
+/// The fonts of a document that were read last.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RecentFonts {
+    /// Those that were used last are at the end.
+    fonts: Vec<(ObjectId, Arc<DrawnFont>)>,
+}
+
+impl RecentFonts {
+    /// Most files have fewer fonts, and subsets of less than 100 kilobytes.
+    const MAX_FONTS: usize = 128;
+    const MAX_BYTES: usize = 32 << 20;
+
+    fn get(&mut self, id: ObjectId) -> Option<Arc<DrawnFont>> {
+        let at = self.fonts.iter().rposition(|(other, _)| *other == id)?;
+        let found = self.fonts.remove(at);
+        let font = Arc::clone(&found.1);
+        self.fonts.push(found);
+        Some(font)
+    }
+
+    fn insert(&mut self, id: ObjectId, font: Arc<DrawnFont>) {
+        self.fonts.push((id, font));
+        let mut bytes = 0;
+        let fits = |(_, font): &&(ObjectId, Arc<DrawnFont>)| {
+            bytes += font.outlines.as_ref().map_or(0, EmbeddedOutlines::size);
+            bytes <= Self::MAX_BYTES
+        };
+        let kept = self.fonts.iter().rev().take(Self::MAX_FONTS).take_while(fits).count();
+        self.fonts.drain(..self.fonts.len() - kept);
+    }
 }
 
 /// The first glyph of a string, for font size 1.
@@ -52,6 +85,20 @@ pub struct DrawnGlyph {
     pub glyph: Option<u16>,
 }
 
+impl Document<'_> {
+    /// The font with this object identifier, for drawing. The document keeps
+    /// the fonts that were used last, so that each is read only once for many
+    /// pages.
+    pub fn drawn_font(&self, id: ObjectId) -> Result<Arc<DrawnFont>> {
+        if let Some(font) = self.recent_fonts.borrow_mut().get(id) {
+            return Ok(font);
+        }
+        let font = Arc::new(DrawnFont::read(self, &self.file().get_dictionary(id)?)?);
+        self.recent_fonts.borrow_mut().insert(id, Arc::clone(&font));
+        Ok(font)
+    }
+}
+
 impl DrawnFont {
     /// How its codes become glyphs and characters.
     pub(crate) fn glyphs(&self) -> &GlyphFont {
@@ -60,18 +107,16 @@ impl DrawnFont {
 
     /// Reads a font dictionary.
     pub fn read(doc: &Document<'_>, dict: &Dictionary) -> Result<Self> {
-        let reader = FontReader { file: doc.file(), dict };
+        let reader = FontReader::new(doc.file(), dict);
         let subtype = reader.get(dict, "Subtype")?;
-        let font = if subtype.as_name().is_some_and(|s| *s == "Type0") { reader.cid_font()? } else { dict.clone() };
-        let descriptor = reader.dictionary(&font, "FontDescriptor")?;
         let name = reader.get(dict, "BaseFont")?;
         let name = name.as_name().map(|n| String::from_utf8_lossy(n.as_bytes()).into_owned()).unwrap_or_default();
         Ok(Self {
             name,
             is_type3: subtype.as_name().is_some_and(|s| *s == "Type3"),
-            glyphs: GlyphFont::read(doc.file(), dict)?,
+            glyphs: GlyphFont::with_reader(&reader)?,
             program: FontProgram::read(doc, &reader)?,
-            outlines: embedded(doc, &descriptor).and_then(|data| EmbeddedOutlines::parse(&data).ok()),
+            outlines: reader.outlines(),
         })
     }
 

@@ -17,6 +17,8 @@ What users of Telchar notice. The format is that of
 - A character that a font does not have is made from a letter and marks, if the
   font has those.
 - `is_combining_mark` in `telchar-fonts`.
+- `Document::drawn_font` reads a font for drawing and keeps it for other pages.
+  `EmbeddedProgram::outlines` and `EmbeddedOutlines::size` in `telchar-fonts`.
 
 ### Changed
 
@@ -24,6 +26,9 @@ What users of Telchar notice. The format is that of
   `characters`. Programs that build these types themselves need to set them.
 - Text with marks cannot be shown with character spacing, or before a font is
   chosen; both are errors.
+- Drawing pages with `render_page` is faster, by up to a quarter for pages
+  of text: fonts are read once for a document, and in about two thirds of the
+  time.
 
 ### Fixed
 

@@ -5,9 +5,10 @@ use crate::field_font::{FontReader, differences, glyph_character};
 use crate::reader::Document;
 use crate::simple_font::win_ansi_read;
 use crate::standard_fonts as tables;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, OnceLock};
 use telchar_fonts::{EmbeddedProgram, glyph_name};
-use telchar_syntax::{Dictionary, IndirectBody, Name, Object, Result};
+use telchar_syntax::{IndirectBody, Name, Object, Result};
 
 /// What Mac OS has besides `MacRomanEncoding` (Table 113).
 const MAC_OS: [(&str, u8); 15] = [
@@ -55,7 +56,7 @@ enum Kind {
 /// A font of an existing file with its program.
 #[derive(Debug)]
 pub(crate) struct FontProgram {
-    pub(crate) program: Option<EmbeddedProgram>,
+    pub(crate) program: Option<Arc<EmbeddedProgram>>,
     /// The names of the glyphs of the codes of a simple font. `None` if they
     /// are not known.
     pub(crate) names: Option<BTreeMap<u8, String>>,
@@ -68,7 +69,7 @@ impl FontProgram {
         let font = if composite { reader.cid_font()? } else { reader.dict.clone() };
         let descriptor = reader.dictionary(&font, "FontDescriptor")?;
         // Damaged programs say nothing.
-        let program = embedded(doc, &descriptor).and_then(|data| EmbeddedProgram::parse(&data).ok());
+        let program = reader.program();
         if composite {
             let map = reader.get(&font, "CIDToGIDMap")?;
             let map = match map.as_reference().map(|id| reader.file.get(id)).transpose()?.flatten() {
@@ -79,7 +80,7 @@ impl FontProgram {
             return Ok(Self { program, names: None, kind: Kind::Composite(map, is_index) });
         }
         let true_type = font.get_name("Subtype").is_some_and(|s| *s == "TrueType");
-        let names = code_names(reader, program.as_ref(), true_type)?;
+        let names = code_names(reader, program.as_deref(), true_type)?;
         let symbolic = reader.get(&descriptor, "Flags")?.as_integer().unwrap_or(0) & 4 != 0;
         let by_name = !symbolic || reader.get(reader.dict, "Encoding")?.as_name().is_some();
         let glyphs = (0..=255u8).map(|code| {
@@ -120,15 +121,6 @@ impl FontProgram {
     }
 }
 
-/// The data of the embedded font program.
-pub(crate) fn embedded(doc: &Document<'_>, descriptor: &Dictionary) -> Option<Vec<u8>> {
-    let id = ["FontFile", "FontFile2", "FontFile3"].iter().find_map(|key| descriptor.get_reference(key))?;
-    match doc.file().get(id) {
-        Ok(Some(IndirectBody::Stream(stream))) => doc.stream_data(&stream).ok(),
-        _ => None,
-    }
-}
-
 /// The name of the glyph for a character of the standard Latin set. No-break
 /// spaces and soft hyphens have the names of the characters that they look
 /// like (Annex D.2, notes 5 and 6).
@@ -138,8 +130,15 @@ fn name_of(c: char) -> String {
         '\u{AD}' => '-',
         _ => c,
     };
-    let standard = tables::GLYPH_NAMES.iter().find(|&&(_, other)| other == c);
-    standard.map_or_else(|| glyph_name::name_of(c.encode_utf8(&mut [0; 4])), |(name, _)| (*name).to_owned())
+    static NAMES: OnceLock<HashMap<char, &str>> = OnceLock::new();
+    let names = NAMES.get_or_init(|| {
+        let mut names = HashMap::new();
+        for &(name, c) in tables::GLYPH_NAMES {
+            names.entry(c).or_insert(name);
+        }
+        names
+    });
+    names.get(&c).map_or_else(|| glyph_name::name_of(c.encode_utf8(&mut [0; 4])), |name| (*name).to_owned())
 }
 
 /// The names of the glyphs of all codes of a simple font (9.6.5.2, 9.6.5.4).

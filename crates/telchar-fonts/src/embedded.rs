@@ -7,6 +7,7 @@ use crate::font::{Font, parse_cmap_subtable};
 use crate::outline::Outline;
 use crate::reader::{Reader, font_error};
 use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, OnceLock};
 use telchar_syntax::Result;
 
 /// An embedded font program, as far as it is necessary to find glyphs and
@@ -16,7 +17,10 @@ pub struct EmbeddedProgram {
     num_glyphs: u16,
     /// The widths of the glyphs in thousandths of the font size; `None` if
     /// the glyph is damaged.
-    widths: Vec<Option<f64>>,
+    widths: OnceLock<Vec<Option<f64>>>,
+    /// The CFF program, which the widths and outlines are read from, and the
+    /// scale of its widths.
+    cff: Option<(Arc<[u8]>, f64)>,
     /// `cmap` subtables by platform and encoding.
     subtables: BTreeMap<(u16, u16), BTreeMap<u32, u16>>,
     names: HashMap<String, u16>,
@@ -70,12 +74,7 @@ impl EmbeddedProgram {
         let cff = Cff::parse(data)?;
         let scale = cff.facts()?.matrix.map_or(1.0, |m| m[0] * 1000.0);
         let num_glyphs = cff.num_glyphs();
-        let mut out = Self {
-            num_glyphs,
-            widths: (0..num_glyphs).map(|g| cff.width(g).ok().map(|w| w * scale)).collect(),
-            is_cff: true,
-            ..Self::default()
-        };
+        let mut out = Self { num_glyphs, cff: Some((data.into(), scale)), is_cff: true, ..Self::default() };
         if cff.is_cid_keyed() {
             out.cids = Some(cff.charset()?.into_iter().zip(0..).collect());
         } else {
@@ -104,7 +103,7 @@ impl EmbeddedProgram {
         }
         widths.resize(usize::from(num_glyphs), widths.last().copied().flatten());
         let names = table(b"post").and_then(|post| post_names(post).ok()).unwrap_or_default();
-        Ok(Self { num_glyphs, widths, names, ..Self::default() })
+        Ok(Self { num_glyphs, widths: widths.into(), names, ..Self::default() })
     }
 
     /// The number of glyphs.
@@ -122,7 +121,24 @@ impl EmbeddedProgram {
     /// The width of a glyph in thousandths of the font size.
     #[must_use]
     pub fn width(&self, glyph: u16) -> Option<f64> {
-        *self.widths.get(usize::from(glyph))?
+        // CFF has no table of widths: every glyph has to be interpreted. Most
+        // programs that show text use the widths of the PDF file.
+        let widths = self.widths.get_or_init(|| {
+            let cff = self.cff.as_ref().and_then(|(data, scale)| Some((Cff::parse(data).ok()?, scale)));
+            let width = |(cff, scale): &(Cff<'_>, &f64), g| cff.width(g).ok().map(|w| w * **scale);
+            cff.iter().flat_map(|cff| (0..self.num_glyphs).map(move |g| width(cff, g))).collect()
+        });
+        *widths.get(usize::from(glyph))?
+    }
+
+    /// The outlines of the program, which was read from `data`. This is
+    /// [`EmbeddedOutlines::parse`] without reading CFF and Type 1 programs
+    /// again.
+    pub fn outlines(&self, data: &[u8]) -> Result<EmbeddedOutlines> {
+        match &self.cff {
+            Some((cff, _)) => Ok(EmbeddedOutlines { source: Source::Cff(Arc::clone(cff)) }),
+            None => EmbeddedOutlines::parse(data),
+        }
     }
 
     /// The advance of a glyph in vertical writing, downwards, and the height
@@ -195,7 +211,7 @@ pub struct EmbeddedOutlines {
 
 #[derive(Debug, Clone)]
 enum Source {
-    Cff(Vec<u8>),
+    Cff(Arc<[u8]>),
     TrueType { glyf: Vec<u8>, loca: Vec<usize>, units: f64 },
 }
 
@@ -228,7 +244,16 @@ impl EmbeddedOutlines {
 
     fn of_cff(data: &[u8]) -> Result<Self> {
         Cff::parse(data)?;
-        Ok(Self { source: Source::Cff(data.to_vec()) })
+        Ok(Self { source: Source::Cff(data.into()) })
+    }
+
+    /// How many bytes of the program are kept in memory, without small tables.
+    #[must_use]
+    pub fn size(&self) -> usize {
+        match &self.source {
+            Source::Cff(data) => data.len(),
+            Source::TrueType { glyf, loca, .. } => glyf.len() + size_of_val(loca.as_slice()),
+        }
     }
 
     /// The outlines of glyphs for font size 1. `None` if a glyph does not

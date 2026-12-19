@@ -5,11 +5,10 @@ use crate::content::Operation;
 use crate::content_use::{CMYK, Devices, GRAY, NONE, Visitor, profile_devices};
 use crate::field_font::FontReader;
 use crate::font_check::{FontRule, FontRules, UnicodeRule, Uses};
-use crate::font_program::{FontProgram, embedded};
+use crate::font_program::FontProgram;
 use crate::pdfa::{Findings, PRIVATE_USE, PdfaLevel, TEXT, has_private_use};
 use crate::reader::{Document, PageInfo};
 use std::collections::BTreeSet;
-use telchar_fonts::embedded::EmbeddedProgram;
 use telchar_syntax::{Dictionary, IndirectBody, Name, Object, ObjectId, Result, decode_text_string};
 
 const COLOR: &str = "PDF/A colour";
@@ -119,7 +118,7 @@ impl Document<'_> {
         };
         self.check_fonts(&fonts, font_rules, &mut |_: FontRule, message| found.add(FONTS, message))?;
         for used in &fonts.list {
-            let reader = FontReader { file: self.file(), dict: &used.dict };
+            let reader = FontReader::new(self.file(), &used.dict);
             self.pdfa_font(&reader, &used.label(self), level, found)?;
         }
         Ok(())
@@ -197,8 +196,7 @@ impl Document<'_> {
         is_composite: bool,
         found: &mut Findings,
     ) -> Result<()> {
-        let program = embedded(self, descriptor).and_then(|data| EmbeddedProgram::parse(&data).ok());
-        let Some(program) = program else { return Ok(()) };
+        let Some(program) = reader.program() else { return Ok(()) };
         if let (false, Object::String(list)) = (is_composite, reader.get(descriptor, "CharSet")?) {
             let names: BTreeSet<&[u8]> =
                 list.as_bytes().split(|b| *b == b'/').skip(1).map(<[u8]>::trim_ascii).collect();

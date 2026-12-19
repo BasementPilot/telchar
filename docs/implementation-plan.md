@@ -160,13 +160,17 @@ text, pictures and assembled pages of the same files again: differences that rem
 does not read output intents of pages, takes ZapfDingbats codes as letters) or from documented choices (gray as black
 ink of a CMYK output intent, images enlarged without `Interpolate` are not smoothed).
 
-### Done: drawing whole pages faster. Next: reading fonts
+### Done: drawing whole pages faster, and reading fonts
 
 Measured in December 2026 with the first 300 pages of the PDF 2.0 standard at 96 dpi, on one core: the pictures of
 glyphs are now kept (ADR 0034), so that a `Preview` needs 14 ms for a page instead of 31 ms (median 9 ms instead of
-28 ms); MuPDF needs 8 ms and PDFium 5 ms. `render_page` needs 34 ms instead of 45 ms, because it begins with nothing and
-reads the fonts of every page again: programs that draw many pages should use one `Preview`. To try: reading only the
-glyphs of a font that a page shows. Several pages can be drawn at the same time if each thread opens the document
+28 ms); MuPDF needs 8 ms and PDFium 5 ms. `render_page` needed 34 ms instead of 45 ms, because it began with nothing and
+read the fonts of every page again. Now a `Document` keeps its fonts (up to 128 fonts or 32 MiB), their programs are
+decoded once instead of up to three times, and CFF glyphs are no longer interpreted for widths that nobody asks for: 60
+pages of the standard need 26 ms each instead of 33 ms, and reading a font takes about two thirds of the time
+(`font_times`, an example of `telchar-render`; the pictures of 658 files are the same as before). What remains is mostly
+decompression of the programs, and the pictures of glyphs, which only `Preview` keeps: programs that draw many pages
+should still use one. Several pages can be drawn at the same time if each thread opens the document
 itself (8 times as fast with 16 threads on 8 cores).
 
 ### Where M49 and M50 come from: a comparison with OpenPDF 4

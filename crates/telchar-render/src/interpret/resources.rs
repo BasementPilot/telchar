@@ -254,7 +254,10 @@ impl Interpreter<'_, '_, '_> {
             None => {
                 let font = match unwritten {
                     Some(font) => font,
-                    None => Arc::new(DrawnFont::read(self.doc, &self.dictionary(object)?)?),
+                    None => match id {
+                        Some(id) => self.doc.drawn_font(id)?,
+                        None => Arc::new(DrawnFont::read(self.doc, &self.dictionary(object)?)?),
+                    },
                 };
                 let substitute = if font.is_embedded() || font.is_type3() { None } else { self.substitute(&font) };
                 Rc::new(LoadedFont { font, outlines: RefCell::default(), operations: RefCell::default(), substitute })

@@ -298,3 +298,24 @@ fn damaged_character_tables_do_not_take_long() {
     assert!(EmbeddedProgram::parse(&damaged).unwrap().subtable(3, 1).is_none());
     assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
 }
+
+#[test]
+fn programs_with_outlines() {
+    for name in ["Inter-Regular.ttf", "TelcharTestCFF.otf", "TelcharTestCID.otf", "TelcharTestType1.pfb"] {
+        let program = data(name);
+        let read = EmbeddedProgram::parse(&program).unwrap();
+        let (outlines, again) = (read.outlines(&program).unwrap(), EmbeddedOutlines::parse(&program).unwrap());
+        assert_eq!(outlines.get(&[0, 1, 2, u16::MAX]), again.get(&[0, 1, 2, u16::MAX]), "{name}");
+        assert!(outlines.size() > 0 && outlines.size() == again.size());
+        // The widths are those of the font.
+        let font = Font::parse(program).unwrap();
+        let scale = 1000.0 / f64::from(font.metrics().units_per_em);
+        for glyph in 0..read.num_glyphs().min(50) {
+            assert!(
+                (read.width(glyph).unwrap() - f64::from(font.advance(glyph)) * scale).abs() < 1.0,
+                "{name} {glyph}"
+            );
+        }
+        assert_eq!(read.width(read.num_glyphs()), None);
+    }
+}

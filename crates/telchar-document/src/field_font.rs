@@ -16,10 +16,11 @@ use crate::simple_font::{SimpleFont, win_ansi_read};
 use crate::standard_fonts as tables;
 use crate::structure::err;
 use crate::text::{EmbeddedFont, FontId, base_font_name, round3};
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, OnceLock};
 use telchar_file::PdfFile;
-use telchar_fonts::{EmbeddedProgram, Font};
+use telchar_fonts::{EmbeddedOutlines, EmbeddedProgram, Font};
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, PdfString, Result};
 
 /// A font for the text of form fields, see
@@ -243,13 +244,16 @@ pub(crate) fn is_symbol(name: &str) -> bool {
 /// have the characters of Latin text and of the font Symbol.
 pub(crate) fn glyph_character(name: &[u8]) -> Option<char> {
     let name = std::str::from_utf8(name).ok()?;
-    if let Some(&(_, c)) = tables::GLYPH_NAMES.iter().find(|(n, _)| *n == name) {
-        return Some(c);
-    }
-    if let Some(&(.., c, _)) = tables::SYMBOL.iter().find(|(_, n, ..)| *n == name) {
-        return Some(c);
-    }
-    telchar_fonts::glyph_name::character(name)
+    static NAMES: OnceLock<HashMap<&str, char>> = OnceLock::new();
+    let names = NAMES.get_or_init(|| {
+        let mut names = HashMap::new();
+        let symbols = tables::SYMBOL.iter().map(|&(_, name, c, _)| (name, c));
+        for (name, c) in tables::GLYPH_NAMES.iter().copied().chain(symbols) {
+            names.entry(name).or_insert(c);
+        }
+        names
+    });
+    names.get(name).copied().or_else(|| telchar_fonts::glyph_name::character(name))
 }
 
 /// The widths of all single-byte codes, and the ascent and descent.
@@ -259,9 +263,51 @@ pub(crate) type CodeWidths = (Vec<Option<f64>>, (f64, f64));
 pub(crate) struct FontReader<'r, 'a> {
     pub(crate) file: &'r PdfFile<'a>,
     pub(crate) dict: &'r Dictionary,
+    program: OnceCell<Option<ProgramData>>,
+}
+
+/// The program that a font embeds (9.9).
+struct ProgramData {
+    data: Vec<u8>,
+    /// `None` if it is damaged.
+    program: Option<Arc<EmbeddedProgram>>,
+}
+
+impl<'r, 'a> FontReader<'r, 'a> {
+    pub(crate) fn new(file: &'r PdfFile<'a>, dict: &'r Dictionary) -> Self {
+        Self { file, dict, program: OnceCell::new() }
+    }
 }
 
 impl FontReader<'_, '_> {
+    /// The embedded program is read once, because that takes most of the
+    /// time. Damaged data count as missing.
+    fn program_data(&self) -> Option<&ProgramData> {
+        let read = || {
+            let is_composite = self.dict.get_name("Subtype").is_some_and(|s| *s == "Type0");
+            let cid_font = if is_composite { Some(self.cid_font().ok()?) } else { None };
+            let descriptor = self.dictionary(cid_font.as_ref().unwrap_or(self.dict), "FontDescriptor").ok()?;
+            let id = ["FontFile", "FontFile2", "FontFile3"].iter().find_map(|key| descriptor.get_reference(key))?;
+            let Ok(Some(IndirectBody::Stream(stream))) = self.file.get(id) else { return None };
+            let data = decode_with(self.file, &stream).ok()?;
+            let program = EmbeddedProgram::parse(&data).ok().map(Arc::new);
+            Some(ProgramData { data, program })
+        };
+        self.program.get_or_init(read).as_ref()
+    }
+
+    /// The embedded program, if there is one that is not damaged.
+    pub(crate) fn program(&self) -> Option<Arc<EmbeddedProgram>> {
+        self.program_data()?.program.clone()
+    }
+
+    /// The outlines of the embedded program. They can be there even if
+    /// other parts of it are damaged.
+    pub(crate) fn outlines(&self) -> Option<EmbeddedOutlines> {
+        let ProgramData { data, program } = self.program_data()?;
+        program.as_ref().map_or_else(|| EmbeddedOutlines::parse(data), |program| program.outlines(data)).ok()
+    }
+
     pub(crate) fn get(&self, dict: &Dictionary, key: &str) -> Result<Object> {
         dict.get(key).map_or(Ok(Object::Null), |o| self.file.resolve(o))
     }
@@ -310,13 +356,14 @@ impl FontReader<'_, '_> {
             _ => self.get(&dict, "BaseEncoding")?,
         };
         let descriptor = self.dictionary(self.dict, "FontDescriptor")?;
-        let program = ["FontFile", "FontFile2", "FontFile3"].iter().find_map(|key| descriptor.get_reference(key));
+        let has_program =
+            ["FontFile", "FontFile2", "FontFile3"].iter().any(|key| descriptor.get_reference(key).is_some());
         let is_true_type = self.dict.get_name("Subtype").is_some_and(|s| *s == "TrueType");
         let is_symbolic = self.get(&descriptor, "Flags")?.as_integer().unwrap_or(0) & 4 != 0;
         let mut symbols = symbol_font(&self.base_name()?.0);
         // Encodings for Latin text do not make sense for the standard symbol
         // fonts, but an embedded font can have one.
-        if program.is_some() && base.as_name().is_some() && !(is_true_type && is_symbolic) {
+        if has_program && base.as_name().is_some() && !(is_true_type && is_symbolic) {
             symbols = None;
         }
         let text = |name: &str| {
@@ -325,10 +372,7 @@ impl FontReader<'_, '_> {
             character.map(String::from).or_else(|| telchar_fonts::glyph_name::text(name)).filter(|t| !t.is_empty())
         };
         let table = |table: &[(u8, char)]| table.iter().map(|&(code, c)| (code, c.into())).collect();
-        let own = match program {
-            Some(id) if !is_true_type && base.as_name().is_none() => self.program_names(id)?,
-            _ => None,
-        };
+        let own = if !is_true_type && base.as_name().is_none() { self.program_names() } else { None };
         let mut map: BTreeMap<u8, String> = match (own, symbols, base.as_name().map(Name::as_bytes)) {
             (Some(names), ..) => names.iter().filter_map(|(code, name)| Some((*code, text(name)?))).collect(),
             (None, Some(symbols), _) => symbols.iter().map(|&(code, _, c, _)| (code, c.into())).collect(),
@@ -357,12 +401,10 @@ impl FontReader<'_, '_> {
 
     /// The encoding that is built into the program of a Type 1 font. Damaged
     /// programs say nothing.
-    fn program_names(&self, program: ObjectId) -> Result<Option<BTreeMap<u8, String>>> {
-        let program = self.file.get(program)?;
-        let data = program.as_ref().and_then(|p| p.as_stream()).and_then(|s| decode_with(self.file, s).ok());
-        let program = data.and_then(|data| EmbeddedProgram::parse(&data).ok()).filter(EmbeddedProgram::is_cff);
-        let names = program.map(|p| p.encoding().into_iter().map(|(code, n)| (code, n.to_owned())).collect());
-        Ok(names.filter(|names: &BTreeMap<_, _>| !names.is_empty()))
+    fn program_names(&self) -> Option<BTreeMap<u8, String>> {
+        let program = self.program().filter(|program| program.is_cff())?;
+        let names = program.encoding().into_iter().map(|(code, n)| (code, n.to_owned())).collect();
+        Some(names).filter(|names: &BTreeMap<_, _>| !names.is_empty())
     }
 
     /// The widths of all codes of a simple font in glyph space, `None` for
@@ -568,7 +610,7 @@ fn symbol_width(symbols: Symbols, c: char) -> Option<f64> {
 
 /// Reads how to show text with a font of an existing file.
 pub(crate) fn read_font(file: &PdfFile<'_>, dict: &Dictionary) -> Result<TextFont> {
-    let reader = FontReader { file, dict };
+    let reader = FontReader::new(file, dict);
     match dict.get_name("Subtype").map(Name::as_bytes) {
         Some(b"Type1" | b"MMType1" | b"TrueType") => reader.simple(),
         Some(b"Type0") => reader.composite(),

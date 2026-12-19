@@ -2,7 +2,7 @@
 //! What programs need to draw pages: fonts (ISO 32000-2 9) and images (8.9).
 
 use std::sync::Arc;
-use telchar_document::{DocumentBuilder, ImageSource, PageBuilder, Rect};
+use telchar_document::{Document, DocumentBuilder, DrawnFont, ImageSource, PageBuilder, Rect};
 use telchar_syntax::{ErrorKind, IndirectBody, Object, Stream, parse_object};
 
 const INTER: &[u8] = include_bytes!("../../../tests/fixtures/fonts/Inter-Regular.ttf");
@@ -81,5 +81,30 @@ fn damaged_images() {
     assert_eq!(doc.decoded_image(&stream(huge, b"")).unwrap_err().kind, ErrorKind::LimitExceeded);
     for bad in ["<<>>", "<</Width -1/Height 1/ImageMask true>>", "<</Width 1/Height 1/BitsPerComponent 8>>"] {
         assert!(doc.decoded_image(&stream(bad, b"x")).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn documents_keep_fonts() {
+    let mut doc = DocumentBuilder::new();
+    let inter = doc.add_font(INTER).unwrap();
+    let mut page = PageBuilder::new(Rect::from_size(100.0, 100.0));
+    page.draw_text(&mut doc, inter, 10.0, 10.0, 10.0, "A").unwrap();
+    doc.add_page(page).unwrap();
+    let bytes = doc.finish().unwrap();
+    let doc = Document::open(&bytes).unwrap();
+    let page = &doc.pages().unwrap()[0];
+    let fonts = doc.file().resolve(page.resources.get("Font").unwrap()).unwrap();
+    let id = fonts.as_dictionary().unwrap().iter().next().unwrap().1.as_reference().unwrap();
+    let font = doc.drawn_font(id).unwrap();
+    assert!(Arc::ptr_eq(&font, &doc.drawn_font(id).unwrap()));
+    // It is the same as a font that is read again.
+    let read = DrawnFont::read(&doc, &doc.file().get_dictionary(id).unwrap()).unwrap();
+    let glyph = font.next(&[0, 1]).unwrap().unwrap();
+    assert_eq!(read.next(&[0, 1]).unwrap().unwrap(), glyph);
+    assert_eq!(read.outlines(&[1, 2]), font.outlines(&[1, 2]));
+    // What is no font is an error every time.
+    for _ in 0..2 {
+        assert!(doc.drawn_font(page.id).is_err());
     }
 }
