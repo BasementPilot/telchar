@@ -15,7 +15,7 @@ PDF/A, PDF/UA, PDF/X and ZUGFeRD, as a library and on the command line. Fonts,
 compression, images and cryptography are part of it: there are **no third-party
 dependencies**.
 
-> **Status:** 0.2. Telchar is new and not widely used, its cryptography has not
+> **Status:** 0.3. Telchar is new and not widely used, its cryptography has not
 > been audited, and its API can still change. What cannot be done fails with a
 > clear error instead of a wrong result. [CONFORMANCE.md](CONFORMANCE.md) says
 > clause by clause what is done and what is not; Telchar does **not** claim
