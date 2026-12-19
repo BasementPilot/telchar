@@ -105,6 +105,11 @@ impl<'x> XmlReader<'x> {
         self.seen_root
     }
 
+    /// What has not been read yet.
+    pub(crate) fn rest(&self) -> &'x str {
+        self.rest
+    }
+
     /// The next part; `None` at the end of the document.
     pub(crate) fn next(&mut self) -> Result<Option<Token>> {
         let valid = if self.checked { Ok(()) } else { self.characters() };

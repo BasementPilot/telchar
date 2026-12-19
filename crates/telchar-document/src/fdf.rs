@@ -15,7 +15,8 @@
 //!
 //! [`Document::export_fields`], [`Document::export_annotations`],
 //! [`FormFiller::import`] and [`Annotator::import`] exchange the data with
-//! documents.
+//! documents. [`Fdf::parse_xfdf`] and [`Fdf::write_xfdf`] read and write the
+//! XML form of the data.
 //!
 //! [`Document::export_fields`]: crate::Document::export_fields
 //! [`Document::export_annotations`]: crate::Document::export_annotations
@@ -34,7 +35,7 @@ use telchar_file::{FdfFile, IncrementalUpdate, PdfFile, Version};
 use telchar_filters::flate_stream;
 use telchar_syntax::{
     Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, PdfString, Result, decode_text_string,
-    encode_text_string,
+    encode_text_string, read_text_string,
 };
 
 /// Upper bound on the depth of the field tree.
@@ -408,7 +409,8 @@ pub struct Fdf {
     /// `JavaScript`: programs.
     pub scripts: FdfScripts,
     /// The keys of entries that Telchar does not read, such as encrypted
-    /// FDF files within this one. They are not written.
+    /// FDF files within this one; in XFDF files, elements and attributes such
+    /// as `annots/link`. They are not written.
     pub ignored: Vec<String>,
     pub(crate) annotations: Vec<FdfAnnotation>,
     /// The objects to which the annotations refer.
@@ -793,7 +795,7 @@ fn stream_data(file: &FdfFile, object: &Object) -> Result<Option<Vec<u8>>> {
 }
 
 /// The name and the contents of a file specification.
-fn read_file(file: &FdfFile, object: &Object) -> Result<Option<(String, Option<Vec<u8>>)>> {
+pub(crate) fn read_file(file: &FdfFile, object: &Object) -> Result<Option<(String, Option<Vec<u8>>)>> {
     let spec = match file.resolve(object)? {
         Object::String(name) => return Ok(Some((file_name(name.as_bytes())?, None))),
         Object::Dictionary(spec) => spec,
@@ -990,9 +992,15 @@ fn read_annotations(file: &mut FdfFile, fdf: &Dictionary) -> Result<Vec<FdfAnnot
     };
     let mut out: Vec<FdfAnnotation> = Vec::with_capacity(items.len());
     for item in &items {
-        let Object::Dictionary(dict) = file.resolve(item)? else {
+        let Object::Dictionary(mut dict) = file.resolve(item)? else {
             return Err(err("an annotation shall be a dictionary (12.7.8.3.4)"));
         };
+        // Some programs write empty texts for what they do not know.
+        for key in ["NM", "IRT"] {
+            if text(file, &dict, key)?.is_some_and(|text| text.is_empty()) {
+                dict.remove(key.as_bytes());
+            }
+        }
         let id = match item.as_reference() {
             Some(id) => id,
             None => file.add(dict.clone())?,
@@ -1023,6 +1031,54 @@ fn read_annotations(file: &mut FdfFile, fdf: &Dictionary) -> Result<Vec<FdfAnnot
         }
     }
     Ok(out)
+}
+
+/// The entries of a dictionary in an FDF file that nobody used yet.
+pub(crate) struct Entries<'f> {
+    pub(crate) file: &'f FdfFile,
+    pub(crate) dict: Dictionary,
+}
+
+impl<'f> Entries<'f> {
+    pub(crate) fn new(file: &'f FdfFile, dict: Dictionary) -> Self {
+        Self { file, dict }
+    }
+
+    /// The value without removing it.
+    pub(crate) fn get(&self, key: &str) -> Option<Object> {
+        self.file.resolve(self.dict.get(key)?).ok()
+    }
+
+    /// Removes an entry if it has the right form.
+    pub(crate) fn take<T>(&mut self, key: &str, read: impl FnOnce(&Object) -> Option<T>) -> Option<T> {
+        let value = read(&self.get(key)?)?;
+        self.dict.remove(key.as_bytes());
+        Some(value)
+    }
+
+    pub(crate) fn numbers_of(&self, object: &Object) -> Option<Vec<f64>> {
+        let object = self.file.resolve(object).ok()?;
+        object.as_array()?.iter().map(|o| self.file.resolve(o).ok()?.as_number()).collect()
+    }
+
+    /// Like [`Entries::take`], for an array of numbers.
+    pub(crate) fn take_if<T>(&mut self, key: &str, read: impl FnOnce(Vec<f64>) -> Option<T>) -> Option<T> {
+        let value = read(self.numbers_of(self.dict.get(key)?)?)?;
+        self.dict.remove(key.as_bytes());
+        Some(value)
+    }
+
+    pub(crate) fn take_numbers(&mut self, key: &str) -> Option<Vec<f64>> {
+        self.take_if(key, Some)
+    }
+
+    pub(crate) fn take_text(&mut self, key: &str) -> Option<String> {
+        self.take(key, |o| if let Object::String(s) = o { Some(read_text_string(s.as_bytes())) } else { None })
+    }
+
+    pub(crate) fn take_name(&mut self, key: &str) -> Option<String> {
+        self.take(key, |o| Some(o.as_name()?.as_str()?.to_owned()))
+    }
 }
 
 /// Where copied objects go.

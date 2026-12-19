@@ -149,16 +149,17 @@ pub(crate) const GROUPS: [(&str, &[Command]); 4] = [
             ),
             command(
                 "export",
-                "<file> --output <new file.fdf>",
-                "write form data and annotations as FDF file",
-                "--output <new file.fdf>  the new file",
+                "<file> --output <new file>",
+                "write form data and annotations as FDF or XFDF file",
+                "--output <new file>  the new file: XFDF (XML) if its name ends with .xfdf",
             ),
             command(
                 "import",
-                "<file> <data.fdf> --output <new file> [--font <file>]",
-                "take over form data and annotations of an FDF file",
+                "<file> <data file> --output <new file> [--font <file>]",
+                "take over form data and annotations of an FDF or XFDF file",
                 "--output <new file>  the filled in form\n\
-                 --font <file>        for characters that the fonts of the form do not have",
+                 --font <file>        for characters that the fonts of the form do not have, and\n\
+                 \x20                    for text boxes and stamps without appearance",
             ),
         ],
     ),

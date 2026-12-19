@@ -7,6 +7,7 @@
 mod help;
 
 use std::io::Write;
+use std::path::Path;
 use std::process::ExitCode;
 use telchar::document::{AllowedChanges, SignatureKind, SignatureReport, TimeSource, VerificationOptions};
 use telchar::document::{
@@ -826,7 +827,14 @@ fn export(bytes: &[u8], access: &Access, output: Option<&str>) -> telchar::Resul
     let doc = access.open(bytes)?;
     let mut data = doc.export_fields(&FieldSelection::All)?;
     doc.export_annotations(&mut data, |_, _| true)?;
-    write_new(output, &data.write()?)
+    if !Path::new(output).extension().is_some_and(|e| e.eq_ignore_ascii_case("xfdf")) {
+        return write_new(output, &data.write()?);
+    }
+    let file = data.write_xfdf()?;
+    for what in file.left_out {
+        eprintln!("note: not in the XFDF file: {what}");
+    }
+    write_new(output, &file.bytes)
 }
 
 /// Applies the redaction annotations, and reports what was removed.
@@ -874,7 +882,8 @@ fn import(
         eprintln!("error: name the form data, and the new file with --output");
         return Ok(ExitCode::from(2));
     };
-    let mut data = Fdf::parse(&std::fs::read(data)?)?;
+    let data = std::fs::read(data)?;
+    let mut data = if Fdf::is_xfdf(&data) { Fdf::parse_xfdf(&data)? } else { Fdf::parse(&data)? };
     let mut bytes = bytes.to_vec();
     let doc = access.open(&bytes)?;
     if data.is_from(&doc) == Some(false) {
@@ -914,7 +923,15 @@ fn import(
     if !data.annotations().is_empty() {
         let doc = access.open(&bytes)?;
         let mut annotator = doc.annotate()?;
+        if let Some(font) = font {
+            let font = annotator.builder().add_font(std::fs::read(font)?)?;
+            annotator.set_text_font(font);
+        }
         let report = annotator.import(&data)?;
+        if !report.undrawn.is_empty() {
+            let hint = if font.is_none() { "; texts need --font" } else { "" };
+            eprintln!("note: annotations without an appearance: {}{hint}", report.undrawn.len());
+        }
         for name in report.skipped {
             eprintln!("note: the annotation {name} is there already");
         }

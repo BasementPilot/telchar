@@ -453,15 +453,18 @@ impl DocumentBuilder {
     /// The annotation dictionary (Tables 166 and 187) without `P`, with the
     /// form `own` as icon instead of the standard one.
     pub(crate) fn file_annotation(&mut self, annotation: &FileAttachment, own: Option<ObjectId>) -> Result<Dictionary> {
-        let icon = match own.or(self.known_icon(annotation.icon)) {
-            Some(form) => form,
-            None => {
-                let form = annotation.icon.form().write(self)?;
-                self.files.icons.push((annotation.icon, form));
-                form
-            }
-        };
+        let icon = own.map_or_else(|| self.icon_form(annotation.icon), Ok)?;
         self.file_look(annotation, icon)
+    }
+
+    /// The form XObject of an icon, which is drawn once.
+    pub(crate) fn icon_form(&mut self, icon: AttachmentIcon) -> Result<ObjectId> {
+        if let Some(form) = self.known_icon(icon) {
+            return Ok(form);
+        }
+        let form = icon.form().write(self)?;
+        self.files.icons.push((icon, form));
+        Ok(form)
     }
 
     /// The form XObject of an icon that was used before.
@@ -509,7 +512,7 @@ pub enum AttachmentIcon {
 }
 
 impl AttachmentIcon {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Graph => "Graph",
             Self::PushPin => "PushPin",

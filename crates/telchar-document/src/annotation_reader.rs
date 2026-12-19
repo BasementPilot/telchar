@@ -15,6 +15,7 @@ use crate::reader::{Document, PageInfo};
 use crate::rich_text::RichText;
 use crate::signature::AllowedChanges;
 use crate::structure::{Resolved, err};
+use crate::text::FontId;
 use std::collections::{BTreeMap, BTreeSet};
 use telchar_file::{Access, IncrementalUpdate, PdfFile, Random};
 use telchar_syntax::{Dictionary, Error, ErrorKind, Name, Object, ObjectId, PdfDate, Result, read_text_string};
@@ -288,6 +289,7 @@ impl Document<'_> {
             removed: BTreeSet::new(),
             tagged: Vec::new(),
             random: None,
+            text_font: None,
         })
     }
 
@@ -342,6 +344,8 @@ pub struct Annotator<'d, 'a> {
     /// structure element.
     pub(crate) tagged: Vec<(usize, ObjectId, ObjectId)>,
     random: Option<Random>,
+    /// For the text of imported annotations without appearance.
+    pub(crate) text_font: Option<FontId>,
 }
 
 impl std::fmt::Debug for Annotator<'_, '_> {
@@ -364,6 +368,14 @@ impl Annotator<'_, '_> {
     /// the operating system.
     pub fn set_random(&mut self, random: Random) -> &mut Self {
         self.random = Some(random);
+        self
+    }
+
+    /// The font for the text boxes, stamps and captions that
+    /// [`Annotator::import`] draws, from [`Annotator::builder`]. Its licence
+    /// shall permit editing, see [`DocumentBuilder::add_field_font`].
+    pub fn set_text_font(&mut self, font: FontId) -> &mut Self {
+        self.text_font = Some(font);
         self
     }
 

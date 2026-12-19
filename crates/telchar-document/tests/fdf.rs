@@ -421,6 +421,12 @@ fn annotations_of_other_programs() {
     assert!(error("<</Subtype/Text/Page 0>>").contains("Rect"));
     assert!(error("<</Subtype/Text/Page 0/Rect[0 0 9(x)]>>").contains("Rect"));
     assert!(error("<</Subtype/Text/Page 0/Rect[0 0 9 9]/IRT(q)>>").contains("does not exist"));
+    // Some programs write empty names.
+    let nameless = "<</Subtype/Text/Page 0/Rect[0 0 9 9]/NM()/IRT()>>";
+    let bytes = import(&format!("{nameless}{nameless}")).unwrap();
+    let result = Document::open(&bytes).unwrap();
+    let annotations = result.annotations(&result.pages().unwrap()[0]).unwrap();
+    assert!(annotations.len() == 2 && annotations.iter().all(|a| !a.dict.contains_key("NM") && a.has_appearance));
     let twice = "<</Subtype/Text/Page 0/Rect[0 0 9 9]/NM(n)>>";
     assert!(error(&format!("{twice}{twice}")).contains("two annotations"));
     assert_eq!(import("<</Subtype/Text/Page 1/Rect[0 0 9 9]>>").unwrap_err().kind, ErrorKind::InvalidDocument);

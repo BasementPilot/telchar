@@ -11,7 +11,7 @@ use crate::structure::err;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use telchar_file::Access;
-use telchar_syntax::{Error, IndirectBody, Name, Object, ObjectId, Result, encode_text_string};
+use telchar_syntax::{Dictionary, Error, IndirectBody, Name, Object, ObjectId, Result, encode_text_string};
 
 /// Types of annotations that FDF files shall not have (Table 246).
 const EXCLUDED: [&str; 6] = ["Link", "Movie", "Widget", "PrinterMark", "Screen", "TrapNet"];
@@ -38,6 +38,10 @@ pub struct ImportedAnnotations {
     /// The names of layers that the document does not have. What belongs to
     /// them is always visible.
     pub unknown_layers: Vec<String>,
+    /// Those of the new annotations that have no appearance, because the
+    /// file has none and Telchar cannot draw it. Viewers may show them
+    /// differently or not at all.
+    pub undrawn: Vec<AnnotationId>,
 }
 
 impl Document<'_> {
@@ -467,9 +471,13 @@ impl FormFiller<'_, '_> {
                 };
                 let object = match value {
                     FdfValue::State(state) if is_button => Object::Name(state.clone()),
-                    // Some programs write the state as text.
-                    FdfValue::Text(state) if is_button && !state.is_empty() => {
-                        Object::Name(Name::new(state.clone().into_bytes())?)
+                    // XFDF files and some programs write the state, or the
+                    // text that it stands for (Opt, Table 230).
+                    FdfValue::Text(text) if is_button && !text.is_empty() => {
+                        let options = button_options(self.document.file(), &field)?;
+                        let known = options.iter().find(|o| o.0.as_bytes() == text.as_bytes());
+                        let option = known.or_else(|| options.iter().find(|o| o.1 == *text && text != "Off"));
+                        Object::Name(option.map_or_else(|| Name::new(text.as_str()), |o| Ok(o.0.clone()))?)
                     }
                     FdfValue::Text(_) if is_button => Object::Null,
                     FdfValue::Text(text) if text.is_empty() => Object::Null,
@@ -520,15 +528,23 @@ fn option_list(options: &[String]) -> Object {
     Object::Array(options.iter().map(|text| encode_text_string(text).into()).collect())
 }
 
+/// Whether viewers need an appearance that is missing (12.5.2, Table 166).
+fn needs_appearance(fdf: &Fdf, dict: &Dictionary, subtype: &str) -> Result<bool> {
+    let appearances = dict.get("AP").map(|o| fdf.objects.resolve(o)).transpose()?;
+    let has_normal = appearances.as_ref().and_then(Object::as_dictionary).is_some_and(|ap| ap.contains_key("N"));
+    // States of other annotations are invisible (12.5.6.3).
+    Ok(!has_normal && !["Popup", "Projection"].contains(&subtype) && !dict.contains_key("StateModel"))
+}
+
 impl Annotator<'_, '_> {
     /// Adds the annotations of form data to the pages that they name.
     /// Annotations whose name is on the page already are skipped.
     ///
     /// Annotations get into the layers of the same names. Actions are not
-    /// taken over. Annotations
-    /// without an appearance get none; [`Document::check`] reports them in
-    /// PDF 2.0 files. Fails without any change if a page does not exist, or
-    /// a type of annotation is not allowed in FDF files.
+    /// taken over. Annotations without an appearance are drawn, as is usual
+    /// for XFDF files; those with text need a font for that, see
+    /// [`Annotator::set_text_font`]. Fails without any change if a page does
+    /// not exist, or a type of annotation is not allowed in FDF files.
     pub fn import(&mut self, fdf: &Fdf) -> Result<ImportedAnnotations> {
         let mut out = ImportedAnnotations::default();
         let mut on_pages: BTreeMap<usize, Vec<(String, Option<AnnotationId>)>> = BTreeMap::new();
@@ -601,6 +617,7 @@ impl Annotator<'_, '_> {
         for annotation in &new {
             numbers.insert(annotation.id, self.builder.reserve());
         }
+        let mut font = None;
         let layers = self.document.layers()?;
         for (id, body) in fdf.objects.iter() {
             let Some(group) = body.dictionary().filter(|d| d.has_type("OCG")) else { continue };
@@ -645,7 +662,21 @@ impl Annotator<'_, '_> {
                 }
             }
             let id = numbers[&annotation.id];
+            let entries = dict.clone();
             define_copy(&mut self.builder, id, dict.into(), &mut numbers, &source)?;
+            if needs_appearance(fdf, &entries, &annotation.subtype)? {
+                let has_text = match annotation.subtype.as_str() {
+                    "FreeText" | "Stamp" => true,
+                    "Line" => entries.get("Cap") == Some(&Object::Boolean(true)),
+                    _ => false,
+                };
+                if let (true, None, Some(text)) = (has_text, font, self.text_font) {
+                    font = Some((text, self.builder.add_field_font(text)?));
+                }
+                if !self.builder.draw_missing(&fdf.objects, &entries, &annotation.subtype, id, font)? {
+                    out.undrawn.push(AnnotationId::new(id));
+                }
+            }
             let parent = self.page_placeholder(annotation.page)?;
             let target = target.map(|target| match target {
                 Target::New(id) => numbers[&id],

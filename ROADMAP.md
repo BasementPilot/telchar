@@ -61,3 +61,4 @@ clause-level status.
 | M50 | Merging, splitting and reordering files; text of pages with positions | 7.7, 9.10 | Done (ADR 0038, 0039) |
 | M51 | Places of combining marks (GPOS) | 9.3.7, 9.4 | Done (ADR 0040) |
 | M52 | Barcodes (`telchar-barcodes`): QR Code, Data Matrix, GS1, Code 128, EAN, UPC, Code 39, ITF | 8.5 | Done (ADR 0041) |
+| M53 | Form data as XML (XFDF): fields and annotations | 12.7.8, ISO 19444-1 | Done without the text of ISO 19444-1 (ADR 0042) |

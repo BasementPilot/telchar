@@ -30,7 +30,7 @@ dependencies**.
 | Archiving and invoices | PDF/A-3 and PDF/A-4, ZUGFeRD and Factur-X |
 | Print | PDF/X-4, CMYK, spot colours, overprinting, output intents |
 | Reading | Text with positions, metadata, structure, forms, repair of damaged files |
-| Changing | Merging, splitting, filling in forms, annotating, redacting |
+| Changing | Merging, splitting, filling in forms, annotating, exchanging form data (FDF, XFDF), redacting |
 | Security | AES-256, signatures with time-stamps and long-term validation |
 | Drawing | Pages as pictures, proofs and plates |
 

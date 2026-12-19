@@ -562,7 +562,13 @@ impl DocumentBuilder {
 
     /// An appearance that composites `form` as a whole with this opacity and
     /// blend mode. Viewers ignore `CA` and `BM` if there is an appearance.
-    fn composited(&mut self, form: ObjectId, rect: Rect, opacity: f64, blend: BlendMode) -> Result<ObjectId> {
+    pub(crate) fn composited(
+        &mut self,
+        form: ObjectId,
+        rect: Rect,
+        opacity: f64,
+        blend: BlendMode,
+    ) -> Result<ObjectId> {
         if opacity >= 1.0 && blend == BlendMode::Normal {
             return Ok(form);
         }

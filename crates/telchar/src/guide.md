@@ -315,6 +315,41 @@ still be checked. The same holds for
 [`annotate`](crate::document::Document::annotate) and
 [`edit`](crate::document::Document::edit). New forms: example `forms.rs`.
 
+Values and comments can travel without the document, as FDF or XFDF (XML) file,
+for example between reviewers or into a database:
+
+```no_run
+use telchar::document::{Document, Fdf, FieldSelection};
+
+# fn main() -> telchar::Result<()> {
+let bytes = std::fs::read("filled.pdf")?;
+let doc = Document::open(&bytes)?;
+let mut data = doc.export_fields(&FieldSelection::All)?;
+doc.export_annotations(&mut data, |_page, _annotation| true)?;
+let file = data.write_xfdf()?;
+// What XFDF cannot have; data.write() makes an FDF file, which has it all.
+for what in &file.left_out {
+    println!("left out: {what}");
+}
+
+let empty = std::fs::read("form.pdf")?;
+let doc = Document::open(&empty)?;
+let data = Fdf::parse_xfdf(&file.bytes)?;
+let mut form = doc.fill_form()?;
+form.import(&data)?;
+let filled = form.finish()?;
+
+let doc = Document::open(&filled)?;
+let mut comments = doc.annotate()?;
+// XFDF files have no appearances, so text boxes are drawn with this font.
+let font = comments.builder().add_font(std::fs::read("font.ttf")?)?;
+comments.set_text_font(font);
+comments.import(&data)?;
+std::fs::write("commented.pdf", comments.finish()?)?;
+# Ok(())
+# }
+```
+
 # Encryption
 
 ```

@@ -22,6 +22,7 @@ pub mod annotation;
 mod annotation_check;
 pub mod annotation_path;
 pub mod annotation_reader;
+mod annotation_redraw;
 mod annotation_shapes;
 mod annotation_writer;
 mod appearance;
@@ -134,6 +135,9 @@ pub mod verify;
 pub mod view3d;
 pub mod wtpdf;
 mod wtpdf_table;
+pub mod xfdf;
+mod xfdf_annotation;
+mod xfdf_object;
 mod xml;
 pub mod xmp;
 mod xmp_schema;
@@ -276,5 +280,6 @@ pub use view3d::{
     Lighting, Matrix3D, Node3D, Point3D, Projection3D, RenderMode, RenderStyle, View3D, ViewTarget,
 };
 pub use wtpdf::WtpdfLevel;
+pub use xfdf::XfdfFile;
 pub use xmp::{Xmp, XmpItem, XmpProperty, XmpValue};
 pub use xmp_schema::{XmpCategory, XmpPropertyDescription, XmpSchema, XmpTypeDescription};

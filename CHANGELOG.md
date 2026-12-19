@@ -23,6 +23,11 @@ What users of Telchar notice. The format is that of
   areas, in any colour or pattern.
 - QR codes with room for a logo (`QrOptions::logo_percent`), which stay
   readable, and with corners in another colour (`Barcode::split_finders`).
+- XFDF, the XML form of form data: `Fdf::parse_xfdf` and `Fdf::write_xfdf` for
+  fields and annotations. The commands `export` and `import` use it too, for
+  files with the extension `.xfdf` and by the content.
+- `Annotator::set_text_font`: the font for imported text boxes and stamps that
+  have no appearance, and `ImportedAnnotations::undrawn`: what was not drawn.
 - `Document::drawn_font` reads a font for drawing and keeps it for other pages.
   `EmbeddedProgram::outlines` and `EmbeddedOutlines::size` in `telchar-fonts`.
 
@@ -30,6 +35,9 @@ What users of Telchar notice. The format is that of
 
 - `ShapedText` has the new field `offsets`, and `Cluster` has `placements` and
   `characters`. Programs that build these types themselves need to set them.
+- `Annotator::import` draws annotations that have no appearance in the form data.
+- A check box or radio button in form data can also have the text that a state
+  stands for.
 - Text with marks cannot be shown with character spacing, or before a font is
   chosen; both are errors.
 - Drawing pages with `render_page` is faster, by up to a quarter for pages
