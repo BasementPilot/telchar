@@ -93,3 +93,18 @@ fn values_of_options_are_not_calls_for_help() {
     let (code, _, errors) = telchar(&["info", "missing.pdf", "--password", "--help"]);
     assert!(code == 2 && errors.contains("cannot read missing.pdf"), "{errors}");
 }
+
+#[test]
+fn parts_of_pdfua() {
+    let file = |name| format!("{}/../../examples/output/{name}", env!("CARGO_MANIFEST_DIR"));
+    for (name, claimed, other) in [("pdfa3.pdf", "1", "2"), ("pdfa4.pdf", "2", "1")] {
+        let file = file(name);
+        for args in [&["pdfua", &file][..], &["pdfua", &file, "--part", claimed]] {
+            assert!(telchar(args).1.contains("no problems found"), "{args:?}");
+        }
+        let (code, out, _) = telchar(&["pdfua", &file, "--part", other]);
+        assert!(code == 1 && out.contains(&format!("PDF/UA-{other} identification")), "{out}");
+        let (code, out, errors) = telchar(&["pdfua", &file, "--part", "3"]);
+        assert!(code == 2 && out.is_empty() && errors.contains("needs 1 or 2"), "{errors}");
+    }
+}

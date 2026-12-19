@@ -301,10 +301,10 @@ fn immediate_errors() {
     p.end_tag();
     assert!(doc.add_page(p).is_err(), "end_tag without begin_tag");
 
-    let mut doc = DocumentBuilder::with_version(Version::parse(b"1.7").unwrap());
+    let mut doc = DocumentBuilder::with_version(Version::parse(b"1.3").unwrap());
     doc.add_element(None, T::Document).unwrap();
     doc.add_page(page()).unwrap();
-    assert!(doc.finish().unwrap_err().to_string().contains("PDF 2.0"));
+    assert!(doc.finish().unwrap_err().to_string().contains("PDF 1.4"));
 }
 
 /// Replaces the first occurrence of `from` by `to` of the same length, so

@@ -1,5 +1,6 @@
 //! Writing the logical structure of tagged PDF (ISO 32000-2 14.7, 14.8):
-//! structure elements, namespaces with role maps, and the parent tree.
+//! structure elements, namespaces with role maps, and the parent tree. Files
+//! before PDF 2.0 have no namespaces, but one role map for all types.
 //!
 //! Elements are created with [`crate::DocumentBuilder::add_element`]; page
 //! content is attached with [`crate::PageBuilder::begin_tag`] and link
@@ -14,7 +15,7 @@ use crate::standard::{
     NAMESPACE_MATHML, NAMESPACE_PDF_1_7, NAMESPACE_PDF_2_0, RuleKid, RuleNode, StandardType, check_rules,
 };
 use std::collections::{BTreeMap, BTreeSet};
-use telchar_file::FileWriter;
+use telchar_file::{FileWriter, Version};
 use telchar_syntax::{Dictionary, Error, ErrorKind, Name, Object, ObjectId, PdfString, Result, encode_text_string};
 
 pub(crate) fn err(m: impl Into<String>) -> Error {
@@ -407,6 +408,43 @@ impl Structure {
         }
     }
 
+    /// The role map of a file before PDF 2.0, which has no namespaces: types
+    /// of custom ones, and those that are new in PDF 2.0 (Annex M).
+    fn role_map(&self) -> Result<Dictionary> {
+        let mut roles: BTreeMap<String, StandardType> = BTreeMap::new();
+        for (i, node) in self.nodes.iter().enumerate() {
+            let what = match &node.element.kind {
+                ElementType::Standard(t) => t.name().into_owned(),
+                ElementType::Custom { name, .. } => name.clone(),
+            };
+            if node.element.phoneme.is_some() || node.element.phonetic_alphabet.is_some() {
+                return Err(err(format!("the pronunciation of {what} requires PDF 2.0 (Table 355)")));
+            }
+            if !node.element.refs.is_empty() {
+                return Err(err(format!("Ref of {what} requires PDF 2.0 (Table 355)")));
+            }
+            let Some(standard) = self.standard(ElementId(i))? else {
+                return Err(err(format!("the type {what} of MathML requires PDF 2.0 (14.8.6.3)")));
+            };
+            let Some(role) = standard.in_pdf_1_7() else {
+                return Err(err(format!("the structure type {} requires PDF 2.0 (Annex M)", standard.name())));
+            };
+            if let Some(known) = StandardType::from_name(&what, NAMESPACE_PDF_1_7) {
+                if known != role {
+                    let message = format!("{what} is a standard type, so it cannot stand for {}", role.name());
+                    return Err(err(format!("{message} before PDF 2.0, where types have no namespaces")));
+                }
+            } else if roles.insert(what.clone(), role).is_some_and(|other| other != role) {
+                return Err(err(format!("{what} has several roles, which requires the namespaces of PDF 2.0")));
+            }
+        }
+        let mut map = Dictionary::new();
+        for (name, role) in roles {
+            map.insert(Name::new(name.into_bytes())?, Object::Name(Name::new(role.name().into_owned().into_bytes())?));
+        }
+        Ok(map)
+    }
+
     pub(crate) fn type_name(&self, id: ElementId) -> Result<Name> {
         Name::new(match &self.node(id)?.element.kind {
             ElementType::Standard(t) => t.name().into_owned().into_bytes(),
@@ -494,6 +532,12 @@ impl Structure {
         pages: &[&PageTags],
         forms: BTreeMap<ObjectId, usize>,
     ) -> Result<Resolved> {
+        if writer.version() < Version::PDF_2_0 {
+            self.role_map()?;
+            if !self.lexicons.is_empty() || self.all_attributes().any(|a| a.namespace().is_some()) {
+                return Err(err("pronunciation lexicons and attributes of namespaces require PDF 2.0 (14.7)"));
+            }
+        }
         let places = self.places(pages, &forms)?;
         let mut rule_nodes = Vec::with_capacity(self.nodes.len());
         for (i, n) in self.nodes.iter().enumerate() {
@@ -557,8 +601,8 @@ impl Structure {
     }
 
     /// Element identifiers: the given ones, and generated ones for elements
-    /// that `Headers` or `ContinuedFrom` refer to.
-    fn element_ids(&self) -> Result<BTreeMap<usize, Vec<u8>>> {
+    /// that `Headers` or `ContinuedFrom` refer to, and, if wanted, for notes.
+    fn element_ids(&self, of_notes: bool) -> Result<BTreeMap<usize, Vec<u8>>> {
         let mut ids = BTreeMap::new();
         let mut taken = BTreeSet::new();
         for (i, n) in self.nodes.iter().enumerate() {
@@ -569,7 +613,14 @@ impl Structure {
                 ids.insert(i, id.clone().into_bytes());
             }
         }
-        for ElementId(i) in self.all_attributes().flat_map(Attributes::referenced_elements) {
+        let mut wanted: Vec<usize> =
+            self.all_attributes().flat_map(Attributes::referenced_elements).map(|e| e.0).collect();
+        if of_notes {
+            let is_note =
+                |i: &usize| matches!(self.standard(ElementId(*i)), Ok(Some(StandardType::Note | StandardType::FENote)));
+            wanted.extend((0..self.nodes.len()).filter(is_note));
+        }
+        for i in wanted {
             if ids.contains_key(&i) {
                 continue;
             }
@@ -599,13 +650,15 @@ impl Structure {
             Ok::<_, Error>((page, place.and_then(|p| p.form)))
         };
         let root_id = writer.reserve();
-        let element_ids = self.element_ids()?;
+        let has_namespaces = writer.version() >= Version::PDF_2_0;
+        // PDF/UA-1, which follows PDF 1.7, demands identifiers of notes.
+        let element_ids = self.element_ids(!has_namespaces)?;
         let mut namespace_ids: BTreeMap<&str, ObjectId> = BTreeMap::new();
         let uri = |n: &Node| match &n.element.kind {
             ElementType::Standard(t) => Ok(t.namespace()),
             ElementType::Custom { namespace, .. } => self.namespace_name(*namespace),
         };
-        for n in &self.nodes {
+        for n in self.nodes.iter().filter(|_| has_namespaces) {
             namespace_ids.entry(uri(n)?).or_insert_with(|| writer.reserve());
         }
         for namespace in self.all_attributes().filter_map(Attributes::namespace) {
@@ -625,7 +678,7 @@ impl Structure {
         };
 
         for (i, n) in self.nodes.iter().enumerate() {
-            let ns = namespace_ids[uri(n)?];
+            let ns = namespace_ids.get(uri(n)?).copied();
             let parent = n.parent.map_or(root_id, |p| resolved.ids[p]);
             let mut d = self.element_dictionary(i, parent, ns, resolved, &element_ids)?;
             set_one_or_many(&mut d, "A", attribute_list(&n.element.attributes)?);
@@ -695,9 +748,15 @@ impl Structure {
             writer.set(*id, d)?;
         }
 
-        let mut root = Dictionary::new()
-            .with("Type", Object::name("StructTreeRoot"))
-            .with("Namespaces", Object::Array(namespace_ids.values().map(|&i| i.into()).collect()));
+        let mut root = Dictionary::new().with("Type", Object::name("StructTreeRoot"));
+        if has_namespaces {
+            root.set("Namespaces", Object::Array(namespace_ids.values().map(|&i| i.into()).collect()));
+        } else {
+            let roles = self.role_map()?;
+            if !roles.is_empty() {
+                root.set("RoleMap", roles);
+            }
+        }
         set_one_or_many(&mut root, "K", self.roots().map(|r| Object::Reference(resolved.ids[r])).collect());
 
         if !classes.is_empty() {
@@ -760,7 +819,7 @@ impl Structure {
         &self,
         index: usize,
         parent: ObjectId,
-        namespace: ObjectId,
+        namespace: Option<ObjectId>,
         resolved: &Resolved,
         element_ids: &BTreeMap<usize, Vec<u8>>,
     ) -> Result<Dictionary> {
@@ -768,8 +827,10 @@ impl Structure {
         let mut d = Dictionary::new()
             .with("Type", Object::name("StructElem"))
             .with("S", self.type_name(ElementId(index))?)
-            .with("P", parent)
-            .with("NS", namespace);
+            .with("P", parent);
+        if let Some(namespace) = namespace {
+            d.set("NS", namespace);
+        }
         for (key, v) in [
             ("T", &e.title),
             ("Lang", &e.language),

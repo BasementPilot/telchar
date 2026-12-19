@@ -20,6 +20,17 @@ What users of Telchar notice. The format is that of
 - `ImageSource::from_bytes` also reads GIF, BMP and TIFF files. `TiffFile` and
   `ImageSource::tiff_page` are for files with several pages, such as scans, and
   tell their resolution.
+- PDF/UA-1, the standard for accessible files that most laws and checking programs
+  still name: `DocumentBuilder::pdf_ua1` and `follow_pdf_ua1`, also together with
+  PDF/A-3, `Document::check_pdfua1`, and `pdfua --part 1` on the command line.
+- Tagged files can be written for PDF 1.4 to 1.7, not only for PDF 2.0.
+
+### Changed
+
+- `Document::check_pdfua` follows the part of PDF/UA that the file claims, or its
+  version. `check_pdfua2` always checks part 2.
+- The checks for PDF/A list up to 1000 messages about each subject, not about the
+  whole file, so that no subject is hidden by another.
 
 ### Fixed
 

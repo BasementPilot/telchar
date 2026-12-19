@@ -680,8 +680,8 @@ pub struct DocumentBuilder {
     pub(crate) pdfx: bool,
     /// The level of PDF/A that the file has to follow.
     pub(crate) pdfa: Option<PdfaLevel>,
-    /// Whether the file has to follow the rules of PDF/UA-2.
-    pub(crate) pdfua: bool,
+    /// The part of PDF/UA that the file has to follow.
+    pub(crate) pdfua: Option<u8>,
     /// The electronic invoice that is attached.
     pub(crate) invoice: Option<crate::invoice::Invoice>,
     outline: Vec<OutlineItem>,
@@ -743,7 +743,7 @@ impl DocumentBuilder {
             no_producer: false,
             pdfx: false,
             pdfa: None,
-            pdfua: false,
+            pdfua: None,
             invoice: None,
             metadata: None,
             compress: true,
@@ -1432,9 +1432,10 @@ impl DocumentBuilder {
     ///
     /// Without this, the metadata only name Telchar as the producer, see
     /// [`DocumentBuilder::omit_producer`]. For files of
-    /// [`DocumentBuilder::pdf_a`] and [`DocumentBuilder::pdf_ua2`], the
-    /// identification is added, and PDF/A-4 has no information dictionary.
-    /// Metadata that were set before are replaced.
+    /// [`DocumentBuilder::pdf_a`], [`DocumentBuilder::pdf_ua1`] and
+    /// [`DocumentBuilder::pdf_ua2`], the identification is added, and PDF/A-4
+    /// has no information dictionary. Metadata that were set before are
+    /// replaced.
     pub fn set_metadata(&mut self, metadata: &crate::metadata::Metadata) -> Result<()> {
         if let Some(language) = &metadata.language {
             crate::language::require_identifier(language)?;
@@ -1442,7 +1443,7 @@ impl DocumentBuilder {
         let stated = metadata;
         let with_invoice = self.invoice.as_ref().map(|invoice| invoice.identified(metadata)).transpose()?;
         let metadata = with_invoice.as_ref().unwrap_or(metadata);
-        let accessible = self.pdfua.then(|| crate::pdfua::identified(metadata)).transpose()?;
+        let accessible = self.pdfua.map(|part| crate::pdfua::identified(metadata, part)).transpose()?;
         let metadata = accessible.as_ref().unwrap_or(metadata);
         let identified = self.pdfa.map(|level| crate::pdfa::identified(metadata, level)).transpose()?;
         let metadata = identified.as_ref().unwrap_or(metadata);
@@ -1580,8 +1581,8 @@ impl DocumentBuilder {
         if let Some(level) = pdfa {
             crate::pdfa::require(&bytes, level)?;
         }
-        if pdfua {
-            crate::pdfua::require(&bytes)?;
+        if let Some(part) = pdfua {
+            crate::pdfua::require(&bytes, part)?;
         }
         if has_invoice {
             crate::invoice::require(&bytes)?;
@@ -1871,8 +1872,8 @@ impl DocumentBuilder {
             }
             return Err(err("attribute classes, files and lexicons of the structure need structure elements"));
         }
-        if self.writer.version() < Version::PDF_2_0 {
-            return Err(err("structure namespaces require PDF 2.0 (14.7.4)"));
+        if self.writer.version() < (Version { major: 1, minor: 4 }) {
+            return Err(err("tagged PDF requires PDF 1.4 (14.8)"));
         }
         if self.catalog.contains_key("StructTreeRoot") || self.catalog.contains_key("MarkInfo") {
             return Err(err("StructTreeRoot and MarkInfo are managed by the builder"));
@@ -2007,6 +2008,10 @@ impl DocumentBuilder {
     ///
     /// The whole structure is checked against the nesting rules of Annex L
     /// and ISO/TS 32005 when the document is finished.
+    ///
+    /// Files before PDF 2.0 have no structure namespaces. There, types that
+    /// PDF 2.0 introduced are mapped to the nearest older one, for example
+    /// `Title` to `P`, and what cannot be expressed is an error.
     pub fn add_element(&mut self, parent: Option<ElementId>, element: impl Into<Element>) -> Result<ElementId> {
         self.structure.add(parent, element.into())
     }
@@ -2038,7 +2043,9 @@ impl DocumentBuilder {
     }
 
     /// Declares a custom structure namespace (14.7.4); its types need a role
-    /// mapping, except for MathML ([`crate::standard::NAMESPACE_MATHML`]).
+    /// mapping, except for MathML ([`crate::standard::NAMESPACE_MATHML`]),
+    /// which requires PDF 2.0. Files before PDF 2.0 only have the types and
+    /// their roles.
     pub fn add_namespace(&mut self, uri: &str) -> NamespaceId {
         self.structure.add_namespace(uri)
     }

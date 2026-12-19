@@ -114,9 +114,11 @@ pub(crate) const GROUPS: [(&str, &[Command]); 4] = [
             ),
             command(
                 "pdfua",
-                "<file>",
-                "PDF/UA-2 for accessibility",
-                "Covers the rules that a program can check. Many others need human judgement.",
+                "<file> [--part 1|2]",
+                "PDF/UA for accessibility",
+                "--part <part>    this part instead of the one that the file claims; without\n\
+                 \x20                a claim, part 1 for files before PDF 2.0\n\n\
+                 Covers the rules that a program can check. Many others need human judgement.",
             ),
             command(
                 "wtpdf",

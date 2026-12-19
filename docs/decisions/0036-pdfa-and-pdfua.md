@@ -10,8 +10,8 @@ source of the facts. Neither their wording nor code of veraPDF was copied, and t
 conforming; whoever needs that gives it to a validator.
 
 **Levels:** `A3b` and `A3u` (on PDF 1.7), `A4`, `A4e` and `A4f` (on PDF 2.0). Parts 1 and 2 forbid what part 3 permits and
-gain nothing for new files. Level A of part 3 needs rules for tags that PDF/UA-2 states better, and PDF/UA-1 is for PDF
-1.7, while the tags of Telchar follow PDF 2.0.
+gain nothing for new files. Level A of part 3 needs rules for tags that PDF/UA-2 states better. PDF/UA-1 followed later
+(ADR 0046).
 
 **Own and foreign files pass the same check.** `DocumentBuilder::pdf_a` and `pdf_ua2` write the identification; `finish`
 opens the finished file and returns an error instead of a file if there is a message. The builder only decides what no
@@ -20,7 +20,7 @@ application can know: flags of links, states of push-buttons, a name for the con
 PDF/A forbids are refused, not dropped.
 
 **PDF/UA-2 is WTPDF for accessibility with an identification.** Both were written together, and the profiles of veraPDF
-have the same rules except for the `pdfuaid` schema. `check_pdfua` therefore calls `check_wtpdf`. Reading order,
+have the same rules except for the `pdfuaid` schema. `check_pdfua2` therefore calls `check_wtpdf`. Reading order,
 descriptions and contrast need a human.
 
 **Content is examined where it paints** (`content_use`), for PDF/X-4 and PDF/A alike: pages, annotations, forms,

@@ -145,6 +145,23 @@ impl StandardType {
         if self.is_pdf_1_7_only() { NAMESPACE_PDF_1_7 } else { NAMESPACE_PDF_2_0 }
     }
 
+    /// The type that stands for this one in files before PDF 2.0: itself, or
+    /// the nearest one of PDF 1.7 (14.7.3). `None` for
+    /// [`StandardType::Artifact`], as artifacts are not in their structure.
+    #[must_use]
+    pub fn in_pdf_1_7(self) -> Option<Self> {
+        Some(match self {
+            Self::DocumentFragment => Self::Part,
+            Self::Aside => Self::Div,
+            Self::Title => Self::P,
+            Self::FENote => Self::Note,
+            Self::Sub | Self::Em | Self::Strong => Self::Span,
+            Self::Heading(7..) => Self::Heading(6),
+            Self::Artifact => return None,
+            other => other,
+        })
+    }
+
     /// The standard type called `name` in `namespace`, if there is one.
     #[must_use]
     pub fn from_name(name: &str, namespace: &str) -> Option<Self> {

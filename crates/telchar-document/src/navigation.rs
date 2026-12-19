@@ -149,7 +149,9 @@ impl Targets<'_> {
             return Err(Error::new(ErrorKind::InvalidDocument, "destination structure element does not exist"));
         };
         d.set("D", view.destination(self.page(page)?));
-        d.set("SD", view.destination(id));
+        if self.known.is_pdf_2 {
+            d.set("SD", view.destination(id));
+        }
         Ok(())
     }
 }

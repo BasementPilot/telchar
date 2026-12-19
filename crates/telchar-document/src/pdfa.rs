@@ -17,7 +17,7 @@ use crate::pdfa_content::Target;
 use crate::reader::{Document, PageInfo};
 use crate::xmp::{Xmp, XmpProperty};
 use crate::xmp_schema::{self, Schemas, XmpSchema};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use telchar_file::{Diagnostic, Version};
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result};
 
@@ -39,10 +39,10 @@ const FILES: &str = "PDF/A embedded files";
 const LAYERS: &str = "PDF/A layers";
 const LIMITS: &str = "PDF/A limits";
 
-/// More messages than this help nobody.
+/// More messages than this about a subject help nobody.
 const MAX_FINDINGS: usize = 1000;
 /// How deep objects are nested in each other at most.
-const MAX_NESTING: usize = 256;
+pub(crate) const MAX_NESTING: usize = 256;
 /// How deep embedded PDF/A-4 files are examined.
 const MAX_EMBEDDED: usize = 4;
 
@@ -104,12 +104,13 @@ impl std::fmt::Display for PdfaLevel {
 #[derive(Default)]
 pub(crate) struct Findings {
     pub(crate) list: Vec<Diagnostic>,
-    seen: BTreeSet<(&'static str, String)>,
+    seen: BTreeMap<&'static str, BTreeSet<String>>,
 }
 
 impl Findings {
     pub(crate) fn add(&mut self, clause: &'static str, message: String) {
-        if self.list.len() < MAX_FINDINGS && self.seen.insert((clause, message.clone())) {
+        let seen = self.seen.entry(clause).or_default();
+        if seen.len() < MAX_FINDINGS && seen.insert(message.clone()) {
             self.list.push(Diagnostic { clause, message });
         }
     }
@@ -237,7 +238,7 @@ impl Document<'_> {
         found.list
     }
 
-    fn pdfa_entry(&self, dict: &Dictionary, key: &str) -> Option<Object> {
+    pub(crate) fn pdfa_entry(&self, dict: &Dictionary, key: &str) -> Option<Object> {
         dict.get(key).and_then(|o| self.file().resolve(o).ok()).filter(|o| *o != Object::Null)
     }
 
@@ -771,7 +772,7 @@ impl Document<'_> {
     }
 }
 
-fn each_dictionary(object: &Object, is_top: bool, depth: usize, visit: &mut dyn FnMut(&Dictionary, bool)) {
+pub(crate) fn each_dictionary(object: &Object, is_top: bool, depth: usize, visit: &mut dyn FnMut(&Dictionary, bool)) {
     let Some(depth) = depth.checked_sub(1) else { return };
     match object {
         Object::Array(items) => items.iter().for_each(|o| each_dictionary(o, false, depth, visit)),

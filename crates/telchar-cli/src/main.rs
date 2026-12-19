@@ -59,7 +59,7 @@ fn main() -> ExitCode {
     }
     let switches = ["--transparent", "--print", "--proof", "--guidelines", "--no-annotations"].map(&mut flag);
     let [annotations, positions, only_text] = ["--annotations", "--positions", "--only-text"].map(&mut flag);
-    let mut options = [const { None }; 15];
+    let mut options = [const { None }; 16];
     let names = [
         "--password",
         "--key",
@@ -76,6 +76,7 @@ fn main() -> ExitCode {
         "--level",
         "--max-dpi",
         "--quality",
+        "--part",
     ];
     for (name, value) in names.into_iter().zip(&mut options) {
         if let Some(at) = args.iter().position(|a| a == name) {
@@ -87,8 +88,24 @@ fn main() -> ExitCode {
             args.remove(at);
         }
     }
-    let [password, key, trust, folder, output, font, page, dpi, fit, page_box, cmyk, plates, level, max_dpi, quality] =
-        options;
+    let [
+        password,
+        key,
+        trust,
+        folder,
+        output,
+        font,
+        page,
+        dpi,
+        fit,
+        page_box,
+        cmyk,
+        plates,
+        level,
+        max_dpi,
+        quality,
+        part,
+    ] = options;
     let password = password.or_else(|| std::env::var("TELCHAR_PASSWORD").ok()).unwrap_or_default();
     let Some(command) = args.first() else {
         eprint!("{}", help::overview());
@@ -165,6 +182,8 @@ fn main() -> ExitCode {
         optimize(&bytes, &access, output.as_deref(), [max_dpi.as_deref(), quality.as_deref()], optimization)
     } else if command == "pdfa" {
         pdfa(&bytes, &access, level.as_deref())
+    } else if command == "pdfua" {
+        pdfua(&bytes, &access, part.as_deref())
     } else if command == "invoice" {
         invoice(&bytes, &access, output.as_deref())
     } else if command == "export" {
@@ -223,6 +242,28 @@ fn pdfa(bytes: &[u8], access: &Access, level: Option<&str>) -> telchar::Result<E
     if problems.is_empty() {
         println!("no problems found for {level}");
         println!("note: the rules are those of veraPDF, not from the text of ISO 19005");
+    }
+    Ok(if problems.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(1) })
+}
+
+/// Checks the rules of PDF/UA.
+fn pdfua(bytes: &[u8], access: &Access, part: Option<&str>) -> telchar::Result<ExitCode> {
+    let doc = access.open(bytes)?;
+    let problems = match part {
+        None => doc.check_pdfua(),
+        Some("1") => doc.check_pdfua1(),
+        Some("2") => doc.check_pdfua2(),
+        Some(_) => {
+            eprintln!("error: --part needs 1 or 2");
+            return Ok(ExitCode::from(2));
+        }
+    };
+    for d in &problems {
+        println!("{d}");
+    }
+    if problems.is_empty() {
+        println!("no problems found");
+        println!("note: many requirements need human judgement and are not checked");
     }
     Ok(if problems.is_empty() { ExitCode::SUCCESS } else { ExitCode::from(1) })
 }
@@ -1113,10 +1154,9 @@ fn run(
             println!("metadata:  {}", if doc.metadata_xml()?.is_some() { "XMP stream" } else { "none" });
             Ok(ExitCode::SUCCESS)
         }
-        "check" | "wtpdf" | "pdfua" => {
+        "check" | "wtpdf" => {
             let diags = match command {
                 "wtpdf" => doc.check_wtpdf(WtpdfLevel::Accessibility),
-                "pdfua" => doc.check_pdfua(),
                 _ => doc.check(),
             };
             for d in &diags {

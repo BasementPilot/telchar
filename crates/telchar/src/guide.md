@@ -269,6 +269,12 @@ page.with_tag(&mut doc, heading, |page, doc| page.draw_text(doc, font, 18.0, 70.
 
 The example `tagged.rs` has lists, tables, figures and footnotes.
 
+Start with `DocumentBuilder::pdf_ua1` or `pdf_ua2` if the file shall follow
+PDF/UA. Part 1 is the one that most laws and checking programs name; part 2 is
+for PDF 2.0. `finish` then returns an error if a rule is broken that a program
+can check. For an archive, start with `pdf_a` and add `follow_pdf_ua1` (PDF/A-3)
+or `follow_pdf_ua2` (PDF/A-4), as the example `archive.rs` does.
+
 # Reading files
 
 [`Document`](crate::document::Document) borrows the bytes of the file. Objects
@@ -507,7 +513,7 @@ different.
 
 `Document::check` compares a file with the rules of PDF 2.0. `check_pdfa`,
 `check_pdfua`, `check_wtpdf`, `check_pdfx` and `check_invoice` do so for the
-standards built on it. Each message names the clause. Telchar finds what a
+standards built on it. Each message names the clause or the subject. Telchar finds what a
 program can find; whether a description fits its picture needs a human.
 
 # Errors

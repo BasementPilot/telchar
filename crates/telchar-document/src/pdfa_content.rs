@@ -4,7 +4,7 @@ use crate::color::ColorSpace;
 use crate::content::Operation;
 use crate::content_use::{CMYK, Devices, GRAY, NONE, Visitor, profile_devices};
 use crate::field_font::FontReader;
-use crate::font_check::{FontRule, FontRules, UnicodeRule, Uses};
+use crate::font_check::{FontRule, FontRules, UnicodeRule, Use, Uses};
 use crate::font_program::FontProgram;
 use crate::pdfa::{Findings, PRIVATE_USE, PdfaLevel, TEXT, has_private_use};
 use crate::reader::{Document, PageInfo};
@@ -119,19 +119,16 @@ impl Document<'_> {
         self.check_fonts(&fonts, font_rules, &mut |_: FontRule, message| found.add(FONTS, message))?;
         for used in &fonts.list {
             let reader = FontReader::new(self.file(), &used.dict);
-            self.pdfa_font(&reader, &used.label(self), level, found)?;
+            self.pdfa_font(&reader, &used.label(self), found)?;
+            if level.part() == 3 {
+                self.incomplete_glyph_lists(used)?.into_iter().for_each(|message| found.add(FONTS, message));
+            }
         }
         Ok(())
     }
 
     /// What font dictionaries shall have (9.6, 9.7), and lists of glyphs.
-    fn pdfa_font(
-        &self,
-        reader: &FontReader<'_, '_>,
-        label: &str,
-        level: PdfaLevel,
-        found: &mut Findings,
-    ) -> Result<()> {
+    fn pdfa_font(&self, reader: &FontReader<'_, '_>, label: &str, found: &mut Findings) -> Result<()> {
         let dict = reader.dict;
         let kind = dict.get_name("Subtype").map(Name::as_bytes);
         let is_composite = kind == Some(b"Type0");
@@ -181,39 +178,37 @@ impl Document<'_> {
                 found.add(FONTS, format!("the program of {label} has no valid Subtype"));
             }
         }
-        if level.part() == 3 && is_subset(&reader.get(&font, "BaseFont")?) {
-            self.glyph_lists(reader, &descriptor, label, is_composite, found)?;
-        }
         Ok(())
     }
 
-    /// `CharSet` and `CIDSet` are optional, but shall be complete.
-    fn glyph_lists(
-        &self,
-        reader: &FontReader<'_, '_>,
-        descriptor: &Dictionary,
-        label: &str,
-        is_composite: bool,
-        found: &mut Findings,
-    ) -> Result<()> {
-        let Some(program) = reader.program() else { return Ok(()) };
+    /// `CharSet` and `CIDSet` of subsets are optional, but shall be complete.
+    pub(crate) fn incomplete_glyph_lists(&self, used: &Use) -> Result<Vec<String>> {
+        let mut out = Vec::new();
+        let (reader, label) = (&FontReader::new(self.file(), &used.dict), used.label(self));
+        let is_composite = used.dict.get_name("Subtype").is_some_and(|n| *n == "Type0");
+        let font = if is_composite { reader.cid_font()? } else { used.dict.clone() };
+        let descriptor = &reader.dictionary(&font, "FontDescriptor")?;
+        if !is_subset(&reader.get(&font, "BaseFont")?) {
+            return Ok(out);
+        }
+        let Some(program) = reader.program() else { return Ok(out) };
         if let (false, Object::String(list)) = (is_composite, reader.get(descriptor, "CharSet")?) {
             let names: BTreeSet<&[u8]> =
                 list.as_bytes().split(|b| *b == b'/').skip(1).map(<[u8]>::trim_ascii).collect();
             if program.glyph_names().any(|name| name != ".notdef" && !names.contains(name.as_bytes())) {
-                found.add(FONTS, format!("CharSet of {label} shall list all glyphs of the program"));
+                out.push(format!("CharSet of {label} shall list all glyphs of the program"));
             }
         }
-        let Some(id) = descriptor.get_reference("CIDSet").filter(|_| is_composite) else { return Ok(()) };
-        let Some(IndirectBody::Stream(stream)) = self.file().get(id)? else { return Ok(()) };
+        let Some(id) = descriptor.get_reference("CIDSet").filter(|_| is_composite) else { return Ok(out) };
+        let Some(IndirectBody::Stream(stream)) = self.file().get(id)? else { return Ok(out) };
         let (bits, font) = (self.stream_data(&stream)?, FontProgram::read(self, reader)?);
         let is_listed = |cid: u16| bits.get(usize::from(cid / 8)).is_some_and(|b| b & (0x80 >> (cid % 8)) != 0);
         let exists =
             |cid: u16| matches!(font.select(&[], Some(cid.into())), crate::font_program::Selected::Glyph(g) if g != 0);
         if (1..=u16::MAX).any(|cid| exists(cid) && !is_listed(cid)) {
-            found.add(FONTS, format!("CIDSet of {label} shall contain all CIDs of the program"));
+            out.push(format!("CIDSet of {label} shall contain all CIDs of the program"));
         }
-        Ok(())
+        Ok(out)
     }
 }
 

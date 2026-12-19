@@ -19,16 +19,27 @@ struct Cell {
 
 /// What is wrong with a table.
 pub(crate) fn problems(tree: &StructureTree, table: usize) -> Vec<String> {
-    match regular_cells(tree, table) {
+    match regular_cells(tree, table, &|i| tree.child_elements(i).collect(), false) {
         Err(reason) => vec![format!("is not regular: {reason}")],
         Ok((cells, rows, columns)) => headers(tree, &cells, rows, columns),
     }
 }
 
+/// Why a table is not regular for PDF/UA-1, where cells may span row groups.
+/// `kids` returns the children of an element.
+pub(crate) fn irregularity(tree: &StructureTree, table: usize, kids: &dyn Fn(usize) -> Vec<usize>) -> Option<String> {
+    regular_cells(tree, table, kids, true).err()
+}
+
 /// Checks that all rows of a table have the same number of logical cells and
-/// that no cell spans several row groups. Returns the cells with the number
-/// of rows and columns.
-fn regular_cells(tree: &StructureTree, table: usize) -> Result<(Vec<Cell>, usize, usize), String> {
+/// that no cell spans several row groups, unless the whole table `is_group`.
+/// Returns the cells with the number of rows and columns.
+fn regular_cells(
+    tree: &StructureTree,
+    table: usize,
+    kids: &dyn Fn(usize) -> Vec<usize>,
+    is_group: bool,
+) -> Result<(Vec<Cell>, usize, usize), String> {
     let span = |cell: usize, key: &str| -> usize {
         let v = tree.elements[cell].attribute("Table", key).and_then(Object::as_integer).unwrap_or(1);
         usize::try_from(v).unwrap_or(1).max(1)
@@ -36,10 +47,10 @@ fn regular_cells(tree: &StructureTree, table: usize) -> Result<(Vec<Cell>, usize
     // Row groups; consecutive rows directly in the table form one group.
     let mut groups: Vec<Vec<usize>> = Vec::new();
     let mut direct = false;
-    for i in tree.child_elements(table) {
+    for i in kids(table) {
         match tree.elements[i].standard {
             Some(T::THead | T::TBody | T::TFoot) => {
-                let rows = tree.child_elements(i).filter(|&r| tree.elements[r].standard == Some(T::Tr));
+                let rows = kids(i).into_iter().filter(|&r| tree.elements[r].standard == Some(T::Tr));
                 groups.push(rows.collect());
                 direct = false;
             }
@@ -55,6 +66,9 @@ fn regular_cells(tree: &StructureTree, table: usize) -> Result<(Vec<Cell>, usize
             _ => {}
         }
     }
+    if is_group {
+        groups = vec![groups.concat()];
+    }
     let mut width: Option<usize> = None;
     let mut out = Vec::new();
     let mut before = 0;
@@ -64,7 +78,7 @@ fn regular_cells(tree: &StructureTree, table: usize) -> Result<(Vec<Cell>, usize
         for (r, &row) in rows.iter().enumerate() {
             let mut column = 0;
             let mut next: Vec<usize> = occupied.iter().map(|n| n.saturating_sub(1)).collect();
-            let cells = tree.child_elements(row).filter(|&c| matches!(tree.elements[c].standard, Some(T::Th | T::Td)));
+            let cells = kids(row).into_iter().filter(|&c| matches!(tree.elements[c].standard, Some(T::Th | T::Td)));
             for cell in cells {
                 while occupied.get(column).is_some_and(|&n| n > 0) {
                     column += 1;
@@ -73,7 +87,7 @@ fn regular_cells(tree: &StructureTree, table: usize) -> Result<(Vec<Cell>, usize
                 if columns > 100_000 {
                     return Err(format!("ColSpan {columns} is implausible"));
                 }
-                if rows_spanned > rows.len() - r {
+                if rows_spanned > rows.len() - r && !is_group {
                     return Err("a cell spans beyond its row group".into());
                 }
                 for c in column..column + columns {
@@ -95,6 +109,10 @@ fn regular_cells(tree: &StructureTree, table: usize) -> Result<(Vec<Cell>, usize
                 return Err(format!("a row has {covered} cells instead of {}", width.unwrap_or(0)));
             }
             occupied = next;
+        }
+        // All cells of the last row may span the same rows below it.
+        if occupied.iter().any(|n| *n != occupied[0]) {
+            return Err("a cell spans beyond its table".into());
         }
         before += rows.len();
     }

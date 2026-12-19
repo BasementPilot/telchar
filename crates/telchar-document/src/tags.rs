@@ -114,7 +114,7 @@ pub struct StructureElement {
     /// Whether the resolved type is in the PDF 2.0 namespace.
     in_pdf_2_0: bool,
     /// The stored `P` entry.
-    stored_parent: Option<ObjectId>,
+    pub(crate) stored_parent: Option<ObjectId>,
     /// The stored `NS` entry.
     pub(crate) stored_namespace: Option<ObjectId>,
 }
@@ -808,7 +808,7 @@ impl Document<'_> {
 
     /// A form XObject is either part of a content item as a whole, or has
     /// content items of its own (14.7.5.2).
-    fn check_forms_with_items(&self, tree: &StructureTree, pages: &[PageInfo], push: &mut Push<'_>) {
+    pub(crate) fn check_forms_with_items(&self, tree: &StructureTree, pages: &[PageInfo], push: &mut Push<'_>) {
         let mut items: BTreeMap<ObjectId, usize> = BTreeMap::new();
         for kid in tree.elements.iter().flat_map(|e| &e.kids) {
             if let StructureKid::Content { stream: Some(stream), .. } = kid {
