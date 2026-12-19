@@ -19,6 +19,7 @@ telchar-file.workspace = true
 telchar-filters.workspace = true
 telchar-fonts.workspace = true
 telchar-images.workspace = true
+telchar-barcodes.workspace = true
 telchar-document.workspace = true
 telchar-render.workspace = true
 

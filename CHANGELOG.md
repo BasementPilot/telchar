@@ -17,6 +17,12 @@ What users of Telchar notice. The format is that of
 - A character that a font does not have is made from a letter and marks, if the
   font has those.
 - `is_combining_mark` in `telchar-fonts`.
+- Barcodes (new crate `telchar-barcodes`, `telchar::barcodes`): QR Code, Data
+  Matrix, GS1 DataMatrix, Code 128, GS1-128, EAN-13, EAN-8, UPC-A, Code 39,
+  Interleaved 2 of 5 and ITF-14. `ContentBuilder::draw_barcode` draws them as
+  areas, in any colour or pattern.
+- QR codes with room for a logo (`QrOptions::logo_percent`), which stay
+  readable, and with corners in another colour (`Barcode::split_finders`).
 - `Document::drawn_font` reads a font for drawing and keeps it for other pages.
   `EmbeddedProgram::outlines` and `EmbeddedOutlines::size` in `telchar-fonts`.
 

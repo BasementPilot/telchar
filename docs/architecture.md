@@ -37,6 +37,8 @@ telchar-fonts        9          TrueType, CFF and Type 1 fonts, metrics, shaping
       ^                         permissions, subsetting
 telchar-images       8.9        PNG decoding, JPEG inspection, image samples
       ^
+telchar-barcodes     8.5        QR codes, Data Matrix, barcodes: modules, outlines
+      ^
 telchar-document     7.7, 7.8,  catalog, page tree (balanced), inheritance,
       ^              8, 12.3,   resources, ContentBuilder, content parser,
                      14.6-14.9  navigation, structure tree, WTPDF checks,

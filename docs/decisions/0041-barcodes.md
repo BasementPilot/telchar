@@ -1,0 +1,45 @@
+# ADR 0041: Barcodes
+
+Date: 2026-12-19. Status: accepted.
+
+**Telchar makes the codes itself,** in a crate of its own, `telchar-barcodes`. Invoices, letters, tickets and labels need
+them, and without a third-party crate an application would have to bring pictures. PDF has no operators for barcodes:
+they are graphics (8.5).
+
+**The crate knows modules, not pages.** A `Barcode` says which modules are dark, how wide the quiet zone is, and which
+text belongs below. `ContentBuilder::draw_barcode` draws it. Other programs can use the crate for pictures.
+
+**Areas, not rectangles side by side.** Neighbouring dark modules are one path with its outline. With one rectangle for
+each module, many programs show thin light lines between them, which disturb readers. Coordinates are whole modules;
+one `cm` scales them.
+
+**Modules of matrix codes stay squares.** The code is fitted into the rectangle and centred. Bars fill theirs.
+
+**Wrong contents are errors:** characters that a code does not have, wrong check digits, wrong lengths of values with
+the GS1 application identifiers that have a fixed length. Formats of other values, and the content of QR codes such as
+transfers, are not checked.
+
+**A logo is a matter of error correction.** Programs often cover the middle of a QR code and hope. `logo_percent` leaves a
+light square there, and takes the first version in which that covers only data, and in every block at most half of the
+codewords that can be corrected. The other half is for dirt and bad light. If no version permits it, that is an error. The
+logo and the colours are the caller's: whether a colour is dark enough depends on the background, so the guide says
+what to look for, and nothing is checked. Modules stay squares; dots and round corners are not offered.
+
+**Text beyond ASCII is marked as UTF-8** (ECI 26) in QR and Data Matrix codes. Without a mark it is ISO 8859-1 by the
+standards, but programs guess: ZXing read German umlauts in a Data Matrix as Japanese. The mark can be left out for QR codes,
+because the rules for some contents define the encoding themselves.
+
+**Codes are small, not always the smallest.** QR codes and Code 128 are divided into parts with the fewest bits or
+symbols. Data Matrix uses ASCII, C40, Text and, for the whole content, Base 256; not X12 and EDIFACT, which rarely
+save a size.
+
+**The standards were not at hand.** The codes are defined by ISO/IEC 18004, 16022, 15417, 15420, 16388 and 16390, which
+are not in `spec/`. The tables were written from knowledge of the codes and tested with other programs; nothing was
+compared with the text of the standards.
+
+**Checked** with `tools/verify_barcodes.py`: about 4500 codes, among them every version of QR Code with every level, are
+read by ZXing (in MuPDF), matrix codes also with a damaged spot, and QR codes with a logo that covers the middle; QR codes also by OpenCV where it finds them.
+The choice of the mask is calculated again. During development, the modules were compared with codes that MuPDF makes.
+
+**Not done:** Micro QR, Aztec, PDF417, GS1 DataBar, GS1 in QR codes, dividing a content among several QR codes, add-ons
+for EAN, the frame around ITF-14 and longer guard bars of EAN.

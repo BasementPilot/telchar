@@ -25,7 +25,7 @@ dependencies**.
 
 | Area | |
 |---|---|
-| Writing | Text in TrueType, OpenType and variable fonts as subsets, vector graphics, images, colour management, transparency, forms, annotations, attachments, layers |
+| Writing | Text in TrueType, OpenType and variable fonts as subsets, vector graphics, images, QR codes and barcodes, colour management, transparency, forms, annotations, attachments, layers |
 | Accessibility | Tagged PDF, checks for PDF/UA-2 and Well-Tagged PDF |
 | Archiving and invoices | PDF/A-3 and PDF/A-4, ZUGFeRD and Factur-X |
 | Print | PDF/X-4, CMYK, spot colours, overprinting, output intents |
@@ -130,6 +130,7 @@ codes: 0 if all is well, 1 if problems were found, 2 for errors.
 | `telchar-render` | Pictures of pages |
 | `telchar-fonts` | Font engine: parsing, metrics, shaping, subsetting |
 | `telchar-images` | PNG and JPEG |
+| `telchar-barcodes` | QR codes, Data Matrix and barcodes |
 | `telchar-filters` | Compression and image filters |
 | `telchar-file` | File structure, encryption, linearization, repair |
 | `telchar-syntax` | Objects, lexer, parser, serializer |

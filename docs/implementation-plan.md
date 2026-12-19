@@ -1,6 +1,6 @@
 # Implementation plan
 
-Current state: M1–M51 done, M40 and M48 without the texts of their standards, with the limitations that CONFORMANCE.md lists.
+Current state: M1–M52 done, M40 and M48 without the texts of their standards, with the limitations that CONFORMANCE.md lists.
 
 ## (done) M4 Filters (7.4) — crate `telchar-filters`
 - ASCIIHexDecode, ASCII85Decode (encode + decode), RunLengthDecode, LZWDecode
@@ -185,7 +185,7 @@ could not was the source of these milestones. Its code is under the LGPL and MPL
 only with the public API). It led to `justified`, `draw_shaped_text`, `with_tag`, `with_artifact`, texts in forms and
 hyphens for fonts without them. Breaking lines and pages stays the work of the application or of a layout library.
 
-Without a date: PDF/X-6; XFDF; barcodes; GIF, BMP and TIFF as input; Brotli and encryption for recipients with ML-KEM, both
+Without a date: PDF/X-6; XFDF; GIF, BMP and TIFF as input; Brotli and encryption for recipients with ML-KEM, both
 outside of ISO 32000-2. Tables, page layout and HTML belong to a layout engine.
 
 ### Left out on purpose

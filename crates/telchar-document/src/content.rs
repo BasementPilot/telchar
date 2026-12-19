@@ -3,6 +3,7 @@
 
 use crate::color::PaintSpaces;
 use crate::geometry::{Matrix, Rect};
+use telchar_barcodes::Barcode;
 use telchar_syntax::{
     Error, ErrorKind, Item, Name, Object, Parser, ParserOptions, Result, serialize::write_name, serialize::write_object,
 };
@@ -668,6 +669,56 @@ impl ContentBuilder {
         self.save();
         self.transform(Matrix { a: width, b: 0.0, c: 0.0, d: height, e: x, f: y });
         self.draw_xobject(name);
+        self.restore()
+    }
+
+    /// Paints a QR code, a Data Matrix code or a barcode into the rectangle
+    /// (x, y, width, height), as areas in the current nonstroking colour.
+    /// Bars fill the rectangle. Matrix codes keep their square modules: they
+    /// are as large as possible, and in the middle.
+    ///
+    /// The quiet zone is outside of the rectangle and shall stay light:
+    /// [`Barcode::quiet_zone`] modules on each side.
+    ///
+    /// ```
+    /// use telchar_barcodes::{Barcode, QrOptions};
+    /// use telchar_document::{PageBuilder, Rect, mm};
+    ///
+    /// # fn main() -> telchar_syntax::Result<()> {
+    /// let code = Barcode::qr_code("https://example.org/", &QrOptions::default())?;
+    /// let mut page = PageBuilder::new(Rect::a4());
+    /// page.content().draw_barcode(&code, mm(20.0), mm(20.0), mm(25.0), mm(25.0));
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn draw_barcode(&mut self, code: &Barcode, x: f64, y: f64, width: f64, height: f64) -> &mut Self {
+        if !(width > 0.0 && height > 0.0) {
+            self.fail("the width and the height of a barcode shall be positive");
+            return self;
+        }
+        let (columns, rows) = (code.width() as f64, code.height() as f64);
+        let (mut across, mut down) = (width / columns, height / rows);
+        if !code.is_linear() {
+            (across, down) = (across.min(down), across.min(down));
+        }
+        let left = x + (width - across * columns) / 2.0;
+        let top = y + (height + down * rows) / 2.0;
+        self.save();
+        // One unit is one module, and the rows go down.
+        self.transform(Matrix { a: across, b: 0.0, c: 0.0, d: -down, e: left, f: top });
+        for outline in code.outlines() {
+            let mut corners = outline.into_iter().map(|(x, y)| (x as f64, y as f64));
+            if let Some((x, y)) = corners.next() {
+                self.move_to(x, y);
+            }
+            corners.for_each(|(x, y)| {
+                self.line_to(x, y);
+            });
+            self.close_path();
+        }
+        if self.in_path {
+            self.fill(FillRule::NonZero);
+        }
         self.restore()
     }
 

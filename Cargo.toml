@@ -8,6 +8,7 @@ members = [
     "crates/telchar-filters",
     "crates/telchar-fonts",
     "crates/telchar-images",
+    "crates/telchar-barcodes",
     "crates/telchar-document",
     "crates/telchar-render",
     "crates/telchar",
@@ -34,6 +35,7 @@ telchar-file = { version = "0.1.1", path = "crates/telchar-file" }
 telchar-filters = { version = "0.1.1", path = "crates/telchar-filters" }
 telchar-fonts = { version = "0.1.1", path = "crates/telchar-fonts" }
 telchar-images = { version = "0.1.1", path = "crates/telchar-images" }
+telchar-barcodes = { version = "0.1.1", path = "crates/telchar-barcodes" }
 telchar-document = { version = "0.1.1", path = "crates/telchar-document" }
 telchar-render = { version = "0.1.1", path = "crates/telchar-render" }
 

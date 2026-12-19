@@ -28,7 +28,8 @@ Copyright (c) 1991-2026 Unicode, Inc. Unicode License V3:
 Some tables contain values that standards define, for example the codes of fax
 data (ITU-T T.6), the nesting rules of structure elements (ISO/TS 32005), and the
 widths and encodings of the standard 14 fonts (ISO 32000-2). The programs that
-made them are in `tools/`. The standards themselves are not part of the repository.
+made them are in `tools/`; the short tables of `telchar-barcodes` were written by
+hand. The standards themselves are not part of the repository.
 
 ## Only for tests
 

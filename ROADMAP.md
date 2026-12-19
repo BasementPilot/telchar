@@ -60,3 +60,4 @@ clause-level status.
 | M49 | ZUGFeRD / Factur-X: electronic invoices: writing, reading and checking | 14.13, ISO 19005-3 | Done (ADR 0037) |
 | M50 | Merging, splitting and reordering files; text of pages with positions | 7.7, 9.10 | Done (ADR 0038, 0039) |
 | M51 | Places of combining marks (GPOS) | 9.3.7, 9.4 | Done (ADR 0040) |
+| M52 | Barcodes (`telchar-barcodes`): QR Code, Data Matrix, GS1, Code 128, EAN, UPC, Code 39, ITF | 8.5 | Done (ADR 0041) |

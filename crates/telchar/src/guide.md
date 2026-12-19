@@ -153,6 +153,52 @@ page.draw_image(image, 70.0, 750.0, 120.0, 40.0);
 Spot colours, ICC profiles, gradients, patterns and transparency are in the
 examples `color.rs` and `graphics.rs`, printing with CMYK in `pdfx4.rs`.
 
+# Barcodes
+
+QR codes, Data Matrix codes and bars are drawn as areas, sharp in any size, in
+the current fill colour:
+
+```
+use telchar::barcodes::{Barcode, QrOptions};
+use telchar::document::{DocumentBuilder, PageBuilder, Rect, mm};
+
+let mut doc = DocumentBuilder::new();
+let mut page = PageBuilder::new(Rect::a4());
+let code = Barcode::qr_code("https://example.org/", &QrOptions::default())?;
+page.content().draw_barcode(&code, mm(20.0), mm(20.0), mm(25.0), mm(25.0));
+// 31.35 mm is the usual width of an EAN-13 code. The check digit is added.
+let code = Barcode::ean_13("400638133393")?;
+page.content().draw_barcode(&code, mm(60.0), mm(20.0), mm(31.35), mm(22.85));
+assert_eq!(code.text(), "4006381333931");
+# doc.add_page(page)?;
+# Ok::<(), telchar::Error>(())
+```
+
+- Leave the quiet zone around a code empty
+  ([`Barcode::quiet_zone`](crate::barcodes::Barcode::quiet_zone), in modules),
+  or readers may not find it. Dark on light is what all readers can read.
+- The level of a QR code says how much may be damaged. A logo in the middle
+  covers some of it: set `logo_percent` (20 to 25, with `QrLevel::High`), draw
+  the code, then the logo into the middle of it.
+  [`Barcode::logo_space`](crate::barcodes::Barcode::logo_space) is the side of
+  the free square in modules. Telchar keeps half of the correction as a reserve.
+- Any dark colour on a light background works, also a pattern with a gradient.
+  Light codes on a dark background, and yellow, orange or pastel colours are not
+  read by all programs; red bars are invisible to scanners with red light.
+  [`Barcode::split_finders`](crate::barcodes::Barcode::split_finders) is for
+  corners in another colour. Try designs with several phones.
+- A module of a QR code should be about 0.4 mm or more on paper. Longer texts and
+  higher levels of error correction need more modules.
+- The text below the bars is yours to draw: `text` has it, with its check digit.
+- In accessible files, a code is a `Figure` with an alternative text that says
+  what is in it.
+- The content is yours as well: Telchar does not check whether a code for a
+  transfer or a parcel follows the rules for those. For transfers, set
+  `mark_utf8` to `false`.
+
+The example `barcodes.rs` has all kinds, among them a bank transfer (EPC, also
+known as GiroCode), and QR codes in colours with a logo.
+
 # Title, language and other metadata
 
 ```
