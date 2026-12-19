@@ -40,6 +40,7 @@ compared with the text of the standards.
 **Checked** with `tools/verify_barcodes.py`: about 4500 codes, among them every version of QR Code with every level, are
 read by ZXing (in MuPDF), matrix codes also with a damaged spot, and QR codes with a logo that covers the middle; QR codes also by OpenCV where it finds them.
 The choice of the mask is calculated again. During development, the modules were compared with codes that MuPDF makes.
+A phone reads the codes on page 2 of `barcodes.pdf`, also those with a logo.
 
 **Not done:** Micro QR, Aztec, PDF417, GS1 DataBar, GS1 in QR codes, dividing a content among several QR codes, add-ons
 for EAN, the frame around ITF-14 and longer guard bars of EAN.

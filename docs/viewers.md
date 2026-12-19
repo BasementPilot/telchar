@@ -11,6 +11,7 @@ but files should also work there.
   captions of buttons. `telchar check` reports nothing for the saved file.
 - Layers that depend on the zoom, and layers that are only printed.
 - Submitting as FDF, HTML with `POST`, XFDF and PDF; importing FDF.
+- Importing XFDF: the fields and comments of `xfdf-data.xfdf` in `xfdf.pdf` (2026-12-19).
 - Blend modes of annotations, `Invert` and `Outline` highlighting of links.
 - Presentations: steps (`PresSteps`) with their transitions, forward and back, if the pages have no transitions.
 - Collections: columns, values, order, folders, initial document.
