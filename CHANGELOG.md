@@ -7,6 +7,8 @@ What users of Telchar notice. The format is that of
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-19
+
 ### Added
 
 - `shape_with` places accents, vowel signs and other marks by the rules of the
@@ -88,6 +90,7 @@ Good to know:
 
 How Telchar got here is in the [development log](https://github.com/BasementPilot/telchar/blob/main/docs/development-log.md).
 
-[Unreleased]: https://github.com/BasementPilot/telchar/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/BasementPilot/telchar/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/BasementPilot/telchar/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/BasementPilot/telchar/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/BasementPilot/telchar/releases/tag/v0.1.0

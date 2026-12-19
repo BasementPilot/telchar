@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "telchar"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "telchar-barcodes",
  "telchar-crypto",
@@ -20,25 +20,25 @@ dependencies = [
 
 [[package]]
 name = "telchar-barcodes"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "telchar-syntax",
 ]
 
 [[package]]
 name = "telchar-cli"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "telchar",
 ]
 
 [[package]]
 name = "telchar-crypto"
-version = "0.1.1"
+version = "0.2.0"
 
 [[package]]
 name = "telchar-document"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "telchar-barcodes",
  "telchar-file",
@@ -50,7 +50,7 @@ dependencies = [
 
 [[package]]
 name = "telchar-file"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "telchar-crypto",
  "telchar-filters",
@@ -60,21 +60,21 @@ dependencies = [
 
 [[package]]
 name = "telchar-filters"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "telchar-syntax",
 ]
 
 [[package]]
 name = "telchar-fonts"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "telchar-syntax",
 ]
 
 [[package]]
 name = "telchar-images"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "telchar-filters",
  "telchar-syntax",
@@ -82,14 +82,14 @@ dependencies = [
 
 [[package]]
 name = "telchar-pki"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "telchar-crypto",
 ]
 
 [[package]]
 name = "telchar-render"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "telchar-document",
  "telchar-file",
@@ -100,4 +100,4 @@ dependencies = [
 
 [[package]]
 name = "telchar-syntax"
-version = "0.1.1"
+version = "0.2.0"
