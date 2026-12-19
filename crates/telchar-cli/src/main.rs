@@ -12,9 +12,9 @@ use std::process::ExitCode;
 use telchar::document::{AllowedChanges, SignatureKind, SignatureReport, TimeSource, VerificationOptions};
 use telchar::document::{
     AnnotationInfo, ChoiceKind, CollectionFile, CollectionValue, Document, Fdf, FdfScripts, FieldInfo, FieldSelection,
-    FieldType, FieldValue, FileEntry, IccProfile, Measure, MediaInfo, MultimediaKind, NameTree, PageBox, PageInfo,
-    PdfaLevel, Permissions, PieceInfo, Redacted, RedactionOptions, StructureKid, ViewInfo, WtpdfLevel, XmpProperty,
-    XmpValue,
+    FieldType, FieldValue, FileEntry, IccProfile, Measure, MediaInfo, MultimediaKind, NameTree, OptimizeOptions,
+    PageBox, PageInfo, PdfaLevel, Permissions, PieceInfo, Redacted, RedactionOptions, StructureKid, ViewInfo,
+    WtpdfLevel, XmpProperty, XmpValue,
 };
 use telchar::document::{Assembled, AssemblyOptions, DocumentAssembly, PageSelection, TextOptions};
 use telchar::file::{CryptMethod, Random, SecurityHandler};
@@ -37,9 +37,14 @@ fn main() -> ExitCode {
     };
     let mut redaction = RedactionOptions::new();
     let mut assembly = AssemblyOptions::new();
+    let mut optimization = OptimizeOptions::new();
     if flag("--remove-signatures") {
         redaction = redaction.remove_signatures();
         assembly = assembly.remove_signatures();
+        optimization = optimization.remove_signatures();
+    }
+    if flag("--discard-private-data") {
+        optimization = optimization.discard_private_data();
     }
     if flag("--remove-undecodable-images") {
         redaction = redaction.remove_undecodable_images();
@@ -47,10 +52,11 @@ fn main() -> ExitCode {
     if flag("--decrypt") {
         redaction = redaction.decrypt();
         assembly = assembly.decrypt();
+        optimization = optimization.decrypt();
     }
     let switches = ["--transparent", "--print", "--proof", "--guidelines", "--no-annotations"].map(&mut flag);
     let [annotations, positions] = ["--annotations", "--positions"].map(&mut flag);
-    let mut options = [const { None }; 13];
+    let mut options = [const { None }; 15];
     let names = [
         "--password",
         "--key",
@@ -65,6 +71,8 @@ fn main() -> ExitCode {
         "--cmyk",
         "--plates",
         "--level",
+        "--max-dpi",
+        "--quality",
     ];
     for (name, value) in names.into_iter().zip(&mut options) {
         if let Some(at) = args.iter().position(|a| a == name) {
@@ -76,7 +84,8 @@ fn main() -> ExitCode {
             args.remove(at);
         }
     }
-    let [password, key, trust, folder, output, font, page, dpi, fit, page_box, cmyk, plates, level] = options;
+    let [password, key, trust, folder, output, font, page, dpi, fit, page_box, cmyk, plates, level, max_dpi, quality] =
+        options;
     let password = password.or_else(|| std::env::var("TELCHAR_PASSWORD").ok()).unwrap_or_default();
     let Some(command) = args.first() else {
         eprint!("{}", help::overview());
@@ -141,6 +150,8 @@ fn main() -> ExitCode {
         text(&bytes, &access, page.as_deref(), annotations, positions)
     } else if command == "redact" {
         redact(&bytes, &access, output.as_deref(), &redaction)
+    } else if command == "optimize" {
+        optimize(&bytes, &access, output.as_deref(), [max_dpi.as_deref(), quality.as_deref()], optimization)
     } else if command == "pdfa" {
         pdfa(&bytes, &access, level.as_deref())
     } else if command == "invoice" {
@@ -868,6 +879,48 @@ fn redact(
         println!("not searched: {place}");
     }
     Ok(if report.traces.is_empty() && report.still_used.is_empty() { written } else { ExitCode::from(1) })
+}
+
+/// Writes a smaller file.
+fn optimize(
+    bytes: &[u8],
+    access: &Access,
+    output: Option<&str>,
+    [max_dpi, quality]: [Option<&str>; 2],
+    mut options: OptimizeOptions,
+) -> telchar::Result<ExitCode> {
+    let Some(output) = output else {
+        eprintln!("error: name the new file with --output");
+        return Ok(ExitCode::from(2));
+    };
+    if let Some(text) = max_dpi {
+        let Ok(value) = text.parse() else {
+            eprintln!("error: --max-dpi needs a number");
+            return Ok(ExitCode::from(2));
+        };
+        options = options.max_resolution(value);
+    }
+    if let Some(text) = quality {
+        let Ok(value) = text.parse() else {
+            eprintln!("error: --quality needs a number from 1 to 100");
+            return Ok(ExitCode::from(2));
+        };
+        options = options.jpeg_quality(value);
+    }
+    let result = access.open(bytes)?.optimize(&options)?;
+    let written = write_new(output, &result.pdf)?;
+    let percent = 100.0 * result.pdf.len() as f64 / bytes.len().max(1) as f64;
+    println!("{} bytes instead of {} ({percent:.0} %)", result.pdf.len(), bytes.len());
+    if result.is_unchanged {
+        println!("nothing made the file smaller; the new file is a copy");
+    }
+    println!("equal objects merged: {}", result.merged);
+    println!("streams compressed better: {}", result.compressed);
+    println!("images reduced: {}", result.reduced);
+    if result.not_reduced > 0 {
+        println!("images with more pixels that could not be reduced: {}", result.not_reduced);
+    }
+    Ok(written)
 }
 
 /// Takes over form data, in up to two incremental updates.

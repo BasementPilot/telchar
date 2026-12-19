@@ -62,3 +62,9 @@ clause-level status.
 | M51 | Places of combining marks (GPOS) | 9.3.7, 9.4 | Done (ADR 0040) |
 | M52 | Barcodes (`telchar-barcodes`): QR Code, Data Matrix, GS1, Code 128, EAN, UPC, Code 39, ITF | 8.5 | Done (ADR 0041) |
 | M53 | Form data as XML (XFDF): fields and annotations | 12.7.8, ISO 19444-1 | Done without the text of ISO 19444-1 (ADR 0042) |
+| M54 | Smaller files (`Document::optimize`), JPEG encoder | 7.3 to 7.5, 8.9 | Done (ADR 0043) |
+| M55 | Comparing two documents: text and pictures of pages | 9.10 | Planned for 0.3.0 |
+| M56 | GIF, BMP and TIFF files as input | 8.9 | Planned for 0.3.0 |
+| M57 | PDF/UA-1: writing and checking | ISO 14289-1 | Planned for 0.3.0 |
+| M58 | Converting existing files to PDF/A | ISO 19005 | Planned for 0.3.0 |
+| M59 | Scripts whose syllables are reordered: India, Khmer, Myanmar, Tibetan | 9.4 | Planned for 0.3.0 |

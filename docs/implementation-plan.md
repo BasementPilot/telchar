@@ -1,6 +1,19 @@
 # Implementation plan
 
-Current state: M1–M53 done, M40, M48 and M53 without the texts of their standards, with the limitations that CONFORMANCE.md lists.
+Current state: M1–M54 done, M40, M48 and M53 without the texts of their standards, with the limitations that CONFORMANCE.md lists.
+
+## Next: version 0.3.0
+
+Decided on 2026-12-19: M54 (done) to M59 of ROADMAP.md, in this order. PDF/X-6 comes later.
+
+- M55 compares the text (`page_text`) and the pictures (`telchar-render`) of two documents. Pages that were added or
+  removed have to be found first.
+- M56 reads files into images as PNG files are read today. TIFF comes with many kinds of compression; those of `telchar-filters`
+  can be used.
+- M57 needs PDF 1.7. The rules come from veraPDF and the Matterhorn Protocol, since the standard is not in `spec/`.
+- M58 repairs what is certain, and reports what is not, such as fonts that are not embedded. The result has to pass
+  `Document::check_pdfa` and veraPDF.
+- M59 follows the descriptions of the OpenType shaping engines; HarfBuzz (in MuPDF) is the comparison.
 
 ## (done) M4 Filters (7.4) — crate `telchar-filters`
 - ASCIIHexDecode, ASCII85Decode (encode + decode), RunLengthDecode, LZWDecode
@@ -185,7 +198,7 @@ could not was the source of these milestones. Its code is under the LGPL and MPL
 only with the public API). It led to `justified`, `draw_shaped_text`, `with_tag`, `with_artifact`, texts in forms and
 hyphens for fonts without them. Breaking lines and pages stays the work of the application or of a layout library.
 
-Without a date: PDF/X-6; GIF, BMP and TIFF as input; Brotli and encryption for recipients with ML-KEM, both
+Without a date: PDF/X-6; Brotli and encryption for recipients with ML-KEM, both
 outside of ISO 32000-2. Tables, page layout and HTML belong to a layout engine.
 
 ### Left out on purpose

@@ -295,6 +295,26 @@ assert_eq!(Document::open(&merged.pdf)?.pages()?.len(), 4);
 
 Links, outlines, forms and tags come along as far as their pages do.
 
+# Smaller files
+
+[`optimize`](crate::document::Document::optimize) merges equal fonts and images,
+compresses better and leaves out what is not in use. Merged files often become
+much smaller. Nothing looks different, unless images may lose pixels:
+
+```no_run
+use telchar::document::{Document, OptimizeOptions};
+
+# fn main() -> telchar::Result<()> {
+let bytes = std::fs::read("large.pdf")?;
+// 150 pixels per inch are enough for screens.
+let options = OptimizeOptions::new().max_resolution(150.0);
+let result = Document::open(&bytes)?.optimize(&options)?;
+println!("{} bytes instead of {}", result.pdf.len(), bytes.len());
+std::fs::write("small.pdf", &result.pdf)?;
+# Ok(())
+# }
+```
+
 # Forms
 
 ```no_run

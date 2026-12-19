@@ -7,6 +7,19 @@ What users of Telchar notice. The format is that of
 
 ## [Unreleased]
 
+### Added
+
+- `Document::optimize` and the command `optimize` make files smaller: equal fonts
+  and images are merged, data are compressed better, and what is not in use is
+  left out. Everything looks as before. With `--max-dpi`, images with more pixels
+  than needed are reduced.
+- `encode_jpeg` in `telchar-filters`.
+
+### Fixed
+
+- Redacting and merging without signatures also removes the legal attestation,
+  which would count wrongly.
+
 ## [0.2.0] - 2026-12-19
 
 ### Added

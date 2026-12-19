@@ -819,6 +819,8 @@ pub(crate) fn remove_signatures(
 ) -> Result<()> {
     catalog.remove(b"Perms");
     catalog.remove(b"DSS");
+    // It belongs to a certification, and counts what was there (12.8.7).
+    catalog.remove(b"Legal");
     for field in fields.iter().filter(|f| f.is_signature() && f.value.is_some()) {
         for id in field.widgets.iter().copied().chain([field.id]) {
             let Some(IndirectBody::Object(Object::Dictionary(mut dict))) = objects.get(id)? else { continue };

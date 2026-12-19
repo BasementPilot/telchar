@@ -88,6 +88,7 @@ pub mod multimedia;
 mod multimedia_check;
 pub mod names;
 pub mod navigation;
+pub mod optimize;
 pub mod optional;
 pub mod output_intent;
 pub mod page_piece;
@@ -227,6 +228,7 @@ pub use metadata_reader::ObjectMetadata;
 pub use multimedia::{ArtworkInfo, ConfigurationInfo, MediaInfo, MultimediaInfo, MultimediaKind, ViewInfo};
 pub use names::NameTree;
 pub use navigation::{Destination, LabelStyle, Link, OutlineItem, PageLabel, Target, View};
+pub use optimize::{OptimizeOptions, Optimized};
 pub use optional::{
     BaseState, Intent, Layer, LayerConfiguration, LayerContext, LayerEvent, LayerId, LayerInfo, LayerList, LayerUsage,
     Layers, ListMode, OptionalContent, PageElement, UserKind, Visibility, VisibleContent,
