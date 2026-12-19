@@ -20,8 +20,9 @@
 //! # Ok::<(), telchar_syntax::Error>(())
 //! ```
 //!
-//! [`Preview`] is for pages that change, such as in an editor: it paints only
-//! what is different.
+//! [`Preview`] is for many pages, because it keeps what the next one can use
+//! again, and for pages that change, such as in an editor: it paints only what
+//! is different.
 //!
 //! Annotations and form fields are painted with their appearances, as on the
 //! screen or as in print ([`RenderOptions::purpose`]). With
@@ -231,6 +232,10 @@ impl Rendering {
 }
 
 /// Draws a page of a file. Damaged parts are left out with a warning.
+///
+/// The document keeps the fonts for other pages, but the pictures of glyphs are
+/// made anew in every call. To draw many pages, use one [`Preview`] for all of
+/// them: pages of text can take half of the time then.
 pub fn render_page(doc: &Document<'_>, page: &PageInfo, options: &RenderOptions) -> Result<Rendering> {
     let mut preview = Preview::new(options.clone());
     preview.draw_page(doc, page)?;

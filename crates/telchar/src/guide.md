@@ -317,8 +317,35 @@ let png: Vec<u8> = picture.to_png()?;
 ```
 
 `picture.warnings` names what the picture does not show exactly, for example a
-font that is not embedded. [`Preview`](crate::render::Preview) is faster for
-many pages and for pages that change.
+font that is not embedded.
+
+Programs that draw many pages should use one
+[`Preview`](crate::render::Preview) for all of them. It keeps the pictures of
+glyphs, which the next page mostly needs again. Pages of text can take half of
+the time then; pages with large images gain little:
+
+```
+use telchar::document::Document;
+use telchar::render::{Preview, RenderOptions};
+# use telchar::document::{DocumentBuilder, PageBuilder, Rect};
+# let mut doc = DocumentBuilder::new();
+# doc.add_page(PageBuilder::new(Rect::from_size(72.0, 36.0)))?;
+# doc.add_page(PageBuilder::new(Rect::from_size(72.0, 36.0)))?;
+# let bytes = doc.finish()?;
+
+let doc = Document::open(&bytes)?;
+let mut preview = Preview::new(RenderOptions::default());
+for page in &doc.pages()? {
+    preview.draw_page(&doc, page)?;
+    let png: Vec<u8> = preview.picture().to_png()?;
+}
+# Ok::<(), telchar::Error>(())
+```
+
+Open the document once, too: it keeps the fonts that it has read. To draw
+several pages at the same time, each thread opens the document itself and has
+its own `Preview`. For a page that changes, `Preview` paints only what is
+different.
 
 # Checking files
 

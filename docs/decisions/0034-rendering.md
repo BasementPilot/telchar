@@ -45,6 +45,13 @@ are subset and read once, until another glyph is used (`Document::unwritten_font
 **What is kept between two pictures** is what the last one used: outlines, decoded images, and images in the resolution
 of the picture. `PdfFile::object_key` says whether an object is still the same one without comparing its data.
 
+**A document keeps its fonts** (`Document::drawn_font`), because most pages of a file have the same ones, and
+`render_page` begins with nothing else. These are the 128 fonts that were used last, up to 32 MiB. What is left of the
+time for reading a font is mostly the decompression of its program, which has to be complete; the decoder uses tables
+already, so not much can be gained there. Programs that draw many pages should use one `Preview`, which also keeps the
+pictures of glyphs: with 60 pages of the PDF 2.0 standard at 96 dpi, a page takes 13 ms instead of 26 ms with
+`render_page` (2026-12-19, x86-64, one thread; example `font_times` of the crate).
+
 **Glyphs are kept as pictures.** Text shows the same glyphs very often, and measuring how much of each pixel they cover
 was half of the work. This coverage is kept for each outline, size and direction, up to 8 MB. Glyphs begin at the
 nearest eighth of a pixel, across and down; otherwise nearly every one would be different. They move by at most a

@@ -27,6 +27,9 @@ pub struct PixelArea {
 /// The result is the same as that of [`crate::render_page`] and
 /// [`crate::render_unwritten`].
 ///
+/// It is also the fastest way to draw many pages of a file, one after the
+/// other with [`Preview::draw_page`], because it keeps the pictures of glyphs.
+///
 /// ```
 /// use telchar_document::{DocumentBuilder, FillRule, PageBuilder, Rect};
 /// use telchar_render::{Preview, RenderOptions};

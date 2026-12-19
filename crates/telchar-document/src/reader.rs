@@ -61,7 +61,8 @@ const MAX_OUTLINE_ITEMS: usize = 1_000_000;
 /// Maximum outline nesting depth (the reader recurses per level).
 const MAX_OUTLINE_DEPTH: usize = 256;
 
-/// A PDF document opened for reading.
+/// A PDF document opened for reading. It keeps fonts that were read for
+/// drawing, so programs should open a file once for all of its pages.
 #[derive(Debug, Clone)]
 pub struct Document<'a> {
     file: PdfFile<'a>,
