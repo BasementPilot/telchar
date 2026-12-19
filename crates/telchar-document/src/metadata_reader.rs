@@ -94,7 +94,12 @@ impl Document<'_> {
     /// catalog. If they differ, the metadata stream counts, because the
     /// other entries are deprecated, except for the language.
     pub fn metadata(&self) -> Result<Metadata> {
-        let mut metadata = self.xmp()?.map(|xmp| xmp.to_metadata()).unwrap_or_default();
+        self.completed_metadata(self.xmp()?)
+    }
+
+    /// Completes metadata from the information dictionary and the catalog.
+    pub(crate) fn completed_metadata(&self, xmp: Option<Xmp>) -> Result<Metadata> {
+        let mut metadata = xmp.map(|xmp| xmp.to_metadata()).unwrap_or_default();
         for (key, value) in self.info()? {
             let date = || PdfDate::parse(&value).ok();
             match key.as_str() {

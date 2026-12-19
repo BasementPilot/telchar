@@ -24,6 +24,9 @@ What users of Telchar notice. The format is that of
   still name: `DocumentBuilder::pdf_ua1` and `follow_pdf_ua1`, also together with
   PDF/A-3, `Document::check_pdfua1`, and `pdfua --part 1` on the command line.
 - Tagged files can be written for PDF 1.4 to 1.7, not only for PDF 2.0.
+- `Document::convert_to_pdfa` and the command `to-pdfa` convert existing files to
+  PDF/A-3 or PDF/A-4. They say what was changed and what was lost. If something is
+  in the way, such as fonts that are not embedded, they say so and write no file.
 
 ### Changed
 
@@ -36,6 +39,7 @@ What users of Telchar notice. The format is that of
 
 - Redacting and merging without signatures also removes the legal attestation,
   which would count wrongly.
+- The check for PDF/A finds JPEG 2000 images that are in CMYK without a profile.
 
 ## [0.2.0] - 2026-12-19
 

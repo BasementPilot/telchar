@@ -346,6 +346,31 @@ std::fs::write("small.pdf", &result.pdf)?;
 # }
 ```
 
+# Archiving files
+
+[`convert_to_pdfa`](crate::document::Document::convert_to_pdfa) makes a file for
+an archive. It repairs what has one certain meaning and removes what PDF/A
+forbids, such as scripts. `changes` lists both. There is only a new file if it
+follows all the rules that Telchar can check; otherwise `problems` says what has
+to be solved where the file comes from, often fonts that are not embedded:
+
+```no_run
+use telchar::document::{Document, PdfaLevel, PdfaOptions};
+
+# fn main() -> telchar::Result<()> {
+let bytes = std::fs::read("report.pdf")?;
+let result = Document::open(&bytes)?.convert_to_pdfa(PdfaLevel::A3b, &PdfaOptions::new())?;
+for change in result.changes.iter().filter(|change| change.is_loss) {
+    println!("lost: {change}");
+}
+match result.pdf {
+    Some(pdf) => std::fs::write("archive.pdf", pdf)?,
+    None => result.problems.iter().for_each(|problem| println!("{problem}")),
+}
+# Ok(())
+# }
+```
+
 # Comparing files
 
 [`compare_documents`](crate::render::compare_documents) finds changed words, also if

@@ -17,7 +17,8 @@ use telchar::document::{
     WtpdfLevel, XmpProperty, XmpValue,
 };
 use telchar::document::{Assembled, AssemblyOptions, DocumentAssembly, PageSelection, TextOptions};
-use telchar::file::{CryptMethod, Random, SecurityHandler};
+use telchar::document::{OutputIntent, OutputIntentSubtype, PdfaOptions};
+use telchar::file::{CryptMethod, Random, SecurityHandler, Version};
 use telchar::fonts::Font;
 use telchar::pki::{Certificate, chain::Store, envelope::KeyRecipient, pkcs12::KeyStore};
 use telchar::render::{
@@ -41,10 +42,12 @@ fn main() -> ExitCode {
     let mut redaction = RedactionOptions::new();
     let mut assembly = AssemblyOptions::new();
     let mut optimization = OptimizeOptions::new();
+    let mut conversion = PdfaOptions::new();
     if flag("--remove-signatures") {
         redaction = redaction.remove_signatures();
         assembly = assembly.remove_signatures();
         optimization = optimization.remove_signatures();
+        conversion = conversion.remove_signatures();
     }
     if flag("--discard-private-data") {
         optimization = optimization.discard_private_data();
@@ -56,6 +59,7 @@ fn main() -> ExitCode {
         redaction = redaction.decrypt();
         assembly = assembly.decrypt();
         optimization = optimization.decrypt();
+        conversion = conversion.decrypt();
     }
     let switches = ["--transparent", "--print", "--proof", "--guidelines", "--no-annotations"].map(&mut flag);
     let [annotations, positions, only_text] = ["--annotations", "--positions", "--only-text"].map(&mut flag);
@@ -182,6 +186,8 @@ fn main() -> ExitCode {
         optimize(&bytes, &access, output.as_deref(), [max_dpi.as_deref(), quality.as_deref()], optimization)
     } else if command == "pdfa" {
         pdfa(&bytes, &access, level.as_deref())
+    } else if command == "to-pdfa" {
+        to_pdfa(&bytes, &access, output.as_deref(), level.as_deref(), cmyk.as_deref(), conversion)
     } else if command == "pdfua" {
         pdfua(&bytes, &access, part.as_deref())
     } else if command == "invoice" {
@@ -226,12 +232,66 @@ fn unknown(command: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
+/// The level of PDF/A with a name like 3b.
+fn pdfa_level(name: &str) -> Option<PdfaLevel> {
+    let levels = [PdfaLevel::A3b, PdfaLevel::A3u, PdfaLevel::A4, PdfaLevel::A4e, PdfaLevel::A4f];
+    levels.into_iter().find(|l| l.to_string().strip_prefix("PDF/A-") == Some(name))
+}
+
+/// Converts a file to PDF/A.
+fn to_pdfa(
+    bytes: &[u8],
+    access: &Access,
+    output: Option<&str>,
+    level: Option<&str>,
+    cmyk: Option<&str>,
+    mut options: PdfaOptions,
+) -> telchar::Result<ExitCode> {
+    let Some(output) = output else {
+        eprintln!("error: name the new file with --output");
+        return Ok(ExitCode::from(2));
+    };
+    let doc = access.open(bytes)?;
+    let level = match level {
+        Some(name) => pdfa_level(name),
+        None if doc.version() < Version::PDF_2_0 => Some(PdfaLevel::A3b),
+        None if doc.attachments()?.is_empty() => Some(PdfaLevel::A4),
+        None => Some(PdfaLevel::A4f),
+    };
+    let Some(level) = level else {
+        eprintln!("error: --level needs 3b, 3u, 4, 4e or 4f");
+        return Ok(ExitCode::from(2));
+    };
+    if let Some(path) = cmyk {
+        let mut intent = OutputIntent::new(OutputIntentSubtype::PdfA, "Custom");
+        let profile = IccProfile::parse(std::fs::read(path)?)?;
+        intent.info = std::path::Path::new(path).file_stem().map(|name| name.to_string_lossy().into_owned());
+        intent.profile = Some(profile);
+        options = options.output_intent(intent);
+    }
+    let result = doc.convert_to_pdfa(level, &options)?;
+    for change in &result.changes {
+        println!("{} {change}", if change.is_loss { "lost:   " } else { "changed:" });
+    }
+    if let Some(pdf) = &result.pdf {
+        let written = write_new(output, pdf)?;
+        println!("{output} follows the rules of {level} that Telchar knows");
+        return Ok(written);
+    }
+    for problem in &result.problems {
+        println!("problem: {problem}");
+    }
+    if cmyk.is_none() && result.problems.iter().any(|d| d.message.contains("DeviceCMYK")) {
+        println!("note: for CMYK colours, name the profile of the printing condition with --cmyk");
+    }
+    println!("no file was written: the document cannot become {level} without changes at its source");
+    Ok(ExitCode::from(1))
+}
+
 /// Checks the rules of PDF/A.
 fn pdfa(bytes: &[u8], access: &Access, level: Option<&str>) -> telchar::Result<ExitCode> {
     let doc = access.open(bytes)?;
-    let levels = [PdfaLevel::A3b, PdfaLevel::A3u, PdfaLevel::A4, PdfaLevel::A4e, PdfaLevel::A4f];
-    let named = |name: &str| levels.into_iter().find(|l| l.to_string().strip_prefix("PDF/A-") == Some(name));
-    let Some(level) = level.map_or_else(|| doc.pdfa_level(), named) else {
+    let Some(level) = level.map_or_else(|| doc.pdfa_level(), pdfa_level) else {
         eprintln!("error: the file claims no level of PDF/A that is known here: use --level 3b, 3u, 4, 4e or 4f");
         return Ok(ExitCode::from(2));
     };

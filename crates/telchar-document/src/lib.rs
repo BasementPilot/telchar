@@ -97,6 +97,8 @@ pub mod part;
 pub mod pattern;
 pub mod pdfa;
 mod pdfa_content;
+mod pdfa_convert;
+mod pdfa_repair;
 mod pdfa_syntax;
 pub mod pdfua;
 mod pdfua1;
@@ -242,6 +244,7 @@ pub use page_text::{PageText, TextGlyph, TextLine, TextOptions, TextReader, Text
 pub use part::{DocumentPart, PartId, PartInfo, PartTree, PartValue};
 pub use pattern::{TilingPattern, TilingType};
 pub use pdfa::PdfaLevel;
+pub use pdfa_convert::{PdfaChange, PdfaConversion, PdfaOptions};
 pub use pdfx::PdfxReport;
 pub use presentation::{
     Article, ArticleId, Duplex, Guideline, Motion, PageBox, PageLayout, PageMode, PresentationStep, PrintScaling,

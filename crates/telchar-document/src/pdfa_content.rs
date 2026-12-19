@@ -34,7 +34,7 @@ const INLINE_FILTERS: [&str; 12] = [
     "DCT",
 ];
 
-const BLEND_MODES: [&str; 17] = [
+pub(crate) const BLEND_MODES: [&str; 17] = [
     "Normal",
     "Compatible",
     "Multiply",
@@ -54,7 +54,7 @@ const BLEND_MODES: [&str; 17] = [
     "Luminosity",
 ];
 
-const INTENTS: [&str; 4] = ["RelativeColorimetric", "AbsoluteColorimetric", "Perceptual", "Saturation"];
+pub(crate) const INTENTS: [&str; 4] = ["RelativeColorimetric", "AbsoluteColorimetric", "Perceptual", "Saturation"];
 
 /// The profile of an output intent: the device colours that it covers, and
 /// its data.
@@ -217,7 +217,7 @@ fn is_subset(name: &Object) -> bool {
     name.get(6) == Some(&b'+') && name[..6].iter().all(u8::is_ascii_uppercase)
 }
 
-fn is_one_of(name: &Name, list: &[&str]) -> bool {
+pub(crate) fn is_one_of(name: &Name, list: &[&str]) -> bool {
     list.iter().any(|known| *name == **known)
 }
 

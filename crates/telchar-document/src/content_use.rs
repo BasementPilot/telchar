@@ -10,6 +10,7 @@ use crate::icc::IccColorSpace;
 use crate::reader::{Document, PageInfo};
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use telchar_filters::{JpxColorSpace, JpxImage};
 use telchar_syntax::{Dictionary, IndirectBody, Name, Object, ObjectId};
 
 /// A set of device colour spaces.
@@ -450,8 +451,14 @@ impl Walk<'_, '_> {
         if entry("ImageMask", "IM") == Some(Object::Boolean(true)) {
             return self.paint(false, state, scope, "a stencil mask");
         }
-        // JPEG 2000 images can have their own colour space.
-        let Some(mut space) = entry("ColorSpace", "CS") else { return };
+        let Some(mut space) = entry("ColorSpace", "CS") else {
+            // JPEG 2000 images can have their own colour space.
+            if id.is_some_and(|id| self.is_cmyk_jpeg2000(id)) {
+                let devices = self.mapped(CMYK, scope.resources());
+                self.visitor.devices(&self.place, devices, state.blending(), "an image");
+            }
+            return;
+        };
         if let Some(named) = space.as_name().and_then(|n| self.resource(&scope.around, "ColorSpace", n.as_bytes())) {
             space = named;
         }
@@ -460,6 +467,15 @@ impl Walk<'_, '_> {
         if let Some(space) = space {
             self.visitor.space(&self.place, &space, state.blending());
         }
+    }
+
+    /// Whether JPEG 2000 data are for CMYK without a profile. The other colour
+    /// spaces with a number do not depend on a device.
+    fn is_cmyk_jpeg2000(&self, id: ObjectId) -> bool {
+        let Ok(Some(IndirectBody::Stream(stream))) = self.doc.file().get(id) else { return false };
+        let Ok(Some(data)) = self.doc.jpeg2000_data(&stream) else { return false };
+        let image = JpxImage::read(&data);
+        image.is_ok_and(|image| image.color_spaces.first() == Some(&JpxColorSpace::Enumerated(12)))
     }
 
     fn text(&mut self, strings: &[Object], state: &State, scope: &Scope) {

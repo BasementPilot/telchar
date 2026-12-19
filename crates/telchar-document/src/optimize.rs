@@ -210,6 +210,12 @@ impl Document<'_> {
         if !(1..=100).contains(&options.quality) {
             return Err(err("the quality of JPEG images is from 1 to 100"));
         }
+        self.permit_rewriting(options.remove_signatures, options.decrypt || options.encryption.is_some())
+    }
+
+    /// Whether the document is signed. Fails if it does not permit to be
+    /// written anew, or if it would lose something without permission.
+    pub(crate) fn permit_rewriting(&self, remove_signatures: bool, decrypt: bool) -> Result<bool> {
         if let Some(encryption) = self.file().encryption() {
             if encryption.access != Access::Owner && !encryption.permissions.modify {
                 return Err(Error::new(
@@ -217,7 +223,7 @@ impl Document<'_> {
                     "the file does not permit changes; open it with the owner password (Table 22)",
                 ));
             }
-            if options.encryption.is_none() && !options.decrypt {
+            if !decrypt {
                 return Err(Error::new(
                     ErrorKind::InvalidEncryption,
                     "the document is encrypted; choose an encryption for the new file, or permit to decrypt it",
@@ -227,7 +233,7 @@ impl Document<'_> {
         let is_signed = !self.signatures()?.is_empty()
             || self.catalog().contains_key("Perms")
             || self.catalog().contains_key("DSS");
-        if is_signed && !options.remove_signatures {
+        if is_signed && !remove_signatures {
             return Err(err("the document is signed; it can only be written anew without the signatures (12.8)"));
         }
         Ok(is_signed)

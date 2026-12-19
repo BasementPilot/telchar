@@ -1,13 +1,11 @@
 # Implementation plan
 
-Current state: M1–M57 done, M40, M48, M53 and M57 without the texts of their standards, with the limitations that CONFORMANCE.md lists.
+Current state: M1–M58 done, M40, M48, M53, M57 and M58 without the texts of their standards, with the limitations that CONFORMANCE.md lists.
 
 ## Next: version 0.3.0
 
-Decided on 2026-12-19: M54 to M57 (done), M58 and M59 of ROADMAP.md, in this order. PDF/X-6 comes later.
+Decided on 2026-12-19: M54 to M58 (done) and M59 of ROADMAP.md, in this order. PDF/X-6 comes later.
 
-- M58 repairs what is certain, and reports what is not, such as fonts that are not embedded. The result has to pass
-  `Document::check_pdfa` and veraPDF.
 - M59 follows the descriptions of the OpenType shaping engines; HarfBuzz (in MuPDF) is the comparison.
 
 ## (done) M4 Filters (7.4) — crate `telchar-filters`

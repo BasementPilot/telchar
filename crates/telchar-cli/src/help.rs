@@ -193,6 +193,21 @@ pub(crate) const GROUPS: [(&str, &[Command]); 4] = [
                  --decrypt            permit that the new file is not encrypted",
             ),
             command(
+                "to-pdfa",
+                "<file> --output <new file> [options]",
+                "convert to PDF/A",
+                "Repairs what has one certain meaning and removes what PDF/A forbids, such as\n\
+                 scripts. The look stays. Says what was changed and what was lost. If something\n\
+                 is in the way, such as fonts that are not embedded, no file is written (exit\n\
+                 code 1).\n\n\
+                 --output <new file>    the new file\n\
+                 --level <level>        3b, 3u, 4, 4e or 4f; without this, 3b for files\n\
+                 \x20                      before PDF 2.0, otherwise 4, or 4f with attached files\n\
+                 --cmyk <profile.icc>   the printing condition, for files with CMYK colours\n\
+                 --remove-signatures    permit that signatures are lost\n\
+                 --decrypt              permit that the new file is not encrypted",
+            ),
+            command(
                 "optimize",
                 "<file> --output <new file> [options]",
                 "make a file smaller",

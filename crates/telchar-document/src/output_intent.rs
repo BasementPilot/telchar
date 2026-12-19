@@ -245,7 +245,7 @@ impl OutputIntent {
     }
 
     /// Checks the rules of Table 401 for the values.
-    fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         if self.identifier.is_empty() {
             return Err(bad("OutputConditionIdentifier is required (Table 401)"));
         }

@@ -284,10 +284,9 @@ impl Document<'_> {
         if !owner.contains_key("AA") {
             return;
         }
-        let is_permitted = |key: &Name| ["E", "X", "D", "U", "Fo", "Bl"].iter().any(|known| *key == **known);
         if level.part() == 3 {
             found.at(ACTIONS, place, "there shall be no additional actions (AA)");
-        } else if !self.pdfa_dictionary(owner, "AA").iter().all(|(key, _)| is_permitted(key)) {
+        } else if !self.pdfa_dictionary(owner, "AA").iter().all(|(key, _)| permits_event(key)) {
             found.at(ACTIONS, place, "additional actions shall only be for the events E, X, D, U, Fo and Bl");
         }
     }
@@ -381,7 +380,7 @@ impl Document<'_> {
         target
     }
 
-    fn target_profile(&self, id: ObjectId) -> Result<Target> {
+    pub(crate) fn target_profile(&self, id: ObjectId) -> Result<Target> {
         let Some(IndirectBody::Stream(stream)) = self.file().get(id)? else {
             return Err(err("DestOutputProfile shall be a stream"));
         };
@@ -433,16 +432,7 @@ impl Document<'_> {
     }
 
     fn pdfa_annotation(&self, dict: &Dictionary, kind: &str, place: &str, level: PdfaLevel, found: &mut Findings) {
-        let is_known = match kind {
-            "Text" | "Link" | "FreeText" | "Line" | "Square" | "Circle" | "Polygon" | "PolyLine" | "Highlight"
-            | "Underline" | "Squiggly" | "StrikeOut" | "Stamp" | "Caret" | "Ink" | "Popup" | "Widget"
-            | "PrinterMark" | "TrapNet" | "Watermark" | "Redact" => true,
-            "FileAttachment" => matches!(level, PdfaLevel::A3b | PdfaLevel::A3u | PdfaLevel::A4f),
-            "Projection" => level.part() == 4,
-            "3D" | "RichMedia" => level == PdfaLevel::A4e,
-            _ => false,
-        };
-        if !is_known {
+        if !permits_annotation(level, kind) {
             found.at(ANNOTATIONS, place, format!("{level} does not permit this type"));
         }
         match self.pdfa_entry(dict, "F").map(|f| f.as_integer()) {
@@ -496,18 +486,15 @@ impl Document<'_> {
         };
         for action in actions {
             let place = action.place.to_string();
-            let is_permitted = match action.kind.as_str() {
-                "GoTo" | "GoToR" | "GoToE" | "Thread" | "URI" | "SubmitForm" | "Named" => true,
-                "JavaScript" | "RichMediaExecute" | "GoToDp" => level.part() == 4,
-                "SetOCGState" | "GoTo3DView" => level == PdfaLevel::A4e,
-                _ => false,
-            };
-            if !is_permitted {
-                found.at(ACTIONS, &place, format!("{level} does not permit the action {}", action.kind));
-            }
-            let is_known = |n: &Name| ["NextPage", "PrevPage", "FirstPage", "LastPage"].iter().any(|k| *n == **k);
-            if action.kind == "Named" && !action.dict.get_name("N").is_some_and(is_known) {
-                found.at(ACTIONS, &place, "a named action shall go to the next, previous, first or last page");
+            if !permits_action(level, &action.kind, &action.dict) {
+                found.at(
+                    ACTIONS,
+                    &place,
+                    match action.kind.as_str() {
+                        "Named" => "a named action shall go to the next, previous, first or last page".into(),
+                        kind => format!("{level} does not permit the action {kind}"),
+                    },
+                );
             }
         }
     }
@@ -772,6 +759,38 @@ impl Document<'_> {
     }
 }
 
+/// Whether a level permits annotations of a type.
+pub(crate) fn permits_annotation(level: PdfaLevel, kind: &str) -> bool {
+    match kind {
+        "Text" | "Link" | "FreeText" | "Line" | "Square" | "Circle" | "Polygon" | "PolyLine" | "Highlight"
+        | "Underline" | "Squiggly" | "StrikeOut" | "Stamp" | "Caret" | "Ink" | "Popup" | "Widget" | "PrinterMark"
+        | "TrapNet" | "Watermark" | "Redact" => true,
+        "FileAttachment" => matches!(level, PdfaLevel::A3b | PdfaLevel::A3u | PdfaLevel::A4f),
+        "Projection" => level.part() == 4,
+        "3D" | "RichMedia" => level == PdfaLevel::A4e,
+        _ => false,
+    }
+}
+
+/// Whether a level permits an action.
+pub(crate) fn permits_action(level: PdfaLevel, kind: &str, dict: &Dictionary) -> bool {
+    match kind {
+        "GoTo" | "GoToR" | "GoToE" | "Thread" | "URI" | "SubmitForm" => true,
+        "Named" => {
+            let is_known = |n: &Name| ["NextPage", "PrevPage", "FirstPage", "LastPage"].iter().any(|k| *n == **k);
+            dict.get_name("N").is_some_and(is_known)
+        }
+        "JavaScript" | "RichMediaExecute" | "GoToDp" => level.part() == 4,
+        "SetOCGState" | "GoTo3DView" => level == PdfaLevel::A4e,
+        _ => false,
+    }
+}
+
+/// Whether PDF/A-4 permits actions for an event.
+pub(crate) fn permits_event(key: &Name) -> bool {
+    ["E", "X", "D", "U", "Fo", "Bl"].iter().any(|known| *key == **known)
+}
+
 pub(crate) fn each_dictionary(object: &Object, is_top: bool, depth: usize, visit: &mut dyn FnMut(&Dictionary, bool)) {
     let Some(depth) = depth.checked_sub(1) else { return };
     match object {
@@ -788,7 +807,7 @@ pub(crate) fn has_private_use(text: &str) -> bool {
     text.chars().any(|c| matches!(u32::from(c), 0xE000..=0xF8FF | 0xF0000..=0xFFFFD | 0x10_0000..=0x10_FFFD))
 }
 
-fn is_media_type(name: &[u8]) -> bool {
+pub(crate) fn is_media_type(name: &[u8]) -> bool {
     let is_part = |part: &[u8]| {
         !part.is_empty() && part.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'+' | b'.'))
     };
@@ -797,7 +816,7 @@ fn is_media_type(name: &[u8]) -> bool {
 }
 
 /// Checks the header of a packet, and the prefixes that PDF/A prescribes.
-fn check_packet(xml: &str, place: &str, level: PdfaLevel, found: &mut Findings) {
+pub(crate) fn check_packet(xml: &str, place: &str, level: PdfaLevel, found: &mut Findings) {
     let header = xml.split_once("<?xpacket").and_then(|(_, rest)| rest.split_once("?>")).map_or("", |(h, _)| h);
     for name in ["bytes", "encoding"] {
         if header.split(name).skip(1).any(|rest| rest.trim_start().starts_with('=')) {

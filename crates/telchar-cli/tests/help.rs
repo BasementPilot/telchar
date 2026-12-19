@@ -42,7 +42,7 @@ fn help_about_the_program() {
 #[test]
 fn help_about_each_command() {
     let commands = commands();
-    assert_eq!(commands.len(), 33);
+    assert_eq!(commands.len(), 34);
     for name in &commands {
         let (code, help, errors) = telchar(&["help", name]);
         assert!(code == 0 && errors.is_empty(), "{name}: {errors}");
@@ -107,4 +107,21 @@ fn parts_of_pdfua() {
         let (code, out, errors) = telchar(&["pdfua", &file, "--part", "3"]);
         assert!(code == 2 && out.is_empty() && errors.contains("needs 1 or 2"), "{errors}");
     }
+}
+
+#[test]
+fn exit_codes_of_a_conversion() {
+    let example = format!("{}/../../examples/output/vector-graphics.pdf", env!("CARGO_MANIFEST_DIR"));
+    let profile = format!("{}/../../tests/fixtures/icc/TelcharTestCMYK.icc", env!("CARGO_MANIFEST_DIR"));
+    let new = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("archive-{}.pdf", std::process::id()));
+    let call = ["to-pdfa", &example, "--output", new.to_str().unwrap(), "--level", "3b"];
+    // The example has CMYK colours, whose printing condition nobody knows.
+    let (code, out, _) = telchar(&call);
+    assert!(code == 1 && !new.exists() && out.contains("DeviceCMYK") && out.contains("--cmyk"), "{out}");
+    let (code, out, errors) = telchar(&[&call[..], &["--cmyk", &profile]].concat());
+    let claimed = telchar(&["pdfa", new.to_str().unwrap()]).0;
+    std::fs::remove_file(&new).unwrap();
+    assert!((code, claimed) == (0, 0) && out.contains("changed: the chosen output intent"), "{out}{errors}");
+    let (code, _, errors) = telchar(&["to-pdfa", &example, "--output", "none.pdf", "--level", "1a"]);
+    assert!(code == 2 && errors.contains("--level needs"), "{errors}");
 }
