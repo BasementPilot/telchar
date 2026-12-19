@@ -42,7 +42,7 @@ fn help_about_the_program() {
 #[test]
 fn help_about_each_command() {
     let commands = commands();
-    assert_eq!(commands.len(), 32);
+    assert_eq!(commands.len(), 33);
     for name in &commands {
         let (code, help, errors) = telchar(&["help", name]);
         assert!(code == 0 && errors.is_empty(), "{name}: {errors}");
@@ -60,7 +60,22 @@ fn every_command_of_the_help_exists() {
     let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/output/vector-graphics.pdf");
     for name in commands() {
         let (code, _, errors) = telchar(&[&name, file]);
-        assert!(code != 2 || errors.contains("--output") || errors.contains("--level"), "{name}: {errors}");
+        let asks = ["--output", "--level", "the old file and the new one"].iter().any(|what| errors.contains(what));
+        assert!(code != 2 || asks, "{name}: {errors}");
+    }
+}
+
+#[test]
+fn exit_codes_of_a_comparison() {
+    let file = |name: &str| format!("{}/../../examples/output/{name}", env!("CARGO_MANIFEST_DIR"));
+    let (one, other) = (file("vector-graphics.pdf"), file("vector-graphics-objstm.pdf"));
+    let (code, out, _) = telchar(&["compare", &one, &other]);
+    assert!(code == 0 && out == "no differences found\n", "{out}");
+    let (code, out, _) = telchar(&["compare", &one, &file("letter.pdf"), "--only-text"]);
+    assert!(code == 1 && out.contains("page 4 of the new file was added"), "{out}");
+    for wrong in [&["missing.pdf"][..], &[&other, "--page", "1"], &[&other, "--dpi", "0"]] {
+        let (code, out, errors) = telchar(&[&["compare", &one], wrong].concat());
+        assert!(code == 2 && !out.contains("no differences") && !errors.is_empty(), "{out}{errors}");
     }
 }
 

@@ -32,7 +32,7 @@ dependencies**.
 | Reading | Text with positions, metadata, structure, forms, repair of damaged files |
 | Changing | Merging, splitting, making smaller, filling in forms, annotating, exchanging form data (FDF, XFDF), redacting |
 | Security | AES-256, signatures with time-stamps and long-term validation |
-| Drawing | Pages as pictures, proofs and plates |
+| Drawing | Pages as pictures, proofs and plates, what is different between two files |
 
 ## Installation
 

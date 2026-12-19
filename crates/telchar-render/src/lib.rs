@@ -36,6 +36,8 @@ mod blend;
 mod canvas;
 mod changes;
 mod color;
+mod compare;
+mod difference;
 mod glyphs;
 mod guides;
 mod image;
@@ -48,6 +50,7 @@ mod raster;
 mod shade;
 mod stroke;
 
+pub use compare::{ChangedWord, CompareOptions, Comparison, PagePair, TextChange, compare_documents, draw_comparison};
 use guides::Guide;
 pub use preview::{PixelArea, Preview};
 use telchar_document::{Document, DocumentBuilder, IccProfile, Matrix, PageBox, PageBuilder, PageInfo, Rect};

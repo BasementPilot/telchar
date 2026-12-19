@@ -14,6 +14,9 @@ What users of Telchar notice. The format is that of
   left out. Everything looks as before. With `--max-dpi`, images with more pixels
   than needed are reduced.
 - `encode_jpeg` in `telchar-filters`.
+- `compare_documents` and the command `compare` find what is different between two
+  files: changed words, places that look different, and pages that were added or
+  removed. `draw_comparison` shows both versions side by side.
 
 ### Fixed
 

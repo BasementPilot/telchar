@@ -20,7 +20,10 @@ use telchar::document::{Assembled, AssemblyOptions, DocumentAssembly, PageSelect
 use telchar::file::{CryptMethod, Random, SecurityHandler};
 use telchar::fonts::Font;
 use telchar::pki::{Certificate, chain::Store, envelope::KeyRecipient, pkcs12::KeyStore};
-use telchar::render::{Purpose, RenderFont, RenderOptions, Size, render_page, separate_page};
+use telchar::render::{
+    ChangedWord, CompareOptions, PagePair, Purpose, RenderFont, RenderOptions, Size, compare_documents,
+    draw_comparison, render_page, separate_page,
+};
 use telchar::syntax::{IndirectBody, Object, decode_text_string, read_text_string, to_vec};
 
 fn main() -> ExitCode {
@@ -55,7 +58,7 @@ fn main() -> ExitCode {
         optimization = optimization.decrypt();
     }
     let switches = ["--transparent", "--print", "--proof", "--guidelines", "--no-annotations"].map(&mut flag);
-    let [annotations, positions] = ["--annotations", "--positions"].map(&mut flag);
+    let [annotations, positions, only_text] = ["--annotations", "--positions", "--only-text"].map(&mut flag);
     let mut options = [const { None }; 15];
     let names = [
         "--password",
@@ -141,6 +144,14 @@ fn main() -> ExitCode {
             Some(folder) => separate(&bytes, &access, &what, folder),
             None => render(&bytes, &access, &what, output.as_deref().unwrap_or("page.png")),
         };
+        let result = result.unwrap_or_else(|e| {
+            eprintln!("error: {e}");
+            ExitCode::from(2)
+        });
+        Ok(result)
+    } else if command == "compare" {
+        let what = Picture { page, dpi, fit, page_box, switches, font, cmyk };
+        let result = compare(&bytes, &access, args.get(2).map(String::as_str), &what, output.as_deref(), only_text);
         let result = result.unwrap_or_else(|e| {
             eprintln!("error: {e}");
             ExitCode::from(2)
@@ -411,6 +422,72 @@ fn render(bytes: &[u8], access: &Access, what: &Picture, output: &str) -> Result
         println!("not exact: {}", printable(&warning.to_string()));
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Lists what is different between two files, and draws the pages that have
+/// changed into a folder. Like for `diff`, the exit code is 1 if anything is
+/// different.
+fn compare(
+    bytes: &[u8],
+    access: &Access,
+    other: Option<&str>,
+    what: &Picture,
+    folder: Option<&str>,
+    only_text: bool,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let other = other.ok_or("name the old file and the new one")?;
+    if what.page.is_some() {
+        return Err("files are compared as a whole, without --page".into());
+    }
+    let other = std::fs::read(other).map_err(|e| format!("cannot read {other}: {e}"))?;
+    let (old, new) = (access.open(bytes)?, access.open(&other)?);
+    let options = CompareOptions { render: what.options()?, pictures: !only_text, ..CompareOptions::default() };
+    let result = compare_documents(&old, &new, &options)?;
+    for fault in &result.faults {
+        eprintln!("not exact: {}", printable(fault));
+    }
+    for pair in result.pages.iter().filter(|pair| pair.has_changed()) {
+        match (pair.old, pair.new) {
+            (Some(old), None) => println!("page {} of the old file was removed", old + 1),
+            (None, Some(new)) => println!("page {} of the new file was added", new + 1),
+            (old, new) => {
+                let size = if pair.is_resized { " and has another size" } else { "" };
+                let [old, new] = [old, new].map(|page| page.map_or(0, |page| page + 1));
+                println!("page {old}, now {new}: looks different in {} places{size}", pair.areas.len());
+            }
+        }
+    }
+    for change in &result.text {
+        let place = change.added.first().map(|w| ("new", w.page)).or(change.removed.first().map(|w| ("old", w.page)));
+        let (file, page) = place.unwrap_or(("new", 0));
+        let [old, new] = [change.old_text(), change.new_text()].map(|text| printable(&text));
+        match (change.removed.is_empty(), change.added.is_empty()) {
+            (false, true) => println!("page {} ({file}): removed \"{old}\"", page + 1),
+            (true, false) => println!("page {} ({file}): added \"{new}\"", page + 1),
+            _ => println!("page {} ({file}): \"{old}\" is now \"{new}\"", page + 1),
+        }
+    }
+    if let Some(folder) = folder {
+        std::fs::create_dir_all(folder)?;
+        let words = |pair: &PagePair| {
+            let has = |words: &[ChangedWord], page| words.iter().any(|w| Some(w.page) == page);
+            result.text.iter().any(|t| has(&t.removed, pair.old) || has(&t.added, pair.new))
+        };
+        for (index, pair) in result.pages.iter().enumerate().filter(|(_, pair)| pair.has_changed() || words(pair)) {
+            let name = |page: Option<usize>| page.map_or("none".into(), |page| (page + 1).to_string());
+            let path = Path::new(folder).join(format!("old-{}-new-{}.png", name(pair.old), name(pair.new)));
+            std::fs::write(&path, draw_comparison(&old, &new, &result, index, &options)?.to_png()?)?;
+            println!("wrote {}", path.display());
+        }
+    }
+    if result.not_compared > 0 {
+        return Err(format!("{} pages could not be compared", result.not_compared).into());
+    }
+    if result.is_equal() {
+        println!("no differences found");
+        return Ok(ExitCode::SUCCESS);
+    }
+    Ok(ExitCode::from(1))
 }
 
 /// Writes a picture of each ink.

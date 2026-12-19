@@ -10,6 +10,8 @@ in the folder `crates/telchar/examples` of the repository, one for each area.
 - [Accessible files](#accessible-files)
 - [Reading files](#reading-files)
 - [Merging, splitting and reordering](#merging-splitting-and-reordering)
+- [Smaller files](#smaller-files)
+- [Comparing files](#comparing-files)
 - [Forms](#forms)
 - [Encryption](#encryption)
 - [Signatures](#signatures)
@@ -311,6 +313,36 @@ let options = OptimizeOptions::new().max_resolution(150.0);
 let result = Document::open(&bytes)?.optimize(&options)?;
 println!("{} bytes instead of {}", result.pdf.len(), bytes.len());
 std::fs::write("small.pdf", &result.pdf)?;
+# Ok(())
+# }
+```
+
+# Comparing files
+
+[`compare_documents`](crate::render::compare_documents) finds changed words, also if
+the text moved to another page, and pages that were added, removed or look
+different. Metadata, links and other things that nobody sees on the page are not
+compared.
+
+```no_run
+use telchar::document::Document;
+use telchar::render::{CompareOptions, compare_documents, draw_comparison};
+
+# fn main() -> telchar::Result<()> {
+let (old, new) = (std::fs::read("contract.pdf")?, std::fs::read("contract-2.pdf")?);
+let (old, new) = (Document::open(&old)?, Document::open(&new)?);
+let options = CompareOptions::default();
+let result = compare_documents(&old, &new, &options)?;
+for change in &result.text {
+    println!("{:?} is now {:?}", change.old_text(), change.new_text());
+}
+for (i, pair) in result.pages.iter().enumerate().filter(|(_, pair)| pair.has_changed()) {
+    println!("page {:?} is now {:?}", pair.old, pair.new);
+    let both = draw_comparison(&old, &new, &result, i, &options)?;
+    std::fs::write(format!("change-{i}.png"), both.to_png()?)?;
+}
+// Pages that cannot be drawn say nothing about differences.
+assert_eq!(result.not_compared, 0, "{:?}", result.faults);
 # Ok(())
 # }
 ```

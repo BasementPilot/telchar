@@ -49,6 +49,20 @@ pub(crate) const GROUPS: [(&str, &[Command]); 4] = [
                  --cmyk <profile.icc>    for DeviceCMYK without output intent\n\
                  --plates <folder>       a picture for each ink instead of one picture",
             ),
+            command(
+                "compare",
+                "<file> <new file> [options]",
+                "what is different between two files",
+                "Lists changed words, and pages that were added, were removed or look\n\
+                 different. The exit code is 1 if there are differences, and 2 if the files\n\
+                 cannot be compared completely.\n\n\
+                 --output <folder>  draw both versions of changed pages side by side: removed\n\
+                 \x20                  words red, added ones green, other changes framed\n\
+                 --only-text        do not compare how the pages look\n\
+                 --dpi <number>     the resolution for comparing and drawing (default 96)\n\n\
+                 Also --box, --no-annotations, --print, --proof, --font and --cmyk as for\n\
+                 render.",
+            ),
             command("pages", "<file>", "page boxes and rotation", ""),
             command("tags", "<file>", "the structure tree of a tagged file", ""),
             command("objects", "<file>", "every indirect object", ""),
