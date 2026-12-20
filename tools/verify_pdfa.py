@@ -172,7 +172,7 @@ def main():
 
     with tempfile.TemporaryDirectory() as folder:
         subprocess.run(["cargo", "test", "-q", "-p", "telchar-document", "--test", "pdfa",
-                        "--test", "pdfua", "--test", "pdfua1", "--test", "pdfa_convert"],
+                        "--test", "pdfua", "--test", "pdfua1", "--test", "pdfa_convert", "--test", "pdfa_fonts"],
                        check=True, env={**os.environ, "PDFA_CASES": folder, "PDFUA_CASES": folder}, capture_output=True)
         total = clean = 0
         for level in ("3b", "3u", "4", "4e", "4f", "ua1"):

@@ -27,6 +27,8 @@ pub(crate) struct Repair<'r, 'f, 'a> {
     pub(crate) changes: &'r mut Changes,
     /// The value of `DefaultRGB`, if the content needs it.
     pub(crate) default_rgb: Option<Object>,
+    /// Direct font dictionaries with those that take their place.
+    pub(crate) fonts: Vec<(Dictionary, Dictionary)>,
 }
 
 /// Files that are embedded, and those that something is associated with.
@@ -681,6 +683,9 @@ impl Repair<'_, '_, '_> {
     }
 
     fn font(&mut self, dict: &mut Dictionary) -> Result<()> {
+        if let Some((_, new)) = self.fonts.iter().find(|(old, _)| old == dict) {
+            *dict = new.clone();
+        }
         let kind = dict.get_name("Subtype").cloned();
         let is_font = |n: &Name| is_one_of(n, &["Type0", "Type1", "MMType1", "TrueType", "Type3"]);
         if kind.as_ref().is_some_and(is_font) && !dict.contains_key("Type") {

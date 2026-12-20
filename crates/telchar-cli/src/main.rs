@@ -49,6 +49,9 @@ fn main() -> ExitCode {
         optimization = optimization.remove_signatures();
         conversion = conversion.remove_signatures();
     }
+    if flag("--keep-fonts") {
+        optimization = optimization.keep_fonts();
+    }
     if flag("--discard-private-data") {
         optimization = optimization.discard_private_data();
     }
@@ -63,6 +66,14 @@ fn main() -> ExitCode {
     }
     let switches = ["--transparent", "--print", "--proof", "--guidelines", "--no-annotations"].map(&mut flag);
     let [annotations, positions, only_text] = ["--annotations", "--positions", "--only-text"].map(&mut flag);
+    // Several fonts can be given for this command.
+    let mut fonts = Vec::new();
+    while args.first().is_some_and(|command| command == "to-pdfa")
+        && let Some(at) = args.iter().position(|a| a == "--font").filter(|at| at + 1 < args.len())
+    {
+        fonts.push(args.remove(at + 1));
+        args.remove(at);
+    }
     let mut options = [const { None }; 16];
     let names = [
         "--password",
@@ -187,7 +198,7 @@ fn main() -> ExitCode {
     } else if command == "pdfa" {
         pdfa(&bytes, &access, level.as_deref())
     } else if command == "to-pdfa" {
-        to_pdfa(&bytes, &access, output.as_deref(), level.as_deref(), cmyk.as_deref(), conversion)
+        to_pdfa(&bytes, &access, output.as_deref(), level.as_deref(), cmyk.as_deref(), &fonts, conversion)
     } else if command == "pdfua" {
         pdfua(&bytes, &access, part.as_deref())
     } else if command == "invoice" {
@@ -238,6 +249,21 @@ fn pdfa_level(name: &str) -> Option<PdfaLevel> {
     levels.into_iter().find(|l| l.to_string().strip_prefix("PDF/A-") == Some(name))
 }
 
+/// Adds a font file, or `<name>=<file>` for a font with another name.
+fn with_font(mut options: PdfaOptions, font: &str) -> telchar::Result<PdfaOptions> {
+    if let Some((name, path)) = font.split_once('=').filter(|_| !std::path::Path::new(font).exists()) {
+        return Ok(options.font_for(name, Font::parse(std::fs::read(path)?)?));
+    }
+    let data = std::fs::read(font)?;
+    if !data.starts_with(b"ttcf") {
+        return Ok(options.font(Font::parse(data)?));
+    }
+    // All fonts of a collection.
+    options = options.font(Font::from_collection(data.clone(), 0)?);
+    let others = (1..).map_while(|index| Font::from_collection(data.clone(), index).ok());
+    Ok(others.fold(options, PdfaOptions::font))
+}
+
 /// Converts a file to PDF/A.
 fn to_pdfa(
     bytes: &[u8],
@@ -245,6 +271,7 @@ fn to_pdfa(
     output: Option<&str>,
     level: Option<&str>,
     cmyk: Option<&str>,
+    fonts: &[String],
     mut options: PdfaOptions,
 ) -> telchar::Result<ExitCode> {
     let Some(output) = output else {
@@ -269,6 +296,11 @@ fn to_pdfa(
         intent.profile = Some(profile);
         options = options.output_intent(intent);
     }
+    for font in fonts {
+        options = with_font(options, font).inspect_err(|_| {
+            eprintln!("error: cannot read the font {font}");
+        })?;
+    }
     let result = doc.convert_to_pdfa(level, &options)?;
     for change in &result.changes {
         println!("{} {change}", if change.is_loss { "lost:   " } else { "changed:" });
@@ -283,6 +315,9 @@ fn to_pdfa(
     }
     if cmyk.is_none() && result.problems.iter().any(|d| d.message.contains("DeviceCMYK")) {
         println!("note: for CMYK colours, name the profile of the printing condition with --cmyk");
+    }
+    if result.problems.iter().any(|d| d.message.contains("shall be embedded")) {
+        println!("note: for fonts that are not embedded, name font files with --font, if needed as <name>=<file>");
     }
     println!("no file was written: the document cannot become {level} without changes at its source");
     Ok(ExitCode::from(1))
@@ -1094,6 +1129,10 @@ fn optimize(
     }
     println!("equal objects merged: {}", result.merged);
     println!("streams compressed better: {}", result.compressed);
+    println!("fonts reduced to the glyphs in use: {}", result.subset_fonts);
+    if result.merged_fonts > 0 {
+        println!("subsets of the same font put together: {}", result.merged_fonts);
+    }
     println!("images reduced: {}", result.reduced);
     if result.not_reduced > 0 {
         println!("images with more pixels that could not be reduced: {}", result.not_reduced);

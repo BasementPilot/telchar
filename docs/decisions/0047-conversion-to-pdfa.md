@@ -18,7 +18,8 @@ ADR 0043.
 
 **Reported is what needs a decision or the source of the document:**
 
-- Fonts that are not embedded. Another font with the same name can look different, and Telchar has none.
+- Fonts that are not embedded, unless the caller gives font files for them (ADR 0051). Another font with the same name
+  can look different, and Telchar has none.
 - Characters without Unicode values (levels 3u and 4). Guessing them would put wrong text into an archive.
 - `DeviceCMYK` without a profile. Only the author knows for which printing condition the inks are meant. The
   profile of an output intent for another standard, such as PDF/X, is taken; otherwise the application names one.
@@ -35,10 +36,10 @@ follow PDF/X does not stay, since the file is not examined for it.
 **PDF 2.0 to PDF/A-3** is possible: types of structure that are new get an entry in the role map (ADR 0046). What else is new
 in PDF 2.0 stays in the file, and means nothing to programs for PDF 1.7.
 
-**Not done:** embedding fonts from the system, recognizing text in scans, and level 3a.
+**Not done:** looking for fonts in the system, recognizing text in scans, and level 3a.
 
 **How it was tested:** `tests/pdfa_convert.rs` has a small file for each repair and each obstacle, and converts the
 results again, which must change nothing. `tools/verify_to_pdfa.py` converts all examples, or given files, to three levels;
 veraPDF examines the results, and MuPDF compares text and pixels. With it, two faults were found: transparent
 pages that blended in the wrong colours, and JPEG 2000 images in CMYK that the check for PDF/A had overlooked. Of 103 files
-of other programs, 92 could be converted; the others use fonts that are not embedded.
+of other programs, 92 could be converted; the others use fonts that are not embedded (see ADR 0051 for what became of them).

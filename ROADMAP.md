@@ -68,3 +68,6 @@ clause-level status.
 | M57 | PDF/UA-1: writing and checking | ISO 14289-1 | Done (ADR 0046), without the text of the standard |
 | M58 | Converting existing files to PDF/A | ISO 19005 | Done (ADR 0047), without the texts of the standards |
 | M59 | Scripts whose syllables are reordered: India, Khmer, Myanmar, Tibetan and others | 9.4 | Done (ADR 0048) |
+| M60 | Text of both directions, shaped text in form fields and with `draw_text` | 9.4, 12.7.4.3 | Done (ADR 0049) |
+| M61 | Subsets of fonts in existing files, joining subsets | 9.9.2 | Done (ADR 0050) |
+| M62 | Embedding missing fonts from given files for PDF/A | 9.9, ISO 19005 | Done (ADR 0051) |

@@ -122,6 +122,8 @@ fn exit_codes_of_a_conversion() {
     let claimed = telchar(&["pdfa", new.to_str().unwrap()]).0;
     std::fs::remove_file(&new).unwrap();
     assert!((code, claimed) == (0, 0) && out.contains("changed: the chosen output intent"), "{out}{errors}");
+    let (code, _, errors) = telchar(&["to-pdfa", &example, "--output", "none.pdf", "--font", "Some=none.ttf"]);
+    assert!(code == 2 && errors.contains("cannot read the font Some=none.ttf"), "{errors}");
     let (code, _, errors) = telchar(&["to-pdfa", &example, "--output", "none.pdf", "--level", "1a"]);
     assert!(code == 2 && errors.contains("--level needs"), "{errors}");
 }

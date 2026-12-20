@@ -39,6 +39,12 @@ pub(crate) enum Selected {
     Unknown,
 }
 
+impl Selected {
+    pub(crate) fn glyph(self) -> Option<u16> {
+        if let Self::Glyph(glyph) = self { Some(glyph) } else { None }
+    }
+}
+
 impl From<Option<u16>> for Selected {
     fn from(glyph: Option<u16>) -> Self {
         glyph.filter(|&g| g != 0).map_or(Self::Missing, Self::Glyph)
@@ -149,6 +155,11 @@ fn name_of(c: char) -> String {
     names.get(&c).map_or_else(|| glyph_name::name_of(c.encode_utf8(&mut [0; 4])), |name| (*name).to_owned())
 }
 
+/// The names of the glyphs of `WinAnsiEncoding`.
+pub(crate) fn win_ansi_names() -> BTreeMap<u8, String> {
+    win_ansi_read().map(|(code, c)| (code, name_of(c))).collect()
+}
+
 /// The names of the glyphs of all codes of a simple font (9.6.5.2, 9.6.5.4).
 fn code_names(
     reader: &FontReader<'_, '_>,
@@ -163,7 +174,7 @@ fn code_names(
         _ => reader.get(&dict, "BaseEncoding")?,
     };
     let mut names = match (base.as_name().map(Name::as_bytes), program) {
-        (Some(b"WinAnsiEncoding"), _) => Some(win_ansi_read().map(|(code, c)| (code, name_of(c))).collect()),
+        (Some(b"WinAnsiEncoding"), _) => Some(win_ansi_names()),
         (Some(b"MacRomanEncoding"), _) => Some(of_table(tables::MAC_ROMAN)),
         (Some(b"StandardEncoding"), _) => Some(of_table(tables::STANDARD)),
         (Some(_), _) => None,
@@ -209,7 +220,7 @@ fn by_character(program: &EmbeddedProgram, name: &str) -> Selected {
 }
 
 /// The glyph of a symbolic TrueType font for a code.
-fn by_code(program: &EmbeddedProgram, code: u8) -> Selected {
+pub(crate) fn by_code(program: &EmbeddedProgram, code: u8) -> Selected {
     if let Some(subtable) = program.subtable(3, 0) {
         // The high byte is the same for all codes.
         let high = subtable.keys().next().map_or(0, |first| first & 0xFF00);

@@ -7,6 +7,7 @@
 use crate::annotation_reader::annotation_list;
 use crate::color::ColorSpace;
 use crate::content_use::{Devices, GRAY, NONE, RGB, Visitor};
+use crate::font_embed::GivenFont;
 use crate::form_reader::{FieldType, FieldValue};
 use crate::geometry::Rect;
 use crate::icc::{IccColorSpace, IccProfile};
@@ -24,6 +25,7 @@ use crate::{DocumentBuilder, StandardType, standard::NAMESPACE_PDF_1_7};
 use std::collections::BTreeSet;
 use telchar_file::{Diagnostic, FdfFile, IncrementalUpdate, Version, XrefMode};
 use telchar_filters::{Level, encode_zlib};
+use telchar_fonts::Font;
 use telchar_syntax::{Dictionary, IndirectBody, Name, Object, ObjectId, Result, Stream, encode_text_string};
 
 const PDFA_ID: &str = "http://www.aiim.org/pdfa/ns/id/";
@@ -41,6 +43,7 @@ pub struct PdfaOptions {
     intent: Option<OutputIntent>,
     remove_signatures: bool,
     decrypt: bool,
+    fonts: Vec<GivenFont>,
 }
 
 impl PdfaOptions {
@@ -57,6 +60,28 @@ impl PdfaOptions {
     #[must_use]
     pub fn output_intent(mut self, intent: OutputIntent) -> Self {
         self.intent = Some(intent);
+        self
+    }
+
+    /// A font for text whose font is not embedded. It is used for fonts with
+    /// the name of the font file; `Arial,Bold` and `Arial-BoldMT` are the same.
+    ///
+    /// A font is only embedded if it has all the characters that are shown,
+    /// with the widths that the document states, so that everything stays in
+    /// its place. Otherwise `problems` says why.
+    #[must_use]
+    pub fn font(mut self, font: Font) -> Self {
+        self.fonts.push(GivenFont { name: None, font });
+        self
+    }
+
+    /// Like [`font`](Self::font), for a font that has another name in the
+    /// document. Letters can look different then. The names that need this
+    /// most often are those of the standard fonts (ISO 32000-2 9.6.2.2), such
+    /// as `Helvetica`, for which there are fonts with the same widths.
+    #[must_use]
+    pub fn font_for(mut self, name: impl Into<String>, font: Font) -> Self {
+        self.fonts.push(GivenFont { name: Some(name.into()), font });
         self
     }
 
@@ -105,7 +130,8 @@ pub struct PdfaConversion {
     /// What was changed, the losses first.
     pub changes: Vec<PdfaChange>,
     /// What is in the way of PDF/A and has to be solved where the document
-    /// comes from, such as fonts that are not embedded.
+    /// comes from, such as fonts that are not embedded and
+    /// for which no font was given.
     pub problems: Vec<Diagnostic>,
 }
 
@@ -172,7 +198,7 @@ impl Document<'_> {
     ///
     /// A file is only returned if [`Document::check_pdfa`] has no message
     /// about it. Otherwise `problems` says what is in the way. Often these are
-    /// fonts that are not embedded, or characters without Unicode values;
+    /// fonts that are not embedded ([`PdfaOptions::font`]), or characters without Unicode values;
     /// [`PdfaLevel::A3b`] does not demand the latter.
     ///
     /// Choose a level of part 3 for documents up to PDF 1.7, and of part 4
@@ -221,19 +247,30 @@ impl Document<'_> {
             None => self.draw_fields(&mut changes)?,
         };
         let current = drawn.or(current);
-        let pdf = match &current {
+        let (pdf, reasons) = match &current {
             Some(bytes) => Document::open(bytes)?.written_as_pdfa(level, options, &mut changes)?,
             None => self.written_as_pdfa(level, options, &mut changes)?,
         };
-        let problems = Document::open(&pdf)?.check_pdfa(level);
+        let mut problems = Document::open(&pdf)?.check_pdfa(level);
+        if !problems.is_empty() {
+            problems.extend(reasons.into_iter().map(|reason| Diagnostic { clause: "9.9", message: reason }));
+        }
         let mut changes = changes.0;
         changes.sort_by_key(|change| !change.is_loss);
         Ok(PdfaConversion { pdf: problems.is_empty().then_some(pdf), changes, problems })
     }
 
-    fn written_as_pdfa(&self, level: PdfaLevel, options: &PdfaOptions, changes: &mut Changes) -> Result<Vec<u8>> {
+    fn written_as_pdfa(
+        &self,
+        level: PdfaLevel,
+        options: &PdfaOptions,
+        changes: &mut Changes,
+    ) -> Result<(Vec<u8>, Vec<String>)> {
         let mut catalog = self.catalog().clone();
-        let mut repair = Repair { objects: Rewrite::new(self.file()), level, changes, default_rgb: None };
+        let mut repair =
+            Repair { objects: Rewrite::new(self.file()), level, changes, default_rgb: None, fonts: Vec::new() };
+        let embedded = self.embed_fonts(&options.fonts, &mut repair.objects, repair.changes)?;
+        repair.fonts = embedded.direct;
         self.set_output_intent(&mut catalog, options.intent.as_ref(), &mut repair)?;
         if level.part() == 3 && self.version() >= Version::PDF_2_0 {
             self.map_new_types(&mut catalog, &mut repair)?;
@@ -290,7 +327,7 @@ impl Document<'_> {
             metadata.properties.retain(|p| p.namespace() != PDFUA_ID);
             // A claim that was true before shall be true afterwards.
             if metadata.properties.len() == count || Document::open(&pdf)?.check_pdfua().is_empty() {
-                return Ok(pdf);
+                return Ok((pdf, embedded.reasons));
             }
             repair.changes.lost("the metadata no longer claim PDF/UA, whose rules the file does not follow");
         }

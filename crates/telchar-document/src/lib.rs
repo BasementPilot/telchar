@@ -55,6 +55,7 @@ pub mod fdf_exchange;
 mod field_font;
 pub mod fields;
 mod font_check;
+mod font_embed;
 mod font_program;
 mod font_subset;
 pub mod form;

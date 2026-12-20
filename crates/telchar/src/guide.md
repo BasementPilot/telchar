@@ -372,14 +372,18 @@ std::fs::write("small.pdf", &result.pdf)?;
 an archive. It repairs what has one certain meaning and removes what PDF/A
 forbids, such as scripts. `changes` lists both. There is only a new file if it
 follows all the rules that Telchar can check; otherwise `problems` says what has
-to be solved where the file comes from, often fonts that are not embedded:
+to be solved, often fonts that are not embedded. Give font files for them with
+[`font` and `font_for`](crate::document::PdfaOptions::font_for):
 
 ```no_run
 use telchar::document::{Document, PdfaLevel, PdfaOptions};
+use telchar::fonts::Font;
 
 # fn main() -> telchar::Result<()> {
 let bytes = std::fs::read("report.pdf")?;
-let result = Document::open(&bytes)?.convert_to_pdfa(PdfaLevel::A3b, &PdfaOptions::new())?;
+let font = Font::parse(std::fs::read("LiberationSans-Regular.ttf")?)?;
+let options = PdfaOptions::new().font_for("Helvetica", font);
+let result = Document::open(&bytes)?.convert_to_pdfa(PdfaLevel::A3b, &options)?;
 for change in result.changes.iter().filter(|change| change.is_loss) {
     println!("lost: {change}");
 }

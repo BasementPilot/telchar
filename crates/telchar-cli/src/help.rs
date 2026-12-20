@@ -204,6 +204,9 @@ pub(crate) const GROUPS: [(&str, &[Command]); 4] = [
                  --level <level>        3b, 3u, 4, 4e or 4f; without this, 3b for files\n\
                  \x20                      before PDF 2.0, otherwise 4, or 4f with attached files\n\
                  --cmyk <profile.icc>   the printing condition, for files with CMYK colours\n\
+                 --font <file>          for text whose font is not embedded; repeat this for\n\
+                 \x20                      several fonts. <name>=<file> is for a font that has\n\
+                 \x20                      another name, such as Helvetica=LiberationSans.ttf\n\
                  --remove-signatures    permit that signatures are lost\n\
                  --decrypt              permit that the new file is not encrypted",
             ),

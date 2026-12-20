@@ -1,6 +1,6 @@
 """Checks the conversion of existing files to PDF/A (development tool only).
 
-    python -I tools/verify_to_pdfa.py [<file.pdf>...]
+    python -I tools/verify_to_pdfa.py [--font [<name>=]<file>]... [<file.pdf>...]
 
 Each example, or each given file, is converted to PDF/A-3b, 3u and 4 (4f with
 attached files, and with a CMYK profile where Telchar asks for it). Of the
@@ -9,7 +9,8 @@ MuPDF that the pages look as before and have the same text. Files that Telchar
 refuses are counted, with the reasons; they need changes at their source.
 
 With a CMYK profile the colours look as the profile says, so that only their
-text is compared. EXPLAINED lists other differences. Build telchar-cli before. VERAPDF is as for verify_pdfa.py; needs
+text is compared; the same is true with fonts for text whose font is not
+embedded (--font is as for telchar to-pdfa). EXPLAINED lists other differences. Build telchar-cli before. VERAPDF is as for verify_pdfa.py; needs
 PyMuPDF.
 """
 import collections
@@ -32,12 +33,14 @@ MAX_PAGES = 12
 # Files whose pages may look different, and why.
 SIGNATURE = "the picture of a signature is removed with it"
 SMOOTHING = "PDF/A forbids that an image asks viewers to smooth it"
-EXPLAINED = {"signed.pdf": SIGNATURE, "signed-rules.pdf": SIGNATURE, "image-options.pdf": SMOOTHING}
+PRIVATE = "MuPDF gives a character for private use for a copyright sign without font program"
+EXPLAINED = {"signed.pdf": SIGNATURE, "signed-rules.pdf": SIGNATURE, "image-options.pdf": SMOOTHING,
+             "T-REC-T.6-198811-I.pdf": PRIVATE}
 
 
 def convert(job):
-    path, level, output = job
-    options = ["--level", level]
+    path, level, output, fonts = job
+    options = ["--level", level, *(word for font in fonts for word in ("--font", font))]
 
     def run():
         command = [verify_pdfa.TOOL, "to-pdfa", path, "--output", output, "--remove-signatures", "--decrypt",
@@ -47,12 +50,12 @@ def convert(job):
 
     code, lines = run()
     if any("only PDF/A-4f permits" in line or "FileAttachment" in line for line in lines):
-        options = ["--level", "4f"]
+        options[1] = "4f"
         code, lines = run()
     if any("with --cmyk" in line for line in lines):
         options += ["--cmyk", PROFILE]
         code, lines = run()
-    return code, lines, options[1], PROFILE not in options
+    return code, lines, options[1], PROFILE not in options and not fonts
 
 
 def look(job):
@@ -90,9 +93,13 @@ def look(job):
 
 def main(files):
     failures = 0
+    fonts = []
+    while files[:1] == ["--font"]:
+        fonts.append(files[1])
+        files = files[2:]
     files = files or sorted(glob.glob("examples/output/*.pdf"))
     with tempfile.TemporaryDirectory() as folder, ProcessPoolExecutor(verify_pdfa.PARALLEL) as processes:
-        jobs = [(path, level, os.path.join(folder, f"{number}-{level}.pdf"))
+        jobs = [(path, level, os.path.join(folder, f"{number}-{level}.pdf"), tuple(fonts))
                 for level in LEVELS for number, path in enumerate(files)]
         with ThreadPoolExecutor(verify_pdfa.PARALLEL) as pool:
             results = list(pool.map(convert, jobs))

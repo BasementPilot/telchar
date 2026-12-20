@@ -158,6 +158,17 @@ fonts and about 30 fonts of Windows, also in written files. The text of pages wi
 `shape_with` shapes 33 scripts of South and South East Asia. Made-up words have the glyphs and places of HarfBuzz with
 the fonts of MuPDF and Windows (`tools/verify_syllables.py`). `Document::page_text` reads the texts again completely.
 
+### Done: M60, text of both directions and shaped form fields (ADR 0049)
+
+`draw_text` and `shape` apply the rules of the font to text that needs them. `telchar_fonts::bidi` has the bidirectional
+algorithm. Form fields, text boxes and rich text use both, also when they are filled in later
+(`tools/verify_bidi.py`, `tools/verify_shaped_forms.py`).
+
+### Done: M61 and M62, fonts of existing files (ADR 0050, 0051)
+
+`Document::optimize` reduces embedded fonts to the glyphs in use and joins subsets of the same font.
+`Document::convert_to_pdfa` embeds missing fonts from given files; 240 of 243 files of other programs can be converted.
+
 ### Done: audit with damaged and foreign files (ADR 0002, addendum)
 
 307 files of other programs went through all commands and were compared with MuPDF, PDFium and pdfminer; millions of
@@ -204,7 +215,7 @@ outside of ISO 32000-2. Tables, page layout and HTML belong to a layout engine.
 - Content items in tiling patterns and glyphs (and so `StmOwn`): these are painted repeatedly, content items only once.
 - Work of a viewer: halftoning; running scripts, media and presentations (for rendering see above); evaluating requirements; converting colours between devices and coordinates between map projections.
 - Scripts and actions from form data: an import never adds them to a document (ADR 0018).
-- Work of a layout library: line breaking, bidirectional text, rotating Latin text in vertical lines.
+- Work of a layout library: line breaking, placing the runs of bidirectional text (fonts `bidi` tells their order), rotating Latin text in vertical lines.
 - Syriac, Hangul with single letters and a few rare scripts (ADR 0048), `avar` version 2 and fonts with the expert encoding
   of CFF, which are an error.
 - Limits that protect against malicious files, and choices of the writer that the standard permits, such as encodings.
