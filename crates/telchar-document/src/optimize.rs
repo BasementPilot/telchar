@@ -1,10 +1,12 @@
 //! Smaller files that look the same (ADR 0043): without unused objects and
 //! earlier revisions, with equal objects only once, better compressed data,
-//! and, if wanted, photos with no more pixels than are useful.
+//! fonts with only the glyphs in use, and, if wanted, photos with no more pixels
+//! than are useful.
 
 use crate::content::parse_content;
 use crate::decode::resolved_pipeline;
 use crate::fields::fields;
+use crate::font_subset::Counts;
 use crate::geometry::Matrix;
 use crate::reader::Document;
 use crate::redact_image::{Samples, color_space};
@@ -37,6 +39,7 @@ pub struct OptimizeOptions {
     resolution: Option<f64>,
     quality: u8,
     discard_private_data: bool,
+    keep_fonts: bool,
     remove_signatures: bool,
     encryption: Option<Encryption>,
     decrypt: bool,
@@ -48,6 +51,7 @@ impl Default for OptimizeOptions {
             resolution: None,
             quality: 85,
             discard_private_data: false,
+            keep_fonts: false,
             remove_signatures: false,
             encryption: None,
             decrypt: false,
@@ -89,6 +93,15 @@ impl OptimizeOptions {
         self
     }
 
+    /// Leaves fonts as they are. Without this, embedded fonts only keep the
+    /// glyphs that the document shows, so that other programs may not be able
+    /// to change its text later. Fonts of forms always stay whole.
+    #[must_use]
+    pub fn keep_fonts(mut self) -> Self {
+        self.keep_fonts = true;
+        self
+    }
+
     /// Permits documents that are signed. The signatures are removed, because
     /// they cannot stay valid.
     #[must_use]
@@ -124,6 +137,11 @@ pub struct Optimized {
     pub merged: usize,
     /// Streams that were compressed better.
     pub compressed: usize,
+    /// Font programs that only have the glyphs in use now.
+    pub subset_fonts: usize,
+    /// Of these, the subsets that were put into one with others of the same
+    /// font.
+    pub merged_fonts: usize,
     /// Images that have fewer pixels now.
     pub reduced: usize,
     /// Images with too many pixels that stay as they are, because Telchar
@@ -168,6 +186,7 @@ impl Document<'_> {
         if options.discard_private_data {
             discard_private_data(&mut objects, &roots)?;
         }
+        let fonts = if options.keep_fonts { Counts::default() } else { self.subset_fonts(&mut objects, &roots)? };
         let mut merged = merge(&mut objects, &roots)?;
         let (mut reduced, mut not_reduced) = (0, 0);
         if let Some(resolution) = options.resolution {
@@ -195,11 +214,22 @@ impl Document<'_> {
                 is_unchanged: true,
                 merged: 0,
                 compressed: 0,
+                subset_fonts: 0,
+                merged_fonts: 0,
                 reduced: 0,
                 not_reduced,
             });
         }
-        Ok(Optimized { pdf, is_unchanged: false, merged, compressed, reduced, not_reduced })
+        Ok(Optimized {
+            pdf,
+            is_unchanged: false,
+            merged,
+            compressed,
+            subset_fonts: fonts.subset,
+            merged_fonts: fonts.merged,
+            reduced,
+            not_reduced,
+        })
     }
 
     /// Whether the document is signed.

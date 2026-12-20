@@ -69,6 +69,10 @@ pub(crate) trait Visitor {
     /// content. `is_inherited` if the surroundings define it.
     fn missing_resource(&mut self, _place: &str, _category: &str, _name: &Name, _is_inherited: bool) {}
 
+    /// A stream with content that is not that of a page: a form XObject, a
+    /// pattern, or a glyph description.
+    fn stream(&mut self, _id: ObjectId) {}
+
     /// Content that can be read, before its operators.
     fn data(&mut self, _place: &str, _data: &[u8]) {}
 
@@ -262,6 +266,7 @@ impl Walk<'_, '_> {
                 continue;
             }
             states.push(next.state.clone());
+            self.visitor.stream(next.stream);
             let Ok(Some(IndirectBody::Stream(stream))) = self.doc.file().get(next.stream) else { continue };
             let own = self.doc.resolved_dictionary(&stream.dict, "Resources").ok().flatten();
             let scope = Scope { own: own.map(Rc::new).or(next.font_resources), around: next.resources };

@@ -187,7 +187,7 @@ impl EmbeddedProgram {
 }
 
 /// The tables of a font file.
-fn tables(data: &[u8]) -> Result<BTreeMap<[u8; 4], &[u8]>> {
+pub(crate) fn tables(data: &[u8]) -> Result<BTreeMap<[u8; 4], &[u8]>> {
     let mut r = Reader::at(data, 4);
     let count = r.u16()?;
     r.skip(6)?;
@@ -318,7 +318,7 @@ fn vertical_metrics<'a>(
 }
 
 /// The names of the glyphs in the table `post`.
-fn post_names(post: &[u8]) -> Result<HashMap<String, u16>> {
+pub(crate) fn post_names(post: &[u8]) -> Result<HashMap<String, u16>> {
     let mut r = Reader::new(post);
     let version = r.u32()?;
     let standard: Vec<&str> = include_str!("mac_glyphs.txt").split_ascii_whitespace().collect();

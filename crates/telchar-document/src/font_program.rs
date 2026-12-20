@@ -65,11 +65,18 @@ pub(crate) struct FontProgram {
 
 impl FontProgram {
     pub(crate) fn read(doc: &Document<'_>, reader: &FontReader<'_, '_>) -> Result<Self> {
+        // Damaged programs say nothing.
+        Self::with_program(doc, reader, reader.program())
+    }
+
+    /// The font as if it had another program.
+    pub(crate) fn with_program(
+        doc: &Document<'_>,
+        reader: &FontReader<'_, '_>,
+        program: Option<Arc<EmbeddedProgram>>,
+    ) -> Result<Self> {
         let composite = reader.dict.get_name("Subtype").is_some_and(|s| *s == "Type0");
         let font = if composite { reader.cid_font()? } else { reader.dict.clone() };
-        let descriptor = reader.dictionary(&font, "FontDescriptor")?;
-        // Damaged programs say nothing.
-        let program = reader.program();
         if composite {
             let map = reader.get(&font, "CIDToGIDMap")?;
             let map = match map.as_reference().map(|id| reader.file.get(id)).transpose()?.flatten() {
@@ -79,6 +86,7 @@ impl FontProgram {
             let is_index = font.get_name("Subtype").is_some_and(|s| *s == "CIDFontType2");
             return Ok(Self { program, names: None, kind: Kind::Composite(map, is_index) });
         }
+        let descriptor = reader.dictionary(&font, "FontDescriptor")?;
         let true_type = font.get_name("Subtype").is_some_and(|s| *s == "TrueType");
         let names = code_names(reader, program.as_deref(), true_type)?;
         let symbolic = reader.get(&descriptor, "Flags")?.as_integer().unwrap_or(0) & 4 != 0;

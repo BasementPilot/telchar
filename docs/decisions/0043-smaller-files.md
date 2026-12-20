@@ -35,5 +35,6 @@ also removes the legal attestation (12.8.7), which counts what was there when th
 and files for PDF/A, PDF/X and PDF/UA still keep their rules. With `--max-dpi`, also documents of other programs.
 Pillow (libjpeg) reads the photos.
 
-**Not done:** subsets of fonts that are embedded as a whole, merging subsets of the same font, reducing JPEG 2000 and JBIG2
-images, encoding JBIG2, and linearizing the result.
+**Fonts** lose glyphs that are not in use since ADR 0050.
+
+**Not done:** reducing JPEG 2000 and JBIG2 images, encoding JBIG2, and linearizing the result.

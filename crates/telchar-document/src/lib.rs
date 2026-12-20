@@ -56,6 +56,7 @@ mod field_font;
 pub mod fields;
 mod font_check;
 mod font_program;
+mod font_subset;
 pub mod form;
 mod form_check;
 pub mod form_reader;

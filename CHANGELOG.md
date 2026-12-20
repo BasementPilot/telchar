@@ -13,8 +13,10 @@ What users of Telchar notice. The format is that of
 
 - `Document::optimize` and the command `optimize` make files smaller: equal fonts
   and images are merged, data are compressed better, and what is not in use is
-  left out. Everything looks as before. With `--max-dpi`, images with more pixels
-  than needed are reduced.
+  left out. Embedded fonts only keep the glyphs that the document shows, and
+  subsets of the same font become one. Everything looks as before. With
+  `--max-dpi`, images with more pixels than needed are reduced. `--keep-fonts` is
+  for files whose text is still to be edited.
 - `encode_jpeg` in `telchar-filters`.
 - `compare_documents` and the command `compare` find what is different between two
   files: changed words, places that look different, and pages that were added or

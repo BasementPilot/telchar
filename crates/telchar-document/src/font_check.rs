@@ -59,7 +59,7 @@ pub(crate) enum UnicodeRule {
 pub(crate) type Report<'p> = dyn FnMut(FontRule, String) + 'p;
 
 /// The codes that are shown with a font.
-type Codes<'u> = BTreeMap<&'u [u8], Shown>;
+pub(crate) type Codes<'u> = BTreeMap<&'u [u8], Shown>;
 
 /// What the content does with a font.
 #[derive(Default)]
@@ -72,6 +72,8 @@ pub(crate) struct Use {
     pub(crate) rendered: bool,
     /// The strings, up to a limit, and whether they are visible or clip.
     strings: BTreeMap<Vec<u8>, bool>,
+    /// Whether there were more strings than the limit.
+    pub(crate) is_incomplete: bool,
 }
 
 /// Upper bound on the different strings kept for each font.
@@ -109,6 +111,8 @@ impl Uses {
                 *visible |= rendered;
             } else if entry.strings.len() < MAX_STRINGS {
                 entry.strings.insert(s.as_bytes().to_vec(), rendered);
+            } else {
+                entry.is_incomplete = true;
             }
         }
     }
@@ -132,10 +136,10 @@ impl Use {
 }
 
 /// A code that is shown.
-struct Shown {
-    cid: Option<i64>,
+pub(crate) struct Shown {
+    pub(crate) cid: Option<i64>,
     rendered: bool,
-    glyph: Selected,
+    pub(crate) glyph: Selected,
     /// `Differences` names the glyph `.notdef`.
     is_not_defined: bool,
 }
@@ -258,7 +262,7 @@ impl Document<'_> {
     }
 
     /// The codes that are shown with a font, and its program.
-    fn codes<'u>(
+    pub(crate) fn codes<'u>(
         &self,
         reader: &FontReader<'_, '_>,
         used: &'u Use,

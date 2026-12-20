@@ -20,6 +20,7 @@ mod cff2;
 mod charstring;
 mod combining;
 pub mod embedded;
+pub mod embedded_subset;
 pub mod font;
 mod glyf;
 pub mod glyph_name;
@@ -37,6 +38,7 @@ mod vertical;
 
 pub use cff::Cff;
 pub use embedded::{EmbeddedOutlines, EmbeddedProgram};
+pub use embedded_subset::{GlyphLookup, subset_embedded};
 pub use font::{Font, FontMetrics, Outlines, Permissions, TableRecord};
 pub use kerning::Kerning;
 pub use outline::{Outline, Segment};

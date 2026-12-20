@@ -862,35 +862,10 @@ impl Font {
         if self.outlines != Outlines::TrueType {
             return Ok(Vec::new());
         }
-        let data = self.glyph_data(glyph)?;
-        if data.len() < 10 || i16::from_be_bytes([data[0], data[1]]) >= 0 {
-            return Ok(Vec::new());
-        }
-        const ARG_1_AND_2_ARE_WORDS: u16 = 0x0001;
-        const WE_HAVE_A_SCALE: u16 = 0x0008;
-        const MORE_COMPONENTS: u16 = 0x0020;
-        const WE_HAVE_AN_X_AND_Y_SCALE: u16 = 0x0040;
-        const WE_HAVE_A_TWO_BY_TWO: u16 = 0x0080;
-        let mut r = Reader::at(data, 10);
-        let mut out = Vec::new();
-        loop {
-            let flags = r.u16()?;
-            let component = r.u16()?;
-            if component >= self.num_glyphs {
-                return Err(font_error(format!("glyph {glyph} references missing glyph {component}")));
-            }
-            out.push(component);
-            r.skip(if flags & ARG_1_AND_2_ARE_WORDS != 0 { 4 } else { 2 })?;
-            if flags & WE_HAVE_A_SCALE != 0 {
-                r.skip(2)?;
-            } else if flags & WE_HAVE_AN_X_AND_Y_SCALE != 0 {
-                r.skip(4)?;
-            } else if flags & WE_HAVE_A_TWO_BY_TWO != 0 {
-                r.skip(8)?;
-            }
-            if flags & MORE_COMPONENTS == 0 {
-                return Ok(out);
-            }
+        let out = components(self.glyph_data(glyph)?)?;
+        match out.iter().find(|&&component| component >= self.num_glyphs) {
+            Some(component) => Err(font_error(format!("glyph {glyph} references missing glyph {component}"))),
+            None => Ok(out),
         }
     }
 
@@ -1087,4 +1062,34 @@ pub(crate) fn parse_cmap_subtable(sub: &[u8], valid: &mut impl FnMut(u16) -> boo
         other => return Err(Error::unsupported("9.6.5.4", format!("cmap subtable format {other} is not supported"))),
     }
     Ok(map)
+}
+
+/// The glyphs of which a composite glyph consists.
+pub(crate) fn components(data: &[u8]) -> Result<Vec<u16>> {
+    if data.len() < 10 || i16::from_be_bytes([data[0], data[1]]) >= 0 {
+        return Ok(Vec::new());
+    }
+    const ARG_1_AND_2_ARE_WORDS: u16 = 0x0001;
+    const WE_HAVE_A_SCALE: u16 = 0x0008;
+    const MORE_COMPONENTS: u16 = 0x0020;
+    const WE_HAVE_AN_X_AND_Y_SCALE: u16 = 0x0040;
+    const WE_HAVE_A_TWO_BY_TWO: u16 = 0x0080;
+    let mut r = Reader::at(data, 10);
+    let mut out = Vec::new();
+    loop {
+        let flags = r.u16()?;
+        let component = r.u16()?;
+        out.push(component);
+        r.skip(if flags & ARG_1_AND_2_ARE_WORDS != 0 { 4 } else { 2 })?;
+        if flags & WE_HAVE_A_SCALE != 0 {
+            r.skip(2)?;
+        } else if flags & WE_HAVE_AN_X_AND_Y_SCALE != 0 {
+            r.skip(4)?;
+        } else if flags & WE_HAVE_A_TWO_BY_TWO != 0 {
+            r.skip(8)?;
+        }
+        if flags & MORE_COMPONENTS == 0 {
+            return Ok(out);
+        }
+    }
 }

@@ -100,7 +100,8 @@ def check(path, folder):
         faults.append(f"cannot be read: {ascii(error)[:200]}")
     percent = [100 * file.stat().st_size / size for file in [small, reduced]]
     count = [line for line in limited.stdout.splitlines() if line.startswith("images reduced")]
-    line = (f"{name}: {size} bytes, {percent[0]:.0f} %, with --max-dpi {percent[1]:.0f} % ({count[0]}; "
+    count += [line for line in limited.stdout.splitlines() if "font" in line and not line.endswith(" 0")]
+    line = (f"{name}: {size} bytes, {percent[0]:.0f} %, with --max-dpi {percent[1]:.0f} % ({'; '.join(count)}; "
             f"mean difference {greatest:.2f}; photos read: {photos})")
     return line, faults
 

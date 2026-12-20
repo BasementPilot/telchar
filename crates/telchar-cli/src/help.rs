@@ -212,11 +212,13 @@ pub(crate) const GROUPS: [(&str, &[Command]); 4] = [
                 "<file> --output <new file> [options]",
                 "make a file smaller",
                 "Merges equal fonts and images, compresses better and leaves out what is not in\n\
-                 use. Without --max-dpi, everything looks exactly as before.\n\n\
+                 use, also glyphs of embedded fonts. Without --max-dpi, everything looks\n\
+                 exactly as before.\n\n\
                  --output <new file>     the new file\n\
                  --max-dpi <number>      reduce images with more pixels for an inch, such as\n\
                  \x20                       150 for screens or 300 for printing\n\
                  --quality <number>      of reduced photos, from 1 to 100 (default 85)\n\
+                 --keep-fonts            leave fonts as they are, for changing text later\n\
                  --discard-private-data  leave out data for certain programs, and small\n\
                  \x20                       pictures of pages\n\
                  --remove-signatures     permit that signatures are lost\n\

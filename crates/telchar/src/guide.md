@@ -348,8 +348,9 @@ Links, outlines, forms and tags come along as far as their pages do.
 # Smaller files
 
 [`optimize`](crate::document::Document::optimize) merges equal fonts and images,
-compresses better and leaves out what is not in use. Merged files often become
-much smaller. Nothing looks different, unless images may lose pixels:
+compresses better and leaves out what is not in use, also glyphs of embedded
+fonts. Merged files often become much smaller. Nothing looks different, unless
+images may lose pixels. If the text is still to be edited, add `keep_fonts`:
 
 ```no_run
 use telchar::document::{Document, OptimizeOptions};
