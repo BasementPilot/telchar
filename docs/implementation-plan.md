@@ -1,10 +1,11 @@
 # Implementation plan
 
-Current state: M1–M59 done, M40, M48, M53, M57 and M58 without the texts of their standards, with the limitations that CONFORMANCE.md lists.
+Current state: M1–M70 done, M40, M48, M53, M57 and M58 without the texts of their standards, with the limitations that CONFORMANCE.md lists.
 
-## Next: version 0.3.0
+## Version 0.4.0
 
-Decided on 2026-12-19: M54 to M59 of ROADMAP.md, later also M60 to M64. All are done. PDF/X-6 comes later. What remains is the release.
+Decided on 2026-12-20: M66 to M70 of ROADMAP.md (SVG images, shadows, signing on the command line, codes for payments,
+PDF417, Aztec, WebP, PDF/A-2, emoji in form fields). All are done and released. PDF/X-6 and Brotli as a filter come later, if at all.
 
 ## (done) M4 Filters (7.4) — crate `telchar-filters`
 - ASCIIHexDecode, ASCII85Decode (encode + decode), RunLengthDecode, LZWDecode

@@ -7,6 +7,8 @@ What users of Telchar notice. The format is that of
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-20
+
 ### Added
 
 - SVG images: `SvgImage` and `DocumentBuilder::add_svg` draw them as paths,
@@ -26,6 +28,12 @@ What users of Telchar notice. The format is that of
 - Emoji in fonts that have them as SVG images are shown in colour.
 - Form fields show emoji in colour, also when Telchar fills them in later. The
   characters have to be given to `add_field_font_with`.
+
+### Changed
+
+- Form fields with emoji in a font that has colours show them in colour.
+  Until now, they had the colour of the text.
+- `pdfa --level` on the command line also takes `2b` and `2u`.
 
 ## [0.3.0] - 2026-12-20
 
@@ -180,7 +188,8 @@ Good to know:
 
 How Telchar got here is in the [development log](https://github.com/BasementPilot/telchar/blob/main/docs/development-log.md).
 
-[Unreleased]: https://github.com/BasementPilot/telchar/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/BasementPilot/telchar/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/BasementPilot/telchar/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/BasementPilot/telchar/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/BasementPilot/telchar/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/BasementPilot/telchar/compare/v0.1.0...v0.1.1
