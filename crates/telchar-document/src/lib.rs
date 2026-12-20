@@ -46,6 +46,8 @@ pub mod color_reader;
 pub mod content;
 mod content_use;
 pub mod conversion;
+#[doc(hidden)]
+pub mod coverage;
 pub mod decode;
 pub mod drawing;
 mod east_asian;
@@ -69,6 +71,7 @@ pub mod geospatial;
 mod glyph_font;
 pub mod graphics;
 mod graphics_check;
+mod grid;
 pub mod halftone;
 pub mod icc;
 #[doc(hidden)]
@@ -126,12 +129,15 @@ pub mod rich_text;
 pub mod seed_value;
 pub mod shading;
 mod shading_reader;
+pub mod shadow;
 pub mod signature;
 mod simple_font;
 pub mod standard;
 mod standard_fonts;
 pub mod structure;
 mod structure_rules;
+pub mod svg;
+mod swiss_payment;
 mod tagged_form;
 mod tagging;
 pub mod tags;
@@ -271,9 +277,12 @@ pub use rich_text::{
 pub use seed_value::{CertificateSeed, LockDocument, Seed, SeedPurpose, SeedValues};
 pub use shading::{ColorFunction, Geometry, MeshEdge, MeshVertex, Patch, Shading};
 pub use shading_reader::DrawnShading;
+pub use shadow::{Shadow, Silhouette, SoftImage};
 pub use signature::{AllowedChanges, AuthenticationMethod, FieldLock, SignatureFormat, SignatureOptions};
 pub use standard::StandardType;
 pub use structure::{Element, ElementId, ElementType, NamespaceId, PhoneticAlphabet};
+pub use svg::SvgImage;
+pub use swiss_payment::{SwissLanguage, SwissPaymentPart, SwissSeparation};
 pub use tags::{AttributeObject, StructureElement, StructureKid, StructureTree};
 pub use telchar_file::{
     Access, DeveloperExtension, Encryption, EncryptionAlgorithm, EncryptionInfo, Permissions, XrefMode,

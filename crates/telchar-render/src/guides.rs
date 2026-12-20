@@ -2,9 +2,10 @@
 
 use crate::color::Blending;
 use crate::path::Path;
+use crate::path::PathExt as _;
 use crate::picture::{Item, Paint, Picture, Shape};
-use crate::stroke::{Cap, Join, Style};
 use std::rc::Rc;
+use telchar_document::coverage::stroke::{Cap, Join, Style};
 use telchar_document::{Document, Matrix, PageInfo, Rect};
 use telchar_syntax::{Dictionary, Object};
 

@@ -1,6 +1,6 @@
 [package]
 name = "telchar-images"
-description = "PNG, JPEG, TIFF, GIF and BMP images for PDF files: samples, transparency and colour information"
+description = "PNG, JPEG, WebP, TIFF, GIF and BMP images for PDF files: samples, transparency and colour information"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -1,6 +1,7 @@
 //! A small XML reader for rich text strings (12.7.4.3), spot colour data
-//! (14.11.5) and metadata (14.3.2).
+//! (14.11.5), metadata (14.3.2) and SVG images.
 
+use std::collections::BTreeMap;
 use telchar_syntax::{Error, ErrorKind, Result};
 
 /// Upper bound on the nesting of elements, against malicious files.
@@ -27,6 +28,10 @@ pub(crate) struct XmlReader<'x> {
     prefixes: bool,
     /// Whether all characters were checked.
     checked: bool,
+    max_depth: usize,
+    entities: BTreeMap<String, String>,
+    /// How many bytes entities may still add.
+    budget: usize,
 }
 
 fn bad_xml(message: impl Into<String>) -> Error {
@@ -47,13 +52,20 @@ fn line_ends(text: &str) -> String {
     if text.contains('\r') { text.replace("\r\n", "\n").replace('\r', "\n") } else { text.to_owned() }
 }
 
-fn unescape(text: &str) -> Result<String> {
+fn unescape(text: &str, entities: &BTreeMap<String, String>, budget: &mut usize) -> Result<String> {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find('&') {
         out.push_str(&rest[..at]);
         let (entity, after) = rest[at + 1..].split_once(';').ok_or_else(|| bad_xml("& without ;"))?;
         rest = after;
+        if let Some(text) = entities.get(entity) {
+            *budget = budget
+                .checked_sub(text.len())
+                .ok_or_else(|| Error::new(ErrorKind::LimitExceeded, "the entities make the text too long"))?;
+            out.push_str(text);
+            continue;
+        }
         let number = entity.strip_prefix('#').map(|n| match n.strip_prefix('x') {
             Some(hex) => u32::from_str_radix(hex, 16),
             None => n.parse(),
@@ -88,7 +100,21 @@ impl<'x> XmlReader<'x> {
             is_empty: false,
             prefixes: false,
             checked: false,
+            max_depth: MAX_DEPTH,
+            entities: BTreeMap::new(),
+            budget: 1 << 22,
         }
+    }
+
+    /// Replaces entities by these texts.
+    pub(crate) fn with_entities(mut self, entities: BTreeMap<String, String>) -> Self {
+        self.entities = entities;
+        self
+    }
+
+    pub(crate) fn with_depth(mut self, depth: usize) -> Self {
+        self.max_depth = depth;
+        self
     }
 
     /// Leaves the prefixes of names in place.
@@ -161,7 +187,7 @@ impl<'x> XmlReader<'x> {
                     }
                     return Err(bad_xml("text outside of the root element"));
                 }
-                return Ok(Some(Token::Text(unescape(&line_ends(text))?)));
+                return Ok(Some(Token::Text(unescape(&line_ends(text), &self.entities, &mut self.budget)?)));
             };
             if let Some(rest) = rest.strip_prefix('?') {
                 self.rest = rest;
@@ -194,7 +220,7 @@ impl<'x> XmlReader<'x> {
         if self.open.is_empty() && std::mem::replace(&mut self.seen_root, true) {
             return Err(bad_xml("more than one root element"));
         }
-        if self.open.len() >= MAX_DEPTH {
+        if self.open.len() >= self.max_depth {
             return Err(Error::new(ErrorKind::LimitExceeded, "the elements are nested too deeply"));
         }
         let name = self.name()?;
@@ -230,7 +256,7 @@ impl<'x> XmlReader<'x> {
             // White space becomes a space, unless it is a character reference
             // (XML 1.0, 3.3.3).
             let value = line_ends(value).replace(['\t', '\n'], " ");
-            attributes.push((self.name_of(key), unescape(&value)?));
+            attributes.push((self.name_of(key), unescape(&value, &self.entities, &mut self.budget)?));
         }
         Ok(Token::Start(self.name_of(name), attributes))
     }

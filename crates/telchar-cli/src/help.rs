@@ -107,7 +107,7 @@ pub(crate) const GROUPS: [(&str, &[Command]); 4] = [
             command("check", "<file>", "the rules of PDF 2.0 (ISO 32000-2)", ""),
             command(
                 "pdfa",
-                "<file> [--level 3b|3u|4|4e|4f]",
+                "<file> [--level 2b|2u|3b|3u|4|4e|4f]",
                 "PDF/A for long-term preservation",
                 "--level <level>  this level instead of the one that the file claims\n\n\
                  The rules are those of veraPDF, not from the text of ISO 19005.",
@@ -201,7 +201,7 @@ pub(crate) const GROUPS: [(&str, &[Command]); 4] = [
                  is in the way, such as fonts that are not embedded, no file is written (exit\n\
                  code 1).\n\n\
                  --output <new file>    the new file\n\
-                 --level <level>        3b, 3u, 4, 4e or 4f; without this, 3b for files\n\
+                 --level <level>        2b, 2u, 3b, 3u, 4, 4e or 4f; without this, 3b for files\n\
                  \x20                      before PDF 2.0, otherwise 4, or 4f with attached files\n\
                  --cmyk <profile.icc>   the printing condition, for files with CMYK colours\n\
                  --font <file>          for text whose font is not embedded; repeat this for\n\
@@ -237,6 +237,35 @@ pub(crate) const GROUPS: [(&str, &[Command]); 4] = [
                  are damaged\n\
                  --remove-signatures          permit that signatures are lost\n\
                  --decrypt                    permit that the new file is not encrypted",
+            ),
+            command(
+                "sign",
+                "<file> --key <file> --output <new file> [options]",
+                "sign a file with your certificate",
+                "Earlier signatures stay valid, if they permit another one.\n\n\
+                 --output <new file>      the signed file\n\
+                 --key <file>             private key with its certificate (PKCS #12 such as\n\
+                 \x20                        .p12 and .pfx, or PEM)\n\
+                 --key-password <text>    the password of this file. Others on the computer may\n\
+                 \x20                        see it; the variable TELCHAR_KEY_PASSWORD is safer\n\
+                 --certificates <file>    the certificate (PEM), if it is not with the key, and\n\
+                 \x20                        those of the authorities that issued it\n\
+                 --password <text>        the password of an encrypted document, also in the\n\
+                 \x20                        variable TELCHAR_PASSWORD\n\
+                 --time-stamp <address>   proves the time with this time-stamp authority, which\n\
+                 \x20                        gets a hash value of the signature (http://)\n\
+                 --field <name>           the signature field, which is made if it is missing\n\
+                 --reason, --location, --contact, --name <text>\n\
+                 \x20                        details of the signature\n\
+                 --certify <changes>      certify the document, and permit later changes: none,\n\
+                 \x20                        forms (also signing) or annotations (also forms)\n\n\
+                 Without these, the signature is invisible:\n\n\
+                 --area <left>,<bottom>,<width>,<height>\n\
+                 \x20                        its place in points, from the lower left corner; not\n\
+                 \x20                        for existing fields\n\
+                 --page <number>          the page (default 1)\n\
+                 --font <file>            shows name, time, reason and location with this font\n\
+                 --picture <file>         shows a picture",
             ),
             command(
                 "repair",
@@ -297,6 +326,7 @@ impl Command {
         if !self.details.is_empty() {
             out.push_str(&format!("{}\n\n", self.details));
         }
-        out + ENCRYPTED
+        // This one has its own meaning of the key.
+        if self.name == "sign" { out.trim_end().to_owned() + "\n" } else { out + ENCRYPTED }
     }
 }

@@ -4,13 +4,13 @@
 //! output intent, and the space in which colours are mixed. Where none of them says what a device colour means, it
 //! is converted as 10.4.2 states.
 
-use crate::blend::luminosity;
 use crate::changes::hash_of;
 use crate::layer::MAX_CHANNELS;
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::rc::Rc;
 use std::sync::OnceLock;
+use telchar_document::coverage::blend::luminosity;
 use telchar_document::icc_transform::{
     D50, Fast, Grid, Matrix3, Reverse, Transform, Xyz, apply, srgb_of, xyz_of_lab, xyz_of_srgb,
 };

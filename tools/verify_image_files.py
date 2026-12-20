@@ -1,4 +1,4 @@
-"""Independent check of reading GIF, BMP and TIFF files (development tool only).
+"""Independent check of reading GIF, BMP, TIFF and WebP files (development tool only).
 
 This program writes images in many variants, partly with code of its own and partly
 with Pillow (libtiff). Their pixels are known, or Pillow and MuPDF say what they
@@ -451,6 +451,149 @@ def bmp_files():
            rgba(width, height, lambda x, y: [*plain(x, y)[2::-1], 255]), 0)
 
 
+class Booleans:
+    """An encoder of the arithmetic code of VP8 (RFC 6386 7.3)."""
+
+    def __init__(self):
+        self.out, self.range, self.bottom, self.count = bytearray(), 255, 0, 24
+
+    def put(self, bit, probability=128):
+        split = 1 + ((self.range - 1) * probability >> 8)
+        if bit:
+            self.bottom += split
+            self.range -= split
+        else:
+            self.range = split
+        while self.range < 128:
+            self.range <<= 1
+            if self.bottom >> 31:
+                at = len(self.out) - 1
+                while at >= 0 and self.out[at] == 255:
+                    self.out[at] = 0
+                    at -= 1
+                self.out[at] += 1
+            self.bottom = self.bottom << 1 & 0xFFFFFFFF
+            self.count -= 1
+            if not self.count:
+                self.out.append(self.bottom >> 24)
+                self.bottom &= 0xFFFFFF
+                self.count = 8
+
+    def number(self, value, bits):
+        for i in reversed(range(bits)):
+            self.put(value >> i & 1)
+
+    def flag(self, chance, probability):
+        bit = chance.random() < probability
+        self.put(bit)
+        return bit
+
+
+def vp8(chance, width, height, simple):
+    """A key frame with a header that encoders do not write, and random modes and coefficients."""
+    out = Booleans()
+    random = chance.randrange
+
+    def optional(bits, below):
+        if out.flag(chance, .6):
+            out.number(random(below), bits)
+            out.flag(chance, .5)
+
+    out.number(random(2), 2)
+    if out.flag(chance, .5):
+        has_map = out.flag(chance, .7)
+        if out.flag(chance, .8):
+            out.flag(chance, .5)
+            for bits, below in ((7, 40), (6, 64)):
+                for _ in range(4):
+                    optional(bits, below)
+        for _ in range(3 * has_map):
+            if out.flag(chance, .7):
+                out.number(random(256), 8)
+    out.put(simple)
+    out.number(chance.choice([0, 3, 20, 63]), 6)
+    out.number(chance.choice([0, 0, 3, 6]), 3)
+    if out.flag(chance, .5) and out.flag(chance, .8):
+        for _ in range(8):
+            optional(6, 64)
+    parts = random(4)
+    out.number(parts, 2)
+    # Larger steps lead to sums that every program cuts off in its own way.
+    out.number(random(30), 7)
+    for _ in range(5):
+        optional(4, 16)
+    out.put(0)
+    for _ in range(1056):
+        out.put(0, 255)
+    across, down = (width + 15) // 16, (height + 15) // 16
+    for _ in range(300 * across * down):
+        out.flag(chance, .5)
+    first = bytes(out.out)
+    size = 100 + 500 * across * (down // (1 << parts) + 1)
+    others = [bytes(random(256) if chance.random() < .4 else 0 for _ in range(size)) for _ in range(1 << parts)]
+    tag = random(4) << 1 | 1 << 4 | len(first) << 5
+    sizes = b"".join(len(part).to_bytes(3, "little") for part in others[:-1])
+    return tag.to_bytes(3, "little") + b"\x9d\x01\x2a" + struct.pack("<HH", width, height) + first + sizes + b"".join(others)
+
+
+def webp(*parts):
+    data = b"WEBP"
+    for name, part in parts:
+        data += name + struct.pack("<I", len(part)) + part + bytes(len(part) % 2)
+    return b"RIFF" + struct.pack("<I", len(data)) + data
+
+
+def webp_files():
+    """Files of libwebp, and frames with random contents."""
+    chance = random.Random(7)
+
+    def picture(width, height, kind):
+        table = [tuple(chance.randrange(256) for _ in range(4)) for _ in range(chance.choice([1, 2, 3, 4, 12, 60]))]
+        if kind == "noise":
+            data = chance.randbytes(4 * width * height)
+        elif kind == "few":
+            data = bytes(c for _ in range(width * height) for c in chance.choice(table))
+        elif kind == "smooth":
+            data = bytes(c for y in range(height) for x in range(width)
+                         for c in (x * 255 // width, y * 255 // height, (x + y) % 256, 255 - x * y % 256))
+        else:
+            small = Image.frombytes("RGBA", (width // 8 + 2, height // 8 + 2),
+                                    chance.randbytes(4 * (width // 8 + 2) * (height // 8 + 2)))
+            image = small.resize((width, height), Image.Resampling.BICUBIC)
+            image.paste(table[0], (width // 3, height // 4, width // 2, height // 2))
+            return image
+        return Image.frombytes("RGBA", (width, height), data)
+
+    def saved(image, **options):
+        out = io.BytesIO()
+        image.save(out, "WEBP", **options)
+        return out.getvalue()
+
+    for number in range(160):
+        size = chance.choice([(1, 1), (2, 3), (17, 16), (33, 50), (chance.randint(1, 150), chance.randint(1, 100))])
+        kind = chance.choice(["noise", "few", "smooth", "photo"])
+        image = picture(*size, kind)
+        if chance.random() < .4:
+            image = image.convert("RGB")
+        options = {"quality": chance.choice([0, 5, 30, 60, 80, 95, 100]), "method": chance.randint(0, 6)}
+        if chance.random() < .5:
+            options |= {"lossless": True, "exact": chance.random() < .5}
+        else:
+            options["alpha_quality"] = chance.choice([0, 50, 100])
+        what = "lossless" if "lossless" in options else "lossy"
+        yield f"webp-{number:03}-{what}-{image.mode}-{kind}.webp", saved(image, **options), None, 0
+    for lossless in (False, True):
+        images = [picture(40, 30, "photo") for _ in range(3)]
+        for image in images:
+            image.paste((0, 0, 0, 0), (0, 0, 12, 9))
+        data = saved(images[0], save_all=True, append_images=images[1:], lossless=lossless)
+        yield f"webp-animation-{lossless}.webp", data, None, 0
+    for number in range(60):
+        width, height = chance.randint(1, 60), chance.randint(1, 60)
+        simple = number % 2
+        yield f"own-vp8-{number}-{simple}.webp", webp((b"VP8 ", vp8(chance, width, height, simple))), None, 0
+
+
 def decoded(data):
     """What Pillow shows."""
     with Image.open(io.BytesIO(data)) as image:
@@ -534,10 +677,14 @@ def fixtures():
         "own-565-v3": "rgb565.bmp", "own-8888-v3a": "rgba8888.bmp", "own-32-plain": "rgb32.bmp",
         "own-rle4-0": "rle4.bmp", "own-rle8-0": "rle8.bmp", "pillow-048-": "rgb24.bmp",
         "pillow-055-": "two-colors.gif", "pillow-059-": "interlaced-transparent.gif", "pillow-062-": "animation.gif",
-        "own-ycc-22-none": "ycc-22.tif",
+        "own-ycc-22-none": "ycc-22.tif", "webp-animation-True": "animation.webp",
+        "webp-animation-False": "animation-lossy.webp",
+        "webp-139-": "lossless.webp", "webp-107-": "lossless-photo.webp", "webp-050-": "lossless-few.webp",
+        "webp-019-": "lossless-two-colors.webp", "webp-084-": "lossy-alpha.webp", "webp-131-": "lossy.webp",
+        "webp-146-": "lossy-smooth.webp", "own-vp8-1-": "simple-filter.webp", "own-vp8-2-": "normal-filter.webp",
     }
     expected = []
-    for name, data, shown, limit in itertools.chain(own_tiffs(), ycc_files(), bmp_files(), pillow_files()):
+    for name, data, shown, limit in itertools.chain(own_tiffs(), ycc_files(), bmp_files(), pillow_files(), webp_files()):
         for start, short in wanted.items():
             if name.startswith(start):
                 (FIXTURES / short).write_bytes(data)
@@ -555,7 +702,7 @@ def main():
     if arguments:
         tests = [(path, pathlib.Path(path).read_bytes(), None, 8) for path in arguments]
     else:
-        tests = list(itertools.chain(own_tiffs(), ycc_files(), bmp_files(), pillow_files()))
+        tests = list(itertools.chain(own_tiffs(), ycc_files(), bmp_files(), pillow_files(), webp_files()))
     failed = agreed = 0
     on_paper = []
     with tempfile.TemporaryDirectory() as folder:
@@ -574,8 +721,9 @@ def main():
                     pass
             if limit == "mixed":
                 own, shown, limit = seen(own), seen(shown), 1
-            # Inks become other colours in each program.
-            if shown[2] and "CMYK" not in name and "-5-8x" not in name:
+            # Inks become other colours in each program, and a page has at least
+            # two pixels on each side.
+            if shown[2] and min(own[:2]) > 1 and "CMYK" not in name and "-5-8x" not in name:
                 on_paper.append((name, data, seen(own)))
             most = difference(own, shown)
             if isinstance(most, str) or most > limit:

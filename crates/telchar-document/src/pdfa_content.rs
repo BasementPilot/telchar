@@ -109,10 +109,10 @@ impl Document<'_> {
         }
         let font_rules = FontRules {
             is_smaller_supplement: true,
-            permits_other_subtables: level.part() == 3,
+            permits_other_subtables: level.is_old(),
             unicode: match level {
-                PdfaLevel::A3b => UnicodeRule::Nothing,
-                PdfaLevel::A3u => UnicodeRule::Complete,
+                PdfaLevel::A2b | PdfaLevel::A3b => UnicodeRule::Nothing,
+                PdfaLevel::A2u | PdfaLevel::A3u => UnicodeRule::Complete,
                 _ => UnicodeRule::Valid,
             },
         };
@@ -120,7 +120,7 @@ impl Document<'_> {
         for used in &fonts.list {
             let reader = FontReader::new(self.file(), &used.dict);
             self.pdfa_font(&reader, &used.label(self), found)?;
-            if level.part() == 3 {
+            if level.is_old() {
                 self.incomplete_glyph_lists(used)?.into_iter().for_each(|message| found.add(FONTS, message));
             }
         }
@@ -228,7 +228,7 @@ impl Rules<'_, '_> {
 
     fn intent(&mut self, place: &str, value: Option<&Object>) {
         // PDF/A-4 leaves unknown ones to ISO 32000-2, 8.6.5.8.
-        if self.level.part() == 3 && value.and_then(Object::as_name).is_some_and(|n| !is_one_of(n, &INTENTS)) {
+        if self.level.is_old() && value.and_then(Object::as_name).is_some_and(|n| !is_one_of(n, &INTENTS)) {
             self.found.at(GRAPHICS, place, "the rendering intent is not one of the four standard ones");
         }
     }
@@ -263,7 +263,7 @@ impl Rules<'_, '_> {
     /// A colour space and those that it is based on.
     fn parts(&mut self, place: &str, space: &ColorSpace, blending: Option<&ColorSpace>) {
         match space {
-            ColorSpace::IccBased(profile) if self.level.part() == 4 && profile_devices(space) == CMYK => {
+            ColorSpace::IccBased(profile) if !self.level.is_old() && profile_devices(space) == CMYK => {
                 let is_target = self.target.as_ref().is_some_and(|(_, data)| *data == profile.data());
                 let is_blending = matches!(blending, Some(ColorSpace::IccBased(p)) if p.data() == profile.data());
                 if is_target || is_blending {
@@ -290,7 +290,7 @@ impl Rules<'_, '_> {
                         self.found.at(COLOR, place, what);
                     }
                 }
-                if self.level.part() == 3 && inks.names.len() > 32 {
+                if self.level.is_old() && inks.names.len() > 32 {
                     self.found.at(LIMITS, place, "a DeviceN space has more than 32 colourants");
                 }
                 self.parts(place, &inks.alternate, blending);
@@ -372,7 +372,7 @@ impl Rules<'_, '_> {
     /// The device colours for which neither the output intent nor the group
     /// around stands.
     fn unfit(&self, devices: Devices, blending: Option<&ColorSpace>) -> Devices {
-        let blending = blending.filter(|_| self.level.part() == 4).map_or(NONE, profile_devices);
+        let blending = blending.filter(|_| !self.level.is_old()).map_or(NONE, profile_devices);
         let allowed = self.target.as_ref().map_or(NONE, |(devices, _)| devices.and(GRAY));
         // The space of a group does not stand for gray.
         devices.without(allowed.and(blending.without(GRAY)))
@@ -382,7 +382,7 @@ impl Rules<'_, '_> {
 impl Visitor for Rules<'_, '_> {
     fn page(&mut self, number: usize, page: &PageInfo) {
         self.target.clone_from(&self.document);
-        if self.level.part() == 4
+        if !self.level.is_old()
             && let Some(own) = self.doc.pdfa_target(&page.dict, &format!("page {number}"), self.found)
         {
             self.target = Some(own);
@@ -434,7 +434,7 @@ impl Visitor for Rules<'_, '_> {
         if dict.contains_key("TR") || self.get(dict, "TR2").is_some_and(|o| !is_default(&o)) {
             self.found.at(GRAPHICS, place, "there shall be no transfer functions");
         }
-        let key = if self.level.part() == 4 { "HTO" } else { "HTP" };
+        let key = if !self.level.is_old() { "HTO" } else { "HTP" };
         if dict.contains_key(key) {
             self.found.at(GRAPHICS, place, format!("a graphics state shall not have the entry {key}"));
         }
@@ -493,10 +493,10 @@ impl Visitor for Rules<'_, '_> {
 
     fn operation(&mut self, place: &str, operation: &Operation, depth: usize) {
         match operation.operator.as_slice() {
-            b"q" if self.level.part() == 3 && depth >= 28 => {
+            b"q" if self.level.is_old() && depth >= 28 => {
                 self.found.at(LIMITS, place, "q is nested more than 28 times");
             }
-            b"BDC" | b"DP" if self.level.part() == 4 => {
+            b"BDC" | b"DP" if !self.level.is_old() => {
                 // Property lists in the resources are objects of the file.
                 if let Some(Object::Dictionary(list)) = operation.operands.get(1)
                     && let Some(Object::String(text)) = list.get("ActualText")
@@ -524,7 +524,7 @@ impl Visitor for Rules<'_, '_> {
     }
 
     fn data(&mut self, place: &str, data: &[u8]) {
-        crate::pdfa_syntax::check_content(data, place, self.level.part() == 3, self.found);
+        crate::pdfa_syntax::check_content(data, place, self.level.is_old(), self.found);
     }
 
     fn unreadable(&mut self, place: &str, what: &str, message: &str) {

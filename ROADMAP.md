@@ -72,5 +72,10 @@ clause-level status.
 | M61 | Subsets of fonts in existing files, joining subsets | 9.9.2 | Done (ADR 0050) |
 | M62 | Embedding missing fonts from given files for PDF/A | 9.9, ISO 19005 | Done (ADR 0051) |
 | M63 | Variation selectors, Korean from single letters, Syriac, rare scripts, marks in vertical text | 9.4, 9.7.4.3 | Done (ADR 0052) |
-| M64 | Glyphs with colours (emoji) | 9.6.4 | Done (ADR 0053); `SVG ` only as outlines |
+| M64 | Glyphs with colours (emoji) | 9.6.4 | Done (ADR 0053) |
 | M65 | Web fonts (WOFF, WOFF2) as font files | 9.9 | Done (ADR 0054) |
+| M66 | SVG images, also as glyphs of fonts | 8.10 | Done (ADR 0055); what still images rarely use is an error |
+| M67 | Soft shadows, glows, filters of SVG images | 11.6.5 | Done (ADR 0056) |
+| M68 | Signing on the command line, with time-stamps | 12.8 | Done (ADR 0057) |
+| M69 | Codes for payments: SEPA transfers, Swiss QR-bills | 8.5 | Done (ADR 0058) |
+| M70 | PDF417 and Aztec codes, WebP images, PDF/A-2, emoji in colour in form fields | 8.5, 8.9, ISO 19005-2, 12.7 | Done (ADR 0041, 0045, 0036, 0053) |

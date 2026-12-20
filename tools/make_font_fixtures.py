@@ -1,7 +1,7 @@
 """Generates TelcharTestVF.ttf, TelcharTestVF.otf, TelcharTestType1.pfb,
 TelcharTestLayout.ttf, TelcharTestMarks.ttf, TelcharTestSyllables.ttf,
-TelcharTestScripts.ttf, TelcharTestColor.ttf, TelcharTestStrikes.ttf and
-TelcharTestSbix.ttf in tests/fixtures/fonts/ (development tool).
+TelcharTestScripts.ttf, TelcharTestColor.ttf, TelcharTestStrikes.ttf,
+TelcharTestSbix.ttf and TelcharTestSvg.ttf in tests/fixtures/fonts/ (development tool).
 
 Fonts created from scratch for Telchar's tests (no third-party font data).
 Requires fontTools.
@@ -25,6 +25,7 @@ The colour font has glyphs of both versions of the table COLR, one for each kind
 of painting and each way to combine two. The other two have pictures: in CBDT,
 without outlines, and in sbix.
 """
+import gzip
 import io
 import os
 import struct
@@ -871,6 +872,50 @@ def pictures():
     print(path, os.path.getsize(path))
 
 
+def images():
+    """A font with the table SVG: one document for several glyphs, a compressed one, and one with a viewBox."""
+    box = polygon([(100, 0), (100, 700), (800, 700), (800, 0)])
+    letters = "ABCDEFG"
+    shapes = {".notdef": box, "space": polygon([]), **{c: box for c in letters}, "a": box}
+    characters = {0x20: "space", **{ord(c): c for c in letters}, 0x61: "a", 0x1F600: "F"}
+    metrics = {name: (300 if name == "space" else 900, 100) for name in shapes}
+    metrics["space"] = (300, 0)
+    fb = simple("", "Telchar Test Svg", shapes, characters, metrics)
+    svg = 'xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"'
+    # A: the colour of the text, the palette and one's own. B: gradients, opacity and lines. C: parts that are used
+    # again, and a clipping path. D: groups and nested transformations.
+    many = f'''<svg {svg}><defs>
+<linearGradient id="l" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="gold"/><stop offset="1" stop-color="#c00"/></linearGradient>
+<radialGradient id="r"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#06c" stop-opacity=".2"/></radialGradient>
+<path id="leaf" d="M0 0C150 -100 150 -250 0 -350C-150 -250 -150 -100 0 0Z"/><clipPath id="c"><circle cx="450" cy="-350" r="250"/></clipPath></defs>
+<g id="glyph2"><rect x="100" y="-700" width="300" height="700"/><rect x="400" y="-700" width="200" height="700" fill="var(--color0, red)"/>
+<rect x="600" y="-700" width="200" height="350" fill="var(--color1)"/><rect x="600" y="-350" width="200" height="350" fill="var(--color9, lime)"/></g>
+<g id="glyph3"><circle cx="450" cy="-350" r="340" fill="url(#l)"/><circle cx="450" cy="-350" r="200" fill="url(#r)"/>
+<path d="M200 -150Q450 50 700 -150" fill="none" stroke="#333" stroke-width="60" stroke-linecap="round"/></g>
+<g id="glyph4" clip-path="url(#c)"><g transform="translate(450 -350)"><use xlink:href="#leaf" fill="green"/>
+<use xlink:href="#leaf" fill="orange" transform="rotate(120)"/><use xlink:href="#leaf" transform="rotate(240)"/></g></g>
+<g transform="translate(450 -350)" fill="purple"><g id="glyph5" opacity=".5"><rect x="-300" y="-300" width="400" height="400"/>
+<rect x="-100" y="-100" width="400" height="400" fill="teal"/></g></g></svg>'''
+    # E: the root is the glyph, with other units. F: not compressed.
+    scaled = f'<svg {svg} id="glyph6" viewBox="0 0 100 100"><path d="M10 0L45 -70L80 0Z" fill="crimson"/><text y="-20">no</text></svg>'
+    last = f'<svg {svg}><g id="glyph7"><circle cx="450" cy="-350" r="330" fill="#fc3"/><circle cx="330" cy="-450" r="50"/>' \
+           '<circle cx="570" cy="-450" r="50"/><path d="M250 -250Q450 -50 650 -250z" fill="#fff" stroke="#000" stroke-width="20"/></g></svg>'
+    # G cannot be drawn.
+    wrong = f'<svg {svg}><g id="glyph8"><rect width="9" height="9"><animate attributeName="x" to="5" dur="1s"/></rect></g></svg>'
+    documents = [(2, 5, gzip.compress(many.encode(), mtime=0)), (6, 6, scaled.encode()), (7, 7, last.encode()), (8, 8, wrong.encode())]
+    entries, data = struct.pack(">H", len(documents)), b""
+    for first, end, document in documents:
+        entries += struct.pack(">HHII", first, end, 2 + 12 * len(documents) + len(data), len(document))
+        data += document
+    fb.setupCPAL([[(0.1, 0.5, 0.9, 1.0), (0.9, 0.1, 0.5, 0.5)]])
+    fb.font["SVG "] = table = newTable("SVG ")
+    table.__class__ = type("SVG_", (RawTable,), {"compile": RawTable.compile})
+    table.data = struct.pack(">HII", 0, 10, 0) + entries + data
+    path = OUT + "TelcharTestSvg.ttf"
+    fb.save(path)
+    print(path, os.path.getsize(path))
+
+
 class RawTable:
     """A table of which the bytes are given."""
 
@@ -884,6 +929,7 @@ syllables()
 scripts()
 color()
 pictures()
+images()
 variable(False)
 variable(True)
 type1()

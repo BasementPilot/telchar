@@ -102,8 +102,8 @@ impl AlternateImage {
 }
 
 impl ImageSource {
-    /// Detects PNG, JPEG, JPEG 2000, JBIG2, TIFF, GIF or BMP data and prepares it
-    /// for embedding. Of files with several pages it takes the first one;
+    /// Detects PNG, JPEG, JPEG 2000, JBIG2, TIFF, GIF, BMP or WebP data and prepares
+    /// it for embedding. Of files with several pages it takes the first one;
     /// [`Jbig2Image::from_file`] and [`ImageSource::tiff_page`] are for others.
     pub fn from_bytes(data: &[u8]) -> Result<Self> {
         if telchar_images::is_png(data) {
@@ -120,8 +120,10 @@ impl ImageSource {
             Ok(Self::Raw(telchar_images::decode_gif(data, telchar_images::DEFAULT_MAX_PIXELS)?))
         } else if telchar_images::is_bmp(data) {
             Ok(Self::Raw(telchar_images::decode_bmp(data, telchar_images::DEFAULT_MAX_PIXELS)?))
+        } else if telchar_images::is_webp(data) {
+            Ok(Self::Raw(telchar_images::decode_webp(data, telchar_images::DEFAULT_MAX_PIXELS)?))
         } else {
-            let formats = "PNG, JPEG, JPEG 2000, JBIG2, TIFF, GIF or BMP";
+            let formats = "PNG, JPEG, JPEG 2000, JBIG2, TIFF, GIF, BMP or WebP";
             Err(Error::new(ErrorKind::InvalidContent, format!("the data is not an image: {formats}")))
         }
     }

@@ -1,6 +1,6 @@
 //! What PDF/A demands of the bytes of a file, beyond what makes it readable:
 //! the header, the ends of lines around keywords, hexadecimal strings, and
-//! the limits of PDF/A-3.
+//! the limits of PDF/A-2 and PDF/A-3.
 
 use crate::pdfa::Findings;
 use crate::reader::Document;
@@ -132,7 +132,7 @@ impl Document<'_> {
                 found.add(STRUCTURE, "one EOL marker shall be between xref and the first subsection".into());
             }
         }
-        let (mut count, has_limits) = (0usize, part == 3);
+        let (mut count, has_limits) = (0usize, part < 4);
         for (&number, entry) in file.xref() {
             match *entry {
                 XrefEntry::InUse { offset, generation } => {

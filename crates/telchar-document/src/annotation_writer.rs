@@ -913,7 +913,7 @@ impl DocumentBuilder {
         if !variable.draw(d.form.content(), &Shown::Paragraphs(shown))? {
             return Err(err("the text does not fit into the rectangle of the annotation"));
         }
-        d.form.resources().insert(ResourceKind::Font, font.name.clone(), font.id)?;
+        font.add_to(&mut d.form)?;
         Ok(d)
     }
 

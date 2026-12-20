@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 200 200"><rect width="200" height="200" fill="#eef"/>
+<rect x="10" y="10" width="60" height="40" rx="12" fill="tomato" stroke="navy" stroke-width="4"/>
+<rect x="80" y="10" width="40" height="40" rx="30" ry="8" fill="hsl(120 60% 40%)"/>
+<circle cx="155" cy="30" r="20" fill="gold" stroke="#333"/><ellipse cx="40" cy="80" rx="30" ry="15" fill="none" stroke="purple" stroke-width="6"/>
+<line x1="80" y1="60" x2="120" y2="100" stroke="teal" stroke-width="8" stroke-linecap="round"/>
+<polyline points="130,60 150,100 170,60,190 100" fill="none" stroke="black" stroke-width="5" stroke-linejoin="bevel"/>
+<polygon points="20,110 60,110 70,150 40,170 10,150" fill="rgba(255,0,0,.5)" stroke="rgb(0 0 255 / 50%)" stroke-width="8"/>
+<path d="M80 110h40v40H80zm10 10v20h20v-20z" fill="#084" fill-rule="evenodd"/>
+<path d="M130 110a30 20 30 1 1 10 40zM135 160q15 -20 30 0t30 0" fill="#c0c" stroke="#000" stroke-dasharray="6 3 1" stroke-dashoffset="-4"/>
+<path d="M80 170c10-20 20 20 30 0s20 20 30 0" fill="none" stroke="#f80" stroke-width="3"/><path d="M150 180h0M170 180z" stroke="black" stroke-width="10" stroke-linecap="square"/><path d="M190 180l0 0" stroke="black" stroke-width="10" stroke-linecap="round"/></svg>

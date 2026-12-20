@@ -4,11 +4,12 @@ drawn from the font by others (development tool).
 Usage: python -I tools/verify_color_glyphs.py [--show <folder>] [<font> <text>...]
 
 Before: cargo build --release -p telchar-cli -p telchar-document --example color_glyphs --bin telchar
-(or both in the debug profile). Requires PyMuPDF, pypdfium2 and Pillow; the
+(or both in the debug profile). Requires PyMuPDF, pypdfium2, fontTools and Pillow; the
 fonts are drawn by FreeType (through Pillow: COLR version 0, CBDT, sbix) and by
-Edge or Chrome, if there is one (all formats; the variable BROWSER names the
+Edge or Chrome, if there is one (all formats, SVG as images; the variable BROWSER names the
 program). With a font, each text is one cell.
 """
+import base64
 import html
 import os
 import pathlib
@@ -18,6 +19,7 @@ import tempfile
 
 import fitz
 import pypdfium2
+from fontTools.ttLib import TTFont
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageStat
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -44,10 +46,32 @@ def browser():
     return named or next((place for place in PLACES if os.path.exists(place)), None)
 
 
+def from_svg(font, texts):
+    """Cells with the images of the table `SVG `, which browsers do not show as text."""
+    loaded = TTFont(str(font))
+    characters, order = loaded.getBestCmap(), loaded.getReverseGlyphMap()
+    colors = loaded["CPAL"].palettes[0] if "CPAL" in loaded else []
+    style = "".join(f"--color{i}:rgba({c.red},{c.green},{c.blue},{c.alpha / 255});" for i, c in enumerate(colors))
+    units = loaded["head"].unitsPerEm
+    for i, text in enumerate(texts):
+        glyph = order[characters[ord(text)]]
+        data = next((d.data for d in loaded["SVG "].docList if d.startGlyphID <= glyph <= d.endGlyphID), "")
+        root = data[data.index("<svg"):]
+        attributes = f'<svg width="{units}" height="{units}" overflow="visible"'
+        # Others are only hidden; text is never shown.
+        hidden = f"[id^=glyph]:not(#glyph{glyph}){{display:none}}text{{display:none}}"
+        whole = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{-units / 10} {-units} {1.2 * units} {1.2 * units}" '
+                 f'style="{style}color:rgb(0,51,204);fill:currentColor"><style>{hidden}</style>{attributes}{root[4:]}</svg>')
+        address = "data:image/svg+xml;base64," + base64.b64encode(whole.encode()).decode()
+        yield f'<image x="{i % 10 * 60}" y="{i // 10 * 60}" width="60" height="60" href="{address}"/>'
+
+
 def by_browser(exe, font, weight, texts, size, folder):
     style = f"font-variation-settings:'wght' {weight};" if weight else ""
     cells = "".join(
         f'<text x="{i % 10 * 60 + 5}" y="{i // 10 * 60 + 50}">{html.escape(text)}</text>' for i, text in enumerate(texts))
+    if "SVG " in TTFont(str(font), lazy=True):
+        cells = "".join(from_svg(font, texts))
     (folder / "page.html").write_text(
         f"<!doctype html><meta charset=utf-8><style>@font-face{{font-family:T;src:url('{pathlib.Path(font).as_uri()}')}}"
         f"body{{margin:0;background:#fff}}svg{{display:block}}text{{font:50px T;fill:rgb(0,51,204);{style}}}</style>"
@@ -157,6 +181,8 @@ def main(args):
         good &= compare(FONTS / f"TelcharTest{name}.ttf", ["A", "B"], 0, {}, show, freetype=20, with_browser=False)
         # Browsers do not know that a picture can be that of another glyph.
         good &= compare(FONTS / f"TelcharTest{name}.ttf", ["A"], 0, {}, show)
+    print("SVG")
+    good &= compare(FONTS / "TelcharTestSvg.ttf", list("ABCDEF"), 0, {}, show)
     return good
 
 

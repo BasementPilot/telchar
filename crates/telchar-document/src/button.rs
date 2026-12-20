@@ -644,6 +644,9 @@ impl FormFiller<'_, '_> {
             text.draw_text(&mut content, &crate::appearance::Shown::Line(look.caption.clone()))?;
             let mut fonts = Dictionary::new();
             fonts.insert(name.clone(), object.clone());
+            font.color_fonts().for_each(|(name, font)| {
+                fonts.insert(name.clone(), font.clone());
+            });
             resources.set("Font", fonts);
         }
         let mut dict = Dictionary::new()

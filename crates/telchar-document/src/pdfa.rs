@@ -2,7 +2,7 @@
 //! with [`DocumentBuilder::pdf_a`], and checking files with
 //! [`Document::check_pdfa`].
 //!
-//! The texts of ISO 19005-3 and ISO 19005-4 were not available when this was
+//! The texts of ISO 19005-2, -3 and -4 were not available when this was
 //! written. The rules are those that the validator veraPDF publishes, and the
 //! results are compared with it (ADR 0036). A file without messages has
 //! therefore been examined with care, but this is no certificate.
@@ -52,11 +52,17 @@ fn err(m: impl Into<String>) -> Error {
 
 /// A level of PDF/A that Telchar writes and checks.
 ///
-/// The accessible level PDF/A-3a is not here: for accessible files there is
-/// PDF/UA.
+/// The accessible levels PDF/A-2a and 3a are not here: for accessible files
+/// there is PDF/UA.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum PdfaLevel {
+    /// PDF/A-2b, based on PDF 1.7: the look is preserved. Only PDF/A-1 and
+    /// PDF/A-2 files can be embedded; otherwise the rules are those of
+    /// PDF/A-3b.
+    A2b,
+    /// PDF/A-2u: in addition, the text can be extracted.
+    A2u,
     /// PDF/A-3b, based on PDF 1.7: the look is preserved. Files of any
     /// format can be embedded.
     A3b,
@@ -71,21 +77,27 @@ pub enum PdfaLevel {
 }
 
 impl PdfaLevel {
-    /// The part of ISO 19005: 3 or 4.
+    /// The part of ISO 19005: 2, 3 or 4.
     #[must_use]
     pub fn part(self) -> u8 {
         match self {
+            Self::A2b | Self::A2u => 2,
             Self::A3b | Self::A3u => 3,
             Self::A4 | Self::A4e | Self::A4f => 4,
         }
+    }
+
+    /// Whether the level is one of those based on PDF 1.7.
+    pub(crate) fn is_old(self) -> bool {
+        self.part() < 4
     }
 
     /// The conformance level that the metadata state.
     #[must_use]
     pub fn conformance(self) -> Option<&'static str> {
         match self {
-            Self::A3b => Some("B"),
-            Self::A3u => Some("U"),
+            Self::A2b | Self::A3b => Some("B"),
+            Self::A2u | Self::A3u => Some("U"),
             Self::A4 => None,
             Self::A4e => Some("E"),
             Self::A4f => Some("F"),
@@ -123,7 +135,7 @@ impl Findings {
 impl DocumentBuilder {
     /// A document that follows PDF/A (see the [module](crate::pdfa)).
     ///
-    /// The header, the identification in the metadata and, for PDF/A-3, the
+    /// The header, the identification in the metadata and, before PDF/A-4, the
     /// descriptions of properties that PDF/A does not know are written
     /// automatically. For own properties, add a description with
     /// [`XmpSchema::container`] to [`Metadata::properties`].
@@ -136,10 +148,7 @@ impl DocumentBuilder {
     /// [`Document::check_pdfa`] and returns an error instead of a file if
     /// there is any message.
     pub fn pdf_a(level: PdfaLevel, metadata: &Metadata, intent: Option<&OutputIntent>) -> Result<Self> {
-        let mut doc = match level.part() {
-            3 => Self::with_version(Version { major: 1, minor: 7 }),
-            _ => Self::new(),
-        };
+        let mut doc = if level.is_old() { Self::with_version(Version { major: 1, minor: 7 }) } else { Self::new() };
         doc.pdfa = Some(level);
         doc.set_metadata(metadata)?;
         if let Some(intent) = intent {
@@ -160,7 +169,7 @@ pub(crate) fn identified(metadata: &Metadata, level: PdfaLevel) -> Result<Metada
     if let Some(conformance) = level.conformance() {
         metadata.properties.push(XmpProperty::new(PDFA_ID, "conformance", conformance)?);
     }
-    if level.part() == 4 {
+    if !level.is_old() {
         metadata.properties.push(XmpProperty::new(PDFA_ID, "rev", "2020")?);
         return Ok(metadata);
     }
@@ -194,6 +203,8 @@ impl Document<'_> {
     pub fn pdfa_level(&self) -> Option<PdfaLevel> {
         let xmp = self.xmp().ok()??;
         match (xmp.text(PDFA_ID, "part")?, xmp.text(PDFA_ID, "conformance")) {
+            ("2", Some("B")) => Some(PdfaLevel::A2b),
+            ("2", Some("U" | "A")) => Some(PdfaLevel::A2u),
             ("3", Some("B")) => Some(PdfaLevel::A3b),
             ("3", Some("U" | "A")) => Some(PdfaLevel::A3u),
             ("4", None) => Some(PdfaLevel::A4),
@@ -207,8 +218,8 @@ impl Document<'_> {
     /// [module](crate::pdfa)). [`Document::check`] examines what applies to
     /// all PDF files.
     ///
-    /// Not checked: the tags that level A demands of PDF/A-3, and embedded
-    /// files that claim to be PDF/A-1 or PDF/A-2.
+    /// Not checked: the tags that level A demands before PDF/A-4, and embedded
+    /// files that claim to be PDF/A-1.
     #[must_use]
     pub fn check_pdfa(&self, level: PdfaLevel) -> Vec<Diagnostic> {
         self.pdfa_findings(level, 0)
@@ -247,7 +258,7 @@ impl Document<'_> {
     }
 
     fn pdfa_catalog(&self, level: PdfaLevel, found: &mut Findings) {
-        let (catalog, is_old) = (self.catalog(), level.part() == 3);
+        let (catalog, is_old) = (self.catalog(), level.is_old());
         if let (false, Some(version)) = (is_old, self.pdfa_entry(catalog, "Version")) {
             let name = version.as_name().map(Name::as_bytes).unwrap_or_default();
             if !matches!(name, [b'2', b'.', b'0'..=b'9']) {
@@ -284,7 +295,7 @@ impl Document<'_> {
         if !owner.contains_key("AA") {
             return;
         }
-        if level.part() == 3 {
+        if level.is_old() {
             found.at(ACTIONS, place, "there shall be no additional actions (AA)");
         } else if !self.pdfa_dictionary(owner, "AA").iter().all(|(key, _)| permits_event(key)) {
             found.at(ACTIONS, place, "additional actions shall only be for the events E, X, D, U, Fo and Bl");
@@ -312,19 +323,19 @@ impl Document<'_> {
         let conformance = xmp.text(PDFA_ID, "conformance");
         let is_level = match level {
             // Higher levels include the lower ones.
-            PdfaLevel::A3b => matches!(conformance, Some("A" | "B" | "U")),
-            PdfaLevel::A3u => matches!(conformance, Some("A" | "U")),
+            PdfaLevel::A2b | PdfaLevel::A3b => matches!(conformance, Some("A" | "B" | "U")),
+            PdfaLevel::A2u | PdfaLevel::A3u => matches!(conformance, Some("A" | "U")),
             _ => conformance == level.conformance(),
         };
         if !is_level {
             let stated = conformance.map_or("missing".into(), |c| format!("{c:?}"));
             found.add(IDENTIFICATION, format!("pdfaid:conformance is {stated}, which does not stand for {level}"));
         }
-        if level.part() == 4 && xmp.text(PDFA_ID, "rev") != Some("2020") {
+        if !level.is_old() && xmp.text(PDFA_ID, "rev") != Some("2020") {
             found.add(IDENTIFICATION, "pdfaid:rev shall be 2020".into());
         }
         let mut schemas = Schemas::predefined();
-        if level.part() == 3 {
+        if level.is_old() {
             let mut problems = schemas.extend(&xmp);
             problems.extend(schemas.check(&xmp));
             problems.into_iter().for_each(|what| found.add(METADATA, what));
@@ -342,7 +353,7 @@ impl Document<'_> {
                     continue;
                 }
             };
-            if level.part() == 3 {
+            if level.is_old() {
                 let mut schemas = schemas.clone();
                 let mut problems = schemas.extend(&xmp);
                 problems.extend(schemas.check(&xmp));
@@ -403,7 +414,7 @@ impl Document<'_> {
 
     fn pdfa_page(&self, number: usize, page: &PageInfo, level: PdfaLevel, found: &mut Findings) {
         let place = format!("page {number}");
-        if level.part() == 3 {
+        if level.is_old() {
             for key in ["MediaBox", "CropBox", "BleedBox", "TrimBox", "ArtBox"] {
                 let own = self.pdfa_entry(&page.dict, key).and_then(|o| Rect::from_object(&o).ok());
                 let rect = if key == "MediaBox" { Some(page.media_box) } else { own };
@@ -444,13 +455,13 @@ impl Document<'_> {
         }
         self.pdfa_appearance(dict, kind, place, level, found);
         if kind != "Widget" {
-            // PDF/A-3 only has rules for those of widgets, pages and the document.
-            if level.part() == 4 {
+            // Older parts only have rules for those of widgets, pages and the document.
+            if !level.is_old() {
                 self.pdfa_events(dict, place, level, found);
             }
         } else if dict.contains_key("A") {
             found.at(FORMS, place, "form fields shall not have an action (A)");
-        } else if level.part() == 3 && dict.contains_key("AA") {
+        } else if level.is_old() && dict.contains_key("AA") {
             found.at(FORMS, place, "form fields shall not have additional actions (AA)");
         }
     }
@@ -459,7 +470,7 @@ impl Document<'_> {
         let Some(looks) = self.pdfa_entry(dict, "AP") else {
             let area = self.pdfa_entry(dict, "Rect").and_then(|o| Rect::from_object(&o).ok());
             let is_empty = area.is_some_and(|r| r.width() == 0.0 && r.height() == 0.0);
-            let is_exempt = matches!(kind, "Popup" | "Link") || (kind == "Projection" && level.part() == 4);
+            let is_exempt = matches!(kind, "Popup" | "Link") || (kind == "Projection" && !level.is_old());
             if !is_empty && !is_exempt {
                 found.at(ANNOTATIONS, place, "there shall be an appearance (AP)");
             }
@@ -507,7 +518,7 @@ impl Document<'_> {
         if form.contains_key("XFA") {
             found.add(FORMS, "there shall be no XFA form".into());
         }
-        if level.part() != 3 {
+        if !level.is_old() {
             return;
         }
         for field in self.form_fields().unwrap_or_default() {
@@ -568,7 +579,7 @@ impl Document<'_> {
                 }
                 _ => found.add(LAYERS, "every configuration of layers shall have a Name".into()),
             }
-            if level.part() == 3 && dict.contains_key("AS") {
+            if level.is_old() && dict.contains_key("AS") {
                 found.add(LAYERS, "configurations of layers shall not change states automatically (AS)".into());
             }
             if let Some(order) = self.pdfa_entry(&dict, "Order") {
@@ -608,7 +619,7 @@ impl Document<'_> {
             let mut visit = |dict: &Dictionary, is_top: bool| {
                 // Document parts are new in PDF 2.0.
                 if let Some(Object::Array(list)) = self.pdfa_entry(dict, "AF")
-                    && (level.part() == 4 || !dict.has_type("DPart"))
+                    && (!level.is_old() || !dict.has_type("DPart"))
                 {
                     associated.extend(list.iter().filter_map(Object::as_reference));
                 }
@@ -641,10 +652,10 @@ impl Document<'_> {
 
     fn pdfa_dictionary_entries(&self, place: &str, dict: &Dictionary, level: PdfaLevel, found: &mut Findings) {
         let is_pdfx = || dict.get_name("S").is_some_and(|s| *s == "GTS_PDFX");
-        if dict.contains_key("DestOutputProfileRef") && (level.part() == 4 || is_pdfx()) {
+        if dict.contains_key("DestOutputProfileRef") && (!level.is_old() || is_pdfx()) {
             found.at(INTENT, place, "the profile shall be in the file, not referred to");
         }
-        if level.part() == 4
+        if !level.is_old()
             && let Some(Object::String(text)) = self.pdfa_entry(dict, "ActualText")
             && let Ok(text) = telchar_syntax::decode_text_string(text.as_bytes())
             && has_private_use(&text.text)
@@ -720,7 +731,7 @@ impl Document<'_> {
         if dict.contains_key("EF") && !(dict.contains_key("F") && dict.contains_key("UF")) {
             found.at(FILES, &place, "the file specification shall have the entries F and UF");
         }
-        if self.pdfa_entry(dict, "AFRelationship").is_none_or(|o| o.as_name().is_none()) {
+        if level.part() != 2 && self.pdfa_entry(dict, "AFRelationship").is_none_or(|o| o.as_name().is_none()) {
             found.at(FILES, &place, "the file specification shall have an AFRelationship");
         }
         if level.part() == 3 && !is_associated {
@@ -730,30 +741,39 @@ impl Document<'_> {
         let streams: BTreeSet<ObjectId> = embedded.iter().filter_map(|(_, o)| o.as_reference()).collect();
         for stream in streams {
             let Ok(Some(entries)) = self.file().stream_dictionary(stream) else { continue };
-            if !is_media_type(entries.get_name("Subtype").map(Name::as_bytes).unwrap_or_default()) {
+            if level.part() != 2 && !is_media_type(entries.get_name("Subtype").map(Name::as_bytes).unwrap_or_default())
+            {
                 found.at(FILES, &place, "the embedded file shall have a media type (Subtype)");
             }
-            if level == PdfaLevel::A4
-                && let Err(what) = self.embedded_pdfa(stream, depth)
+            if matches!(level, PdfaLevel::A2b | PdfaLevel::A2u | PdfaLevel::A4)
+                && let Err(what) = self.embedded_pdfa(stream, level, depth)
             {
                 found.at(FILES, &place, what);
             }
         }
     }
 
-    /// Whether an embedded file can be part of a PDF/A-4 file.
-    fn embedded_pdfa(&self, stream: ObjectId, depth: usize) -> std::result::Result<(), String> {
-        let not_pdfa = || "only PDF/A-4f permits embedded files that are not PDF/A".to_owned();
+    /// Whether an embedded file can be part of a PDF/A-2 or PDF/A-4 file.
+    fn embedded_pdfa(&self, stream: ObjectId, host: PdfaLevel, depth: usize) -> std::result::Result<(), String> {
+        let not_pdfa = || {
+            match host.part() {
+                2 => "PDF/A-2 only permits embedded files that are PDF/A-1 or PDF/A-2",
+                _ => "only PDF/A-4f permits embedded files that are not PDF/A",
+            }
+            .to_owned()
+        };
         let data = self.embedded_data(stream).map_err(|e| e.message)?;
         let doc = Document::open(&data).map_err(|_| not_pdfa())?;
         let part = doc.xmp().ok().flatten().and_then(|xmp| Some(xmp.text(PDFA_ID, "part")?.to_owned()));
         match (part.as_deref(), doc.pdfa_level()) {
-            (Some("1" | "2"), _) => Ok(()),
-            (Some("4"), Some(level)) if depth < MAX_EMBEDDED => match doc.pdfa_findings(level, depth + 1).first() {
+            (Some("1"), _) => Ok(()),
+            (Some("2" | "4"), Some(level)) if level.part() > host.part() => Err(not_pdfa()),
+            (Some("2" | "4"), Some(level)) if depth < MAX_EMBEDDED => match doc.pdfa_findings(level, depth + 1).first()
+            {
                 None => Ok(()),
                 Some(first) => Err(format!("the embedded file does not follow {level}: {}", first.message)),
             },
-            (Some("4"), Some(_)) => Err("the files are embedded in each other too deeply".into()),
+            (Some("2" | "4"), Some(_)) => Err("the files are embedded in each other too deeply".into()),
             _ => Err(not_pdfa()),
         }
     }
@@ -765,8 +785,8 @@ pub(crate) fn permits_annotation(level: PdfaLevel, kind: &str) -> bool {
         "Text" | "Link" | "FreeText" | "Line" | "Square" | "Circle" | "Polygon" | "PolyLine" | "Highlight"
         | "Underline" | "Squiggly" | "StrikeOut" | "Stamp" | "Caret" | "Ink" | "Popup" | "Widget" | "PrinterMark"
         | "TrapNet" | "Watermark" | "Redact" => true,
-        "FileAttachment" => matches!(level, PdfaLevel::A3b | PdfaLevel::A3u | PdfaLevel::A4f),
-        "Projection" => level.part() == 4,
+        "FileAttachment" => level.is_old() || level == PdfaLevel::A4f,
+        "Projection" => !level.is_old(),
         "3D" | "RichMedia" => level == PdfaLevel::A4e,
         _ => false,
     }
@@ -780,7 +800,7 @@ pub(crate) fn permits_action(level: PdfaLevel, kind: &str, dict: &Dictionary) ->
             let is_known = |n: &Name| ["NextPage", "PrevPage", "FirstPage", "LastPage"].iter().any(|k| *n == **k);
             dict.get_name("N").is_some_and(is_known)
         }
-        "JavaScript" | "RichMediaExecute" | "GoToDp" => level.part() == 4,
+        "JavaScript" | "RichMediaExecute" | "GoToDp" => !level.is_old(),
         "SetOCGState" | "GoTo3DView" => level == PdfaLevel::A4e,
         _ => false,
     }
@@ -824,7 +844,7 @@ pub(crate) fn check_packet(xml: &str, place: &str, level: PdfaLevel, found: &mut
         }
     }
     let mut prefixes = vec![(PDFA_ID, "pdfaid")];
-    if level.part() == 3 {
+    if level.is_old() {
         prefixes.extend(xmp_schema::PREFIXES);
     }
     for (uri, prefix) in prefixes {
@@ -893,8 +913,16 @@ mod tests {
 
     #[test]
     fn names_of_levels() {
-        let levels = [PdfaLevel::A3b, PdfaLevel::A3u, PdfaLevel::A4, PdfaLevel::A4e, PdfaLevel::A4f];
+        let levels = [
+            PdfaLevel::A2b,
+            PdfaLevel::A2u,
+            PdfaLevel::A3b,
+            PdfaLevel::A3u,
+            PdfaLevel::A4,
+            PdfaLevel::A4e,
+            PdfaLevel::A4f,
+        ];
         let names = levels.map(|level| level.to_string());
-        assert_eq!(names, ["PDF/A-3b", "PDF/A-3u", "PDF/A-4", "PDF/A-4e", "PDF/A-4f"]);
+        assert_eq!(names, ["PDF/A-2b", "PDF/A-2u", "PDF/A-3b", "PDF/A-3u", "PDF/A-4", "PDF/A-4e", "PDF/A-4f"]);
     }
 }

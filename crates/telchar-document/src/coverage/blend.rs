@@ -2,7 +2,7 @@
 //! most light, also for inks (11.3.5.2).
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub(crate) enum Mode {
+pub enum Mode {
     #[default]
     Normal,
     Multiply,
@@ -24,7 +24,7 @@ pub(crate) enum Mode {
 
 impl Mode {
     /// `None` for names that the standard does not have.
-    pub(crate) fn named(name: &[u8]) -> Option<Self> {
+    pub fn named(name: &[u8]) -> Option<Self> {
         Some(match name {
             b"Normal" | b"Compatible" => Self::Normal,
             b"Multiply" => Self::Multiply,
@@ -62,7 +62,7 @@ impl Mode {
 
     /// B(backdrop, source). The first `process` values belong together, and
     /// the others are spot colours.
-    pub(crate) fn mix(self, process: usize, backdrop: &[f32], source: &[f32], out: &mut [f32]) {
+    pub fn mix(self, process: usize, backdrop: &[f32], source: &[f32], out: &mut [f32]) {
         let of_spots = self.of_spots();
         for (i, (out, (&b, &s))) in out.iter_mut().zip(backdrop.iter().zip(source)).enumerate() {
             *out = if i < process { self.separate(b, s) } else { of_spots.separate(b, s) };
@@ -126,7 +126,7 @@ fn screen(b: f32, s: f32) -> f32 {
     b + s - b * s
 }
 
-pub(crate) fn luminosity([r, g, b]: [f32; 3]) -> f32 {
+pub fn luminosity([r, g, b]: [f32; 3]) -> f32 {
     0.3 * r + 0.59 * g + 0.11 * b
 }
 

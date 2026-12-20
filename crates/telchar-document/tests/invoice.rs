@@ -314,7 +314,11 @@ fn rules() {
     let fx = |name: &str, value: &str| format!("<fx:{name}>{value}</fx:{name}>");
     let change = |name: &str, from: &str, to: &str| (fx(name, from), fx(name, to));
     let cases = [
-        (("pdfaid:part>3<".into(), "pdfaid:part>2<".into()), "problem: the metadata shall state PDF/A-3 or PDF/A-4f"),
+        (("pdfaid:part>3<".into(), "pdfaid:part>1<".into()), "problem: the metadata shall state PDF/A-3 or PDF/A-4f"),
+        (
+            ("pdfaid:part>3<".into(), "pdfaid:part>2<".into()),
+            "problem: the file shall be PDF/A-3 or PDF/A-4f, not PDF/A-2b",
+        ),
         (change("DocumentType", "INVOICE", "ORDER"), "problem: fx:DocumentType is \"ORDER\", not INVOICE"),
         ((fx("DocumentType", "INVOICE"), String::new()), "problem: fx:DocumentType is missing"),
         (change("Version", "1.0", "1.10"), "problem: fx:Version is \"1.10\", not 1.0"),

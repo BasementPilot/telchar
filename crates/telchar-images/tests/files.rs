@@ -1,11 +1,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, missing_docs)]
-//! GIF, BMP and TIFF files. Those in `tests/fixtures/images/files` come from
+//! GIF, BMP, TIFF and WebP files. Those in `tests/fixtures/images/files` come from
 //! `tools/verify_image_files.py`, which knows or asks Pillow what they show.
 
 use telchar_filters::{Level, encode_zlib};
 use telchar_images::{
-    ColorSpace, DEFAULT_MAX_PIXELS, Image, TiffFile, crc32, decode_bmp, decode_gif, inspect_jpeg, is_bmp, is_gif,
-    is_tiff,
+    ColorSpace, DEFAULT_MAX_PIXELS, Image, TiffFile, crc32, decode_bmp, decode_gif, decode_webp, inspect_jpeg, is_bmp,
+    is_gif, is_tiff, is_webp,
 };
 use telchar_syntax::{Error, ErrorKind, Result};
 
@@ -20,6 +20,7 @@ fn decode(data: &[u8], most: u64) -> Result<Image> {
         _ if is_gif(data) => decode_gif(data, most),
         _ if is_bmp(data) => decode_bmp(data, most),
         _ if is_tiff(data) => TiffFile::parse(data)?.decode(0, most),
+        _ if is_webp(data) => decode_webp(data, most),
         _ => Err(Error::new(ErrorKind::InvalidContent, "unknown")),
     }
 }
@@ -31,7 +32,7 @@ fn message(data: &[u8]) -> String {
 #[test]
 fn files_of_other_programs() {
     let expected = String::from_utf8(fixture("expected.txt")).unwrap();
-    assert!(expected.lines().count() >= 24);
+    assert!(expected.lines().count() >= 35);
     for line in expected.lines() {
         let [name, width, height, sum] = line.split(' ').collect::<Vec<_>>()[..] else { panic!("{line}") };
         let image = decode(&fixture(name), DEFAULT_MAX_PIXELS).unwrap();
@@ -350,4 +351,92 @@ fn colours_that_need_a_calculation() {
     assert_eq!((image.data, image.alpha), (vec![60, 30, 0, 0, 0, 0], Some(vec![128, 0])));
     // A fourth sample without a meaning.
     assert_eq!(decode(&tiff(&data, &[&fields(&[0])]), 2).unwrap().alpha, None);
+}
+
+fn webp(parts: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
+    let mut data = b"WEBP".to_vec();
+    for (name, part) in parts {
+        data.extend([&name[..], &(part.len() as u32).to_le_bytes(), part, &[0][..part.len() % 2]].concat());
+    }
+    [&b"RIFF"[..], &(data.len() as u32).to_le_bytes(), &data].concat()
+}
+
+/// The data of the first part of a fixture that has a name.
+fn part_of(file: &str, name: &[u8; 4]) -> Vec<u8> {
+    let data = fixture(file);
+    let at = data.windows(4).position(|window| window == name).unwrap();
+    let size = u32::from_le_bytes(data[at + 4..at + 8].try_into().unwrap()) as usize;
+    data[at + 8..at + 8 + size].to_vec()
+}
+
+#[test]
+fn parts_of_webp_files() {
+    // One red pixel: a lossless picture with five codes that each have one symbol.
+    let mut bits: Vec<bool> = Vec::new();
+    let mut put = |value: u32, count: u32| bits.extend((0..count).map(|i| value >> i & 1 == 1));
+    put(0x2F, 8);
+    for (value, count) in [(0, 14), (0, 14), (0, 1), (0, 3), (0, 1), (0, 1), (0, 1)] {
+        put(value, count);
+    }
+    for symbol in [0, 255, 0, 255, 0] {
+        // Simple, one symbol, with eight bits.
+        put(0b101, 3);
+        put(symbol, 8);
+    }
+    let pixel: Vec<u8> = bits
+        .chunks(8)
+        .map(|byte| byte.iter().enumerate().fold(0, |value, (i, bit)| value | u8::from(*bit) << i))
+        .collect();
+    let image = decode(&webp(&[(b"VP8L", &pixel)]), 1).unwrap();
+    assert_eq!((image.data.as_slice(), &image.alpha, &image.icc_profile), (&[255, 0, 0][..], &None, &None));
+
+    // In an area of 3 x 1 pixels, as the first picture of an animation.
+    let extended = |width: u8| [0x22, 0, 0, 0, width - 1, 0, 0, 0, 0, 0];
+    let frame = |left: u8| [&[left, 0, 0, 0, 0, 0][..], &[0; 10], &webp(&[(b"VP8L", &pixel)])[12..]].concat();
+    let file = webp(&[(b"VP8X", &extended(3)), (b"ICCP", b"abc"), (b"ANIM", &[0; 6]), (b"ANMF", &frame(1))]);
+    let image = decode(&file, 3).unwrap();
+    assert_eq!((image.data, image.alpha), (vec![0, 0, 0, 0, 0, 0, 255, 0, 0], Some(vec![0, 0, 255])));
+    assert_eq!(image.icc_profile.as_deref(), Some(&b"abc"[..]));
+    assert_eq!(decode(&file, 2).unwrap_err().kind, ErrorKind::LimitExceeded);
+    let file = webp(&[(b"VP8X", &extended(2)), (b"ANMF", &frame(1))]);
+    assert!(message(&file).contains("larger than its area"));
+
+    // Opacities that are not compressed, with each way to predict them.
+    let lossy = part_of("lossy.webp", b"VP8 ");
+    let alpha = |kind: u8| [vec![kind], (0..67 * 67).map(|i| (i % 5) as u8).collect()].concat();
+    let of = |kind| decode(&webp(&[(b"ALPH", &alpha(kind)), (b"VP8 ", &lossy)]), 1 << 16).unwrap().alpha.unwrap();
+    assert_eq!(of(0)[..6], [0, 1, 2, 3, 4, 0]);
+    assert_eq!((&of(4)[..6], of(4)[67]), (&[0, 1, 3, 6, 10, 10][..], 2));
+    assert_eq!((of(8)[5], of(8)[67], of(8)[68]), (10, 2, 4));
+    // The pixel to the left, 2, with that above, 1, less that in the corner, 0.
+    assert_eq!((of(12)[67], of(12)[68]), (2, 6));
+    for (kind, length, text) in [(0, 9, "not complete"), (2, 4490, "unknown compression"), (0, 0, "empty")] {
+        let file = webp(&[(b"ALPH", &alpha(kind)[..length]), (b"VP8 ", &lossy)]);
+        assert!(message(&file).contains(text), "{text}");
+    }
+}
+
+#[test]
+fn errors_of_webp_files() {
+    assert!(message(&webp(&[])).contains("no picture"));
+    assert!(message(&webp(&[(b"EXIF", b"abc")])).contains("no picture"));
+    let lossless = part_of("lossless.webp", b"VP8L");
+    let lossy = part_of("lossy.webp", b"VP8 ");
+    for (name, data) in [(b"VP8L", &lossless), (b"VP8 ", &lossy)] {
+        assert!(decode(&webp(&[(name, data)]), 1 << 16).is_ok());
+        assert!(message(&webp(&[(name, &data[..data.len() / 2])])).contains("not complete"));
+        let mut bad = data.clone();
+        (bad[0], bad[3]) = (0, 0);
+        assert!(decode(&webp(&[(name, &bad)]), 1 << 16).is_err());
+    }
+    let mut other = lossless.clone();
+    other[4] |= 0x20;
+    assert!(matches!(decode(&webp(&[(b"VP8L", &other)]), 1 << 16).unwrap_err().kind, ErrorKind::Unsupported(_)));
+    let mut other = lossy.clone();
+    other[0] |= 1;
+    assert!(message(&webp(&[(b"VP8 ", &other)])).contains("no key frame"));
+    other[0] = other[0] & !1 | 0xE;
+    assert!(matches!(decode(&webp(&[(b"VP8 ", &other)]), 1 << 16).unwrap_err().kind, ErrorKind::Unsupported(_)));
+    other[6..10].fill(0);
+    assert!(message(&webp(&[(b"VP8 ", &other)])).contains("empty"));
 }

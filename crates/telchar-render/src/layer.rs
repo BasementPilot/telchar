@@ -1,7 +1,7 @@
 //! Transparency groups while they are painted (ISO 32000-2 11.3, 11.4).
 
-use crate::blend::Mode;
-use crate::raster::{Pixels, Row};
+use telchar_document::coverage::blend::Mode;
+use telchar_document::coverage::raster::{Pixels, Row};
 
 /// The most channels: a process colour and spot colours.
 pub(crate) const MAX_CHANNELS: usize = 32;

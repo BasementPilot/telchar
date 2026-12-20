@@ -8,10 +8,10 @@
 //! same as the whole.
 
 use crate::path::{SharedPath, extent};
-use crate::raster::{Pixels, Rule, fill};
 use std::collections::HashMap;
 use std::rc::Rc;
 use telchar_document::Matrix;
+use telchar_document::coverage::raster::{Pixels, Rule, fill};
 
 /// The places in a pixel, across and down. No glyph moves by more than a
 /// sixteenth of a pixel, which is also the height of the rows in which areas
@@ -109,6 +109,7 @@ fn raster(path: &SharedPath, matrix: &Matrix) -> GlyphRaster {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::path::PathExt as _;
     use telchar_fonts::{Outline, Segment};
 
     /// A triangle with a curve, 10 units wide and high.

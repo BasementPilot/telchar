@@ -1,6 +1,6 @@
 //! Glyphs with colours of their own, such as emoji: the paintings of the
-//! tables `COLR` (both versions) and `CPAL`, and the pictures of the tables
-//! `sbix` and `CBDT`.
+//! tables `COLR` (both versions) and `CPAL`, the pictures of the tables `sbix`
+//! and `CBDT`, and the SVG images of the table `SVG `.
 
 use crate::font::Font;
 use crate::reader::{Reader, font_error};
@@ -206,17 +206,37 @@ pub enum ColorGlyph {
     },
     /// A picture.
     Picture(GlyphPicture),
+    /// An SVG image.
+    Svg(GlyphSvg),
+}
+
+/// A document of the table `SVG `, which has the images of some glyphs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GlyphSvg {
+    /// The document, which can be compressed (gzip). The element for a glyph
+    /// has the identifier `glyph` with the number of the glyph. The y axis
+    /// goes down from the baseline, and a pixel is a font unit.
+    pub document: Vec<u8>,
+    /// Which one of the font it is.
+    pub number: usize,
+    /// The first palette, for the variables `--color0`, `--color1` and so on.
+    pub palette: Vec<GlyphColor>,
 }
 
 impl Font {
     /// How a glyph looks in colour, with the first palette of the font;
     /// `None` if it has only an outline. Of several pictures, it is the
-    /// largest one. Glyphs of the table `SVG ` have only their outlines here.
+    /// largest one.
     pub fn color_glyph(&self, glyph: u16) -> Result<Option<ColorGlyph>> {
         if let Some(colr) = self.table(b"COLR")
             && let Some(found) = ColorTable::new(self, colr)?.glyph(glyph)?
         {
             return Ok(Some(found));
+        }
+        if let Some(svg) = self.table(b"SVG ")
+            && let Some(found) = self.svg_document(svg, glyph)?
+        {
+            return Ok(Some(ColorGlyph::Svg(found)));
         }
         if let Some(sbix) = self.table(b"sbix")
             && let Some(picture) = self.sbix_picture(sbix, glyph)?
@@ -232,13 +252,34 @@ impl Font {
     /// Whether glyphs can have colours.
     #[must_use]
     pub fn has_color(&self) -> bool {
-        [b"COLR", b"sbix", b"CBDT"].iter().any(|tag| self.table(tag).is_some())
+        [b"COLR", b"SVG ", b"sbix", b"CBDT"].iter().any(|tag| self.table(tag).is_some())
     }
 
     /// Whether the font has only pictures, no outlines at all.
     #[must_use]
     pub fn has_only_pictures(&self) -> bool {
         self.table(b"glyf").is_some_and(<[u8]>::is_empty) && self.has_color()
+    }
+
+    /// The document with a glyph in the table `SVG `.
+    fn svg_document(&self, svg: &[u8], glyph: u16) -> Result<Option<GlyphSvg>> {
+        let mut r = Reader::at(svg, 2);
+        let list = r.u32()? as usize;
+        let mut r = Reader::at(svg, list);
+        for number in 0..usize::from(r.u16()?) {
+            let (first, last, offset, length) = (r.u16()?, r.u16()?, r.u32()? as usize, r.u32()? as usize);
+            if !(first..=last).contains(&glyph) {
+                continue;
+            }
+            let document = Reader::at(svg, list.saturating_add(offset)).bytes(length)?.to_vec();
+            let palette = match self.table(b"CPAL") {
+                Some(cpal) => palette(cpal)?,
+                None => Vec::new(),
+            };
+            let color = |[r, g, b, a]: [u8; 4]| GlyphColor { rgb: Some([r, g, b]), alpha: f64::from(a) / 255.0 };
+            return Ok(Some(GlyphSvg { document, number, palette: palette.into_iter().map(color).collect() }));
+        }
+        Ok(None)
     }
 
     /// A picture of the table `sbix`.
@@ -402,6 +443,17 @@ struct ColorTable<'a> {
     variations: Option<(IndexMap, Store)>,
 }
 
+/// The first palette of a font: red, green, blue and opacity.
+fn palette(cpal: &[u8]) -> Result<Vec<[u8; 4]>> {
+    let mut r = Reader::at(cpal, 2);
+    let count = usize::from(r.u16()?);
+    r.skip(4)?;
+    let colors = r.u32()? as usize;
+    let first = usize::from(r.u16()?);
+    let mut r = Reader::at(cpal, colors.saturating_add(4 * first));
+    (0..count).map(|_| r.bytes(4).map(|b| [b[2], b[1], b[0], b[3]])).collect()
+}
+
 /// What has been read of one glyph.
 #[derive(Default)]
 struct Progress {
@@ -413,13 +465,7 @@ struct Progress {
 impl<'a> ColorTable<'a> {
     fn new(font: &'a Font, colr: &'a [u8]) -> Result<Self> {
         let cpal = font.table(b"CPAL").ok_or_else(|| font_error("the table CPAL is missing"))?;
-        let mut r = Reader::at(cpal, 2);
-        let count = usize::from(r.u16()?);
-        r.skip(4)?;
-        let colors = r.u32()? as usize;
-        let first = usize::from(r.u16()?);
-        let mut r = Reader::at(cpal, colors.saturating_add(4 * first));
-        let palette = (0..count).map(|_| r.bytes(4).map(|b| [b[2], b[1], b[0], b[3]])).collect::<Result<Vec<_>>>()?;
+        let palette = palette(cpal)?;
         let mut variations = None;
         if !font.coordinates().is_empty() && Reader::new(colr).u16()? > 0 {
             let mut r = Reader::at(colr, 26);

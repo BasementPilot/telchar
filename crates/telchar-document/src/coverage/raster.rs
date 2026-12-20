@@ -2,7 +2,7 @@
 //! covers. Every row of pixels is cut into thin rows; in each of them, the
 //! parts inside the path are exact from left to right.
 
-use crate::path::{Point, extent};
+use super::path::{Point, extent};
 
 /// The thin rows of a row of pixels.
 const ROWS: usize = 16;
@@ -17,17 +17,17 @@ const WHOLE: i32 = 4096;
 
 /// Whole pixels: the first ones, and the ones behind the last ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Pixels {
-    pub(crate) left: i32,
-    pub(crate) top: i32,
-    pub(crate) right: i32,
-    pub(crate) bottom: i32,
+pub struct Pixels {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
 }
 
 impl Pixels {
-    pub(crate) const NONE: Self = Self { left: 0, top: 0, right: 0, bottom: 0 };
+    pub const NONE: Self = Self { left: 0, top: 0, right: 0, bottom: 0 };
 
-    pub(crate) fn intersection(&self, other: &Self) -> Self {
+    pub fn intersection(&self, other: &Self) -> Self {
         let out = Self {
             left: self.left.max(other.left),
             top: self.top.max(other.top),
@@ -37,25 +37,25 @@ impl Pixels {
         if out.is_empty() { Self::NONE } else { out }
     }
 
-    pub(crate) fn moved(&self, x: i32, y: i32) -> Self {
+    pub fn moved(&self, x: i32, y: i32) -> Self {
         Self { left: self.left + x, top: self.top + y, right: self.right + x, bottom: self.bottom + y }
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.left >= self.right || self.top >= self.bottom
     }
 
-    pub(crate) fn width(&self) -> usize {
+    pub fn width(&self) -> usize {
         usize::try_from(self.right - self.left).unwrap_or(0)
     }
 
-    pub(crate) fn height(&self) -> usize {
+    pub fn height(&self) -> usize {
         usize::try_from(self.bottom - self.top).unwrap_or(0)
     }
 
     /// All pixels that an area touches. Differences that come from rounding
     /// do not count.
-    pub(crate) fn around([left, top, right, bottom]: [f64; 4]) -> Self {
+    pub fn around([left, top, right, bottom]: [f64; 4]) -> Self {
         const SLACK: f64 = 1e-3;
         let low = |v: f64| (v.clamp(-FAR, FAR) + SLACK).floor() as i32;
         let high = |v: f64| (v.clamp(-FAR, FAR) - SLACK).ceil() as i32;
@@ -66,7 +66,7 @@ impl Pixels {
 
 /// What is inside of a path (8.5.3.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Rule {
+pub enum Rule {
     NonZero,
     EvenOdd,
 }
@@ -83,15 +83,15 @@ struct Edge {
 }
 
 /// A row of pixels with the covered part of each, from 0 to 255.
-pub(crate) struct Row<'a> {
-    pub(crate) y: i32,
+pub struct Row<'a> {
+    pub y: i32,
     /// The first pixel.
-    pub(crate) x: i32,
-    pub(crate) coverage: &'a [u8],
+    pub x: i32,
+    pub coverage: &'a [u8],
 }
 
 /// Fills polygons, which are closed implicitly, within `bounds`.
-pub(crate) fn fill(polygons: &[Vec<Point>], rule: Rule, bounds: Pixels, paint: &mut dyn FnMut(Row<'_>)) {
+pub fn fill(polygons: &[Vec<Point>], rule: Rule, bounds: Pixels, paint: &mut dyn FnMut(Row<'_>)) {
     if bounds.is_empty() || polygons.iter().flatten().any(|p| !p.0.is_finite() || !p.1.is_finite()) {
         return;
     }
@@ -187,7 +187,7 @@ fn edges(polygons: &[Vec<Point>], inside: Pixels) -> Vec<Edge> {
 }
 
 /// Paints whole pixels.
-pub(crate) fn fill_pixels(pixels: Pixels, paint: &mut dyn FnMut(Row<'_>)) {
+pub fn fill_pixels(pixels: Pixels, paint: &mut dyn FnMut(Row<'_>)) {
     let coverage = vec![255; pixels.width()];
     if !pixels.is_empty() {
         (pixels.top..pixels.bottom).for_each(|y| paint(Row { y, x: pixels.left, coverage: &coverage }));
@@ -202,7 +202,7 @@ fn is_inside(winding: i32, rule: Rule) -> bool {
 }
 
 /// The extent of an upright rectangle, if the polygons are nothing else.
-pub(crate) fn upright_rectangle(polygons: &[Vec<Point>]) -> Option<[f64; 4]> {
+pub fn upright_rectangle(polygons: &[Vec<Point>]) -> Option<[f64; 4]> {
     let [points] = polygons else { return None };
     let mut points = points.as_slice();
     if points.len() == 5 && points[0] == points[4] {

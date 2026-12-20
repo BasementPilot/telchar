@@ -8,7 +8,7 @@ only).
    make have messages about the same groups of rules (fonts, colour, metadata,
    ...).
 3. The same is true for every example and the given files, measured by the
-   levels 3u and 4 and by PDF/UA-1, whatever they claim. For PDF/UA-2 it is
+   levels 2u, 3u and 4 and by PDF/UA-1, whatever they claim. For PDF/UA-2 it is
    compared whether there are messages at all.
 
 EXPLAINED lists the differences with their reasons; anything else is a failure.
@@ -76,7 +76,7 @@ EXPLAINED = [
 
 
 def group(level, rule):
-    table = UA_1 if level == "ua1" else PART_3 if level[0] == "3" else PART_4
+    table = UA_1 if level == "ua1" else PART_3 if level[0] in "23" else PART_4
     matches = [key for key in table if rule == key or rule.startswith((key + ".", key + "-"))]
     return table[max(matches, key=len)] if matches else "?"
 
@@ -175,7 +175,7 @@ def main():
                         "--test", "pdfua", "--test", "pdfua1", "--test", "pdfa_convert", "--test", "pdfa_fonts"],
                        check=True, env={**os.environ, "PDFA_CASES": folder, "PDFUA_CASES": folder}, capture_output=True)
         total = clean = 0
-        for level in ("3b", "3u", "4", "4e", "4f", "ua1"):
+        for level in ("2b", "2u", "3b", "3u", "4", "4e", "4f", "ua1"):
             files = sorted(glob.glob(f"{folder}/*-{level}.pdf"))
             assert files, f"the test made no files for {level}"
             result = compare(level, files, used)
@@ -183,7 +183,7 @@ def main():
         print(f"{total} files of the tests, {clean} of them without faults")
 
     examples = sorted(glob.glob("examples/output/*.pdf"))
-    for level in ("3u", "4", "ua1", "ua2"):
+    for level in ("2u", "3u", "4", "ua1", "ua2"):
         checked, clean, failed = compare(level, examples + sys.argv[1:], used)
         failures += failed
         print(f"{checked} files as {level}, {clean} of them follow it")

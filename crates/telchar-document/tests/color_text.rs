@@ -193,3 +193,32 @@ fn the_same_input_gives_the_same_file() {
     };
     assert_eq!(write(), write());
 }
+
+#[test]
+fn glyphs_from_svg_images() {
+    let (mut doc, font, mut page) = with("TelcharTestSvg.ttf");
+    page.draw_text(&mut doc, font, 20.0, 50.0, 700.0, "aABCDEF\u{1F600}").unwrap();
+    // An animation.
+    let error = page.draw_text(&mut doc, font, 20.0, 50.0, 700.0, "G").unwrap_err();
+    assert_eq!(error.kind, telchar_syntax::ErrorKind::Unsupported("SVG"));
+    doc.set_compress(false);
+    let bytes = finish(doc, page);
+    let (_, text, fonts) = read(&bytes);
+    assert_eq!(text.trim(), "aABCDEF\u{1F600}");
+    let [type3] = &fonts[..] else { panic!("{fonts:?}") };
+    assert_eq!(type3.get_dictionary("CharProcs").unwrap().len(), 7);
+    let bytes = String::from_utf8_lossy(&bytes);
+    // The colours of the palette: 0.1, 0.5 and 0.9, and a transparent one.
+    let colors: Vec<_> = bytes.lines().filter(|line| line.ends_with(" rg")).collect();
+    assert!(colors.iter().any(|c| c.starts_with("0.101961 0.501961")), "{colors:?}");
+    assert!(bytes.contains("/ca 0.5"));
+}
+
+#[test]
+fn shadows_of_glyphs_from_svg_images() {
+    let (mut doc, font, _) = with("TelcharTestSvg.ttf");
+    let text = doc.shape(font, "AF").unwrap();
+    let mut what = telchar_document::Silhouette::new();
+    what.text(&doc, font, 20.0, 0.0, 0.0, &text).unwrap();
+    assert!(doc.add_shadow(&what, &telchar_document::Shadow::new((1.0, -1.0), 2.0)).unwrap().is_some());
+}

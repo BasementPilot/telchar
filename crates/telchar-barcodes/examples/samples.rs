@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used)]
 
 use std::fmt::Write as _;
-use telchar_barcodes::{Barcode, DataMatrixShape, QrLevel, QrOptions};
+use telchar_barcodes::{AztecOptions, Barcode, DataMatrixShape, Pdf417Options, QrLevel, QrOptions};
 
 const LEVELS: [QrLevel; 4] = [QrLevel::Low, QrLevel::Medium, QrLevel::Quartile, QrLevel::High];
 
@@ -109,8 +109,36 @@ fn main() {
             samples.add("DATAMATRIX", text.as_bytes(), &code, none);
         }
     }
+    // PDF417 and Aztec: all sizes, levels and modes.
+    let controls = "\t\n\r\u{1}\u{1f}";
+    for i in 0..700 {
+        let length = 1 + random.below(if i % 5 == 0 { 1500 } else { 90 });
+        let alphabets: &[&str] = match i % 7 {
+            0 => &[digits],
+            1 => &[digits, capitals, ". , : "],
+            2 => &[small, capitals],
+            3 => &[digits, capitals, small, signs, controls],
+            4 => &[digits, small, latin],
+            5 => &[digits, "0123456789012345678901234567890", capitals, other],
+            _ => &[small, other],
+        };
+        let text = random.text(length, alphabets);
+        let options = Pdf417Options {
+            level: (i % 3 != 0).then_some((i % 9) as u8),
+            columns: (i % 4 == 0).then_some(1 + i % 30),
+            ..Pdf417Options::default()
+        };
+        if let Ok(code) = Barcode::pdf417(&text, &options) {
+            // The lowest levels do not repair a spot.
+            let kind = if options.level.is_some_and(|level| level < 2) { "PDF417-LOW" } else { "PDF417" };
+            samples.add(kind, text.as_bytes(), &code, none);
+        }
+        let options = AztecOptions { correction_percent: if i % 2 == 0 { 23 } else { (5 + i % 60) as u8 } };
+        if let Ok(code) = Barcode::aztec(&text, &options) {
+            samples.add("AZTEC", text.as_bytes(), &code, none);
+        }
+    }
     for i in 0..300 {
-        let controls = "\t\n\r\u{1}\u{1f}";
         let alphabets: &[&str] =
             if i % 3 == 0 { &[digits, capitals, controls, small] } else { &[digits, capitals, small, signs] };
         let length = 1 + random.below(40);

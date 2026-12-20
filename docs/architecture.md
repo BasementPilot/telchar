@@ -35,9 +35,10 @@ telchar-filters      7.4        ASCIIHex, ASCII85, LZW, Flate, RunLength,
       ^                         predictors, pipelines, DecodeLimits, Brotli
 telchar-fonts        9          TrueType, CFF and Type 1 fonts, metrics, shaping,
       ^                         permissions, subsetting
-telchar-images       8.9        PNG, GIF, BMP, TIFF, JPEG inspection, samples
+telchar-images       8.9        PNG, GIF, BMP, TIFF, WebP, JPEG inspection, samples
       ^
-telchar-barcodes     8.5        QR codes, Data Matrix, barcodes: modules, outlines
+telchar-barcodes     8.5        QR codes, Data Matrix, PDF417, Aztec, barcodes:
+      ^                         modules, outlines; contents of payment codes
       ^
 telchar-document     7.7, 7.8,  catalog, page tree (balanced), inheritance,
       ^              8, 12.3,   resources, ContentBuilder, content parser,

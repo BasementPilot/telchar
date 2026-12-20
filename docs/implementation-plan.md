@@ -227,9 +227,10 @@ outside of ISO 32000-2. Tables, page layout and HTML belong to a layout engine.
 - Work of a viewer: halftoning; running scripts, media and presentations (for rendering see above); evaluating requirements; converting colours between devices and coordinates between map projections.
 - Scripts and actions from form data: an import never adds them to a document (ADR 0018).
 - Work of a layout library: line breaking, placing the runs of bidirectional text (fonts `bidi` tells their order), rotating Latin text in vertical lines.
-- The Syriac abbreviation mark (ADR 0052), glyphs of the font table `SVG ` in colour (ADR 0053), `avar` version 2 and fonts with the expert encoding
+- The Syriac abbreviation mark (ADR 0052), `avar` version 2 and fonts with the expert encoding
   of CFF, which are an error.
 - Limits that protect against malicious files, and choices of the writer that the standard permits, such as encodings.
 - Opening other files that a document or form data name, such as appearances in them; lists and links in rich text, whose
   format is not part of PDF.
+- Parts of SVG that still images rarely use (ADR 0055), which are an error; time-stamps over `https://` on the command line (ADR 0057).
 - WTPDF rules that need human judgement, for example reading order and the quality of descriptions.

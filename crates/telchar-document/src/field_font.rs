@@ -7,12 +7,14 @@
 //! use. Latin text uses a simple TrueType font with `WinAnsiEncoding`, which
 //! every program can type with; other scripts need a Type 0 font.
 
-use crate::builder::DocumentBuilder;
+use crate::builder::{DocumentBuilder, ResourceKind};
 use crate::cmap::{CMap, to_unicode};
+use crate::color_glyph::{ColorCode, ColorNames};
 use crate::content::ContentBuilder;
 use crate::decode::decode_with;
 use crate::drawing::DrawnFont;
 use crate::glyph_font::GlyphFont;
+use crate::graphics::FormBuilder;
 use crate::marked::SpanProperties;
 use crate::simple_font::{SimpleFont, win_ansi_read};
 use crate::standard_fonts as tables;
@@ -42,6 +44,30 @@ pub(crate) struct TextFont {
     /// Depth below the baseline for font size 1, not negative.
     pub(crate) descent: f64,
     shaper: Option<Arc<Shaper>>,
+    colors: Option<Colors>,
+}
+
+/// The glyphs that have colours of their own. Type 3 fonts show them, which
+/// are in the default resources, too: `FF1C1` belongs to `FF1` (ADR 0053).
+#[derive(Debug, Clone, Default)]
+struct Colors {
+    fonts: Vec<Object>,
+    /// The names of the fonts in the resources of the appearance.
+    names: Option<ColorNames>,
+    characters: BTreeMap<char, ColorCode>,
+    glyphs: BTreeMap<u16, ColorCode>,
+}
+
+/// The name of a font with colours for a field font.
+fn color_name(font: &Name, number: usize) -> Result<Name> {
+    Name::new([font.as_bytes(), format!("C{}", number + 1).as_bytes()].concat())
+}
+
+/// Character codes, and the glyphs with colours between them.
+#[derive(Debug, Default)]
+struct Codes {
+    parts: Vec<(Option<ColorCode>, Vec<u8>)>,
+    width: f64,
 }
 
 /// A font program with its rules, for text whose letters join or change
@@ -55,10 +81,9 @@ struct Shaper {
 
 /// A part of a line as it is shown, from left to right.
 enum Part {
-    /// Character codes with their width.
-    Codes(Vec<u8>, f64),
+    Codes(Codes),
     /// The same with the text in the order of reading.
-    Turned(Vec<u8>, f64, String),
+    Turned(Codes, String),
     Shaped(ShapedText),
 }
 
@@ -66,14 +91,14 @@ impl Part {
     /// The width for font size 1000.
     fn width(&self) -> f64 {
         match self {
-            Self::Codes(_, width) | Self::Turned(_, width, _) => *width,
+            Self::Codes(codes) | Self::Turned(codes, _) => codes.width,
             Self::Shaped(text) => text.width_units(),
         }
     }
 }
 
 impl Shaper {
-    fn shape(&self, text: &str, right_to_left: bool) -> Result<ShapedText> {
+    fn shape(&self, text: &str, right_to_left: bool, colors: Option<&Colors>) -> Result<ShapedText> {
         let shaping = Shaping { right_to_left: Some(right_to_left), ..Shaping::default() };
         let (mut shaped, texts) = shape_run(&self.font, text, &shaping, true)?;
         let scale = 1000.0 / f64::from(self.font.metrics().units_per_em);
@@ -90,6 +115,10 @@ impl Shaper {
             shaped.advances[i] = width;
             if difference.abs() > 0.5 {
                 shaped.kerning[i] = round3(shaped.kerning[i] - difference);
+            }
+            if let Some(color) = colors.and_then(|colors| colors.glyphs.get(&glyph)) {
+                shaped.colored.insert(i, *color);
+                continue;
             }
             // Other programs leave out glyphs, but not the rules that lead to
             // them.
@@ -137,7 +166,85 @@ fn no_character(c: char) -> Error {
 
 impl TextFont {
     pub(crate) fn new(codes: BTreeMap<char, (Vec<u8>, f64)>, (ascent, descent): (f64, f64)) -> Self {
-        Self { codes, ascent, descent, shaper: None }
+        Self { codes, ascent, descent, shaper: None, colors: None }
+    }
+
+    /// Says which name the font has in the resources of an appearance. The
+    /// fonts with colours get names after it, see [`Self::color_fonts`].
+    pub(crate) fn set_name(&mut self, name: &Name) -> Result<()> {
+        if let Some(colors) = &mut self.colors {
+            let fonts = (0..colors.fonts.len()).map(|i| Ok((i, color_name(name, i)?))).collect::<Result<_>>()?;
+            colors.names = Some(ColorNames { base: name.clone(), fonts });
+        }
+        Ok(())
+    }
+
+    /// The fonts with colours that the resources need besides this one.
+    pub(crate) fn color_fonts(&self) -> impl Iterator<Item = (&Name, &Object)> {
+        self.colors.iter().flat_map(|colors| {
+            let names = colors.names.iter().flat_map(|names| names.fonts.values());
+            names.zip(&colors.fonts)
+        })
+    }
+
+    /// Replaces them by copies in another file.
+    pub(crate) fn set_color_fonts(&mut self, fonts: &[ObjectId]) {
+        if let Some(colors) = &mut self.colors {
+            colors.fonts = fonts.iter().map(|id| (*id).into()).collect();
+        }
+    }
+
+    /// Finds the fonts with colours that belong to a font of an existing form.
+    fn read_colors(
+        &mut self,
+        file: &PdfFile<'_>,
+        font: &Object,
+        dict: &Dictionary,
+        defaults: &Dictionary,
+    ) -> Result<()> {
+        let Object::Dictionary(defaults) = file.resolve(defaults.get("Font").unwrap_or(&Object::Null))? else {
+            return Ok(());
+        };
+        let Some((name, _)) = defaults.iter().find(|(_, other)| *other == font) else { return Ok(()) };
+        let mut colors = Colors::default();
+        let mut codes: BTreeMap<String, Vec<ColorCode>> = BTreeMap::new();
+        while let Some(font) = defaults.get_bytes(color_name(name, colors.fonts.len())?.as_bytes()) {
+            let Object::Dictionary(dict) = file.resolve(font)? else { break };
+            if dict.get_name("Subtype").is_none_or(|subtype| *subtype != "Type3") {
+                break;
+            }
+            for (code, text) in to_unicode(file, &dict)? {
+                if let [code] = code[..] {
+                    codes.entry(text).or_default().push(ColorCode::existing(colors.fonts.len(), code));
+                }
+            }
+            colors.fonts.push(font.clone());
+        }
+        if colors.fonts.is_empty() {
+            return Ok(());
+        }
+        if let Some(shaper) = &self.shaper {
+            let texts = to_unicode(file, dict)?;
+            let mut glyphs: BTreeMap<&str, Vec<u16>> = BTreeMap::new();
+            for (&glyph, (code, _)) in &shaper.glyphs {
+                if let Some(text) = texts.get(code.to_be_bytes().as_slice()) {
+                    glyphs.entry(text).or_default().push(glyph);
+                }
+            }
+            for (text, glyphs) in glyphs {
+                // Some of several glyphs with the same text cannot be told apart.
+                let codes = codes.get(text).filter(|codes| codes.len() == glyphs.len());
+                colors.glyphs.extend(glyphs.into_iter().zip(codes.into_iter().flatten().copied()));
+            }
+        }
+        for (text, codes) in codes {
+            let Some(c) = single(&text) else { continue };
+            let of_glyph = || colors.glyphs.get(&self.shaper.as_ref()?.font.glyph_index(c)?);
+            let code = if let [code] = codes[..] { Some(code) } else { of_glyph().copied() };
+            colors.characters.extend(code.map(|code| (c, code)));
+        }
+        self.colors = Some(colors);
+        Ok(())
     }
 
     /// The code and width of a character. No-break spaces and soft hyphens
@@ -165,22 +272,28 @@ impl TextFont {
         }
     }
 
-    fn codes<'t>(&self, text: impl Iterator<Item = char> + 't) -> Result<(Vec<u8>, f64)> {
-        let (mut codes, mut width) = (Vec::new(), 0.0);
+    fn codes(&self, text: impl Iterator<Item = char>) -> Result<Codes> {
+        let mut out = Codes::default();
         for c in text.filter(|&c| !is_invisible(c)) {
             let (code, own) = self.glyph(c).ok_or_else(|| no_character(c))?;
-            codes.extend_from_slice(code);
-            width += own;
+            out.width += own;
+            if let Some(color) = self.colors.as_ref().and_then(|colors| colors.characters.get(&c)) {
+                out.parts.push((Some(*color), vec![color.code]));
+                continue;
+            }
+            match out.parts.last_mut() {
+                Some((None, codes)) => codes.extend_from_slice(code),
+                _ => out.parts.push((None, code.clone())),
+            }
         }
-        Ok((codes, width))
+        Ok(out)
     }
 
     /// Divides a line into parts. `levels` has the direction of each
     /// character; otherwise the line is a paragraph.
     fn parts(&self, line: &str, levels: Option<&[u8]>) -> Result<Vec<Part>> {
         if self.is_plain(line) && levels.is_none_or(|levels| levels.iter().all(|level| level % 2 == 0)) {
-            let (codes, width) = self.codes(line.chars())?;
-            return Ok(vec![Part::Codes(codes, width)]);
+            return Ok(vec![Part::Codes(self.codes(line.chars())?)]);
         }
         let own;
         let levels = match levels {
@@ -204,7 +317,7 @@ impl TextFont {
         let has_marks = || text.chars().any(telchar_fonts::is_combining_mark);
         match &self.shaper {
             Some(shaper) if need != Need::Nothing => {
-                let shaped = shaper.shape(text, right_to_left).map(Part::Shaped);
+                let shaped = shaper.shape(text, right_to_left, self.colors.as_ref()).map(Part::Shaped);
                 return shaped.map_err(|error| missing().map_or(error, no_character));
             }
             None if need == Need::Rules || right_to_left && has_marks() => {
@@ -214,15 +327,14 @@ impl TextFont {
             _ => {}
         }
         if !right_to_left {
-            let (codes, width) = self.codes(text.chars())?;
-            return Ok(Part::Codes(codes, width));
+            return Ok(Part::Codes(self.codes(text.chars())?));
         }
         let turned: String = text.chars().rev().map(bidi::mirrored).collect();
-        let (codes, width) = self.codes(turned.chars())?;
+        let codes = self.codes(turned.chars())?;
         if turned == text {
-            return Ok(Part::Codes(codes, width));
+            return Ok(Part::Codes(codes));
         }
-        Ok(Part::Turned(codes, width, text.to_owned()))
+        Ok(Part::Turned(codes, text.to_owned()))
     }
 
     /// Fails if the font cannot show a text.
@@ -236,21 +348,40 @@ impl TextFont {
         let string = |codes: Vec<u8>| {
             Object::String(if codes.is_ascii() { PdfString::literal(codes) } else { PdfString::hex(codes) })
         };
+        let names = self.colors.as_ref().and_then(|colors| colors.names.as_ref());
+        let show = |content: &mut ContentBuilder, codes: Codes| -> Result<()> {
+            for (color, codes) in codes.parts {
+                let Some(color) = color else {
+                    content.object(&string(codes));
+                    content.raw(b" Tj\n");
+                    continue;
+                };
+                let font = names.and_then(|names| Some((names.fonts.get(&color.font)?, &names.base)));
+                let Some(((font, base), size)) = font.zip(content.font_size) else {
+                    return Err(err("the fonts for glyphs with colours have no names"));
+                };
+                content.font(font, size).object(&string(codes));
+                content.raw(b" Tj\n");
+                content.font(base, size);
+            }
+            Ok(())
+        };
         for part in self.parts(line, levels)? {
             match part {
-                Part::Codes(codes, _) if codes.is_empty() && !line.is_empty() => {}
-                Part::Codes(codes, _) => {
-                    content.object(&string(codes));
+                Part::Codes(codes) if codes.parts.is_empty() && line.is_empty() => {
+                    content.object(&string(Vec::new()));
                     content.raw(b" Tj\n");
                 }
-                Part::Turned(codes, _, text) => {
+                Part::Codes(codes) => show(content, codes)?,
+                Part::Turned(codes, text) => {
                     content.begin_span(&SpanProperties { actual_text: Some(text), ..SpanProperties::default() });
-                    content.object(&string(codes));
-                    content.raw(b" Tj\n");
+                    show(content, codes)?;
                     content.end_marked_content();
                 }
                 Part::Shaped(text) => {
+                    content.color_names = names.cloned();
                     content.show(&text);
+                    content.color_names = None;
                 }
             }
         }
@@ -341,6 +472,17 @@ fn glyph_width(font: &Font, c: char) -> Option<f64> {
 }
 
 impl FieldFontEntry {
+    /// The font and those for its glyphs with colours, with their names.
+    pub(crate) fn objects(&self) -> Vec<(Name, ObjectId)> {
+        let colors = self.text.color_fonts().filter_map(|(name, font)| Some((name.clone(), font.as_reference()?)));
+        std::iter::once((self.name.clone(), self.id)).chain(colors).collect()
+    }
+
+    /// Adds them to the resources of an appearance.
+    pub(crate) fn add_to(&self, form: &mut FormBuilder) -> Result<()> {
+        self.objects().into_iter().try_for_each(|(name, id)| form.resources().insert(ResourceKind::Font, name, id))
+    }
+
     /// Writes a simple font (Table 109) and its subset.
     pub(crate) fn write(&self, doc: &mut DocumentBuilder, tags: &mut Vec<String>) -> Result<()> {
         let Some((font, characters)) = &self.simple else { return Ok(()) };
@@ -368,7 +510,14 @@ impl DocumentBuilder {
     /// Devanagari, all glyphs that text of these characters can need are
     /// embedded, and TrueType fonts with their rules, so that others can fill
     /// in the form. Values can have both directions.
+    ///
+    /// Emoji and other glyphs with colours of their own are shown with them,
+    /// unless [`DocumentBuilder::set_color_glyphs`] says otherwise, if they are
+    /// among `characters`. Programs that fill in the form know only the
+    /// outlines of the font, if it has any;
+    /// [`FormFiller`](crate::FormFiller) shows the colours again.
     pub fn add_field_font_with(&mut self, font: FontId, characters: &str) -> Result<FieldFont> {
+        let has_colors = self.shows_colors(font)?;
         let font = self.font(font)?.clone();
         if !font.permissions().allows_editing() {
             return Err(err("the font's licence (OS/2 fsType) does not permit editing, which form fields need"));
@@ -388,7 +537,7 @@ impl DocumentBuilder {
         let name = Name::new(format!("FF{}", self.form.first_font + index + 1).into_bytes())?;
         let id = self.reserve();
         let mut codes = BTreeMap::new();
-        let mut shaper = None;
+        let (mut shaper, mut colors) = (None, None);
         if simple {
             for &c in &available {
                 codes.insert(c, (vec![latin[&c]], glyph_width(&font, c).unwrap_or(0.0)));
@@ -396,9 +545,10 @@ impl DocumentBuilder {
         } else {
             let mut embedded = EmbeddedFont::new(font.clone(), id)?;
             embedded.set_color(false);
-            let shaped = embedded.shape(&available.iter().collect::<String>(), false)?;
-            for ((&c, code), &width) in available.iter().zip(&shaped.codes).zip(&shaped.advances) {
-                codes.insert(c, (code.to_be_bytes().to_vec(), width));
+            for &c in &available {
+                let Some(glyph) = font.glyph_index(c) else { continue };
+                let code = embedded.code_for(glyph, c.encode_utf8(&mut [0; 4]))?;
+                codes.insert(c, (code.to_be_bytes().to_vec(), embedded.glyph_width(glyph)));
             }
             if Need::of(&characters) != Need::Nothing {
                 let mut glyphs = BTreeMap::new();
@@ -410,13 +560,69 @@ impl DocumentBuilder {
                 embedded.typed = typed;
                 shaper = Some(Arc::new(Shaper { font: font.clone(), glyphs }));
             }
+            if has_colors {
+                colors = self.field_colors(&mut embedded, &mut codes, shaper.as_deref(), &characters)?;
+            }
+            if font.has_only_pictures() {
+                let is_seen = |c: &char| !c.is_whitespace() && !is_invisible(*c);
+                let has_color = |c: &char| colors.as_ref().is_some_and(|colors| colors.characters.contains_key(c));
+                if let Some(c) = characters.chars().find(|c| is_seen(c) && !has_color(c)) {
+                    let message = format!("the font has only pictures, and none for U+{:04X}", u32::from(c));
+                    return Err(Error::new(ErrorKind::InvalidContent, message));
+                }
+                codes.retain(|c, _| !is_seen(c) || has_color(c));
+            }
             self.embed_font(embedded);
         }
-        let text = TextFont { shaper, ..TextFont::of(&font, codes) };
+        let mut text = TextFont { shaper, colors, ..TextFont::of(&font, codes) };
+        text.set_name(&name)?;
         let base = base_font_name(&font);
         let simple = simple.then_some((font, available));
         self.form.fonts.push(FieldFontEntry { name, id, base, text, simple, drawn: OnceLock::new() });
         Ok(FieldFont(index))
+    }
+}
+
+impl DocumentBuilder {
+    /// The glyphs of a field font that have colours.
+    fn field_colors(
+        &mut self,
+        font: &mut EmbeddedFont,
+        codes: &mut BTreeMap<char, (Vec<u8>, f64)>,
+        shaper: Option<&Shaper>,
+        wanted: &str,
+    ) -> Result<Option<Colors>> {
+        font.set_color(true);
+        let Some(mut fonts) = font.color.take() else { return Ok(None) };
+        let mut colors = Colors::default();
+        let mut find = |glyph: u16, text: &str| match fonts.code(&font.font, glyph, text) {
+            // Characters that nobody asked for may remain without colours.
+            Err(error)
+                if matches!(error.kind, ErrorKind::Unsupported(_)) && !text.chars().any(|c| wanted.contains(c)) =>
+            {
+                Ok(None)
+            }
+            other => other,
+        };
+        for (&glyph, (code, _)) in shaper.iter().flat_map(|shaper| &shaper.glyphs) {
+            // The same text as in the other font, and the order of the glyphs,
+            // are how `read_colors` finds it.
+            if let Some(code) = find(glyph, font.text_of(*code).unwrap_or_default())? {
+                colors.glyphs.insert(glyph, code);
+            }
+        }
+        for &c in codes.keys() {
+            if let Some(glyph) = font.font.glyph_index(c)
+                && let Some(code) = find(glyph, c.encode_utf8(&mut [0; 4]))?
+            {
+                colors.characters.insert(c, code);
+            }
+        }
+        for number in 0..fonts.count() {
+            colors.fonts.extend(fonts.id(number, || self.reserve()).map(Object::from));
+        }
+        font.color = Some(fonts);
+        Ok(Some(colors).filter(|colors| !colors.fonts.is_empty()))
     }
 }
 
@@ -897,6 +1103,21 @@ pub(crate) fn read_font(file: &PdfFile<'_>, dict: &Dictionary) -> Result<TextFon
         Some(b"Type3") => reader.type3(),
         _ => Err(err("a font has no valid Subtype (Table 108)")),
     }
+}
+
+/// The same for a font that may belong to a form with these default resources,
+/// with the fonts for its glyphs that have colours.
+pub(crate) fn read_field_font(
+    file: &PdfFile<'_>,
+    font: &Object,
+    dict: &Dictionary,
+    defaults: &Dictionary,
+) -> Result<TextFont> {
+    let mut out = read_font(file, dict)?;
+    if dict.get_name("Subtype").is_some_and(|subtype| *subtype == "Type0") {
+        out.read_colors(file, font, dict, defaults)?;
+    }
+    Ok(out)
 }
 
 /// The only character of a text.

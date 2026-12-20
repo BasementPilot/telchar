@@ -5,7 +5,7 @@ use crate::annotation::{Point, Quad};
 use crate::annotation_reader::{annotation_list, points_of_quad, text};
 use crate::appearance::{DefaultAppearance, Shown, VariableText};
 use crate::content::{ContentBuilder, FillRule, parse_content};
-use crate::field_font::read_font;
+use crate::field_font::read_field_font;
 use crate::fields::{FormField, fields, form};
 use crate::geometry::{Matrix, Rect, numbers};
 use crate::marked::{Artifact, ArtifactSubtype};
@@ -436,8 +436,14 @@ impl Document<'_> {
                 .into(),
         };
         let dict = objects.resolve(&font)?.as_dictionary().cloned().unwrap_or_default();
-        let name = add_resource(objects, resources, "Font", font)?;
-        let font = read_font(self.file(), &dict)?;
+        let name = add_resource(objects, resources, "Font", font.clone())?;
+        let mut font = read_field_font(self.file(), &font, &dict, &objects.dictionary(&form, "DR")?)?;
+        font.set_name(&name)?;
+        let mut all = objects.dictionary(resources, "Font")?;
+        font.color_fonts().for_each(|(name, font)| {
+            all.insert(name.clone(), font.clone());
+        });
+        resources.set("Font", all);
         let alignment = objects.entry(&mark.dict, "Q")?.as_integer().unwrap_or(0);
         let repeat = objects.entry(&mark.dict, "Repeat")? == Object::Boolean(true);
         for Quad([a, b, _, d]) in &mark.areas {

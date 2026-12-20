@@ -44,9 +44,13 @@ def decode(image):
 
 
 def picture(modules, left, right, scale=3):
-    above = left if len(modules) > 1 else 0
+    is_matrix = len(modules) > 1
+    if is_matrix:
+        # MuPDF does not find codes that fill a picture.
+        left, right = max(left, 1), max(right, 1)
+    above = left if is_matrix else 0
     image = np.pad(np.where(modules, 0, 255).astype(np.uint8), ((above, above), (left, right)), constant_values=255)
-    return image.repeat(scale, axis=1).repeat(scale if above else 60, axis=0)
+    return image.repeat(scale, axis=1).repeat(scale if is_matrix else 60, axis=0)
 
 
 def printed(text):
@@ -83,7 +87,7 @@ def is_read(kind, text, found, what):
         return (found, what) == ("upca", text[1:])
     if kind == "CODE39":
         return found == "code39" and any(t in (what, printed(what)) for t in (text, full_ascii(text)))
-    return found == kind.lower().removesuffix("-logo") and text in (what, printed(what))
+    return found == kind.lower().removesuffix("-logo").removesuffix("-low") and text in (what, printed(what))
 
 
 def penalty(modules):
@@ -154,12 +158,15 @@ def check_sample(line):
     modules = np.array([c == "1" for c in modules]).reshape(-1, int(width))
     image = picture(modules, left, right)
     checks = {"read": is_read(kind, text, *decode(image))}
-    if len(modules) > 1 and not kind.endswith("-LOGO"):
+    if len(modules) > 1 and not kind.endswith(("-LOGO", "-LOW")):
         # A spot: the correction has to work. The place avoids patterns.
         side = min(modules.shape)
         size = max(1, side // 16)
         chance = random.Random(line)
         y, x = (chance.randrange(side // 2, side * 3 // 4) for _ in range(2))
+        if kind == "AZTEC":
+            # Left of the rings.
+            x = chance.randrange(max(side // 2 - 7 - size, 1))
         damaged = modules.copy()
         damaged[y:y + size, x:x + size] ^= True
         checks["read with damage"] = is_read(kind, text, *decode(picture(damaged, left, right)))
@@ -217,8 +224,10 @@ def check_file(path):
     # In colours, with a logo, on the second page.
     logos = grey(doc[1])
     expected += [("qrcode", "https://example.org/telchar", (20 + 60 * i, 200, 50, 50)) for i in range(3)]
+    boarding = "M1MUSTER/ERIKA        E0107AB NUEBERXY 0107 110Y012A0001 100"
+    expected += [("pdf417", boarding, (20, 160, 70, 22)), ("aztec", boarding, (120, 157, 25, 25))]
     for i, (kind, text, (x, y, w, h)) in enumerate(expected):
-        image = logos if i >= len(expected) - 3 else image
+        image = logos if i >= len(expected) - 5 else image
         margin = 3
         box = [int(v * scale) for v in (297 - y - h - margin, 297 - y + margin, max(x - (5 if w == 50 else 9), 0), x + w + (5 if w == 50 else 9))]
         found, what = decode(np.ascontiguousarray(image[box[0]:box[1], box[2]:box[3]]))

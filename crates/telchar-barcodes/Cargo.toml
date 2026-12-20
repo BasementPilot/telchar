@@ -1,6 +1,6 @@
 [package]
 name = "telchar-barcodes"
-description = "QR codes, Data Matrix, Code 128, GS1-128, EAN, UPC, Code 39 and ITF as vector outlines"
+description = "QR codes, Data Matrix, PDF417, Aztec, Code 128, GS1-128, EAN, UPC, Code 39 and ITF as vector outlines"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -2,7 +2,7 @@
 //! (ZXing). `tools/verify_barcodes.py` does that with thousands of codes.
 #![allow(clippy::unwrap_used, missing_docs)]
 
-use telchar_barcodes::{Barcode, DataMatrixShape, QrLevel, QrOptions};
+use telchar_barcodes::{AztecOptions, Barcode, DataMatrixShape, Pdf417Options, QrLevel, QrOptions};
 use telchar_syntax::ErrorKind;
 
 fn picture(code: &Barcode) -> Vec<String> {
@@ -242,4 +242,97 @@ fn finders() {
     let code = Barcode::data_matrix("finders", DataMatrixShape::Square).unwrap();
     let (finders, rest) = code.split_finders();
     assert_eq!((count(&finders), rest), (0, code));
+}
+
+#[test]
+fn aztec_codes() {
+    let options = AztecOptions::default();
+    let code = Barcode::aztec("Aztec 1", &options).unwrap();
+    let expected: [&str; 15] = [
+        "....#.###..##.#",
+        "..##.##....####",
+        ".###.....##.##.",
+        ".#############.",
+        "####.......##..",
+        "..##.#####.#.##",
+        "####.#...#.##..",
+        ".#.#.#.#.#.#.#.",
+        "##.#.#...#.#...",
+        ".###.#####.##.#",
+        ".###.......##.#",
+        "...##########..",
+        "##..##...##..##",
+        ".#.##...###.#..",
+        "...##..#.###..#",
+    ];
+    assert_eq!(picture(&code), expected);
+    assert_eq!((code.quiet_zone(), code.text()), ((0, 0), "Aztec 1"));
+    // The capacities that the standard states for the largest code.
+    for (text, count) in [("1", 3832), ("A", 3067)] {
+        assert_eq!(Barcode::aztec(&text.repeat(count), &options).unwrap().width(), 151, "{text}");
+        let error = Barcode::aztec(&text.repeat(count + 2), &options).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::LimitExceeded, "{text}");
+    }
+    assert_eq!(Barcode::aztec_of_bytes(&[0xC1; 1914], &options).unwrap().width(), 151);
+    assert!(Barcode::aztec_of_bytes(&[0xC1; 1920], &options).is_err());
+    // More correction makes the code larger.
+    let more = AztecOptions { correction_percent: 80 };
+    assert!(Barcode::aztec("Aztec 1", &more).unwrap().width() > 15);
+    for result in [
+        Barcode::aztec("", &options),
+        Barcode::aztec_of_bytes(&[], &options),
+        Barcode::aztec("A", &AztecOptions { correction_percent: 4 }),
+        Barcode::aztec("A", &AztecOptions { correction_percent: 96 }),
+    ] {
+        assert_eq!(result.unwrap_err().kind, ErrorKind::OutOfRange);
+    }
+    assert_eq!(Barcode::aztec(&"1".repeat(1_000_000), &options).unwrap_err().kind, ErrorKind::LimitExceeded);
+}
+
+#[test]
+fn pdf417_codes() {
+    let options = Pdf417Options { columns: Some(1), level: Some(1), row_height: 3 };
+    let code = Barcode::pdf417("PDF417", &options).unwrap();
+    let expected: [&str; 9] = [
+        "########.#.#.#...#####.#.#.#####..#####.#.#..#####.###.#.#.###......#######.#...#.#..#",
+        "########.#.#.#...####.#.#...#.....##.##.....####.#.####.#.#..#......#######.#...#.#..#",
+        "########.#.#.#...##.#.#.#####.....#.##.#.....###...#.#.#...####.....#######.#...#.#..#",
+        "########.#.#.#...##.#.####..#####.#.#....##.....##.##.#.####.#####..#######.#...#.#..#",
+        "########.#.#.#...####.#.###...###.####..#.###..###.####.#.###..###..#######.#...#.#..#",
+        "########.#.#.#...#####.#.###....#.#.###.....#..##..####.#.####...#..#######.#...#.#..#",
+        "########.#.#.#...###.#..###.#####.##.##....#...#...#.#..###.###.....#######.#...#.#..#",
+        "########.#.#.#...#.#.######...###.##...#.....###.#.#.#.######.###...#######.#...#.#..#",
+        "########.#.#.#...#.#..##.#####....#..###......#.##.######.#..##...#.#######.#...#.#..#",
+    ];
+    let rows = picture(&code);
+    assert_eq!(rows.iter().step_by(3).collect::<Vec<_>>(), expected.iter().collect::<Vec<_>>());
+    assert!(rows.chunks(3).all(|rows| rows[0] == rows[1] && rows[0] == rows[2]));
+    assert_eq!((code.quiet_zone(), code.text(), code.width()), ((2, 2), "PDF417", 86));
+    // The capacities that the standard states.
+    let low = Pdf417Options { level: Some(0), ..Pdf417Options::default() };
+    for (text, count) in [("1", 2710), ("A", 1850)] {
+        assert!(Barcode::pdf417(&text.repeat(count), &low).is_ok(), "{text}");
+        let error = Barcode::pdf417(&text.repeat(count + 1), &low).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::LimitExceeded, "{text}");
+    }
+    assert!(Barcode::pdf417_of_bytes(&[0xFF; 1108], &low).is_ok());
+    assert!(Barcode::pdf417_of_bytes(&[0xFF; 1109], &low).is_err());
+    // At most 90 rows, and at least 3.
+    let narrow = Pdf417Options { columns: Some(1), ..low };
+    assert_eq!(Barcode::pdf417(&"A".repeat(174), &narrow).unwrap().height(), 270);
+    assert_eq!(Barcode::pdf417(&"A".repeat(175), &narrow).unwrap_err().kind, ErrorKind::LimitExceeded);
+    assert_eq!(Barcode::pdf417("A", &Pdf417Options { columns: Some(30), ..low }).unwrap().height(), 9);
+    let default = Pdf417Options::default();
+    for result in [
+        Barcode::pdf417("", &default),
+        Barcode::pdf417_of_bytes(&[], &default),
+        Barcode::pdf417("A", &Pdf417Options { columns: Some(0), ..default }),
+        Barcode::pdf417("A", &Pdf417Options { columns: Some(31), ..default }),
+        Barcode::pdf417("A", &Pdf417Options { level: Some(9), ..default }),
+        Barcode::pdf417("A", &Pdf417Options { row_height: 2, ..default }),
+        Barcode::pdf417("A", &Pdf417Options { row_height: 101, ..default }),
+    ] {
+        assert_eq!(result.unwrap_err().kind, ErrorKind::OutOfRange);
+    }
+    assert_eq!(Barcode::pdf417(&"1".repeat(1_000_000), &default).unwrap_err().kind, ErrorKind::LimitExceeded);
 }

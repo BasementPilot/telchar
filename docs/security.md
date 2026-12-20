@@ -14,7 +14,7 @@ third-party dependencies.
 | Capability | Behaviour |
 |---|---|
 | Files | The libraries take and return bytes. Names of other files in a document are reported, never opened |
-| Network | Not used. The application fetches time-stamps and revocation data |
+| Network | Not used by the libraries. The application fetches time-stamps and revocation data. Of the program, only `telchar sign --time-stamp` uses it, for the address that is given |
 | Scripts and actions | Never executed, only listed |
 | Attached files | Returned as bytes. `telchar files --extract` removes folders and dangerous parts from their names |
 
@@ -31,7 +31,10 @@ third-party dependencies.
 | Operations of a page when drawing or reading text | 5,000,000 |
 | Glyphs of a page when reading text | 2,000,000 |
 | Pixels of a picture, pixels painted for it | 100,000,000; 5,000,000,000 (`RenderOptions`) |
-| Pixels of a PNG, GIF, BMP or TIFF file | 268,435,456 |
+| Pixels of a PNG, GIF, BMP, TIFF or WebP file | 268,435,456 |
+| An SVG image: nesting of elements, nodes, matches of style rules, drawn things | 80; 1,000,000; 50,000,000; 500,000 |
+| Filters of an SVG image: pixels of a picture, effects | 1,500,000; 200 |
+| An answer of a time-stamp authority | 1 MiB, 30 seconds for each step |
 | An unpacked web font (WOFF, WOFF2) | 256 MiB |
 | Steps of one glyph program | 1,000,000 |
 | Bits of an RSA key, certificates in a chain | 8192; 10 |

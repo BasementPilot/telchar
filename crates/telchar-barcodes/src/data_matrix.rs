@@ -276,15 +276,15 @@ fn symbol(head: &[u8], items: &[Item], shape: DataMatrixShape, text: String) -> 
 /// Adds the codewords for error correction. The codewords belong to the
 /// blocks in turn, also where a block has one less.
 fn correct(mut data: Vec<u8>, size: &Size) -> Vec<u8> {
-    let field = Field::new(0x12D);
+    let field = Field::new(8, 0x12D);
     let generator = field.generator(size.correction / size.blocks, 1);
-    let blocks: Vec<Vec<u8>> = (0..size.blocks)
-        .map(|block| field.correction(data.iter().skip(block).step_by(size.blocks).copied(), &generator))
+    let blocks: Vec<Vec<u16>> = (0..size.blocks)
+        .map(|block| field.correction(data.iter().skip(block).step_by(size.blocks).map(|b| u16::from(*b)), &generator))
         .collect();
     let mut used = vec![0; size.blocks];
     for at in size.data..size.data + size.correction {
         let block = at % size.blocks;
-        data.push(blocks[block][used[block]]);
+        data.push(blocks[block][used[block]] as u8);
         used[block] += 1;
     }
     data

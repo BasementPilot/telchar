@@ -199,7 +199,7 @@ impl Document<'_> {
     /// A file is only returned if [`Document::check_pdfa`] has no message
     /// about it. Otherwise `problems` says what is in the way. Often these are
     /// fonts that are not embedded ([`PdfaOptions::font`]), or characters without Unicode values;
-    /// [`PdfaLevel::A3b`] does not demand the latter.
+    /// [`PdfaLevel::A2b`] and [`PdfaLevel::A3b`] do not demand the latter.
     ///
     /// Choose a level of part 3 for documents up to PDF 1.7, and of part 4
     /// for PDF 2.0. Converting in the other direction works, too, but what is
@@ -272,7 +272,7 @@ impl Document<'_> {
         let embedded = self.embed_fonts(&options.fonts, &mut repair.objects, repair.changes)?;
         repair.fonts = embedded.direct;
         self.set_output_intent(&mut catalog, options.intent.as_ref(), &mut repair)?;
-        if level.part() == 3 && self.version() >= Version::PDF_2_0 {
+        if level.is_old() && self.version() >= Version::PDF_2_0 {
             self.map_new_types(&mut catalog, &mut repair)?;
         }
         let root = self.catalog_id();
@@ -284,7 +284,7 @@ impl Document<'_> {
 
         let mut metadata = self.metadata_for(level, repair.changes)?;
         let stated = self.resolved_dictionary(self.file().trailer(), "Info").ok().flatten().unwrap_or_default();
-        let info = if level.part() == 3 {
+        let info = if level.is_old() {
             let mut info = stated;
             ["GTS_PDFXVersion", "GTS_PDFXConformance"].iter().for_each(|key| drop(info.remove(key.as_bytes())));
             for (key, value) in metadata.info_dictionary().unwrap_or_default().iter() {
@@ -319,7 +319,7 @@ impl Document<'_> {
         catalog.set("Metadata", stream);
         repair.objects.set(root, catalog);
         let version =
-            if level.part() == 3 { Version { major: 1, minor: 7 } } else { self.version().max(Version::PDF_2_0) };
+            if level.is_old() { Version { major: 1, minor: 7 } } else { self.version().max(Version::PDF_2_0) };
         loop {
             repair.objects.set(stream, metadata_stream(identified(&metadata, level)?.to_xmp()));
             let pdf = repair.objects.write(version, XrefMode::ObjectStreams, None, root, info)?;
@@ -346,7 +346,7 @@ impl Document<'_> {
             changes.fixed("metadata were added");
         }
         let mut metadata = self.completed_metadata(xmp)?;
-        let claim = if level.part() == 3 { "1" } else { "2" };
+        let claim = if level.is_old() { "1" } else { "2" };
         let keeps_claim =
             metadata.properties.iter().any(|p| p.is(PDFUA_ID, "part") && p.value.as_text() == Some(claim));
         if !keeps_claim && metadata.properties.iter().any(|p| p.is(PDFUA_ID, "part")) {
@@ -363,10 +363,10 @@ impl Document<'_> {
             changes.lost("the metadata no longer claim PDF/X, for which the file was not examined");
             metadata.properties.retain(|p| !is_pdfx(p));
         }
-        if level.part() == 3 {
+        if level.is_old() {
             let removed = remove_unknown(&mut metadata.properties, true);
             if !removed.is_empty() {
-                changes.lost(&format!("metadata that PDF/A-3 does not know were removed: {}", removed.join(", ")));
+                changes.lost(&format!("metadata that PDF/A does not know were removed: {}", removed.join(", ")));
             }
         }
         Ok(metadata)
@@ -382,12 +382,12 @@ impl Document<'_> {
                     check_packet(&xml, "", repair.level, &mut found);
                     xmp = read;
                     let removed =
-                        if repair.level.part() == 3 { remove_unknown(&mut xmp.properties, false) } else { Vec::new() };
+                        if repair.level.is_old() { remove_unknown(&mut xmp.properties, false) } else { Vec::new() };
                     if removed.is_empty() && found.list.is_empty() {
                         continue;
                     }
                     if !removed.is_empty() {
-                        repair.changes.lost("metadata of an image or another object that PDF/A-3 does not know");
+                        repair.changes.lost("metadata of an image or another object that PDF/A does not know");
                     }
                 }
             }

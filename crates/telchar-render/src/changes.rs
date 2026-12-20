@@ -5,9 +5,9 @@
 
 use crate::path::{extent, scale_of};
 use crate::picture::{Clip, Item, Paint, Picture, Shape};
-use crate::raster::{Pixels, Rule};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use telchar_document::Matrix;
+use telchar_document::coverage::raster::{Pixels, Rule};
 
 /// The shortest side of a tile in pixels.
 const SMALLEST: i32 = 16;

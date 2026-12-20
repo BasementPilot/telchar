@@ -1,4 +1,6 @@
+animation-lossy.webp 40 30 a1405f22
 animation.gif 90 70 534c214b
+animation.webp 40 30 b387878e
 cmyka8-oldlzw.tif 37 29 7e6c0c08
 fax-group3-2d.tif 203 77 a695798a
 fax-group3.tif 203 77 a695798a
@@ -10,6 +12,14 @@ gray16-deflate.tif 37 29 b6188c77
 gray2-oldlzw.tif 37 29 ad9f22b6
 graya8-lzw.tif 37 29 06700692
 interlaced-transparent.gif 90 70 0b773661
+lossless-few.webp 17 16 0f65cbe8
+lossless-photo.webp 25 37 6d6653b6
+lossless-two-colors.webp 33 50 50a9727b
+lossless.webp 137 55 6d1ea855
+lossy-alpha.webp 101 42 06e0a939
+lossy-smooth.webp 33 50 443c5f1f
+lossy.webp 67 67 5b4e9833
+normal-filter.webp 26 36 815b6c9c
 palette1-os2.bmp 33 21 45aca148
 palette4-packbits.tif 37 29 780afaae
 palette4.bmp 33 21 1b790162
@@ -23,4 +33,5 @@ rgba8.tif 37 29 8030ebc1
 rgba8888.bmp 33 21 d30c91fa
 rle4.bmp 33 21 3c6110fa
 rle8.bmp 33 21 8a60711a
+simple-filter.webp 7 52 593f6966
 two-colors.gif 203 77 a695798a

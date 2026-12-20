@@ -152,6 +152,29 @@ fn pictures() {
 }
 
 #[test]
+fn svg_images() {
+    let font = Font::parse(data("TelcharTestSvg.ttf")).unwrap();
+    assert!(font.has_color() && !font.has_only_pictures());
+    let image = |c: char| match font.color_glyph(font.glyph_index(c).unwrap()).unwrap() {
+        Some(ColorGlyph::Svg(image)) => Some(image),
+        None => None,
+        other => panic!("{other:?}"),
+    };
+    let (a, d, e) = (image('A').unwrap(), image('D').unwrap(), image('E').unwrap());
+    assert!(a == d && a.number == 0 && a.document.starts_with(&[0x1F, 0x8B]));
+    assert!(e.number == 1 && e.document.starts_with(b"<svg"));
+    assert_eq!(a.palette.len(), 2);
+    assert_eq!(a.palette[0].rgb, Some([26, 128, 230]));
+    assert!(image('a').is_none());
+    // A document outside the table.
+    let mut bytes = data("TelcharTestSvg.ttf").to_vec();
+    let at = place(&bytes, b"SVG ").start + 10 + 2 + 4;
+    bytes[at] = 0x7F;
+    let font = Font::parse(bytes).unwrap();
+    assert!(font.color_glyph(font.glyph_index('A').unwrap()).is_err());
+}
+
+#[test]
 fn fonts_without_colors() {
     let font = Font::parse(data("Inter-Regular.ttf")).unwrap();
     assert!(!font.has_color() && !font.has_only_pictures());

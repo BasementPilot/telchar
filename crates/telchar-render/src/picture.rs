@@ -1,15 +1,15 @@
 //! What a page shows, as a list of items from the back to the front.
 
-use crate::blend::Mode;
 use crate::changes::{hash_matrix, hash_numbers, hash_of};
 use crate::color::{Blending, Converter};
 use crate::path::SharedPath;
-use crate::raster::Rule;
 use crate::shade::Shade;
-use crate::stroke::Style;
 use std::collections::BTreeSet;
 use std::hash::Hash;
 use std::rc::Rc;
+use telchar_document::coverage::blend::Mode;
+use telchar_document::coverage::raster::Rule;
+use telchar_document::coverage::stroke::Style;
 use telchar_document::{DecodedImage, Matrix, Rect, RenderingIntent};
 
 /// The shape of an item.

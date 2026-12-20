@@ -5,6 +5,8 @@
 #![forbid(unsafe_code)]
 
 mod help;
+mod http;
+mod sign;
 
 use std::io::Write;
 use std::path::Path;
@@ -33,6 +35,15 @@ fn main() -> ExitCode {
         Some("--version" | "-V") => return show(help::VERSION),
         Some("--help" | "-h" | "help") => return show_help(args.get(1)),
         _ => {}
+    }
+    if args.first().is_some_and(|command| command == "sign") && args.len() > 1 {
+        if args.iter().any(|a| a == "--help" || a == "-h") {
+            return show_help(args.first());
+        }
+        return sign::run(&args[1..]).unwrap_or_else(|e| {
+            eprintln!("error: {e}");
+            ExitCode::from(2)
+        });
     }
     let mut flag = |name: &str| {
         let before = args.len();
@@ -223,6 +234,9 @@ fn main() -> ExitCode {
     }
 }
 
+/// Any error, also of the operating system.
+type Failure = Box<dyn std::error::Error>;
+
 /// Writes a text to the standard output.
 fn show(text: &str) -> ExitCode {
     // The reader of a pipe may have seen enough.
@@ -243,9 +257,10 @@ fn unknown(command: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
-/// The level of PDF/A with a name like 3b.
+/// The level of PDF/A with a name like 2b.
 fn pdfa_level(name: &str) -> Option<PdfaLevel> {
-    let levels = [PdfaLevel::A3b, PdfaLevel::A3u, PdfaLevel::A4, PdfaLevel::A4e, PdfaLevel::A4f];
+    let levels =
+        [PdfaLevel::A2b, PdfaLevel::A2u, PdfaLevel::A3b, PdfaLevel::A3u, PdfaLevel::A4, PdfaLevel::A4e, PdfaLevel::A4f];
     levels.into_iter().find(|l| l.to_string().strip_prefix("PDF/A-") == Some(name))
 }
 
@@ -286,7 +301,7 @@ fn to_pdfa(
         None => Some(PdfaLevel::A4f),
     };
     let Some(level) = level else {
-        eprintln!("error: --level needs 3b, 3u, 4, 4e or 4f");
+        eprintln!("error: --level needs 2b, 2u, 3b, 3u, 4, 4e or 4f");
         return Ok(ExitCode::from(2));
     };
     if let Some(path) = cmyk {
@@ -327,7 +342,9 @@ fn to_pdfa(
 fn pdfa(bytes: &[u8], access: &Access, level: Option<&str>) -> telchar::Result<ExitCode> {
     let doc = access.open(bytes)?;
     let Some(level) = level.map_or_else(|| doc.pdfa_level(), pdfa_level) else {
-        eprintln!("error: the file claims no level of PDF/A that is known here: use --level 3b, 3u, 4, 4e or 4f");
+        eprintln!(
+            "error: the file claims no level of PDF/A that is known here: use --level 2b, 2u, 3b, 3u, 4, 4e or 4f"
+        );
         return Ok(ExitCode::from(2));
     };
     let problems = doc.check_pdfa(level);

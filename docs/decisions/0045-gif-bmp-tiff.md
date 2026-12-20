@@ -26,3 +26,7 @@ take them with a matte colour (11.6.5.2), but then all users of `Image` would ha
 loses at most half a step of what can be seen.
 
 **Only the first picture of a GIF file counts.** Its animation has no meaning on a page.
+
+**WebP files** came later: lossless (RFC 9649), lossy (RFC 6386) and with opacity. They become samples as well, since PDF has
+no filter for them; a photo is therefore larger in the PDF file than as WebP. Of an animation, the first picture is read. Colour profiles of the file are kept. The
+pictures have the same pixels as those of libwebp.

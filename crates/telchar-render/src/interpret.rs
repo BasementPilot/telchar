@@ -2,19 +2,20 @@
 //! they paint. Whatever is damaged or not possible is left out with a
 //! warning, and the rest goes on.
 
-use crate::blend::Mode;
 use crate::changes::hash_of;
 use crate::color::{self, Blending, Converter, Converters, Devices, Ink, Inks, Look, Space};
+use crate::path::PathExt as _;
 use crate::path::{Path, Point, SharedPath, Step};
 use crate::picture::{Area, Clip, Effect, Group, Item, Paint, Picture, Shape, SharedImage, SoftMask};
-use crate::raster::Rule;
-use crate::stroke::{Cap, Join, Style};
 use crate::{Purpose, RenderFont, RenderOptions, Warning};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::Hash;
 use std::rc::Rc;
 use std::sync::Arc;
+use telchar_document::coverage::blend::Mode;
+use telchar_document::coverage::raster::Rule;
+use telchar_document::coverage::stroke::{Cap, Join, Style};
 use telchar_document::{
     ColorSpace, DecodedImage, Document, DrawnFont, DrawnGlyph, IccProfile, LayerContext, LayerEvent, Layers, Matrix,
     Operation, PageInfo, Rect, RenderingIntent, parse_damaged_content,

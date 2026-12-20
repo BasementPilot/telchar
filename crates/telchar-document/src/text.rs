@@ -364,7 +364,7 @@ impl EmbeddedFont {
     /// used unless it already represents another character (for example
     /// HYPHEN-MINUS and SOFT HYPHEN sharing a glyph, 14.8.2.3); then a code
     /// after the last glyph index is assigned.
-    fn code_for(&mut self, g: u16, text: &str) -> Result<u16> {
+    pub(crate) fn code_for(&mut self, g: u16, text: &str) -> Result<u16> {
         // Most characters were used before, with the glyph index as the code.
         if !self.simple && self.used.get(&g).is_some_and(|(glyph, known)| *glyph == g && known == text) {
             return Ok(g);
@@ -530,6 +530,11 @@ impl EmbeddedFont {
             Some((known, _)) if *known == glyph => Ok(glyph),
             _ => self.code_for(glyph, text),
         }
+    }
+
+    /// The text of a code that is in use.
+    pub(crate) fn text_of(&self, code: u16) -> Option<&str> {
+        self.used.get(&code).map(|(_, text)| text.as_str())
     }
 
     /// The same for vertical writing, with the vertical forms of glyphs.

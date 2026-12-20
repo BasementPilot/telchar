@@ -7,6 +7,26 @@ What users of Telchar notice. The format is that of
 
 ## [Unreleased]
 
+### Added
+
+- SVG images: `SvgImage` and `DocumentBuilder::add_svg` draw them as paths,
+  gradients and text, sharp at every size. Filters such as blurs and shadows work,
+  too. What is not supported, such as animations, is an error.
+- Soft shadows, inner shadows and glows for text, shapes and pictures:
+  `Silhouette`, `Shadow`, `add_shadow` and `add_inner_shadow`. What throws the shadow stays
+  text or a path. `ImageSource::with_soft_edges` and `blurred` are for pictures.
+- The command `sign` signs a file with a key from a PKCS #12 or PEM file, also
+  visibly, as a certification, and with a time-stamp.
+- `CreditTransfer` makes QR codes for SEPA transfers (GiroCode), and `SwissPayment`
+  those of Swiss QR-bills. `PageBuilder::draw_swiss_payment` draws the whole payment
+  part. Account numbers, references and amounts are checked.
+- PDF417 and Aztec codes, as on tickets and boarding passes.
+- `ImageSource::from_bytes` also reads WebP files.
+- PDF/A-2 (levels 2b and 2u): writing, checking and converting.
+- Emoji in fonts that have them as SVG images are shown in colour.
+- Form fields show emoji in colour, also when Telchar fills them in later. The
+  characters have to be given to `add_field_font_with`.
+
 ## [0.3.0] - 2026-12-20
 
 ### Added

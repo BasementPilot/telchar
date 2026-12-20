@@ -4,8 +4,8 @@ use crate::canvas::{Canvas, Plates};
 use crate::changes::{Layout, places};
 use crate::image::Rasters;
 use crate::interpret::{Cache, Interpreter};
-use crate::raster::Pixels;
 use crate::{Frame, RenderOptions, Rendering, guides};
+use telchar_document::coverage::raster::Pixels;
 use telchar_document::{Document, DocumentBuilder, PageBuilder, PageInfo};
 use telchar_syntax::{Error, ErrorKind, Result};
 

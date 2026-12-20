@@ -45,7 +45,7 @@ fn is_entry_of(path: &str, category: &str) -> bool {
 
 impl Repair<'_, '_, '_> {
     fn is_old(&self) -> bool {
-        self.level.part() == 3
+        self.level.is_old()
     }
 
     /// Stores a changed entry where it was: in its own object or directly.

@@ -125,13 +125,19 @@ impl Barcode {
         if data.len() > MAX_LENGTH {
             return Err(too_long("QR code"));
         }
-        let parts = |version: usize| {
-            let mut bits = Bits::default();
-            write_bytes(data, version, &mut bits);
-            bits
-        };
-        symbol(parts, options, String::new())
+        symbol(|version| byte_bits(data, version), options, String::new())
     }
+}
+
+/// A code in which the whole text is bytes in UTF-8, without a mark for it.
+pub(crate) fn bytes_with_text(text: String, options: &QrOptions) -> Result<Barcode> {
+    symbol(|version| byte_bits(text.as_bytes(), version), options, text.clone())
+}
+
+fn byte_bits(data: &[u8], version: usize) -> Bits {
+    let mut bits = Bits::default();
+    write_bytes(data, version, &mut bits);
+    bits
 }
 
 #[derive(Default)]
@@ -341,7 +347,7 @@ fn fill(Bits(mut bits): Bits, size: usize) -> Vec<u8> {
 }
 
 fn interleave(data: &[u8], count: usize, correction: usize) -> Vec<u8> {
-    let field = Field::new(0x11D);
+    let field = Field::new(8, 0x11D);
     let generator = field.generator(correction, 0);
     let (size, long) = (data.len() / count, data.len() % count);
     let mut blocks = Vec::with_capacity(count);
@@ -349,12 +355,13 @@ fn interleave(data: &[u8], count: usize, correction: usize) -> Vec<u8> {
     for block in 0..count {
         // The last blocks have one more.
         let (own, after) = rest.split_at(size + usize::from(block >= count - long));
-        blocks.push((own, field.correction(own.iter().copied(), &generator)));
+        blocks.push((own, field.correction(own.iter().map(|b| u16::from(*b)), &generator)));
         rest = after;
     }
-    let of_data = (0..=size).flat_map(|i| blocks.iter().filter_map(move |(data, _)| data.get(i)));
-    let of_correction = (0..correction).flat_map(|i| blocks.iter().filter_map(move |(_, codes)| codes.get(i)));
-    of_data.chain(of_correction).copied().collect()
+    let of_data = (0..=size).flat_map(|i| blocks.iter().filter_map(move |(data, _)| data.get(i).copied()));
+    let of_correction =
+        (0..correction).flat_map(|i| blocks.iter().filter_map(move |(_, codes)| codes.get(i).map(|c| *c as u8)));
+    of_data.chain(of_correction).collect()
 }
 
 struct Grid {

@@ -548,3 +548,23 @@ fn signed(bytes: &[u8]) -> Vec<u8> {
     let options = SignatureOptions::new().time(Time::from_utc([2026, 12, 17, 12, 0, 0]).unwrap()).random(random());
     Document::open(bytes).unwrap().sign(&mut signer, options).unwrap()
 }
+
+#[test]
+fn to_part_2() {
+    let mut doc = DocumentBuilder::with_version(telchar_file::Version { major: 1, minor: 7 });
+    doc.add_page(PageBuilder::new(Rect::a4())).unwrap();
+    let bytes = doc.finish().unwrap();
+    for level in [PdfaLevel::A2b, PdfaLevel::A2u] {
+        let pdf = convert(&bytes, level).pdf.unwrap();
+        assert_eq!(Document::open(&pdf).unwrap().pdfa_level(), Some(level));
+    }
+    // Other attached files are in the way.
+    let mut doc = DocumentBuilder::with_version(telchar_file::Version { major: 1, minor: 7 });
+    doc.add_page(PageBuilder::new(Rect::a4())).unwrap();
+    let file = doc.add_file(&telchar_document::AttachedFile::embedded("a.txt", b"text".to_vec())).unwrap();
+    doc.attach_file("a.txt", file).unwrap();
+    let bytes = doc.finish().unwrap();
+    let result = convert(&bytes, PdfaLevel::A2b);
+    assert!(result.pdf.is_none() && result.problems[0].message.contains("PDF/A-2 only permits"));
+    assert!(convert(&bytes, PdfaLevel::A3b).pdf.is_some());
+}

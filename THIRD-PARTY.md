@@ -31,11 +31,18 @@ Copyright (c) 1991-2026 Unicode, Inc. Unicode License V3:
   `crates/telchar-filters/src/brotli.rs`, from RFC 7932. BSD 3-Clause License:
   [LICENSE-DATA.md](crates/telchar-filters/LICENSE-DATA.md)
 
+## Numbers of the WebP format
+
+- `crates/telchar-images/src/webp/tables.rs`, from RFC 6386 (VP8, copyright Google
+  Inc.) and RFC 9649 (copyright IETF Trust). BSD 3-Clause License:
+  [LICENSE-DATA.md](crates/telchar-images/LICENSE-DATA.md)
+
 ## Facts from standards
 
 Some tables contain values that standards define, for example the codes of fax
 data (ITU-T T.6), the nesting rules of structure elements (ISO/TS 32005), and the
-widths and encodings of the standard 14 fonts (ISO 32000-2). The programs that
+widths and encodings of the standard 14 fonts (ISO 32000-2), and the patterns
+of PDF417 codes (ISO/IEC 15438). The programs that
 made them are in `tools/`; the short tables of `telchar-barcodes` were written by
 hand. The standards themselves are not part of the repository.
 

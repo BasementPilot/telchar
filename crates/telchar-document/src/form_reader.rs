@@ -8,7 +8,7 @@ use crate::builder::DocumentBuilder;
 use crate::button::NewButton;
 use crate::content::{ContentBuilder, Operation, parse_content};
 use crate::decode::decode_with;
-use crate::field_font::{TextFont, check_program, read_font};
+use crate::field_font::{TextFont, check_program, read_field_font};
 use crate::fields::{FormField, form};
 use crate::form::{ChoiceKind, ChoiceOption, FieldSelection, check_text, choice_value, flags};
 use crate::geometry::Rect;
@@ -665,7 +665,7 @@ impl<'d, 'a> FormFiller<'d, 'a> {
         for (name, font, is_hidden) in own.iter().map(|(n, f)| (n, f, false)).chain(hidden.map(|(n, f)| (n, f, true))) {
             let dict = dictionary(Some(font))?;
             // Fonts that cannot show text are no candidates.
-            let Ok(text) = read_font(file, &dict) else { continue };
+            let Ok(mut text) = read_field_font(file, font, &dict, &self.defaults) else { continue };
             let base = dict.get("BaseFont").map(|o| file.resolve(o)).transpose()?;
             let base = base.as_ref().and_then(Object::as_name).unwrap_or(name);
             if *name == wanted && (out.default.is_none() || is_hidden) {
@@ -674,6 +674,7 @@ impl<'d, 'a> FormFiller<'d, 'a> {
             out.faces.push(Face::new(&String::from_utf8_lossy(base.as_bytes())));
             let resource =
                 if is_hidden { Name::new(format!("TelcharDR{}", out.fonts.len()).into_bytes())? } else { name.clone() };
+            text.set_name(&resource)?;
             out.fonts.push(ChosenFont { name: resource, add: is_hidden.then(|| font.clone()), text });
         }
         Ok(out)
@@ -936,11 +937,12 @@ impl<'d, 'a> FormFiller<'d, 'a> {
         for (is_default, resources) in [(false, resources), (true, &self.defaults)] {
             let Some(font) = find(resources)? else { continue };
             let Object::Dictionary(dict) = file.resolve(&font)? else { continue };
-            match read_font(file, &dict) {
+            match read_field_font(file, &font, &dict, &self.defaults) {
                 Err(error) => problem = Some(error),
-                Ok(chosen) => match chosen.check(text) {
+                Ok(mut chosen) => match chosen.check(text) {
                     Ok(()) => {
                         let name = if is_default { Name::from_static("TelcharDR") } else { da.font.clone() };
+                        chosen.set_name(&name)?;
                         return Ok(Some(ChosenFont { name, add: is_default.then_some(font), text: chosen }));
                     }
                     Err(error) => {
@@ -1070,9 +1072,13 @@ impl<'d, 'a> FormFiller<'d, 'a> {
         let mut doc = DocumentBuilder::new();
         let font = doc.add_parsed_font(font.clone())?;
         let font = doc.add_field_font_with(font, &characters.iter().collect::<String>())?;
-        let entry = doc.form.fonts[font.0].clone();
-        let id = doc.copy_to_update(entry.id, update)?;
-        Ok(Some(ChosenFont { name: Name::from_static("TelcharFB"), add: Some(id.into()), text: entry.text }))
+        let mut entry = doc.form.fonts[font.0].clone();
+        let objects: Vec<ObjectId> = entry.objects().into_iter().map(|(_, id)| id).collect();
+        let copies = doc.copy_all(&objects, &BTreeMap::new(), update)?;
+        let name = Name::from_static("TelcharFB");
+        entry.text.set_name(&name)?;
+        entry.text.set_color_fonts(&copies[1..]);
+        Ok(Some(ChosenFont { name, add: copies.first().map(|id| (*id).into()), text: entry.text }))
     }
 
     /// A new appearance stream for a widget, or nothing if it has no area.
@@ -1094,9 +1100,10 @@ impl<'d, 'a> FormFiller<'d, 'a> {
         let appearance = self.default_appearance(widget)?;
         let no_fallback = || err("the fallback font was not embedded");
         let add_font = |resources: &mut Dictionary, font: &ChosenFont| {
-            if let Some(object) = &font.add {
+            let own = font.add.iter().map(|object| (&font.name, object));
+            for (name, object) in own.chain(font.text.color_fonts()) {
                 let mut fonts = resources.get_dictionary("Font").cloned().unwrap_or_default();
-                fonts.insert(font.name.clone(), object.clone());
+                fonts.insert(name.clone(), object.clone());
                 resources.set("Font", fonts);
             }
         };

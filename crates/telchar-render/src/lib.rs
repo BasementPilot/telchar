@@ -32,7 +32,6 @@
 //! What cannot be drawn exactly is in [`Rendering::warnings`].
 #![forbid(unsafe_code)]
 
-mod blend;
 mod canvas;
 mod changes;
 mod color;
@@ -46,9 +45,7 @@ mod layer;
 mod path;
 mod picture;
 mod preview;
-mod raster;
 mod shade;
-mod stroke;
 
 pub use compare::{ChangedWord, CompareOptions, Comparison, PagePair, TextChange, compare_documents, draw_comparison};
 use guides::Guide;

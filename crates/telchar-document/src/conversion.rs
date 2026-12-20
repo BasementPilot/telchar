@@ -256,7 +256,7 @@ fn opacity(image: &Image) -> (Option<Vec<u8>>, u8) {
 }
 
 /// The RGB samples of an image, or `None` if it has other colours.
-fn rgb_samples(image: &ImageSource) -> Result<Option<Image>> {
+pub(crate) fn rgb_samples(image: &ImageSource) -> Result<Option<Image>> {
     Ok(match image {
         ImageSource::Raw(raw) if matches!(raw.color, Samples::Rgb | Samples::Indexed { .. }) => Some(raw.clone()),
         ImageSource::Jpeg { info: info @ JpegInfo { components: 3, .. }, data } => {

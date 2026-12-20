@@ -1,6 +1,6 @@
 [package]
 name = "telchar-cli"
-description = "The `telchar` command line program: inspects, checks, fills in, merges, repairs and draws PDF files"
+description = "The `telchar` command line program: inspects, checks, fills in, signs, merges, repairs and draws PDF files"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

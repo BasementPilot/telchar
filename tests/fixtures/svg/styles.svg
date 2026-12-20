@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 200 200"><style><![CDATA[ :root{--main:#06c} .a{fill:var(--main)} #i{fill:red} g>rect.b{stroke:black;stroke-width:4} rect[x="110"]{fill:orange!important} @media print{rect{fill:black}} ]]></style>
+<rect class="a" x="10" y="10" width="40" height="40"/><rect class="a" id="i" x="60" y="10" width="40" height="40"/>
+<g><rect class="a b" x="110" y="10" width="40" height="40" style="fill:green"/></g>
+<g color="teal" fill="currentColor"><rect x="10" y="60" width="40" height="40"/><g color="pink"><rect x="60" y="60" width="40" height="40"/><rect x="110" y="60" width="40" height="40" fill="currentColor"/></g></g>
+<path d="M20 130h60v50z" stroke="red" stroke-width="12" fill="gray" style="paint-order:stroke"/>
+<g transform="scale(4 1)"><path d="M25 130h20v50h-20z" fill="none" stroke="navy" stroke-width="3" vector-effect="non-scaling-stroke"/></g>
+<path d="M110 120h70" pathLength="10" stroke="#000" stroke-width="4" stroke-dasharray="1"/></svg>

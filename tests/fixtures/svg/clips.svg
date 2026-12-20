@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 200 200"><defs><clipPath id="a"><circle cx="50" cy="50" r="40"/></clipPath>
+<clipPath id="b" clipPathUnits="objectBoundingBox"><circle cx=".5" cy=".5" r=".5"/></clipPath>
+<clipPath id="c"><circle cx="35" cy="140" r="25"/><circle cx="60" cy="140" r="25"/></clipPath>
+<clipPath id="d" clip-path="url(#e)"><rect x="110" y="110" width="80" height="80"/></clipPath><clipPath id="e"><path d="M110 110h80l-40 80z"/><path d="M110 190h80l-40-60z"/></clipPath>
+<clipPath id="g"><text x="10" y="195" font-family="Inter" font-size="30">CLIP</text></clipPath>
+<mask id="m"><rect width="200" height="200" fill="white"/><circle cx="150" cy="50" r="15" fill="black"/><circle cx="170" cy="50" r="15" fill="#888"/></mask>
+<mask id="n" mask-type="alpha" maskContentUnits="objectBoundingBox"><rect width=".5" height="1" opacity=".5"/></mask></defs>
+<rect width="100" height="100" fill="tomato" clip-path="url(#a)"/><rect x="105" y="5" width="90" height="90" fill="navy" mask="url(#m)"/>
+<rect x="105" y="70" width="60" height="30" fill="gold" clip-path="url(#b)"/><rect y="100" width="100" height="70" fill="green" clip-path="url(#c)"/>
+<rect x="100" y="100" width="100" height="100" fill="purple" clip-path="url(#d)" opacity=".6"/><rect y="170" width="100" height="30" fill="#06c" clip-path="url(#g)"/>
+<g mask="url(#n)"><rect x="10" y="5" width="40" height="20" fill="black"/><rect x="60" y="5" width="30" height="20" fill="black"/></g></svg>

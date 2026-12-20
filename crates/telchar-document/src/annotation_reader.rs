@@ -7,6 +7,7 @@ use crate::annotation_writer::check_reply;
 use crate::appearance::{BorderStyle, DeviceColor};
 use crate::artwork::{CommentedView, is_view_comment, markup_data};
 use crate::builder::DocumentBuilder;
+use crate::field_font::FieldFontEntry;
 use crate::fields::form;
 use crate::form_reader::rich_text;
 use crate::geometry::Rect;
@@ -564,7 +565,7 @@ impl Annotator<'_, '_> {
         }
         let mut roots: Vec<ObjectId> = self.added.iter().map(|(_, id)| *id).collect();
         let fonts: Vec<(Name, ObjectId)> = if self.builder.form.fonts_in_use {
-            self.builder.form.fonts.iter().map(|f| (f.name.clone(), f.id)).collect()
+            self.builder.form.fonts.iter().flat_map(FieldFontEntry::objects).collect()
         } else {
             Vec::new()
         };

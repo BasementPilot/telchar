@@ -26,7 +26,10 @@ deliberate deviation.
 raised with `Ts`, and the advance is made with the vertical font. An empty string stands in that `TJ`, because PDFium
 moves sideways for a number alone.
 
-**Form fields, and text that an application writes with `ContentBuilder::show`,** stay in one colour. If a font has only
+**Form fields** use the same Type 3 fonts, next to the usual one, in the default resources (`FF1C1` beside `FF1`). A field can be filled in later:
+Telchar then finds the fonts by their names, and the glyphs by their texts. For this, all glyphs that the characters given to
+`add_field_font_with` can form are in the file, so that many emoji make it large. Other programs that fill in
+the form know only the outlines. Text that an application writes with `ContentBuilder::show` stays in one colour. If a font has only
 pictures, this is an error, as is a letter that has none.
 
 Pictures of `sbix` are placed from the lower left corner of the outline of the glyph, if it has one.
@@ -40,4 +43,6 @@ What other programs do: MuPDF shows layers in the colour of the text black. The 
 (`Windows.Data.Pdf`) does not scale soft masks in glyphs, so that soft transitions are wrong there; a file with one hand-written glyph
 shows the same.
 
-**Not done:** the table `SVG ` (only the outline is shown), other palettes, and pictures in formats other than PNG and JPEG.
+**Glyphs that are SVG documents** (table `SVG `) are drawn as SVG images are (ADR 0055), if the glyph has no layers in `COLR`.
+
+**Not done:** other palettes, and pictures in formats other than PNG and JPEG.

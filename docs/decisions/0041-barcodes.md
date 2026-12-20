@@ -42,5 +42,11 @@ read by ZXing (in MuPDF), matrix codes also with a damaged spot, and QR codes wi
 The choice of the mask is calculated again. During development, the modules were compared with codes that MuPDF makes.
 A phone reads the codes on page 2 of `barcodes.pdf`, also those with a logo.
 
-**Not done:** Micro QR, Aztec, PDF417, GS1 DataBar, GS1 in QR codes, dividing a content among several QR codes, add-ons
+**Not done:** Micro QR, GS1 DataBar, GS1 in QR codes, dividing a content among several QR codes, add-ons
 for EAN, the frame around ITF-14 and longer guard bars of EAN.
+
+**PDF417 and Aztec** came later, for tickets, boarding passes and cards. Rows of PDF417 are repeated in `Barcode::modules`, so that its modules
+are squares like those of other codes. The patterns of its 2787 codewords are a table that the standard defines; it was made by
+`tools/make_pdf417_table.py` from codes that another program drew, whose codewords were calculated here, and each pattern was
+checked against the rule of its cluster. Aztec codes have all sizes, but no runes and no GS1 marks. The capacities in the tests are those that are published for both
+codes. Macro PDF417, truncated PDF417 and MicroPDF417 are not done.

@@ -17,7 +17,7 @@ const MAX_PERIODS: i32 = 64;
 type Stops = Vec<(f64, GlyphColor)>;
 
 /// The colour of a gradient that has only one.
-pub(super) fn single(stops: &[(f64, GlyphColor)]) -> Option<GlyphColor> {
+pub(crate) fn single(stops: &[(f64, GlyphColor)]) -> Option<GlyphColor> {
     let (_, first) = *stops.first()?;
     stops.iter().all(|stop| stop.1 == first).then_some(first)
 }
@@ -41,7 +41,7 @@ fn between(a: GlyphColor, b: GlyphColor, t: f64) -> GlyphColor {
 }
 
 /// The colours of a gradient, repeated as far as the area needs it.
-pub(super) fn stops(line: &ColorLine, paint: &Paint, area: Rect) -> Result<Stops> {
+pub(crate) fn stops(line: &ColorLine, paint: &Paint, area: Rect) -> Result<Stops> {
     let mut out = Stops::new();
     for &stop in &line.stops {
         // Only the first and the last colour at the same place matter.
@@ -105,14 +105,14 @@ fn range(paint: &Paint, area: Rect) -> Option<[f64; 2]> {
 }
 
 /// How opaque a gradient is.
-pub(super) enum Opacity {
+pub(crate) enum Opacity {
     Same(f64),
     Gradient(Box<Shading>),
 }
 
 /// The gradient as shadings for its colours and its opacity; `None` if nothing
 /// can be seen.
-pub(super) fn shadings(paint: &Paint, mut stops: Stops, area: Rect) -> Result<Option<(Shading, Opacity)>> {
+pub(crate) fn shadings(paint: &Paint, mut stops: Stops, area: Rect) -> Result<Option<(Shading, Opacity)>> {
     if let Paint::Radial { from, to, .. } = paint {
         cut_at_no_radius(&mut stops, from[2], to[2]);
     }

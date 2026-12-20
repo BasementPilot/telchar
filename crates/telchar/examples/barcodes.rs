@@ -1,19 +1,17 @@
 //! Generates `examples/output/barcodes.pdf`: all kinds of barcodes as vector
 //! graphics, with the text for people below, in a tagged file. The first one
 //! is a code for a bank transfer, as it is on invoices; the parties are
-//! invented. The second page has QR codes in colours, with a logo.
+//! invented. The second page has QR codes in colours, with a logo, and the codes
+//! of boarding passes.
 #![allow(clippy::unwrap_used, missing_docs)]
 
-use telchar::barcodes::{Barcode, DataMatrixShape, QrLevel, QrOptions};
+use telchar::barcodes::{AztecOptions, Barcode, CreditTransfer, DataMatrixShape, Pdf417Options, QrLevel, QrOptions};
 use telchar::document::{
     Attributes, ColorSpace, DocumentBuilder, Element, ElementId, FillRule, FontId, Function, Layout, Metadata,
     PageBuilder, Rect, ResourceKind, Shading, StandardType as T, mm,
 };
 
 const FONT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/fonts/Inter-Regular.ttf");
-/// The order of the lines is that of the European Payments Council (EPC069-12).
-const TRANSFER: &str =
-    "BCD\n002\n1\nSCT\n\nMusterdruck GmbH\nDE02120300000000202051\nEUR1586.27\n\n\nRechnung 2026-0107";
 
 struct Sheet {
     doc: DocumentBuilder,
@@ -116,9 +114,14 @@ fn main() -> telchar::Result<()> {
     })?;
 
     let square = DataMatrixShape::Square;
-    // The rules for transfers define UTF-8 themselves.
-    let transfer = QrOptions { mark_utf8: false, ..QrOptions::default() };
-    let code = Barcode::qr_code(TRANSFER, &transfer)?;
+    let transfer = CreditTransfer {
+        name: "Musterdruck GmbH".into(),
+        iban: "DE02120300000000202051".into(),
+        cents: Some(158_627),
+        message: "Rechnung 2026-0107".into(),
+        ..CreditTransfer::default()
+    };
+    let code = Barcode::credit_transfer(&transfer)?;
     sheet.code(
         "QR Code: bank transfer",
         &code,
@@ -155,6 +158,13 @@ fn main() -> telchar::Result<()> {
     let Sheet { mut doc, page, .. } = sheet;
     doc.add_page(page)?;
     let page = colours(&mut doc, root, font)?;
+    let mut sheet = Sheet { doc, page, root, font };
+    let pass = "M1MUSTER/ERIKA        E0107AB NUEBERXY 0107 110Y012A0001 100";
+    let code = Barcode::pdf417(pass, &Pdf417Options::default())?;
+    sheet.code("PDF417", &code, [20.0, 160.0, 70.0, 22.0], "PDF417: an invented boarding pass")?;
+    let code = Barcode::aztec(pass, &AztecOptions::default())?;
+    sheet.code("Aztec", &code, [120.0, 157.0, 25.0, 25.0], "Aztec code: an invented boarding pass")?;
+    let Sheet { mut doc, page, .. } = sheet;
     doc.add_page(page)?;
     let out = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/output/barcodes.pdf");
     std::fs::write(out, doc.finish()?)?;

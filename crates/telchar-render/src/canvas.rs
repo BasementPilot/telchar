@@ -3,19 +3,19 @@
 //! exact numbers in the space where their colours are mixed, one part of the
 //! page after the other, and become sRGB at the end (ISO 32000-2 11.4.7).
 
-use crate::blend::Mode;
 use crate::changes::{Place, around_all, places};
 use crate::color::{Blending, Converter, Inks, part};
 use crate::image::{PlacedImage, Rasters, times};
 use crate::layer::{Cover, Layer, Limits, Look, MAX_CHANNELS, Source};
 use crate::path::{Point, extent, scale_of};
 use crate::picture::{Area, Effect, Group, Item, Paint, Picture, Shape, SoftMask, Tiling};
-use crate::raster::{Pixels, Row, Rule, fill, fill_pixels, upright_rectangle};
 use crate::shade::{MeshRaster, PlacedShade, place_number};
-use crate::stroke::{Style, stroke};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::rc::Rc;
 use telchar_document::Matrix;
+use telchar_document::coverage::blend::Mode;
+use telchar_document::coverage::raster::{Pixels, Row, Rule, fill, fill_pixels, upright_rectangle};
+use telchar_document::coverage::stroke::{Style, stroke};
 
 /// How far lines may be away from curves, in pixels.
 pub(crate) const TOLERANCE: f64 = 0.1;
@@ -829,7 +829,7 @@ fn narrowed(outer: &Mask, area: &Area, view: &Matrix, means: &mut Means<'_>) -> 
 mod tests {
     use super::*;
     use crate::changes::Layout;
-    use crate::path::{Path, SharedPath, Step};
+    use crate::path::{Path, PathExt as _, SharedPath, Step};
     use crate::picture::Clip;
 
     const ONE: Matrix = Matrix { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 };

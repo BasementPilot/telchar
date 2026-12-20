@@ -2,33 +2,33 @@
 //! corners and dashes, as polygons that overlap. All of them go around in the
 //! same direction, so that the nonzero rule gives their union.
 
-use crate::path::{Point, Polyline};
+use super::path::{Point, Polyline};
 
 /// The most dashes of a path. More than this cannot be told apart.
 const MAX_DASHES: usize = 100_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Cap {
+pub enum Cap {
     Butt,
     Round,
     Square,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Join {
+pub enum Join {
     Miter,
     Round,
     Bevel,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Style {
-    pub(crate) width: f64,
-    pub(crate) cap: Cap,
-    pub(crate) join: Join,
-    pub(crate) miter_limit: f64,
-    pub(crate) dashes: Vec<f64>,
-    pub(crate) phase: f64,
+pub struct Style {
+    pub width: f64,
+    pub cap: Cap,
+    pub join: Join,
+    pub miter_limit: f64,
+    pub dashes: Vec<f64>,
+    pub phase: f64,
 }
 
 /// A line without repeated points.
@@ -76,7 +76,7 @@ fn moved(p: Point, direction: Point, by: f64) -> Point {
 
 /// The polygons of a stroke in user space. `tolerance` is how far lines may
 /// be away from arcs.
-pub(crate) fn stroke(lines: &[Polyline], style: &Style, tolerance: f64) -> Vec<Vec<Point>> {
+pub fn stroke(lines: &[Polyline], style: &Style, tolerance: f64) -> Vec<Vec<Point>> {
     let mut pen = Pen { half: style.width / 2.0, style, tolerance, out: Vec::new() };
     let total: f64 = style.dashes.iter().sum();
     let is_dashed = total > 0.0 && total.is_finite() && style.dashes.iter().all(|&d| d >= 0.0);
@@ -282,8 +282,8 @@ impl Pen<'_> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::raster::{Pixels, Rule, fill};
     use super::*;
-    use crate::raster::{Pixels, Rule, fill};
     use std::f64::consts::PI;
 
     fn style(width: f64, cap: Cap, join: Join) -> Style {

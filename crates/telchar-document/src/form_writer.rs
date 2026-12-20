@@ -224,7 +224,7 @@ impl DocumentBuilder {
         };
         let fits = layout.draw(form.content(), text, &pick)?;
         for index in used.into_inner() {
-            form.resources().insert(ResourceKind::Font, entries[index].name.clone(), entries[index].id)?;
+            entries[index].add_to(form)?;
         }
         Ok(fits)
     }
@@ -753,7 +753,7 @@ impl DocumentBuilder {
             return self.draw_rich_text(form, frame.area, frame.margin(), style, text, *multiline);
         }
         let font = self.field_font(style)?;
-        form.resources().insert(ResourceKind::Font, font.name.clone(), font.id)?;
+        font.add_to(form)?;
         let text = VariableText {
             appearance: &DefaultAppearance::parse(&DefaultAppearance::to_bytes(&font.name, style.size, style.color)?)?,
             font: &font.text,
@@ -893,7 +893,9 @@ impl DocumentBuilder {
             form.set("DA", PdfString::literal(DefaultAppearance::to_bytes(&first.name, 0.0, DeviceColor::BLACK)?));
             let mut fonts = Dictionary::new();
             for font in &self.form.fonts {
-                fonts.insert(font.name.clone(), font.id);
+                font.objects().into_iter().for_each(|(name, id)| {
+                    fonts.insert(name, id);
+                });
             }
             form.set("DR", Dictionary::new().with("Font", fonts));
         }

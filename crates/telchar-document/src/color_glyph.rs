@@ -9,10 +9,12 @@ use crate::function::Function;
 use crate::geometry::{Matrix, Rect, number, numbers};
 use crate::graphics::{BlendMode, ExtGState, FormBuilder};
 use crate::image::ImageSource;
+use crate::svg::SvgImage;
 use crate::text::unicode_cmap;
 use crate::transparency::{SoftMask, TransparencyGroup};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::sync::Arc;
 use telchar_file::Version;
 use telchar_fonts::color::{ColorGlyph, Composite, GlyphColor, GlyphPicture, Paint, PictureEdge};
 use telchar_fonts::{Font, Segment};
@@ -62,6 +64,15 @@ pub(crate) struct ColorFonts {
     codes: BTreeMap<Shown, ColorCode>,
     /// Which glyphs have colours, and whether they have an outline, too.
     known: BTreeMap<u16, Option<bool>>,
+    /// The documents of the table `SVG ` by their numbers.
+    images: BTreeMap<usize, Arc<SvgImage>>,
+}
+
+impl ColorCode {
+    /// The code in a font of an existing file.
+    pub(crate) fn existing(font: usize, code: u8) -> Self {
+        Self { font, code, has_outline: true, origin: [0.0; 2], back: 0.0 }
+    }
 }
 
 impl ColorFonts {
@@ -71,7 +82,9 @@ impl ColorFonts {
             Some(known) => *known,
             None => {
                 let found = font.color_glyph(glyph)?;
-                found.as_ref().map_or(Ok(()), check)?;
+                if let Some(found) = &found {
+                    self.check(font, glyph, found)?;
+                }
                 let known = found.map(|_| Ok::<_, Error>(font.glyph_bbox(glyph)?.is_some())).transpose()?;
                 self.known.insert(glyph, known);
                 known
@@ -94,14 +107,44 @@ impl ColorFonts {
         Ok(Some(code))
     }
 
+    /// Whether a glyph can be drawn, so that an error comes with the text and
+    /// not with the finished file.
+    fn check(&mut self, font: &Font, glyph: u16, found: &ColorGlyph) -> Result<()> {
+        match found {
+            ColorGlyph::Painted { paint, .. } => check_paint(paint),
+            ColorGlyph::Picture(picture) => ImageSource::from_bytes(&picture.data).map(|_| ()),
+            ColorGlyph::Svg(svg) => {
+                let image = match self.images.get(&svg.number) {
+                    Some(image) => Arc::clone(image),
+                    None => {
+                        let image = Arc::new(SvgImage::parse(&svg.document)?);
+                        self.images.insert(svg.number, Arc::clone(&image));
+                        image
+                    }
+                };
+                let units = f64::from(font.metrics().units_per_em);
+                image
+                    .write_glyph(&mut DocumentBuilder::new(), glyph, units, &svg.palette, &mut Resources::default())
+                    .map(|_| ())
+            }
+            _ => Err(unsupported("an unknown format")),
+        }
+    }
+
     /// The dictionary of a font, which is written at the end.
     pub(crate) fn id(&mut self, font: usize, reserve: impl FnOnce() -> ObjectId) -> Option<ObjectId> {
         self.fonts.get_mut(font).map(|(id, _)| *id.get_or_insert_with(reserve))
     }
 
+    /// How many fonts there are.
+    pub(crate) fn count(&self) -> usize {
+        self.fonts.len()
+    }
+
     /// Writes the fonts that are used.
     pub(crate) fn write(&self, doc: &mut DocumentBuilder, font: &Font) -> Result<()> {
-        let mut painter = Painter { font, doc, shadings: BTreeMap::new(), states: BTreeMap::new() };
+        let mut painter =
+            Painter { font, doc, images: &self.images, shadings: BTreeMap::new(), states: BTreeMap::new() };
         for (id, glyphs) in &self.fonts {
             if let Some(id) = id {
                 painter.write_font(*id, glyphs)?;
@@ -116,16 +159,6 @@ fn unsupported(what: &str) -> Error {
         "9.6.4",
         format!("coloured glyphs with {what}; DocumentBuilder::set_color_glyphs turns them off"),
     )
-}
-
-/// Whether a glyph can be drawn, so that an error comes with the text and not
-/// with the finished file.
-fn check(glyph: &ColorGlyph) -> Result<()> {
-    match glyph {
-        ColorGlyph::Painted { paint, .. } => check_paint(paint),
-        ColorGlyph::Picture(picture) => ImageSource::from_bytes(&picture.data).map(|_| ()),
-        _ => Err(unsupported("an unknown format")),
-    }
 }
 
 fn check_paint(paint: &Paint) -> Result<()> {
@@ -181,6 +214,7 @@ struct Target<'a> {
 struct Painter<'a> {
     font: &'a Font,
     doc: &'a mut DocumentBuilder,
+    images: &'a BTreeMap<usize, Arc<SvgImage>>,
     /// What was written before, by its description.
     shadings: BTreeMap<String, ObjectId>,
     states: BTreeMap<String, ObjectId>,
@@ -258,6 +292,17 @@ impl Painter<'_> {
                 Ok(Area::Rect(area))
             }
             Some(ColorGlyph::Picture(picture)) => self.picture(&picture, to),
+            Some(ColorGlyph::Svg(svg)) => {
+                let Some(image) = self.images.get(&svg.number) else { return Ok(Area::Nothing) };
+                let units = f64::from(self.font.metrics().units_per_em);
+                let Some((content, area)) = image.write_glyph(self.doc, glyph, units, &svg.palette, to.resources)?
+                else {
+                    return Ok(Area::Nothing);
+                };
+                to.content.save().rectangle(area).clip(FillRule::NonZero).end_path().raw(&content);
+                to.content.restore();
+                Ok(Area::Rect(area))
+            }
             _ => Ok(Area::Nothing),
         }
     }
@@ -490,14 +535,14 @@ impl Painter<'_> {
 
 /// Where a painting is.
 #[derive(Debug, Clone, Copy)]
-enum Area {
+pub(crate) enum Area {
     Nothing,
     Rect(Rect),
     Everything,
 }
 
 impl Area {
-    fn and(self, other: Self) -> Self {
+    pub(crate) fn and(self, other: Self) -> Self {
         match (self, other) {
             (Self::Nothing, area) | (area, Self::Nothing) => area,
             (Self::Rect(a), Self::Rect(b)) => {
@@ -513,7 +558,7 @@ fn matrix_of([a, b, c, d, e, f]: [f64; 6]) -> Matrix {
 }
 
 /// The rectangle around a transformed one.
-fn transformed(area: Rect, matrix: Matrix) -> Rect {
+pub(crate) fn transformed(area: Rect, matrix: Matrix) -> Rect {
     let corners = corners(area).map(|(x, y)| matrix.apply(x, y));
     let (x, y) = (corners.map(|p| p.0), corners.map(|p| p.1));
     let min = |v: [f64; 4]| v.into_iter().fold(f64::INFINITY, f64::min);
@@ -521,7 +566,7 @@ fn transformed(area: Rect, matrix: Matrix) -> Rect {
     Rect::new(min(x), min(y), max(x), max(y))
 }
 
-fn corners(area: Rect) -> [(f64, f64); 4] {
+pub(crate) fn corners(area: Rect) -> [(f64, f64); 4] {
     [(area.llx, area.lly), (area.urx, area.lly), (area.llx, area.ury), (area.urx, area.ury)]
 }
 

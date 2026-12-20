@@ -19,7 +19,8 @@ use telchar_syntax::{Dictionary, Object, ObjectId, PdfDate, Stream, parse_object
 
 const INTER: &[u8] = include_bytes!("../../../tests/fixtures/fonts/Inter-Regular.ttf");
 const CMYK: &[u8] = include_bytes!("../../../tests/fixtures/icc/TelcharTestCMYK.icc");
-const LEVELS: [PdfaLevel; 5] = [PdfaLevel::A3b, PdfaLevel::A3u, PdfaLevel::A4, PdfaLevel::A4e, PdfaLevel::A4f];
+const LEVELS: [PdfaLevel; 7] =
+    [PdfaLevel::A2b, PdfaLevel::A2u, PdfaLevel::A3b, PdfaLevel::A3u, PdfaLevel::A4, PdfaLevel::A4e, PdfaLevel::A4f];
 
 fn date() -> PdfDate {
     PdfDate::utc(2026, 12, 17, 12, 0, 0).unwrap()
@@ -74,17 +75,18 @@ fn files_of_every_level() {
         assert_eq!(doc.check(), [], "{level}");
         assert_eq!(doc.check_pdfa(level), [], "{level}");
         assert_eq!(doc.pdfa_level(), Some(level));
-        let is_old = level.part() == 3;
+        let is_old = level.part() < 4;
         assert_eq!(doc.version(), if is_old { Version { major: 1, minor: 7 } } else { Version::PDF_2_0 });
         // PDF/A-4 has no information dictionary.
         assert_eq!(doc.file().trailer().contains_key("Info"), is_old);
         let xmp = doc.xmp().unwrap().unwrap();
-        // PDF/A-3 needs a description of pdf:Trapped.
+        // Older parts need a description of pdf:Trapped.
         let described = xmp.properties.iter().any(|p| p.name() == "schemas");
         assert_eq!(described, is_old);
-        // No level is another one, except that A-3u includes A-3b.
+        // No level is another one, except that 2u includes 2b, and 3u includes 3b.
         for other in LEVELS {
-            let is_included = level == other || (level, other) == (PdfaLevel::A3u, PdfaLevel::A3b);
+            let is_included = level == other
+                || [(PdfaLevel::A2u, PdfaLevel::A2b), (PdfaLevel::A3u, PdfaLevel::A3b)].contains(&(level, other));
             assert_eq!(doc.check_pdfa(other).is_empty(), is_included, "{level} as {other}");
         }
     }
@@ -213,9 +215,9 @@ fn layers_and_comments() {
 }
 
 #[test]
-fn embedded_files_of_plain_pdfa4() {
-    let embed = |data: Vec<u8>| {
-        write(PdfaLevel::A4, |doc, _| {
+fn embedded_files_that_are_pdfa() {
+    let embed_in = |level: PdfaLevel, data: Vec<u8>| {
+        write(level, |doc, _| {
             let file = doc.add_file(
                 &AttachedFile::embedded("a.pdf", data)
                     .with_media_type("application/pdf")
@@ -225,7 +227,18 @@ fn embedded_files_of_plain_pdfa4() {
             doc.attach_file("a.pdf", file)
         })
     };
+    let embed = |data| embed_in(PdfaLevel::A4, data);
     let inner = write(PdfaLevel::A4, |_, _| Ok(())).unwrap();
+    for level in [PdfaLevel::A2b, PdfaLevel::A2u] {
+        let older = write(level, |_, _| Ok(())).unwrap();
+        embed(older.clone()).unwrap();
+        let nested = embed_in(PdfaLevel::A2b, older).unwrap();
+        embed_in(PdfaLevel::A2b, nested).unwrap();
+        let newer = write(PdfaLevel::A3b, |_, _| Ok(())).unwrap();
+        for other in [b"text".to_vec(), inner.clone(), newer] {
+            assert!(embed_in(level, other).unwrap_err().contains("PDF/A-2 only permits"));
+        }
+    }
     let nested = embed(inner.clone()).unwrap();
     embed(nested).unwrap();
     assert!(embed(b"text".to_vec()).unwrap_err().contains("only PDF/A-4f permits"));
@@ -268,7 +281,16 @@ static CASES: AtomicUsize = AtomicUsize::new(0);
 
 /// The messages after replacements in the objects.
 fn check(level: PdfaLevel, changes: &[(&str, &str)]) -> Vec<String> {
-    check_bytes(level, build(level, changes))
+    let messages = check_bytes(level, build(level, changes));
+    // PDF/A-2 has the same rules as PDF/A-3, except for embedded files.
+    let is_different =
+        |text: &str| ["EF", "AF", "Filespec", "xml", "pdfaid"].iter().any(|word| text.contains(word)) || text == ">3<";
+    if level == PdfaLevel::A3b && !changes.iter().any(|(from, to)| is_different(from) || is_different(to)) {
+        let level = PdfaLevel::A2b;
+        let other = check_bytes(level, build(level, &[changes, &[NO_EMBEDDED]].concat()));
+        assert_eq!(messages, other.iter().map(|m| m.replace("PDF/A-2", "PDF/A-3")).collect::<Vec<_>>());
+    }
+    messages
 }
 
 fn check_bytes(level: PdfaLevel, bytes: Vec<u8>) -> Vec<String> {
@@ -856,7 +878,9 @@ fn claims_are_read() {
     assert_eq!(claim("3", "A"), Some(PdfaLevel::A3u));
     assert_eq!(claim("4", "F"), Some(PdfaLevel::A4f));
     assert_eq!(claim("4", "B"), None);
-    assert_eq!(claim("2", "B"), None);
+    assert_eq!(claim("2", "B"), Some(PdfaLevel::A2b));
+    assert_eq!(claim("2", "A"), Some(PdfaLevel::A2u));
+    assert_eq!(claim("1", "B"), None);
 }
 
 // ---- Changes of files that the builder has written ----
@@ -987,7 +1011,7 @@ fn signatures() {
         let mut damaged = signed;
         damaged[at..at + 4].copy_from_slice(b"0000");
         let messages = check_bytes(level, damaged);
-        assert_eq!(messages.iter().any(|m| m.contains("signatures: the signature")), level.part() == 3, "{messages:?}");
+        assert_eq!(messages.iter().any(|m| m.contains("signatures: the signature")), level.part() < 4, "{messages:?}");
     }
 }
 

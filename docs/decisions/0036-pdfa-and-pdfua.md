@@ -39,3 +39,7 @@ and for all examples. Locally about 300 files of other programs were compared, t
 
 Found on the way: unused codes of `WinAnsiEncoding` are bullets (Annex D.2), and a predefined CMap shall belong to the
 character collection of the font (9.7.6.2).
+
+**PDF/A-2** (levels 2b and 2u) came later, because some archives demand it. The rules are those of part 3, except that
+embedded files must be PDF/A files themselves, and that there is no `AFRelationship`. Telchar checks embedded files as far as it knows their
+part. Electronic invoices need part 3 and are refused.

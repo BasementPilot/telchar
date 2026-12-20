@@ -1,6 +1,6 @@
 """Compares the text of form fields with shaped text on pages (development
-tool), for scripts whose letters join or change places and for text of both
-directions.
+tool), for scripts whose letters join or change places, for text of both
+directions, and for emoji.
 
 Run from the repository root after
 `cargo build --release -p telchar-document --example form_lines --example shaped_lines`:
@@ -37,10 +37,12 @@ MIXED = [
 ]
 # Fields do not kern text that needs no rules.
 KERNED = [text for text in shaping.LATIN if "Việt" not in text]
+# With colours of their own: alone, with a selector, and sequences.
+EMOJI = ["A😀 🎉B", "❤️ ❤ ☺ ☺️ 1️⃣", "👍🏽 👩‍👩‍👧 👨‍👩‍👧‍👦 🧑🏿‍🚀 👩🏽‍❤️‍👨🏻 🏳️‍🌈"]
 JOBS = [("arial.ttf", shaping.ARABIC, MIXED), ("segoeui.ttf", shaping.ARABIC + shaping.HEBREW, MIXED), ("tahoma.ttf", shaping.THAI, MIXED),
         ("times.ttf", shaping.HEBREW + KERNED, []), ("LeelawUI.ttf", shaping.SYLLABLES["KHMER"] + shaping.LAO, []),
         ("mmrtext.ttf", shaping.SYLLABLES["MYANMAR"], []), ("javatext.ttf", shaping.SYLLABLES["JAVANESE"], []),
-        ("himalaya.ttf", shaping.SYLLABLES["TIBETAN"], [])]
+        ("himalaya.ttf", shaping.SYLLABLES["TIBETAN"], []), ("seguiemj.ttf", EMOJI, [])]
 
 
 def pictures(path, bake):

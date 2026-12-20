@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" font-family="Inter" font-size="20">
+  <defs>
+    <linearGradient id="g"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue" stop-opacity=".3"/></linearGradient>
+    <pattern id="p" width="8" height="8" patternUnits="userSpaceOnUse"><path d="M0 0h4v4h-4z" fill="purple"/></pattern>
+    <clipPath id="c"><circle cx="30" cy="30" r="22"/></clipPath>
+    <filter id="drop"><feDropShadow dx="2" dy="3" stdDeviation="1.5" flood-color="navy" flood-opacity=".7"/></filter>
+    <filter id="figma" x="0" y="0" width="1.4" height="1.4" color-interpolation-filters="sRGB">
+      <feFlood flood-opacity="0" result="none"/>
+      <feColorMatrix in="SourceAlpha" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0" result="hard"/>
+      <feOffset dy="3"/><feGaussianBlur stdDeviation="2"/><feComposite in2="hard" operator="out"/>
+      <feColorMatrix values="0 0 0 0 0.8 0 0 0 0 0.2 0 0 0 0 0 0 0 0 .6 0"/>
+      <feBlend in2="none" result="shadow"/><feBlend in="SourceGraphic" in2="shadow" result="shape"/>
+      <feColorMatrix in="SourceAlpha" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0" result="hard"/>
+      <feOffset dx="2" dy="2"/><feGaussianBlur stdDeviation="1"/>
+      <feComposite in2="hard" operator="arithmetic" k2="-1" k3="1"/>
+      <feColorMatrix values="0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .9 0"/><feBlend in2="shape"/>
+    </filter>
+    <filter id="soft" x="-.3" y="-.3" width="1.6" height="1.6"><feGaussianBlur stdDeviation="3 1"/></filter>
+    <filter id="thick"><feMorphology operator="dilate" radius="1.5"/><feComponentTransfer>
+      <feFuncA type="linear" slope=".5"/><feFuncR type="table" tableValues="1 0"/></feComponentTransfer>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <filter id="thin"><feMorphology radius="2"/></filter>
+    <filter id="part" filterUnits="userSpaceOnUse" x="100" y="100" width="40" height="30">
+      <feFlood x="105" y="105" width="20" height="20" flood-color="gold" result="f"/>
+      <feBlend mode="multiply" in="SourceGraphic" in2="f"/></filter>
+    <filter id="gray"><feColorMatrix type="saturate" values="0"/></filter>
+  </defs>
+  <text x="10" y="25" filter="url(#drop)" fill="teal">Shadow</text>
+  <g transform="translate(90 5) rotate(10)" style="filter:drop-shadow(3px 0 1px rgba(255 0 0 / .8))"><rect width="30" height="15" fill="gold"/><circle cx="35" cy="10" r="8" fill="url(#g)"/></g>
+  <rect x="150" y="8" width="36" height="24" rx="5" fill="orange" filter="url(#figma)"/>
+  <g clip-path="url(#c)" transform="translate(0 30)"><rect x="10" y="10" width="40" height="40" fill="url(#p)" filter="url(#soft)"/></g>
+  <path d="M70 50q20 30 40 0" fill="none" stroke="green" stroke-width="3" filter="url(#thick)"/>
+  <path d="M130 50h20l10 25h-40z" fill="url(#g)" stroke="black" stroke-width="3" filter="url(#thin)"/>
+  <g filter="url(#soft)" opacity=".6"><rect x="165" y="50" width="20" height="20" fill="red"/><rect x="170" y="60" width="20" height="20" fill="blue" opacity=".5"/></g>
+  <circle cx="120" cy="115" r="12" fill="#39c" filter="url(#part)"/>
+  <g style="filter:grayscale(50%) brightness(1.2)"><rect x="10" y="100" width="30" height="20" fill="red"/><rect x="40" y="100" width="30" height="20" fill="#2a6"/></g>
+  <g style="filter:hue-rotate(90deg) invert(20%)"><rect x="10" y="125" width="30" height="20" fill="red"/><rect x="40" y="125" width="30" height="20" fill="#2a6"/></g>
+  <g filter="url(#gray)"><rect x="150" y="100" width="20" height="30" fill="red"/><rect x="170" y="100" width="20" height="30" fill="#2a6"/></g>
+  <g style="filter:drop-shadow(2px 2px 1px)" color="blue"><g transform="translate(10 155) scale(2 1)" filter="url(#drop)"><rect width="20" height="20" fill="pink"/></g></g>
+  <text x="70" y="185" style="filter:blur(1px)" font-size="30">Blur</text>
+  <g filter="url(#drop)" mask="none"><path d="M150 150h30v30h-30z" fill="none" stroke="crimson" stroke-width="4" stroke-dasharray="6 3"/></g>
+</svg>

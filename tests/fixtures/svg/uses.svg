@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 200 200"><defs><g id="a"><rect width="30" height="30"/><circle r="10" fill="white" stroke="currentColor"/></g>
+<symbol id="s" viewBox="0 0 10 10"><circle cx="5" cy="5" r="6"/></symbol><svg id="v" viewBox="0 0 10 20" width="20" height="20"><rect width="10" height="20"/></svg></defs>
+<use href="#a" x="20" y="20" fill="red" color="blue"/><use xlink:href="#a" transform="translate(80 20) rotate(45)" fill="green"/>
+<use href="#s" x="120" y="10" width="60" height="40" fill="purple"/><use href="#v" x="10" y="80"/><use href="#v" x="40" y="80" width="60" height="60" fill="teal"/>
+<svg x="110" y="80" width="80" height="50" viewBox="0 0 20 20" preserveAspectRatio="xMaxYMin slice"><rect width="20" height="20" fill="#fc0"/><circle cx="18" cy="5" r="8" fill="#03f"/></svg>
+<svg x="50%" y="75%" width="25%" height="20%"><rect width="50%" height="100%" fill="#0a6"/></svg>
+<switch><foreignObject requiredExtensions="none" width="10" height="10"/><rect x="10" y="150" width="40" height="40" fill="brown"/><rect width="200" height="200"/></switch>
+<g display="none"><rect width="200" height="200"/></g><rect visibility="hidden" width="200" height="200"/></svg>

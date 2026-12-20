@@ -6,6 +6,8 @@ in the folder `crates/telchar/examples` of the repository, one for each area.
 - [How a document is made](#how-a-document-is-made)
 - [Text](#text)
 - [Drawing and images](#drawing-and-images)
+- [Shadows and glow](#shadows-and-glow)
+- [Barcodes](#barcodes)
 - [Title, language and other metadata](#title-language-and-other-metadata)
 - [Accessible files](#accessible-files)
 - [Reading files](#reading-files)
@@ -155,6 +157,10 @@ Each emoji is in the file once, however often it is shown. A font that is made
 of pictures or of many gradients can still make a file large;
 [`Document::optimize`](crate::document::Document::optimize) reduces it.
 
+In form fields, emoji have colours if they are among the characters that are
+given to [`add_field_font_with`](crate::document::DocumentBuilder::add_field_font_with).
+Other programs that fill in the form show their outlines.
+
 # Text of both directions
 
 Text with Arabic or Hebrew and also Latin letters or numbers consists of runs.
@@ -178,7 +184,7 @@ assert_eq!(order, ["PDF, ", "123", "אבג "]);
 operators of PDF for paths, colours and the graphics state. `save` and
 `restore` limit how far a change reaches.
 
-PNG, JPEG, JPEG 2000, JBIG2, TIFF, GIF and BMP files are read by
+PNG, JPEG, JPEG 2000, JBIG2, WebP, TIFF, GIF and BMP files are read by
 [`ImageSource`](crate::document::ImageSource). An image is added once and can
 then be drawn any number of times:
 
@@ -219,12 +225,56 @@ std::fs::write("scan.pdf", doc.finish()?)?;
 # }
 ```
 
+SVG images stay paths and text. Give them fonts if they have text
+(`SvgImage::font` and `default_font`):
+
+```
+use telchar::document::{DocumentBuilder, PageBuilder, Rect, SvgImage};
+
+let logo = SvgImage::parse(br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20">
+    <circle cx="10" cy="10" r="9" fill="teal"/>
+</svg>"#)?;
+let mut doc = DocumentBuilder::new();
+let id = doc.add_svg(&logo)?;
+let mut page = PageBuilder::new(Rect::a4());
+let (width, height) = logo.size();
+page.draw_image(id, 72.0, 700.0, 200.0, 200.0 * height / width);
+# doc.add_page(page)?;
+# Ok::<(), telchar::Error>(())
+```
+
+# Shadows and glow
+
+PDF has no soft shadows. Telchar calculates them as pictures, and draws what
+throws them as text or paths. The shadow comes first:
+
+```
+use telchar::document::{DeviceColor, DocumentBuilder, FillRule, PageBuilder, Rect, Shadow, Silhouette};
+
+let mut doc = DocumentBuilder::new();
+let mut page = PageBuilder::new(Rect::a4());
+let mut card = Silhouette::new();
+card.rectangle(Rect::new(72.0, 600.0, 272.0, 700.0));
+// 2 points to the right, 3 down, and 8 points soft.
+let shadow = doc.add_shadow(&card, &Shadow::new((2.0, -3.0), 8.0).with_opacity(0.4))?;
+page.draw_soft_image(shadow.as_ref());
+page.content().fill_rgb(1.0, 1.0, 1.0).rect(72.0, 600.0, 200.0, 100.0).fill(FillRule::NonZero);
+// Light on all sides.
+let glow = doc.add_shadow(&card, &Shadow::glow(DeviceColor::Rgb(1.0, 0.8, 0.2), 10.0))?;
+# let _ = glow;
+# doc.add_page(page)?;
+# Ok::<(), telchar::Error>(())
+```
+
+The example `shadows.rs` has shadows of text and pictures, inner shadows and
+soft edges.
+
 Spot colours, ICC profiles, gradients, patterns and transparency are in the
 examples `color.rs` and `graphics.rs`, printing with CMYK in `pdfx4.rs`.
 
 # Barcodes
 
-QR codes, Data Matrix codes and bars are drawn as areas, sharp in any size, in
+QR codes, Data Matrix, PDF417 and Aztec codes and bars are drawn as areas, sharp in any size, in
 the current fill colour:
 
 ```
@@ -261,12 +311,15 @@ assert_eq!(code.text(), "4006381333931");
 - The text below the bars is yours to draw: `text` has it, with its check digit.
 - In accessible files, a code is a `Figure` with an alternative text that says
   what is in it.
-- The content is yours as well: Telchar does not check whether a code for a
-  transfer or a parcel follows the rules for those. For transfers, set
-  `mark_utf8` to `false`.
+- For SEPA transfers (GiroCode), use
+  [`CreditTransfer`](crate::barcodes::CreditTransfer), for Swiss QR-bills
+  [`SwissPayment`](crate::barcodes::SwissPayment) with
+  [`draw_swiss_payment`](crate::document::PageBuilder::draw_swiss_payment). They check
+  account numbers, references and amounts. Other contents, such as those for
+  parcels, are yours, and nobody checks them.
 
-The example `barcodes.rs` has all kinds, among them a bank transfer (EPC, also
-known as GiroCode), and QR codes in colours with a logo.
+The example `barcodes.rs` has all kinds, among them a bank transfer and QR codes
+in colours with a logo, and `swiss_bill.rs` a Swiss QR-bill.
 
 # Title, language and other metadata
 
@@ -534,6 +587,7 @@ a smart card or a service. `Document::verify_signatures` says whether a
 signature is valid, whether its certificate is trusted, and what was changed
 afterwards. Telchar never opens network connections: the application fetches
 time-stamps and revocation lists. The example `signatures.rs` shows all of it.
+On the command line, `telchar sign` does the same with a key from a file.
 
 # Pictures of pages
 

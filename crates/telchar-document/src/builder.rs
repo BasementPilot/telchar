@@ -878,6 +878,11 @@ impl DocumentBuilder {
         FontId(self.fonts.len() - 1)
     }
 
+    /// Whether glyphs with colours of their own are shown with them.
+    pub(crate) fn shows_colors(&self, font: FontId) -> Result<bool> {
+        Ok(matches!(self.font_entry(font)?, FontEntry::Program(entry) if entry.color.is_some()))
+    }
+
     fn font_entry(&self, font: FontId) -> Result<&FontEntry> {
         self.fonts.get(font.0).ok_or_else(|| unknown_font(font))
     }
@@ -957,8 +962,9 @@ impl DocumentBuilder {
     /// The colours come from the tables `COLR`, `sbix` and `CBDT` of the font,
     /// and are written as a Type 3 font with device colours (RGB).
     /// [`PageBuilder::draw_text`], [`PageBuilder::draw_vertical_text`] and
-    /// [`PageBuilder::draw_shaped_text`] show them, and the same of forms; form
-    /// fields and [`ContentBuilder::show`] show the outlines.
+    /// [`PageBuilder::draw_shaped_text`] show them, and the same of forms, and the
+    /// fonts of form fields that are added afterwards; [`ContentBuilder::show`]
+    /// shows the outlines.
     pub fn set_color_glyphs(&mut self, font: FontId, colors: bool) -> Result<()> {
         match self.fonts.get_mut(font.0).ok_or_else(|| unknown_font(font))? {
             FontEntry::Program(entry) => entry.set_color(colors),
@@ -1497,7 +1503,7 @@ impl DocumentBuilder {
         {
             info.get_or_insert_default().set("Trapped", Object::name(trapped.name()));
         }
-        if let Some(info) = info.filter(|_| self.pdfa.is_none_or(|level| level.part() == 3)) {
+        if let Some(info) = info.filter(|_| self.pdfa.is_none_or(|level| level.is_old())) {
             self.set_info(info);
         }
         Ok(())

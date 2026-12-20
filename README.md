@@ -25,9 +25,9 @@ dependencies**.
 
 | Area | |
 |---|---|
-| Writing | Text in TrueType, OpenType, variable and web fonts as subsets, also Arabic, Hindi, Thai, Khmer and other scripts with rules of their own, emoji in colour, vector graphics, images, QR codes and barcodes, colour management, transparency, forms, annotations, attachments, layers |
+| Writing | Text in TrueType, OpenType, variable and web fonts as subsets, also Arabic, Hindi, Thai, Khmer and other scripts with rules of their own, emoji in colour, vector graphics, images, also SVG, soft shadows, QR codes and barcodes, codes for payments, colour management, transparency, forms, annotations, attachments, layers |
 | Accessibility | Tagged PDF, checks for PDF/UA-1, PDF/UA-2 and Well-Tagged PDF |
-| Archiving and invoices | PDF/A-3 and PDF/A-4, also from existing files, ZUGFeRD and Factur-X |
+| Archiving and invoices | PDF/A-2, PDF/A-3 and PDF/A-4, also from existing files, ZUGFeRD and Factur-X |
 | Print | PDF/X-4, CMYK, spot colours, overprinting, output intents |
 | Reading | Text with positions, metadata, structure, forms, repair of damaged files |
 | Changing | Merging, splitting, making smaller, filling in forms, annotating, exchanging form data (FDF, XFDF), redacting |
@@ -113,6 +113,7 @@ telchar pdfa file.pdf
 telchar render file.pdf --page 2 --dpi 150 --output page.png
 telchar fill form.pdf "Name=Mia Muster" --output filled.pdf
 telchar assemble a.pdf=1-3 b.pdf --output merged.pdf
+telchar sign contract.pdf --key my-key.p12 --output signed.pdf
 telchar signatures signed.pdf --trust certificates.pem
 telchar repair damaged.pdf --output repaired.pdf
 ```
@@ -129,8 +130,8 @@ codes: 0 if all is well, 1 if problems were found, 2 for errors.
 | `telchar-document` | Documents, pages, text, graphics, forms, tags, signatures, checks |
 | `telchar-render` | Pictures of pages |
 | `telchar-fonts` | Font engine: parsing, metrics, shaping, subsetting |
-| `telchar-images` | PNG, JPEG, TIFF, GIF and BMP |
-| `telchar-barcodes` | QR codes, Data Matrix and barcodes |
+| `telchar-images` | PNG, JPEG, WebP, TIFF, GIF and BMP |
+| `telchar-barcodes` | QR codes, Data Matrix, PDF417, Aztec and barcodes |
 | `telchar-filters` | Compression and image filters |
 | `telchar-file` | File structure, encryption, linearization, repair |
 | `telchar-syntax` | Objects, lexer, parser, serializer |
@@ -159,7 +160,7 @@ Telchar is licensed under either of
 - Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
 - MIT license ([LICENSE-MIT](LICENSE-MIT))
 
-at your option. Some files are generated from data of Unicode, Inc. and Adobe,
+at your option. Some files are generated from data of Unicode, Inc., Adobe and others,
 whose notices are in [THIRD-PARTY.md](THIRD-PARTY.md).
 
 Unless you explicitly state otherwise, any contribution intentionally submitted
