@@ -12,6 +12,7 @@ use crate::subset::assemble;
 use crate::type1;
 use crate::variation::{self, Axis, NamedInstance, Store, Tables};
 use crate::vertical::Vertical;
+use crate::web_font::{self, Unpacked};
 use std::collections::BTreeMap;
 use telchar_syntax::{Error, Result};
 
@@ -158,13 +159,19 @@ impl FontMetrics {
 
 impl Font {
     /// Parses a font program: TrueType or OpenType (sfnt version 0x00010000,
-    /// 'true' or 'OTTO'), CFF, or Type 1 (PFB or PFA).
+    /// 'true' or 'OTTO'), CFF, Type 1 (PFB or PFA), or a web font (WOFF or
+    /// WOFF2), which is unpacked.
     ///
     /// Variable fonts have the default values of their axes; see
     /// [`Font::instance`] for others.
     /// Font collections ('ttcf') need an index via [`Font::from_collection`].
     pub fn parse(data: impl Into<Vec<u8>>) -> Result<Self> {
-        let data = data.into();
+        let mut data = data.into();
+        match web_font::unpack(&data, None)? {
+            Some(Unpacked::Font(font)) => data = font,
+            Some(Unpacked::Collection) => return Err(font_error("font collection: use Font::from_collection")),
+            None => {}
+        }
         if type1::is_type1(&data) {
             let converted = type1::convert(&data)?;
             return Self::from_cff(converted.cff, Some(converted.encoding));
@@ -360,9 +367,20 @@ impl Font {
         cff2::convert(data, coordinates, "Instance", self.metrics.units_per_em, &advances)
     }
 
-    /// Parses font `index` of a TrueType collection ('ttcf').
+    /// Whether a file has several fonts, which [`Font::from_collection`] reads.
+    #[must_use]
+    pub fn is_collection(data: &[u8]) -> bool {
+        data.starts_with(b"ttcf") || data.starts_with(b"wOF2ttcf")
+    }
+
+    /// Parses font `index` of a TrueType collection ('ttcf'), also as WOFF2.
     pub fn from_collection(data: impl Into<Vec<u8>>, index: usize) -> Result<Self> {
         let data = data.into();
+        if data.starts_with(b"wOF2ttcf")
+            && let Some(Unpacked::Font(font)) = web_font::unpack(&data, Some(index))?
+        {
+            return Self::parse_at(font, 0);
+        }
         let mut r = Reader::new(&data);
         if r.u32()? != 0x7474_6366 {
             return Err(font_error("not a font collection"));

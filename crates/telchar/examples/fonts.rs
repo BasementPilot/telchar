@@ -43,7 +43,7 @@ fn main() -> telchar::Result<()> {
     doc.set_kerning(false);
     if let [font, text, out] = args.as_slice() {
         let data = std::fs::read(font)?;
-        let font = if data.starts_with(b"ttcf") { Font::from_collection(data, 0)? } else { Font::parse(data)? };
+        let font = if Font::is_collection(&data) { Font::from_collection(data, 0)? } else { Font::parse(data)? };
         let font = doc.add_parsed_font(font)?;
         let mut page = PageBuilder::new(Rect::from_size(420.0, 400.0));
         sample(&mut page, &mut doc, font, text)?;

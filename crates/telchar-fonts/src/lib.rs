@@ -1,7 +1,7 @@
 //! Telchar's native font engine: TrueType, OpenType (glyf, CFF and CFF2),
-//! variable, CFF and Type 1 fonts; metrics, character-to-glyph mapping,
+//! variable, CFF and Type 1 fonts, web fonts (WOFF, WOFF2); metrics, character-to-glyph mapping,
 //! embedding permissions and subsetting, with no external dependencies
-//! (ADR 0001, 0031).
+//! (ADR 0001, 0031, 0054).
 //!
 //! ```no_run
 //! use telchar_fonts::Font;
@@ -36,6 +36,7 @@ mod syllabic;
 mod type1;
 mod variation;
 mod vertical;
+mod web_font;
 
 pub use cff::Cff;
 pub use embedded::{EmbeddedOutlines, EmbeddedProgram};

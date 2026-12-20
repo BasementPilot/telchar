@@ -397,7 +397,8 @@ std::fs::write("small.pdf", &result.pdf)?;
 an archive. It repairs what has one certain meaning and removes what PDF/A
 forbids, such as scripts. `changes` lists both. There is only a new file if it
 follows all the rules that Telchar can check; otherwise `problems` says what has
-to be solved, often fonts that are not embedded. Give font files for them with
+to be solved, often fonts that are not embedded. Give font files for them (TrueType,
+OpenType, Type 1, WOFF or WOFF2) with
 [`font` and `font_for`](crate::document::PdfaOptions::font_for):
 
 ```no_run

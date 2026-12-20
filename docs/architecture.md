@@ -32,7 +32,7 @@ telchar-file         7.5, 7.6,  header, xref table, trailer, PdfFile reader,
                                 byte ranges and MACs, linearization (Annex F),
                                 check_file, repair of damaged files
 telchar-filters      7.4        ASCIIHex, ASCII85, LZW, Flate, RunLength,
-      ^                         predictors, pipelines, DecodeLimits
+      ^                         predictors, pipelines, DecodeLimits, Brotli
 telchar-fonts        9          TrueType, CFF and Type 1 fonts, metrics, shaping,
       ^                         permissions, subsetting
 telchar-images       8.9        PNG, GIF, BMP, TIFF, JPEG inspection, samples
@@ -58,7 +58,7 @@ telchar-cli          binary     info / check / wtpdf / pdfx / tags / pages /
 ```
 
 `telchar-fonts` (clause 9) depends only on `telchar-syntax` for errors and
-is usable on its own; `telchar-document` turns its subsets into Type 0 /
+on `telchar-filters` for unpacking web fonts, and is usable without PDF; `telchar-document` turns its subsets into Type 0 /
 CIDFontType2 fonts. `telchar-images` supplies samples;
 `telchar-document` writes them as image XObjects in any colour space.
 

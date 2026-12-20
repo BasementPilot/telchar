@@ -2,6 +2,7 @@
 //! ASCIIHexDecode, ASCII85Decode, LZWDecode, FlateDecode (RFC 1950/1951
 //! inflate and deflate), RunLengthDecode and the TIFF/PNG predictors, and for
 //! images CCITTFaxDecode, JBIG2Decode, DCTDecode (JPEG) and JPXDecode (JPEG 2000).
+//! [`decode_brotli`] is for web fonts; PDF has no filter for it.
 //!
 //! ```
 //! use telchar_filters::{DecodeLimits, decode_stream, flate_stream};
@@ -16,6 +17,7 @@
 
 pub mod ascii;
 mod bits;
+pub mod brotli;
 pub mod ccitt;
 mod ccitt_tables;
 pub mod chain;
@@ -31,6 +33,7 @@ pub mod predictor;
 pub mod run_length;
 
 pub use ascii::{decode_ascii_hex, decode_ascii85, encode_ascii_hex, encode_ascii85};
+pub use brotli::decode_brotli;
 pub use ccitt::{CcittParams, decode_ccitt, encode_ccitt};
 pub use chain::{
     DecodeLimits, FilterSpec, decode_damaged_data, decode_data, decode_stream, filter_pipeline, flate_stream,

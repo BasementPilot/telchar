@@ -175,6 +175,11 @@ Variation selectors, Korean from single letters, Syriac, the other scripts of th
 vertical text (`tools/verify_syllables.py`). Emoji are drawn in colour with Type 3 fonts
 (`tools/verify_color_glyphs.py`).
 
+### Done: M65, web fonts (ADR 0054)
+
+`Font::parse` unpacks WOFF and WOFF2 files, with a Brotli decoder of its own (`tools/make_brotli_data.py --check`,
+`tools/verify_web_fonts.py`).
+
 ### Done: audit with damaged and foreign files (ADR 0002, addendum)
 
 307 files of other programs went through all commands and were compared with MuPDF, PDFium and pdfminer; millions of
@@ -210,7 +215,7 @@ could not was the source of these milestones. Its code is under the LGPL and MPL
 only with the public API). It led to `justified`, `draw_shaped_text`, `with_tag`, `with_artifact`, texts in forms and
 hyphens for fonts without them. Breaking lines and pages stays the work of the application or of a layout library.
 
-Without a date: PDF/X-6; Brotli and encryption for recipients with ML-KEM, both
+Without a date: PDF/X-6; Brotli as a filter and encryption for recipients with ML-KEM, both
 outside of ISO 32000-2. Tables, page layout and HTML belong to a layout engine.
 
 ### Left out on purpose

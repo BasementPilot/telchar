@@ -255,7 +255,7 @@ fn with_font(mut options: PdfaOptions, font: &str) -> telchar::Result<PdfaOption
         return Ok(options.font_for(name, Font::parse(std::fs::read(path)?)?));
     }
     let data = std::fs::read(font)?;
-    if !data.starts_with(b"ttcf") {
+    if !Font::is_collection(&data) {
         return Ok(options.font(Font::parse(data)?));
     }
     // All fonts of a collection.

@@ -25,7 +25,7 @@ dependencies**.
 
 | Area | |
 |---|---|
-| Writing | Text in TrueType, OpenType and variable fonts as subsets, also Arabic, Hindi, Thai, Khmer and other scripts with rules of their own, emoji in colour, vector graphics, images, QR codes and barcodes, colour management, transparency, forms, annotations, attachments, layers |
+| Writing | Text in TrueType, OpenType, variable and web fonts as subsets, also Arabic, Hindi, Thai, Khmer and other scripts with rules of their own, emoji in colour, vector graphics, images, QR codes and barcodes, colour management, transparency, forms, annotations, attachments, layers |
 | Accessibility | Tagged PDF, checks for PDF/UA-1, PDF/UA-2 and Well-Tagged PDF |
 | Archiving and invoices | PDF/A-3 and PDF/A-4, also from existing files, ZUGFeRD and Factur-X |
 | Print | PDF/X-4, CMYK, spot colours, overprinting, output intents |

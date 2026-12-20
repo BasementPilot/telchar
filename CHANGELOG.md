@@ -40,6 +40,10 @@ What users of Telchar notice. The format is that of
   and in files for archives. `DocumentBuilder::set_color_glyphs` turns this off.
   `Font::color_glyph` in `telchar-fonts` tells how such a glyph is painted. Form
   fields show emoji in one colour.
+- Web fonts (WOFF and WOFF2) can be used like other font files, everywhere where a
+  font is given, also on the command line. `Font::is_collection` tells whether a
+  file has several fonts.
+- `decode_brotli` in `telchar-filters`.
 - Variation selectors choose the form of a character, such as emoji or text, and
   old forms of Chinese characters.
 - Syriac, Korean written as single letters, Mongolian, N'Ko, Adlam and many rare

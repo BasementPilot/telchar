@@ -69,6 +69,7 @@ dependencies = [
 name = "telchar-fonts"
 version = "0.3.0"
 dependencies = [
+ "telchar-filters",
  "telchar-syntax",
 ]
 

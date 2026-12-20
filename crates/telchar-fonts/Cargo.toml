@@ -12,6 +12,7 @@ keywords = ["font", "truetype", "opentype", "cff", "subset"]
 categories = ["text-processing", "parser-implementations"]
 
 [dependencies]
+telchar-filters.workspace = true
 telchar-syntax.workspace = true
 
 [lints]

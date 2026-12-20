@@ -25,6 +25,12 @@ Copyright (c) 1991-2026 Unicode, Inc. Unicode License V3:
 - `crates/telchar-fonts/src/glyph_names.txt`, from the Adobe Glyph List and the
   Adobe Glyph List For New Fonts. BSD 3-Clause License, at the beginning of the file
 
+## Dictionary of Brotli
+
+- `crates/telchar-filters/src/brotli_dictionary.bin`, and the transformations in
+  `crates/telchar-filters/src/brotli.rs`, from RFC 7932. BSD 3-Clause License:
+  [LICENSE-DATA.md](crates/telchar-filters/LICENSE-DATA.md)
+
 ## Facts from standards
 
 Some tables contain values that standards define, for example the codes of fax

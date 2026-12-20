@@ -73,3 +73,4 @@ clause-level status.
 | M62 | Embedding missing fonts from given files for PDF/A | 9.9, ISO 19005 | Done (ADR 0051) |
 | M63 | Variation selectors, Korean from single letters, Syriac, rare scripts, marks in vertical text | 9.4, 9.7.4.3 | Done (ADR 0052) |
 | M64 | Glyphs with colours (emoji) | 9.6.4 | Done (ADR 0053); `SVG ` only as outlines |
+| M65 | Web fonts (WOFF, WOFF2) as font files | 9.9 | Done (ADR 0054) |
