@@ -108,9 +108,11 @@ fn break_lines(
 ```
 
 The example `letter.rs` also justifies lines, hyphenates words and continues a
-table on further pages. Ligatures, small capitals, joined scripts such as
-Arabic, scripts in which letters change places, such as Devanagari and Khmer, and letters with accents or vowel signs of their own need
-[`shape_with`](crate::document::DocumentBuilder::shape_with):
+table on further pages. Scripts with rules of their own, such as Arabic,
+Devanagari and Khmer, and letters with accents that the font has to place are
+shown correctly by `draw_text`, too. Ligatures, small capitals and other features
+need [`shape_with`](crate::document::DocumentBuilder::shape_with), which also
+tells the places of the glyphs:
 
 ```rust
 use telchar::document::{DocumentBuilder, PageBuilder, Rect};
@@ -126,6 +128,23 @@ let text = doc.shape_with(font, "q\u{323}", &Shaping::default())?;
 page.draw_shaped_text(&mut doc, font, 24.0, 72.0, 700.0, &text)?;
 # Ok(())
 # }
+```
+
+# Text of both directions
+
+Text with Arabic or Hebrew and also Latin letters or numbers consists of runs.
+Their order depends on the whole paragraph, so `draw_text` refuses such text, and
+[`bidi`](crate::fonts::bidi) tells the order for each line. Form fields do this
+themselves:
+
+```
+use telchar::fonts::bidi::{Directions, runs};
+
+let line = "PDF, אבג 123";
+let order: Vec<&str> = runs(line, &Directions::new(line).levels()).into_iter().map(|run| &line[run.text]).collect();
+// From left to right: shape each run with `shape_with`, and draw it after the
+// one before.
+assert_eq!(order, ["PDF, ", "123", "אבג "]);
 ```
 
 # Drawing and images

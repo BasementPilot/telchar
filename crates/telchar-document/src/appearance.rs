@@ -7,6 +7,7 @@ use crate::field_font::TextFont;
 use crate::geometry::{Matrix, Rect, numbers};
 use crate::rich_text::RichText;
 use crate::structure::err;
+use telchar_fonts::bidi::{Directions, visual_order};
 use telchar_syntax::{Dictionary, Error, Name, Object, Result, write_object};
 
 /// A colour in a device colour space, for the colours of form fields
@@ -390,6 +391,15 @@ impl DefaultAppearance {
                     content.text_matrix(Matrix { a: number(a), b: number(b), c: number(c), d: number(d), e: x, f: y });
                     positioned = true;
                 }
+                // The place of glyphs that the font moves depends on these.
+                (operator @ (b"Tc" | b"Tw" | b"Ts"), [value]) => {
+                    let value = value.as_number().unwrap_or(0.0);
+                    match operator {
+                        b"Tc" => content.character_spacing(value),
+                        b"Tw" => content.word_spacing(value),
+                        _ => content.text_rise(value),
+                    };
+                }
                 // The position is determined here.
                 (b"Td" | b"TD" | b"T*", _) => {}
                 (operator, operands) => {
@@ -448,6 +458,44 @@ fn one_line(text: &str) -> String {
     text.replace("\r\n", " ").chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
 }
 
+/// A line as it is shown.
+struct Line {
+    x: f64,
+    y: f64,
+    text: String,
+    /// The direction of each character, if the line is a part of a
+    /// paragraph with both directions.
+    levels: Option<Vec<u8>>,
+}
+
+/// A paragraph that is broken into lines.
+struct Paragraph {
+    text: String,
+    /// `None` if all of it runs from left to right.
+    directions: Option<Directions>,
+    /// The parts that stay together: how many characters and bytes they have,
+    /// and their widths for font size 1.
+    clusters: Vec<(usize, usize, f64)>,
+}
+
+/// A part of a paragraph that fits into a line.
+struct Broken<'p> {
+    paragraph: &'p Paragraph,
+    bytes: std::ops::Range<usize>,
+    /// The number of the first character.
+    first: usize,
+}
+
+impl Broken<'_> {
+    /// The line without spaces at its end.
+    fn to_line(&self, font: &TextFont, start: impl Fn(f64) -> f64, y: f64, size: f64) -> Line {
+        let text = self.paragraph.text.get(self.bytes.clone()).unwrap_or_default().trim_end().to_owned();
+        let count = text.chars().count();
+        let levels = self.paragraph.directions.as_ref().map(|d| d.line(self.first..self.first + count));
+        Line { x: start(font.width(&text) * size), y, text, levels }
+    }
+}
+
 impl VariableText<'_> {
     /// The area for text.
     fn inner(&self) -> Rect {
@@ -461,33 +509,85 @@ impl VariableText<'_> {
         }
     }
 
-    /// Breaks text into lines that fit, between words where possible.
-    fn lines(&self, text: &str, size: f64) -> Vec<String> {
-        let available = self.inner().width() / size;
+    /// Divides text into paragraphs and measures them.
+    fn paragraphs(&self, text: &str) -> Vec<Paragraph> {
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let paragraph = |text: &str| {
+            let text = one_line(text);
+            let directions = (!self.font.is_plain(&text)).then(|| Directions::new(&text));
+            let levels = directions.as_ref().map(Directions::levels).unwrap_or_default();
+            let mut characters = text.chars();
+            let mut clusters = Vec::new();
+            for (count, width) in self.font.clusters(&text, &levels) {
+                clusters.push((count, characters.by_ref().take(count).map(char::len_utf8).sum(), width));
+            }
+            Paragraph { text, directions, clusters }
+        };
+        text.split('\n').map(paragraph).collect()
+    }
+
+    /// Breaks paragraphs into lines that fit, between words where possible.
+    fn lines<'p>(&self, paragraphs: &'p [Paragraph], size: f64) -> Vec<Broken<'p>> {
+        let available = self.inner().width() / size;
         let mut lines = Vec::new();
-        for paragraph in text.split('\n') {
-            let mut line = String::new();
-            let mut width = 0.0;
-            for word in one_line(paragraph).split_inclusive(' ') {
-                // A space at the end of a line may stick out.
-                if width + self.font.width(word.trim_end()) > available && !line.is_empty() {
-                    lines.push(std::mem::take(&mut line));
-                    width = 0.0;
+        for paragraph in paragraphs {
+            let mut line = Broken { paragraph, bytes: 0..0, first: 0 };
+            let (mut width, mut character) = (0.0, 0);
+            let mut rest = paragraph.clusters.as_slice();
+            while !rest.is_empty() {
+                // A word with the space after it, which may stick out at the
+                // end of a line.
+                let mut end = line.bytes.end;
+                let mut length = 0;
+                let mut is_space = false;
+                while let Some((_, bytes, _)) = rest.get(length).filter(|_| !is_space) {
+                    is_space = paragraph.text.get(end..end + bytes) == Some(" ");
+                    end += bytes;
+                    length += 1;
                 }
-                for c in word.chars() {
-                    let w = self.font.width(c.encode_utf8(&mut [0; 4]));
-                    if c != ' ' && width + w > available && !line.is_empty() {
-                        lines.push(std::mem::take(&mut line));
-                        width = 0.0;
+                let (word, after) = rest.split_at(length);
+                rest = after;
+                let own: f64 = word[..length - usize::from(is_space)].iter().map(|cluster| cluster.2).sum();
+                let mut turn = |line: &mut Broken<'p>, width: &mut f64, character: usize| {
+                    let next = Broken { paragraph, bytes: line.bytes.end..line.bytes.end, first: character };
+                    lines.push(std::mem::replace(line, next));
+                    *width = 0.0;
+                };
+                if width + own > available && !line.bytes.is_empty() {
+                    turn(&mut line, &mut width, character);
+                }
+                for (i, &(count, bytes, w)) in word.iter().enumerate() {
+                    let is_last_space = is_space && i + 1 == length;
+                    if !is_last_space && width + w > available && !line.bytes.is_empty() {
+                        turn(&mut line, &mut width, character);
                     }
-                    line.push(c);
+                    line.bytes.end += bytes;
+                    character += count;
                     width += w;
                 }
             }
             lines.push(line);
         }
         lines
+    }
+
+    /// What the cells of a comb contain, from left to right: a letter with its
+    /// marks, or a syllable.
+    fn combed(&self, text: &str) -> Vec<String> {
+        if self.font.is_plain(text) {
+            return text.chars().map(String::from).collect();
+        }
+        let levels = Directions::new(text).levels();
+        let mut characters = text.chars();
+        let mut parts = Vec::new();
+        let mut at = 0;
+        for (count, _) in self.font.clusters(text, &levels) {
+            let part: String = characters.by_ref().take(count).collect();
+            parts.push((part, levels.get(at).copied().unwrap_or(0)));
+            at += count;
+        }
+        let order = visual_order(&parts.iter().map(|part| part.1).collect::<Vec<_>>());
+        order.into_iter().filter_map(|i| parts.get(i)).map(|part| part.0.clone()).collect()
     }
 
     /// The font size: the given one, or the largest one that fits.
@@ -508,7 +608,8 @@ impl VariableText<'_> {
             // Laid out by `RichLayout`.
             Shown::Rich(..) => 12.0,
             Shown::Paragraphs(text) => {
-                let fits = |size: f64| self.lines(text, size).len() as f64 * self.font.line_height() * size;
+                let paragraphs = self.paragraphs(text);
+                let fits = |size: f64| self.lines(&paragraphs, size).len() as f64 * self.font.line_height() * size;
                 let sizes = (0..=32).map(|i| 12.0 - f64::from(i) / 4.0);
                 sizes.into_iter().find(|&size| fits(size) <= inner.height()).unwrap_or(SMALLEST)
             }
@@ -549,25 +650,32 @@ impl VariableText<'_> {
         let slack = 0.01;
         let mut fits = true;
         let mut selected = Vec::new();
-        let mut lines: Vec<(f64, f64, String)> = Vec::new();
+        let mut lines: Vec<Line> = Vec::new();
+        // Text that is too long shows its beginning.
+        let visible = |text: &str, width: f64| {
+            let start = self.start(width);
+            let is_turned =
+                width > inner.width() && !self.font.is_plain(text) && Directions::new(text).is_right_to_left();
+            if is_turned { inner.urx - width } else { start.max(inner.llx) }
+        };
         match shown {
             Shown::Line(text) => {
                 let width = self.font.width(text) * size;
                 fits = width <= inner.width() + slack && leading <= inner.height() + 2.0 + slack;
-                // Text that is too long shows its beginning.
-                lines.push((self.start(width).max(inner.llx), middle, text.clone()));
+                lines.push(Line { x: visible(text, width), y: middle, text: text.clone(), levels: None });
             }
             Shown::Paragraphs(text) => {
-                let broken = self.lines(text, size);
+                let paragraphs = self.paragraphs(text);
+                let broken = self.lines(&paragraphs, size);
                 fits = broken.len() as f64 * leading <= inner.height() + slack;
-                for (i, line) in broken.into_iter().enumerate() {
-                    let width = self.font.width(line.trim_end()) * size;
-                    lines.push((self.start(width), top - i as f64 * leading, line.trim_end().to_owned()));
+                for (i, line) in broken.iter().enumerate() {
+                    lines.push(line.to_line(self.font, |width| self.start(width), top - i as f64 * leading, size));
                 }
             }
             Shown::Rich(..) => return Err(err("rich text has another layout")),
             Shown::Comb(text, cells) => {
-                let count = text.chars().count();
+                let parts = self.combed(text);
+                let count = parts.len();
                 fits = count <= *cells;
                 let free = cells.saturating_sub(count);
                 let first = match self.alignment {
@@ -576,10 +684,9 @@ impl VariableText<'_> {
                     _ => 0,
                 };
                 let cell = self.area.width() / (*cells).max(1) as f64;
-                for (i, c) in text.chars().enumerate() {
-                    let c = c.to_string();
-                    let x = self.area.llx + ((first + i) as f64 + 0.5) * cell - self.font.width(&c) * size / 2.0;
-                    lines.push((x, middle, c));
+                for (i, text) in parts.into_iter().enumerate() {
+                    let x = self.area.llx + ((first + i) as f64 + 0.5) * cell - self.font.width(&text) * size / 2.0;
+                    lines.push(Line { x, y: middle, text, levels: None });
                 }
             }
             Shown::List(options) => {
@@ -599,11 +706,11 @@ impl VariableText<'_> {
                             y + ascent,
                         ));
                     }
-                    lines.push((self.start(width).max(inner.llx), y, text));
+                    lines.push(Line { x: visible(&text, width), y, text, levels: None });
                 }
             }
         }
-        lines.retain(|(_, _, text)| !text.is_empty());
+        lines.retain(|line| !line.text.is_empty());
         if lines.is_empty() && selected.is_empty() {
             return Ok(fits);
         }
@@ -617,16 +724,15 @@ impl VariableText<'_> {
             // Black, like the initial colour: DA may not set one.
             content.fill(FillRule::NonZero).fill_gray(0.0);
         }
-        if let Some(&(mut x, mut y, _)) = lines.first() {
+        if let Some(&Line { mut x, mut y, .. }) = lines.first() {
             content.begin_text();
             self.appearance.write(content, self.resource, size, x, y);
-            for (i, (next_x, next_y, text)) in lines.iter().enumerate() {
+            for (i, line) in lines.iter().enumerate() {
                 if i > 0 {
-                    content.move_text(next_x - x, next_y - y);
-                    (x, y) = (*next_x, *next_y);
+                    content.move_text(line.x - x, line.y - y);
+                    (x, y) = (line.x, line.y);
                 }
-                content.object(&Object::String(self.font.encode(text)?));
-                content.raw(b" Tj\n");
+                self.font.show(content, &line.text, line.levels.as_deref())?;
             }
             content.end_text();
         }

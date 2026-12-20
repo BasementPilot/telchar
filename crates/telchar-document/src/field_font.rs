@@ -9,18 +9,21 @@
 
 use crate::builder::DocumentBuilder;
 use crate::cmap::{CMap, to_unicode};
+use crate::content::ContentBuilder;
 use crate::decode::decode_with;
 use crate::drawing::DrawnFont;
 use crate::glyph_font::GlyphFont;
+use crate::marked::SpanProperties;
 use crate::simple_font::{SimpleFont, win_ansi_read};
 use crate::standard_fonts as tables;
 use crate::structure::err;
-use crate::text::{EmbeddedFont, FontId, base_font_name, round3};
+use crate::text::{EmbeddedFont, FontId, ShapedText, base_font_name, round3, shape_run};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, OnceLock};
 use telchar_file::PdfFile;
-use telchar_fonts::{EmbeddedOutlines, EmbeddedProgram, Font};
+use telchar_fonts::bidi::{self, Directions};
+use telchar_fonts::{EmbeddedOutlines, EmbeddedProgram, Font, Need, Outlines, Shaping};
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, PdfString, Result};
 
 /// A font for the text of form fields, see
@@ -29,7 +32,7 @@ use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, O
 pub struct FieldFont(pub(crate) usize);
 
 /// How to show text with a font.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub(crate) struct TextFont {
     /// The character code and the width (thousandths of the font size) of
     /// every character.
@@ -38,9 +41,105 @@ pub(crate) struct TextFont {
     pub(crate) ascent: f64,
     /// Depth below the baseline for font size 1, not negative.
     pub(crate) descent: f64,
+    shaper: Option<Arc<Shaper>>,
+}
+
+/// A font program with its rules, for text whose letters join or change
+/// places.
+#[derive(Debug)]
+struct Shaper {
+    font: Font,
+    /// The character code and the width of every glyph.
+    glyphs: BTreeMap<u16, (u16, f64)>,
+}
+
+/// A part of a line as it is shown, from left to right.
+enum Part {
+    /// Character codes with their width.
+    Codes(Vec<u8>, f64),
+    /// The same with the text in the order of reading.
+    Turned(Vec<u8>, f64, String),
+    Shaped(ShapedText),
+}
+
+impl Part {
+    /// The width for font size 1000.
+    fn width(&self) -> f64 {
+        match self {
+            Self::Codes(_, width) | Self::Turned(_, width, _) => *width,
+            Self::Shaped(text) => text.width_units(),
+        }
+    }
+}
+
+impl Shaper {
+    fn shape(&self, text: &str, right_to_left: bool) -> Result<ShapedText> {
+        let shaping = Shaping { right_to_left: Some(right_to_left), ..Shaping::default() };
+        let (mut shaped, texts) = shape_run(&self.font, text, &shaping, true)?;
+        let scale = 1000.0 / f64::from(self.font.metrics().units_per_em);
+        let is_seen =
+            |c: char| !c.is_whitespace() && !c.is_control() && !matches!(u32::from(c), 0x34F | 0x200B..=0x206F);
+        for (i, (&glyph, own)) in shaped.glyphs.iter().zip(&texts).enumerate() {
+            let &(code, width) = self.glyphs.get(&glyph).ok_or_else(|| {
+                let message = format!("the font of the form field lacks a glyph for {text:?}");
+                Error::new(ErrorKind::InvalidContent, message)
+            })?;
+            shaped.codes.push(code);
+            // The widths in the file count.
+            let difference = width - f64::from(self.font.advance(glyph)) * scale;
+            shaped.advances[i] = width;
+            if difference.abs() > 0.5 {
+                shaped.kerning[i] = round3(shaped.kerning[i] - difference);
+            }
+            // Other programs leave out glyphs, but not the rules that lead to
+            // them.
+            let has_outlines = self.font.outlines() != Outlines::TrueType || !self.font.glyph_data(glyph)?.is_empty();
+            if !has_outlines && own.chars().any(is_seen) {
+                let message = format!("the font of the form field has no outlines for {own:?}");
+                return Err(Error::new(ErrorKind::InvalidContent, message));
+            }
+        }
+        // All of it stands for the text, since the codes may say other texts.
+        shaped.reversed_words.clear();
+        shaped.replacements.clear();
+        if !shaped.glyphs.is_empty() {
+            shaped.replacements.push((0..shaped.glyphs.len(), text.to_owned()));
+        }
+        Ok(shaped)
+    }
+}
+
+/// Whether a font can show a text, or why not.
+pub(crate) fn check_program(font: &Font, text: &str) -> Result<()> {
+    let is_seen = |c: &char| !c.is_control() && !bidi::is_control(*c);
+    if let Some(c) = text.chars().filter(is_seen).find(|&c| font.text_glyph(c).is_none()) {
+        return Err(no_character(c));
+    }
+    for line in text.split(char::is_control).filter(|line| Need::of(line) >= Need::Order) {
+        for run in bidi::runs(line, &Directions::new(line).levels()) {
+            let shaping = Shaping { right_to_left: Some(run.is_right_to_left()), ..Shaping::default() };
+            font.shape(line.get(run.text).unwrap_or_default(), &shaping)?;
+        }
+    }
+    Ok(())
+}
+
+/// What a run needs whose direction is known.
+fn need_of(run: &str) -> Need {
+    let visible: String = run.chars().filter(|&c| !bidi::is_control(c)).collect();
+    Need::of(&visible)
+}
+
+fn no_character(c: char) -> Error {
+    let message = format!("the font of the form field has no character U+{:04X}", u32::from(c));
+    Error::new(ErrorKind::InvalidContent, message)
 }
 
 impl TextFont {
+    pub(crate) fn new(codes: BTreeMap<char, (Vec<u8>, f64)>, (ascent, descent): (f64, f64)) -> Self {
+        Self { codes, ascent, descent, shaper: None }
+    }
+
     /// The code and width of a character. No-break spaces and soft hyphens
     /// look like spaces and hyphens (Annex D.2, notes 5 and 6).
     fn glyph(&self, c: char) -> Option<&(Vec<u8>, f64)> {
@@ -56,28 +155,156 @@ impl TextFont {
         self.codes.get(&c).or_else(|| self.codes.get(&like))
     }
 
-    /// The first character that the font does not have.
-    pub(crate) fn missing(&self, text: &str) -> Option<char> {
-        text.chars().find(|&c| self.glyph(c).is_none())
-    }
-
-    pub(crate) fn encode(&self, text: &str) -> Result<PdfString> {
-        let mut out = Vec::with_capacity(text.len());
-        for c in text.chars() {
-            let (code, _) = self.glyph(c).ok_or_else(|| {
-                Error::new(
-                    ErrorKind::InvalidContent,
-                    format!("the font of the form field has no character U+{:04X}", u32::from(c)),
-                )
-            })?;
-            out.extend_from_slice(code);
+    /// Whether each character of a text has its own glyph, in this order.
+    pub(crate) fn is_plain(&self, text: &str) -> bool {
+        match Need::of(text) {
+            Need::Nothing => !text.chars().any(bidi::is_control),
+            // The places that the font gives marks need its rules.
+            Need::Marks => self.shaper.is_none(),
+            Need::Order | Need::Rules => false,
         }
-        Ok(if out.is_ascii() { PdfString::literal(out) } else { PdfString::hex(out) })
     }
 
-    /// The width for font size 1.
+    fn codes<'t>(&self, text: impl Iterator<Item = char> + 't) -> Result<(Vec<u8>, f64)> {
+        let (mut codes, mut width) = (Vec::new(), 0.0);
+        for c in text.filter(|&c| !bidi::is_control(c)) {
+            let (code, own) = self.glyph(c).ok_or_else(|| no_character(c))?;
+            codes.extend_from_slice(code);
+            width += own;
+        }
+        Ok((codes, width))
+    }
+
+    /// Divides a line into parts. `levels` has the direction of each
+    /// character; otherwise the line is a paragraph.
+    fn parts(&self, line: &str, levels: Option<&[u8]>) -> Result<Vec<Part>> {
+        if self.is_plain(line) && levels.is_none_or(|levels| levels.iter().all(|level| level % 2 == 0)) {
+            let (codes, width) = self.codes(line.chars())?;
+            return Ok(vec![Part::Codes(codes, width)]);
+        }
+        let own;
+        let levels = match levels {
+            Some(levels) => levels,
+            None => {
+                own = Directions::new(line).levels();
+                &own
+            }
+        };
+        let part = |run: bidi::Run| {
+            let text = line.get(run.text.clone()).unwrap_or_default();
+            self.part(text, run.is_right_to_left())
+        };
+        bidi::runs(line, levels).into_iter().map(part).collect()
+    }
+
+    fn part(&self, text: &str, right_to_left: bool) -> Result<Part> {
+        let need = need_of(text);
+        // The character that is missing says more than its glyph or a rule.
+        let missing = || text.chars().find(|&c| self.glyph(c).is_none() && !bidi::is_control(c));
+        let has_marks = || text.chars().any(telchar_fonts::is_combining_mark);
+        match &self.shaper {
+            Some(shaper) if need != Need::Nothing => {
+                let shaped = shaper.shape(text, right_to_left).map(Part::Shaped);
+                return shaped.map_err(|error| missing().map_or(error, no_character));
+            }
+            None if need == Need::Rules || right_to_left && has_marks() => {
+                let message = format!("{text:?} with a font of a form field that has no rules for it");
+                return Err(missing().map_or_else(|| Error::unsupported("9.4", message), no_character));
+            }
+            _ => {}
+        }
+        if !right_to_left {
+            let (codes, width) = self.codes(text.chars())?;
+            return Ok(Part::Codes(codes, width));
+        }
+        let turned: String = text.chars().rev().map(bidi::mirrored).collect();
+        let (codes, width) = self.codes(turned.chars())?;
+        if turned == text {
+            return Ok(Part::Codes(codes, width));
+        }
+        Ok(Part::Turned(codes, width, text.to_owned()))
+    }
+
+    /// Fails if the font cannot show a text.
+    pub(crate) fn check(&self, text: &str) -> Result<()> {
+        text.split(['\r', '\n']).try_for_each(|line| self.parts(line, None).map(|_| ()))
+    }
+
+    /// Shows a line at the current position. `levels` has the direction of
+    /// each character, if it is a part of a paragraph.
+    pub(crate) fn show(&self, content: &mut ContentBuilder, line: &str, levels: Option<&[u8]>) -> Result<()> {
+        let string = |codes: Vec<u8>| {
+            Object::String(if codes.is_ascii() { PdfString::literal(codes) } else { PdfString::hex(codes) })
+        };
+        for part in self.parts(line, levels)? {
+            match part {
+                Part::Codes(codes, _) if codes.is_empty() && !line.is_empty() => {}
+                Part::Codes(codes, _) => {
+                    content.object(&string(codes));
+                    content.raw(b" Tj\n");
+                }
+                Part::Turned(codes, _, text) => {
+                    content.begin_span(&SpanProperties { actual_text: Some(text), ..SpanProperties::default() });
+                    content.object(&string(codes));
+                    content.raw(b" Tj\n");
+                    content.end_marked_content();
+                }
+                Part::Shaped(text) => {
+                    content.show(&text);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The width for font size 1. Characters that the font does not have
+    /// count nothing.
     pub(crate) fn width(&self, text: &str) -> f64 {
+        if !self.is_plain(text)
+            && let Ok(parts) = self.parts(text, None)
+        {
+            return parts.iter().map(|part| part.width() / 1000.0).sum();
+        }
         text.chars().filter_map(|c| self.glyph(c)).map(|(_, w)| w / 1000.0).sum()
+    }
+
+    /// The parts of a text that cannot be divided further, in the order of
+    /// reading: their number of characters and their widths for font size 1.
+    /// `levels` has the direction of each character.
+    pub(crate) fn clusters(&self, text: &str, levels: &[u8]) -> Vec<(usize, f64)> {
+        let single = |c: char| (1, self.glyph(c).map_or(0.0, |(_, w)| w / 1000.0));
+        if self.is_plain(text) {
+            return text.chars().map(single).collect();
+        }
+        let mut runs = bidi::runs(text, levels);
+        runs.sort_by_key(|run| run.text.start);
+        let mut out: Vec<(usize, f64)> = Vec::new();
+        for run in runs {
+            let part = text.get(run.text.clone()).unwrap_or_default();
+            let shaping = Shaping { right_to_left: Some(run.is_right_to_left()), ..Shaping::default() };
+            let shaped = match &self.shaper {
+                Some(shaper) if need_of(part) != Need::Nothing => shaper.font.shape(part, &shaping).ok(),
+                _ => None,
+            };
+            let Some((shaped, shaper)) = shaped.zip(self.shaper.as_ref()) else {
+                for c in part.chars() {
+                    match out.last_mut() {
+                        Some((count, width)) if telchar_fonts::is_combining_mark(c) => {
+                            *count += 1;
+                            *width += single(c).1;
+                        }
+                        _ => out.push(single(c)),
+                    }
+                }
+                continue;
+            };
+            let em = f64::from(shaper.font.metrics().units_per_em);
+            for cluster in shaped.clusters {
+                let count = part.get(cluster.text).unwrap_or_default().chars().count();
+                out.push((count, cluster.placements.iter().map(|at| f64::from(at.advance)).sum::<f64>() / em));
+            }
+        }
+        out
     }
 
     /// The distance of lines for font size 1.
@@ -88,7 +315,7 @@ impl TextFont {
     fn of(font: &Font, codes: BTreeMap<char, (Vec<u8>, f64)>) -> Self {
         let m = font.metrics();
         let em = f64::from(m.units_per_em);
-        Self { codes, ascent: f64::from(m.ascent) / em, descent: f64::from(m.descent.min(0)).abs() / em }
+        Self::new(codes, (f64::from(m.ascent) / em, f64::from(m.descent.min(0)).abs() / em))
     }
 }
 
@@ -136,6 +363,11 @@ impl DocumentBuilder {
     /// Like [`DocumentBuilder::add_field_font`], with further characters that
     /// may be typed, for example those of the Greek alphabet. Fails if the
     /// font does not have one of them.
+    ///
+    /// For scripts whose letters join or change places, such as Arabic and
+    /// Devanagari, all glyphs that text of these characters can need are
+    /// embedded, and TrueType fonts with their rules, so that others can fill
+    /// in the form. Values can have both directions.
     pub fn add_field_font_with(&mut self, font: FontId, characters: &str) -> Result<FieldFont> {
         let font = self.font(font)?.clone();
         if !font.permissions().allows_editing() {
@@ -143,6 +375,7 @@ impl DocumentBuilder {
         }
         let latin: BTreeMap<char, u8> = tables::WIN_ANSI.iter().rev().map(|&(code, c)| (c, code)).collect();
         let simple = characters.chars().all(|c| latin.contains_key(&c));
+        let characters: String = characters.chars().filter(|&c| !bidi::is_control(c)).collect();
         if let Some(c) = characters.chars().find(|&c| font.glyph_index(c).is_none()) {
             return Err(Error::new(
                 ErrorKind::InvalidContent,
@@ -155,6 +388,7 @@ impl DocumentBuilder {
         let name = Name::new(format!("FF{}", self.form.first_font + index + 1).into_bytes())?;
         let id = self.reserve();
         let mut codes = BTreeMap::new();
+        let mut shaper = None;
         if simple {
             for &c in &available {
                 codes.insert(c, (vec![latin[&c]], glyph_width(&font, c).unwrap_or(0.0)));
@@ -165,9 +399,17 @@ impl DocumentBuilder {
             for ((&c, code), &width) in available.iter().zip(&shaped.codes).zip(&shaped.advances) {
                 codes.insert(c, (code.to_be_bytes().to_vec(), width));
             }
+            if Need::of(&characters) != Need::Nothing {
+                let mut glyphs = BTreeMap::new();
+                for (glyph, text) in font.reachable_glyphs(&available)? {
+                    glyphs.insert(glyph, (embedded.add_glyph(glyph, &text)?, embedded.glyph_width(glyph)));
+                }
+                embedded.typed.clone_from(&available);
+                shaper = Some(Arc::new(Shaper { font: font.clone(), glyphs }));
+            }
             self.embed_font(embedded);
         }
-        let text = TextFont::of(&font, codes);
+        let text = TextFont { shaper, ..TextFont::of(&font, codes) };
         let base = base_font_name(&font);
         let simple = simple.then_some((font, available));
         self.form.fonts.push(FieldFontEntry { name, id, base, text, simple, drawn: OnceLock::new() });
@@ -486,8 +728,7 @@ impl FontReader<'_, '_> {
             (None, Some(_)) => (0.82, 0.2),
             (None, None) => (0.75, 0.25),
         };
-        let (ascent, descent) = self.heights(&descriptor, default)?;
-        Ok(TextFont { codes, ascent, descent })
+        Ok(TextFont::new(codes, self.heights(&descriptor, default)?))
     }
 
     /// The widths of the CIDs (9.7.4.3).
@@ -553,16 +794,42 @@ impl FontReader<'_, '_> {
             }
         }
         let descriptor = self.dictionary(&cid_font, "FontDescriptor")?;
-        let (ascent, descent) = self.heights(&descriptor, (0.75, 0.25))?;
-        Ok(TextFont { codes, ascent, descent })
+        let shaper = self.shaper(&cid_font, &map, &widths, default)?.map(Arc::new);
+        Ok(TextFont { shaper, ..TextFont::new(codes, self.heights(&descriptor, (0.75, 0.25))?) })
+    }
+
+    /// The program of a font with its rules, if it has any. They are only in
+    /// fonts for typing, and in those that are embedded as they are.
+    fn shaper(
+        &self,
+        cid_font: &Dictionary,
+        map: &CMap,
+        widths: &BTreeMap<i64, f64>,
+        default: f64,
+    ) -> Result<Option<Shaper>> {
+        let Some((program, glyph_of)) = self.true_type(cid_font)? else { return Ok(None) };
+        // Reading all of a font takes time.
+        let directory = program.get(..1024.min(program.len())).unwrap_or_default();
+        if !directory.windows(4).any(|tag| matches!(tag, b"GSUB" | b"GPOS")) {
+            return Ok(None);
+        }
+        let Ok(font) = Font::parse(program) else { return Ok(None) };
+        let mut glyphs = BTreeMap::new();
+        for (code, cid) in map.codes() {
+            let Ok(code) = <[u8; 2]>::try_from(code) else { return Ok(None) };
+            let Some(glyph) = glyph_of(cid).filter(|&glyph| glyph < font.num_glyphs()) else { continue };
+            let width = widths.get(&cid).copied().unwrap_or(default);
+            glyphs.entry(glyph).or_insert((u16::from_be_bytes(code), width));
+        }
+        Ok(Some(Shaper { font, glyphs }))
     }
 }
 
 impl FontReader<'_, '_> {
-    /// The codes of the characters in the `cmap` table of an embedded
-    /// TrueType font, for fonts without `ToUnicode`.
-    fn characters_of_program(&self, cid_font: &Dictionary, map: &CMap) -> Result<Vec<(Vec<u8>, char)>> {
-        let missing = || Error::unsupported("9.10.2", "form fields with fonts that do not tell their characters");
+    /// The embedded TrueType program of a CIDFont, and which glyph a CID has
+    /// (9.7.4.2).
+    #[allow(clippy::type_complexity)]
+    fn true_type(&self, cid_font: &Dictionary) -> Result<Option<(Vec<u8>, impl Fn(i64) -> Option<u16> + use<>)>> {
         let descriptor = self.dictionary(cid_font, "FontDescriptor")?;
         let stream = |dict: &Dictionary, key: &str| -> Result<Option<Vec<u8>>> {
             match dict.get_reference(key).map(|id| self.file.get(id)).transpose()?.flatten() {
@@ -570,9 +837,24 @@ impl FontReader<'_, '_> {
                 _ => Ok(None),
             }
         };
-        let program = stream(&descriptor, "FontFile2")?.ok_or_else(missing)?;
-        let font = Font::parse(program).map_err(|_| missing())?;
+        let Some(program) = stream(&descriptor, "FontFile2")? else { return Ok(None) };
         let glyphs = stream(cid_font, "CIDToGIDMap")?;
+        let glyph_of = move |cid: i64| {
+            let cid = u16::try_from(cid).ok()?;
+            match &glyphs {
+                None => Some(cid),
+                Some(table) => table.as_chunks::<2>().0.get(usize::from(cid)).map(|&b| u16::from_be_bytes(b)),
+            }
+        };
+        Ok(Some((program, glyph_of)))
+    }
+
+    /// The codes of the characters in the `cmap` table of an embedded
+    /// TrueType font, for fonts without `ToUnicode`.
+    fn characters_of_program(&self, cid_font: &Dictionary, map: &CMap) -> Result<Vec<(Vec<u8>, char)>> {
+        let missing = || Error::unsupported("9.10.2", "form fields with fonts that do not tell their characters");
+        let (program, glyph_of) = self.true_type(cid_font)?.ok_or_else(missing)?;
+        let font = Font::parse(program).map_err(|_| missing())?;
         let mut by_glyph: BTreeMap<u16, Vec<char>> = BTreeMap::new();
         for c in (' '..=char::MAX).filter(|c| !c.is_control()) {
             if let Some(glyph) = font.glyph_index(c).filter(|&glyph| glyph != 0) {
@@ -581,12 +863,7 @@ impl FontReader<'_, '_> {
         }
         let mut out = Vec::new();
         for (code, cid) in map.codes() {
-            let Ok(cid) = u16::try_from(cid) else { continue };
-            let glyph = match &glyphs {
-                None => Some(cid),
-                Some(table) => table.as_chunks::<2>().0.get(usize::from(cid)).map(|&b| u16::from_be_bytes(b)),
-            };
-            let characters = glyph.and_then(|glyph| by_glyph.get(&glyph));
+            let characters = glyph_of(cid).and_then(|glyph| by_glyph.get(&glyph));
             out.extend(characters.into_iter().flatten().map(|&c| (code.clone(), c)));
         }
         if out.is_empty() { Err(missing()) } else { Ok(out) }
@@ -595,12 +872,12 @@ impl FontReader<'_, '_> {
     /// The characters of a Type 3 font (9.6.4).
     fn type3(&self) -> Result<TextFont> {
         let font = GlyphFont::read(self.file, self.dict)?;
-        let (codes, (ascent, descent)) = font.characters()?;
+        let (codes, heights) = font.characters()?;
         let mut map = BTreeMap::new();
         for (c, code, width) in codes {
             map.entry(c).or_insert((code, width));
         }
-        Ok(TextFont { codes: map, ascent, descent })
+        Ok(TextFont::new(map, heights))
     }
 }
 

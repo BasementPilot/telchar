@@ -46,5 +46,5 @@ other without sense, are accepted:
 - Forms that depend on the place in a word (`init`, `medi`, `fina`, `isol`): a space ends the word. For HarfBuzz it does not,
   so that the result depends on whether a program shapes words or lines.
 
-**Not done:** spelling rules of languages beyond what the fonts contain, lines that are divided within words (the task of a
-layout library), and form fields: their appearances show letter by letter, as with Arabic.
+**Not done:** spelling rules of languages beyond what the fonts contain, and lines that are divided within words (the task of a
+layout library). `draw_text` and form fields followed with ADR 0049.

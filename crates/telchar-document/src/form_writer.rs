@@ -203,10 +203,10 @@ impl DocumentBuilder {
         let used = RefCell::new(BTreeSet::new());
         let pick = |format: &TextFormat, text: &str| {
             let text: String = text.chars().filter(|c| !c.is_control()).collect();
-            let usable = |i: usize| entries[i].text.missing(&text).is_none();
+            let usable = |i: usize| entries[i].text.check(&text).is_ok();
             let Some(index) = Face::choose(&faces, Some(style.font.0), format, &usable) else {
                 // Fails with the first character that the font does not have.
-                entries[style.font.0].text.encode(&text)?;
+                entries[style.font.0].text.check(&text)?;
                 return Err(err("no font for rich text"));
             };
             used.borrow_mut().insert(index);
@@ -359,7 +359,7 @@ impl DocumentBuilder {
                 }
                 // Every option may be shown at some time.
                 let font = &self.field_font(&choice.style)?.text;
-                texts.iter().try_for_each(|t| font.encode(t).map(|_| ()))?;
+                texts.iter().try_for_each(|t| font.check(t))?;
                 let shown = match choice.kind {
                     ChoiceKind::ComboBox { .. } => Shown::Line(choice.selected.first().cloned().unwrap_or_default()),
                     ChoiceKind::ListBox { .. } => {

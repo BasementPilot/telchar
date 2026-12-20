@@ -816,7 +816,7 @@ impl DocumentBuilder {
     }
 
     fn overlay_entries(&mut self, overlay: &Overlay, entries: &mut Dictionary) -> Result<()> {
-        self.field_font(&overlay.style)?.text.encode(&overlay.text)?;
+        self.field_font(&overlay.style)?.text.check(&overlay.text)?;
         self.style_entries(entries, &overlay.style)?;
         self.form.fonts_in_use = true;
         entries.set("OverlayText", encode_text_string(&overlay.text));

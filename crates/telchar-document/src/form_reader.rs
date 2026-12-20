@@ -8,7 +8,7 @@ use crate::builder::DocumentBuilder;
 use crate::button::NewButton;
 use crate::content::{ContentBuilder, Operation, parse_content};
 use crate::decode::decode_with;
-use crate::field_font::{TextFont, read_font};
+use crate::field_font::{TextFont, check_program, read_font};
 use crate::fields::{FormField, form};
 use crate::form::{ChoiceKind, ChoiceOption, FieldSelection, check_text, choice_value, flags};
 use crate::geometry::Rect;
@@ -682,22 +682,24 @@ impl<'d, 'a> FormFiller<'d, 'a> {
     /// The font for a run; `None` is the fallback font.
     fn rich_font(&self, fonts: &RichFonts, format: &TextFormat, text: &str) -> Result<Option<usize>> {
         let text: String = text.chars().filter(|c| !c.is_control()).collect();
-        let usable = |i: usize| fonts.fonts[i].text.missing(&text).is_none();
+        let usable = |i: usize| fonts.fonts[i].text.check(&text).is_ok();
         if let Some(index) = Face::choose(&fonts.faces, fonts.default, format, &usable) {
             return Ok(Some(index));
         }
-        let missing = |font: &Font| text.chars().find(|&c| font.glyph_index(c).is_none());
         match &self.fallback {
-            Some(fallback) => match missing(fallback) {
-                None => Ok(None),
-                Some(c) => Err(Error::new(
-                    ErrorKind::InvalidContent,
-                    format!("neither the fonts of the form nor the fallback font have U+{:04X}", u32::from(c)),
+            Some(fallback) => match check_program(fallback, &text) {
+                Ok(()) => Ok(None),
+                Err(error) => Err(Error::new(
+                    error.kind.clone(),
+                    format!(
+                        "no font of the form can show {text:?}, and neither can the fallback font: {}",
+                        error.message
+                    ),
                 )),
             },
             None => Err(Error::new(
                 ErrorKind::InvalidContent,
-                format!("no font of the form has all characters of {text:?}; set a fallback font"),
+                format!("no font of the form can show {text:?}; set a fallback font"),
             )),
         }
     }
@@ -936,28 +938,24 @@ impl<'d, 'a> FormFiller<'d, 'a> {
             let Object::Dictionary(dict) = file.resolve(&font)? else { continue };
             match read_font(file, &dict) {
                 Err(error) => problem = Some(error),
-                Ok(chosen) => match chosen.missing(text) {
-                    None => {
+                Ok(chosen) => match chosen.check(text) {
+                    Ok(()) => {
                         let name = if is_default { Name::from_static("TelcharDR") } else { da.font.clone() };
                         return Ok(Some(ChosenFont { name, add: is_default.then_some(font), text: chosen }));
                     }
-                    Some(c) => {
-                        let message = format!(
-                            "the font of the field has no character U+{:04X}; set a fallback font",
-                            u32::from(c)
-                        );
-                        problem = Some(Error::new(ErrorKind::InvalidContent, message));
+                    Err(error) => {
+                        problem =
+                            Some(Error::new(error.kind.clone(), format!("{}; set a fallback font", error.message)));
                     }
                 },
             }
         }
         if let Some(fallback) = &self.fallback {
-            let missing = text.chars().find(|&c| !c.is_control() && fallback.glyph_index(c).is_none());
-            return match missing {
-                None => Ok(None),
-                Some(c) => Err(Error::new(
-                    ErrorKind::InvalidContent,
-                    format!("neither the font of the field nor the fallback font has U+{:04X}", u32::from(c)),
+            return match check_program(fallback, text) {
+                Ok(()) => Ok(None),
+                Err(error) => Err(Error::new(
+                    error.kind.clone(),
+                    format!("the fallback font cannot show the text, either: {}", error.message),
                 )),
             };
         }
@@ -1227,10 +1225,19 @@ fn shown_text(shown: &Shown) -> String {
     let text = match shown {
         Shown::Line(text) | Shown::Paragraphs(text) | Shown::Comb(text, _) => text.clone(),
         Shown::Rich(text, _) => text.plain_text(),
-        Shown::List(options) => options.iter().map(|(text, _)| text.as_str()).collect(),
+        Shown::List(options) => options.iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>().join("\n"),
     };
-    // Control characters become spaces.
-    text.chars().filter(|&c| c != '\r' && c != '\n').map(|c| if c.is_control() { ' ' } else { c }).collect()
+    // Control characters become spaces, except for those between lines.
+    let shown = |c: char| {
+        if matches!(c, '\r' | '\n') {
+            '\n'
+        } else if c.is_control() {
+            ' '
+        } else {
+            c
+        }
+    };
+    text.chars().map(shown).collect()
 }
 
 /// The operations before and after the marked content `Tx` of an appearance

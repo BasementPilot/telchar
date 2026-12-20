@@ -132,6 +132,12 @@ pub(crate) fn composed(letter: char, mark: char) -> Option<char> {
     char::from_u32(COMPOSED.get(at)?.2)
 }
 
+/// The characters that pairs of these characters compose.
+pub(crate) fn compositions(characters: &std::collections::BTreeSet<char>) -> impl Iterator<Item = char> {
+    let has = |code: u32| char::from_u32(code).is_some_and(|c| characters.contains(&c));
+    COMPOSED.iter().filter(move |c| has(c.0) && has(c.1)).filter_map(|c| char::from_u32(c.2))
+}
+
 /// The letter and the mark that a character consists of.
 pub(crate) fn decomposed(c: char) -> Option<(char, char)> {
     let found = COMPOSED.iter().find(|parts| parts.2 == u32::from(c))?;

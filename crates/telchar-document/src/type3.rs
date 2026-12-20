@@ -26,6 +26,7 @@ use crate::geometry::{Matrix, Rect, number, numbers};
 use crate::text::{FontId, ShapedText, is_standard_latin, round3, unicode_cmap};
 use std::collections::{BTreeMap, BTreeSet};
 use telchar_file::Version;
+use telchar_fonts::Need;
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result};
 
 fn err(message: impl Into<String>) -> Error {
@@ -153,6 +154,12 @@ impl Type3Entry {
     }
 
     pub(crate) fn shape(&self, text: &str) -> Result<ShapedText> {
+        if Need::of(text) >= Need::Order {
+            return Err(Error::unsupported(
+                "9.6.4",
+                "text from right to left, or with letters that join or change places, in a Type 3 font",
+            ));
+        }
         let glyphs = text.chars().map(|c| self.glyph(c)).collect::<Result<Vec<_>>>()?;
         let codes: Vec<u16> = glyphs.iter().map(|g| g.0.into()).collect();
         Ok(ShapedText {

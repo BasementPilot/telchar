@@ -103,6 +103,11 @@ fn script_with(c: char) -> Option<&'static Script> {
     SCRIPTS.iter().find(|s| s.ranges.iter().any(|&(first, last)| (first..=last).contains(&code)))
 }
 
+/// The first character of the script of a letter whose syllables need rules.
+pub(super) fn first_of_script(c: char) -> Option<u32> {
+    script_with(c)?.ranges.first().map(|range| range.0)
+}
+
 impl Script {
     pub(super) fn tags(&self) -> Vec<[u8; 4]> {
         self.tags.split(' ').filter_map(|tag| tag.as_bytes().try_into().ok()).collect()
@@ -522,7 +527,7 @@ pub(super) enum Joiner {
 impl Joiner {
     pub(super) fn of(c: char) -> Option<Self> {
         match syllabic(c).0 {
-            _ if matches!(c, '\u{17B4}' | '\u{17B5}') => Some(Self::Nothing),
+            _ if matches!(c, '\u{17B4}' | '\u{17B5}') || crate::bidi::is_control(c) => Some(Self::Nothing),
             Syllabic::NonJoiner => Some(Self::Prevents),
             Syllabic::Joiner => Some(Self::Joins),
             _ => None,

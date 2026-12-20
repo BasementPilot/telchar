@@ -7,7 +7,7 @@ What users of Telchar notice. The format is that of
 
 ## [Unreleased]
 
-## [0.3.0] - 2026-12-19
+## [0.3.0] - 2026-12-20
 
 ### Added
 
@@ -32,9 +32,19 @@ What users of Telchar notice. The format is that of
 - `shape_with` also shapes scripts in which letters are joined and change places:
   those of India, Sinhala, Tibetan, Khmer, Myanmar, Javanese, Balinese and others.
   Until now, they were an error.
+- Form fields, text boxes and rich text show Arabic, Hebrew, Hindi, Khmer and
+  other scripts correctly, also mixed with Latin text, and also when a field is
+  filled in later.
+- `telchar_fonts::bidi` tells the order of text that has letters of both
+  directions, and `Shaping::right_to_left` the direction of a run without letters.
+- `subset_embedded`, `subset_with_layout` and `Font::reachable_glyphs` in
+  `telchar-fonts`.
 
 ### Changed
 
+- `draw_text`, `shape` and `measure` refuse text of both directions, which they
+  showed in the wrong order, and letters that have to be joined if the font has no
+  rules for it. `telchar_fonts::bidi` divides such text into runs.
 - `Document::check_pdfua` follows the part of PDF/UA that the file claims, or its
   version. `check_pdfua2` always checks part 2.
 - The checks for PDF/A list up to 1000 messages about each subject, not about the
@@ -42,6 +52,8 @@ What users of Telchar notice. The format is that of
 
 ### Fixed
 
+- `draw_text` and `shape` no longer show Arabic, Hindi and similar scripts letter by
+  letter.
 - Redacting and merging without signatures also removes the legal attestation,
   which would count wrongly.
 - The check for PDF/A finds JPEG 2000 images that are in CMYK without a profile.

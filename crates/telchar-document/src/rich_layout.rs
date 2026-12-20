@@ -9,7 +9,9 @@ use crate::rich_text::{
     DefaultStyle, FontStretch, Paragraph, ParagraphAlign, RichText, Script, TabAlign, TextFormat, Underline,
     VerticalAlign,
 };
-use telchar_syntax::{Name, Object, Result};
+use std::ops::Range;
+use telchar_fonts::bidi::{Directions, visual_order};
+use telchar_syntax::{Name, Result};
 
 /// The distance of tab stops, if the text does not say it.
 const TAB_INTERVAL: f64 = 36.0;
@@ -127,6 +129,22 @@ struct RunStyle {
 struct Cell {
     c: char,
     style: usize,
+    /// The width for font size 1. The first cell of a ligature or a syllable
+    /// has all of it.
+    width: f64,
+    /// Whether it belongs to the cell before.
+    is_inside: bool,
+}
+
+/// A part of a line that is shown at once.
+struct Piece {
+    cells: Range<usize>,
+    x: f64,
+    /// Where the word ends that a space follows.
+    word: f64,
+    end: f64,
+    /// The direction of each character, if the line has both.
+    levels: Option<Vec<u8>>,
 }
 
 struct Block<'t> {
@@ -136,6 +154,13 @@ struct Block<'t> {
     cells: Vec<Cell>,
     /// The style of empty lines.
     empty: usize,
+    /// `None` if each character has a glyph, from left to right.
+    directions: Option<Directions>,
+}
+
+/// A character as it is shown.
+fn visible(c: char) -> char {
+    if c.is_control() { ' ' } else { c }
 }
 
 /// Where rich text goes, and what it looks like without formats.
@@ -212,7 +237,7 @@ impl<'t> RichLayout<'t> {
             let mut cells = Vec::new();
             for run in &paragraph.runs {
                 let style = style_of(&run.format, &run.text)?;
-                cells.extend(run.text.chars().map(|c| Cell { c, style }));
+                cells.extend(run.text.chars().map(|c| Cell { c, style, width: 0.0, is_inside: false }));
             }
             let empty = match cells.last() {
                 Some(cell) => cell.style,
@@ -224,9 +249,88 @@ impl<'t> RichLayout<'t> {
                 line_height: paragraph.line_height.or(self.style.line_height),
                 cells,
                 empty,
+                directions: None,
             });
         }
+        for block in &mut blocks {
+            block.directions = self.measure(&mut block.cells, &styles);
+        }
         Ok((blocks, styles))
+    }
+
+    /// Sets the widths of the characters of a paragraph, and returns their
+    /// directions if they are not simply one after the other.
+    fn measure(&self, cells: &mut [Cell], styles: &[RunStyle]) -> Option<Directions> {
+        let font_of = |cell: &Cell| self.fonts[styles[cell.style].font].font;
+        let text: String = cells.iter().map(|cell| cell.c).collect();
+        let is_plain = cells.chunk_by(|a, b| a.style == b.style).all(|run| {
+            let text: String = run.iter().map(|cell| visible(cell.c)).collect();
+            run.first().is_none_or(|first| font_of(first).is_plain(&text))
+        });
+        let directions = (!is_plain).then(|| Directions::new(&text));
+        let levels = directions.as_ref().map(Directions::levels).unwrap_or_default();
+        let mut start = 0;
+        while let Some(first) = cells.get(start) {
+            let style = first.style;
+            let length = cells[start..].iter().take_while(|cell| cell.style == style).count();
+            let run = &mut cells[start..start + length];
+            let text: String = run.iter().map(|cell| visible(cell.c)).collect();
+            let levels = levels.get(start..start + length).unwrap_or_default();
+            let mut at = 0;
+            for (count, width) in self.fonts[styles[style].font].font.clusters(&text, levels) {
+                for (i, cell) in run.iter_mut().skip(at).take(count).enumerate() {
+                    (cell.width, cell.is_inside) = (if i == 0 { width } else { 0.0 }, i > 0);
+                }
+                at += count;
+            }
+            start += length;
+        }
+        directions
+    }
+
+    /// Divides a line into pieces from left to right. They end where the
+    /// positions are not those of the font: after tabs and the spaces of
+    /// justified lines.
+    fn pieces(block: &Block<'_>, line: &Line) -> Vec<Piece> {
+        let cells = &block.cells[line.start..line.end];
+        let levels = block.directions.as_ref().map(|d| d.line(line.start..line.end));
+        let is_space = |i: usize| matches!(cells[i].c, ' ' | '\t');
+        let mut pieces = Vec::new();
+        let mut at = 0;
+        while at < cells.len() {
+            let first = at;
+            at += 1;
+            while at < cells.len() && cells[at].style == cells[first].style && !is_space(at - 1) {
+                // The side of a space depends on the direction.
+                if levels.as_ref().is_some_and(|levels| levels[at] != levels[first] || is_space(at)) {
+                    break;
+                }
+                at += 1;
+            }
+            let word = line.x[at - usize::from(is_space(at - 1))];
+            let levels = levels.as_ref().map(|levels| levels[first..at].to_vec());
+            pieces.push(Piece {
+                cells: line.start + first..line.start + at,
+                x: line.x[first],
+                word,
+                end: line.x[at],
+                levels,
+            });
+        }
+        if levels.is_none() {
+            return pieces;
+        }
+        let order: Vec<u8> = pieces.iter().filter_map(|piece| piece.levels.as_ref()?.first().copied()).collect();
+        let mut left = line.x.first().copied().unwrap_or(0.0);
+        let mut turned = Vec::with_capacity(pieces.len());
+        for i in visual_order(&order) {
+            let Some(piece) = pieces.get(i) else { continue };
+            let by = left - piece.x;
+            left += piece.end - piece.x;
+            let (word, end, levels) = (piece.word + by, piece.end + by, piece.levels.clone());
+            turned.push(Piece { cells: piece.cells.clone(), x: piece.x + by, word, end, levels });
+        }
+        turned
     }
 
     fn size_of(style: &RunStyle, default: f64) -> f64 {
@@ -250,9 +354,7 @@ impl<'t> RichLayout<'t> {
         let inner = self.inner();
         let width_of = |cell: &Cell| {
             let style = &styles[cell.style];
-            let c = if cell.c.is_control() { ' ' } else { cell.c };
-            let width = self.fonts[style.font].font.width(c.encode_utf8(&mut [0; 4]));
-            width * Self::size_of(style, default) * style.stretch
+            cell.width * Self::size_of(style, default) * style.stretch
         };
         let mut fits = true;
         let mut out = Vec::with_capacity(blocks.len());
@@ -283,7 +385,8 @@ impl<'t> RichLayout<'t> {
                     } else {
                         width_of(cell)
                     };
-                    if self.multiline && cell.c != ' ' && at + width > available + slack && end > start {
+                    let can_end = self.multiline && cell.c != ' ' && !cell.is_inside;
+                    if can_end && at + width > available + slack && end > start {
                         end = possible.unwrap_or(end);
                         last = false;
                         break;
@@ -300,13 +403,16 @@ impl<'t> RichLayout<'t> {
                 let width = x[trimmed - start];
                 fits &= width <= available + slack;
                 let free = available - width;
+                let is_turned = block.directions.as_ref().is_some_and(Directions::is_right_to_left);
                 let shift = match block.align {
                     ParagraphAlign::Center => free / 2.0,
                     ParagraphAlign::Right => free,
+                    // The end of a justified paragraph begins where its lines do.
+                    ParagraphAlign::Justify if last && is_turned => free,
                     _ => 0.0,
                 };
                 // Text that is too long shows its beginning.
-                let shift = left + shift.max(0.0);
+                let shift = left + if is_turned && free < 0.0 { free } else { shift.max(0.0) };
                 x.truncate(trimmed - start + 1);
                 let is_justified = match block.align {
                     ParagraphAlign::Justify => !last,
@@ -405,30 +511,15 @@ impl<'t> RichLayout<'t> {
         let mut current: Option<&RunStyle> = None;
         for (block, lines) in blocks.iter().zip(&lines) {
             for line in lines {
-                let cells = &block.cells[line.start..line.end];
-                let mut at = 0;
-                while at < cells.len() {
-                    let index = cells[at].style;
-                    let style = &styles[index];
-                    let first = at;
-                    let mut shown = String::new();
-                    // Pieces end where the positions are not those of the
-                    // font: after tabs and the spaces of justified lines.
-                    while at < cells.len() && cells[at].style == index {
-                        let c = cells[at].c;
-                        at += 1;
-                        if c == '\t' {
-                            break;
-                        }
-                        shown.push(if c.is_control() { ' ' } else { c });
-                        if c == ' ' {
-                            break;
-                        }
-                    }
-                    let (x, end) = (line.x[first], line.x[at]);
+                for piece in Self::pieces(block, line) {
+                    let cells = &block.cells[piece.cells.clone()];
+                    let Some(first) = cells.first() else { continue };
+                    let style = &styles[first.style];
+                    let is_tab = cells.last().is_some_and(|cell| cell.c == '\t');
+                    let shown: String =
+                        cells[..cells.len() - usize::from(is_tab)].iter().map(|cell| visible(cell.c)).collect();
+                    let (x, word, end) = (piece.x, piece.word, piece.end);
                     let (size, y) = (Self::size_of(style, size), line.baseline + Self::rise_of(style, size));
-                    // Where the word ends that a space follows.
-                    let word = line.x[at - usize::from(matches!(cells[at - 1].c, ' ' | '\t'))];
                     decorate(&mut decorations, style, (x, word, end, y), size);
                     if shown.is_empty() {
                         continue;
@@ -451,8 +542,7 @@ impl<'t> RichLayout<'t> {
                     }
                     let slant = if style.italic { ITALIC_SLANT } else { 0.0 };
                     content.text_matrix(Matrix { a: style.stretch, c: slant, ..Matrix::translate(x, y) });
-                    content.object(&Object::String(self.fonts[style.font].font.encode(&shown)?));
-                    content.raw(b" Tj\n");
+                    self.fonts[style.font].font.show(content, &shown, piece.levels.as_deref())?;
                 }
             }
         }
@@ -579,7 +669,7 @@ mod tests {
     #[test]
     fn tabs() {
         let width = |stops: Paragraph, at: f64, text: &str| {
-            let cells: Vec<Cell> = text.chars().map(|c| Cell { c, style: 0 }).collect();
+            let cells: Vec<Cell> = text.chars().map(|c| Cell { c, style: 0, width: 0.0, is_inside: false }).collect();
             tab_width(&stops, at, &cells, &|_| 5.0)
         };
         let p = || Paragraph::new().tab_stop(TabAlign::Left, 50.0);

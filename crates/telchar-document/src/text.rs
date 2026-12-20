@@ -12,7 +12,7 @@ use std::fmt::Write as _;
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 use telchar_filters::flate_stream;
-use telchar_fonts::{Cff, Font, Outlines, Placement, Shaping, subset};
+use telchar_fonts::{Cff, Font, Need, Outlines, Placement, Shaping, subset, subset_with_layout};
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, PdfString, Result, Stream};
 
 /// A font registered with a [`crate::DocumentBuilder`].
@@ -151,6 +151,103 @@ pub(crate) fn spaces(text: impl Iterator<Item = char>) -> Vec<usize> {
     text.enumerate().filter(|(_, c)| matches!(c, ' ' | '\u{A0}')).map(|(i, _)| i).collect()
 }
 
+/// How text is shaped if nobody asked for it. Letters with marks get no
+/// ligatures, like the text without marks next to them.
+fn plain_shaping(need: Need) -> Shaping {
+    let shaping = Shaping::default();
+    if need > Need::Marks {
+        return shaping;
+    }
+    shaping.with_feature(b"liga", 0).with_feature(b"clig", 0).with_feature(b"calt", 0)
+}
+
+/// Shapes a run. The result has no codes yet; with it comes the text that each
+/// glyph stands for.
+pub(crate) fn shape_run(font: &Font, text: &str, shaping: &Shaping, kern: bool) -> Result<(ShapedText, Vec<String>)> {
+    let vertical = shaping.vertical;
+    let without_kerning = shaping.clone().with_feature(b"kern", 0).with_feature(b"vkrn", 0);
+    let mut run = font.shape(text, if kern { shaping } else { &without_kerning })?;
+    // Vertical text runs down in every script; other text is shown from
+    // left to right.
+    let backwards = run.right_to_left && !vertical;
+    if backwards {
+        run.clusters.reverse();
+    }
+    let (mut replacements, mut reversed_words) = (Vec::new(), Vec::new());
+    let mut word = 0;
+    let (mut glyphs, mut texts, mut spaces) = (Vec::new(), Vec::new(), Vec::new());
+    let mut placements: Vec<Placement> = Vec::new();
+    for cluster in &run.clusters {
+        let part = text.get(cluster.text.clone()).unwrap_or_default();
+        let start = glyphs.len();
+        if matches!(part, " " | "\u{A0}") {
+            spaces.push(start);
+        }
+        let mut add = |g: u16, part: &str| {
+            glyphs.push(g);
+            texts.push(part.to_owned());
+        };
+        // Glyphs that stand for nothing have a WORD JOINER.
+        let parts = |i: usize| match cluster.characters.get(i) {
+            Some(own) if !own.is_empty() => own.as_str(),
+            _ => "\u{2060}",
+        };
+        if backwards {
+            cluster.glyphs.iter().enumerate().rev().for_each(|(i, &g)| add(g, parts(i)));
+            placements.extend(cluster.placements.iter().rev());
+        } else {
+            cluster.glyphs.iter().enumerate().for_each(|(i, &g)| add(g, parts(i)));
+            placements.extend(&cluster.placements);
+        }
+        if cluster.characters.concat() != part && !backwards {
+            replacements.push((start..glyphs.len(), part.to_owned()));
+        }
+        // White space is only at the ends of strings (14.8.2.5.3). At
+        // the right end, MuPDF finds it, too.
+        if backwards && part.chars().any(char::is_whitespace) {
+            reversed_words.push(word..glyphs.len());
+            word = glyphs.len();
+        }
+    }
+    if backwards {
+        reversed_words.push(word..glyphs.len());
+        reversed_words.retain(|w| !w.is_empty());
+        reversed_words.reverse();
+    }
+    let scale = 1000.0 / f64::from(font.metrics().units_per_em);
+    let units = |value: i32| round3(f64::from(value) * scale);
+    // Glyphs move by their widths; the rest is kerning.
+    let natural = |g: u16| if vertical { font.vertical_advance(g) } else { font.advance(g) };
+    let mut kerning: Vec<f64> =
+        glyphs.iter().zip(&placements).map(|(&g, at)| units(at.advance - i32::from(natural(g)))).collect();
+    let advances = glyphs.iter().map(|&g| units(i32::from(natural(g)))).collect();
+    let mut offsets: Vec<(f64, f64)> = placements.iter().map(|at| (units(at.x), units(at.y))).collect();
+    // Letters that only move along the line are kerned on both sides.
+    for i in 1..offsets.len() {
+        if !placements[i].is_attached && offsets[i].1 == 0.0 {
+            let (x, _) = std::mem::take(&mut offsets[i]);
+            kerning[i - 1] = round3(kerning[i - 1] + x);
+            kerning[i] = round3(kerning[i] - x);
+        }
+    }
+    if offsets.iter().all(|&offset| offset == (0.0, 0.0)) {
+        offsets.clear();
+    }
+    let shaped = ShapedText {
+        glyphs,
+        codes: Vec::new(),
+        advances,
+        kerning,
+        offsets,
+        vertical,
+        single_byte: false,
+        replacements,
+        reversed_words,
+        spaces,
+    };
+    Ok((shaped, texts))
+}
+
 /// A font embedded in the document being built.
 #[derive(Debug, Clone)]
 pub(crate) struct EmbeddedFont {
@@ -170,6 +267,9 @@ pub(crate) struct EmbeddedFont {
     vertical: BTreeSet<u16>,
     /// The metadata stream of the font program.
     pub(crate) metadata: Option<ObjectId>,
+    /// The characters for which the program keeps the rules of shaping, so
+    /// that others can type with it. Empty for other fonts.
+    pub(crate) typed: BTreeSet<char>,
     /// The font for drawing pages that are not written, until further
     /// glyphs are used.
     pub(crate) drawn: OnceLock<Vec<(ObjectId, Arc<DrawnFont>)>>,
@@ -192,6 +292,7 @@ impl EmbeddedFont {
             vertical_id: None,
             vertical: BTreeSet::new(),
             metadata: None,
+            typed: BTreeSet::new(),
             drawn: OnceLock::new(),
         })
     }
@@ -325,9 +426,42 @@ impl EmbeddedFont {
         })
     }
 
+    /// The same for horizontal text of any script: what needs the rules of the
+    /// font or runs from right to left is shaped by them.
+    pub(crate) fn shape_plain(&mut self, text: &str, kern: bool) -> Result<ShapedText> {
+        match Need::of(text) {
+            Need::Nothing => self.shape(text, kern),
+            need => self.shape_with(text, &plain_shaping(need), kern),
+        }
+    }
+
+    /// Width of horizontal text at size 1000, without recording glyphs.
+    pub(crate) fn measure(&self, text: &str, kern: bool) -> Result<f64> {
+        let need = Need::of(text);
+        if need != Need::Nothing {
+            return Ok(shape_run(&self.font, text, &plain_shaping(need), kern)?.0.width_units());
+        }
+        let glyphs = text.chars().map(|c| self.glyph(c)).collect::<Result<Vec<u16>>>()?;
+        let advances: f64 = glyphs.iter().map(|&g| self.glyph_width(g)).sum();
+        let kerning: f64 = self.kerning_for(&glyphs, kern).iter().sum();
+        // The sum of nothing is -0, which the last 0 makes positive.
+        Ok(advances + kerning + 0.0)
+    }
+
+    /// Makes a glyph available for text that is not known yet.
+    pub(crate) fn add_glyph(&mut self, glyph: u16, text: &str) -> Result<u16> {
+        match self.used.get(&glyph) {
+            Some((known, _)) if *known == glyph => Ok(glyph),
+            _ => self.code_for(glyph, text),
+        }
+    }
+
     /// The same for vertical writing, with the vertical forms of glyphs.
     pub(crate) fn shape_vertical(&mut self, text: &str, kern: bool) -> Result<ShapedText> {
         self.require_vertical()?;
+        if Need::of(text) == Need::Rules {
+            return self.shape_with(text, &Shaping { vertical: true, ..Shaping::default() }, kern);
+        }
         let mut glyphs = Vec::with_capacity(text.len());
         let mut codes = Vec::with_capacity(text.len());
         for c in text.chars() {
@@ -367,92 +501,16 @@ impl EmbeddedFont {
         if vertical {
             self.require_vertical()?;
         }
-        let without_kerning = shaping.clone().with_feature(b"kern", 0).with_feature(b"vkrn", 0);
-        let mut run = self.font.shape(text, if kern { shaping } else { &without_kerning })?;
-        // Vertical text runs down in every script; other text is shown from
-        // left to right.
-        let backwards = run.right_to_left && !vertical;
-        if backwards {
-            run.clusters.reverse();
-        }
-        let (mut replacements, mut reversed_words) = (Vec::new(), Vec::new());
-        let mut word = 0;
-        let (mut glyphs, mut codes, mut spaces) = (Vec::new(), Vec::new(), Vec::new());
-        let mut placements: Vec<Placement> = Vec::new();
-        for cluster in &run.clusters {
-            let part = text.get(cluster.text.clone()).unwrap_or_default();
-            let start = glyphs.len();
-            if matches!(part, " " | "\u{A0}") {
-                spaces.push(start);
+        let (mut shaped, texts) = shape_run(&self.font, text, shaping, kern)?;
+        for (&glyph, text) in shaped.glyphs.iter().zip(&texts) {
+            let code = self.code_for(glyph, text)?;
+            if vertical {
+                self.use_vertically(code);
             }
-            let mut add = |g: u16, part: &str| -> Result<()> {
-                let code = self.code_for(g, part)?;
-                if vertical {
-                    self.use_vertically(code);
-                }
-                glyphs.push(g);
-                codes.push(code);
-                Ok(())
-            };
-            // Glyphs that stand for nothing have a WORD JOINER.
-            let parts = |i: usize| match cluster.characters.get(i) {
-                Some(own) if !own.is_empty() => own.as_str(),
-                _ => "\u{2060}",
-            };
-            if backwards {
-                cluster.glyphs.iter().enumerate().rev().try_for_each(|(i, &g)| add(g, parts(i)))?;
-                placements.extend(cluster.placements.iter().rev());
-            } else {
-                cluster.glyphs.iter().enumerate().try_for_each(|(i, &g)| add(g, parts(i)))?;
-                placements.extend(&cluster.placements);
-            }
-            if cluster.characters.concat() != part && !backwards {
-                replacements.push((start..glyphs.len(), part.to_owned()));
-            }
-            // White space is only at the ends of strings (14.8.2.5.3). At
-            // the right end, MuPDF finds it, too.
-            if backwards && part.chars().any(char::is_whitespace) {
-                reversed_words.push(word..glyphs.len());
-                word = glyphs.len();
-            }
+            shaped.codes.push(code);
         }
-        if backwards {
-            reversed_words.push(word..glyphs.len());
-            reversed_words.retain(|w| !w.is_empty());
-            reversed_words.reverse();
-        }
-        let scale = self.scale();
-        let units = |value: i32| round3(f64::from(value) * scale);
-        // Glyphs move by their widths; the rest is kerning.
-        let natural = |g: u16| if vertical { self.font.vertical_advance(g) } else { self.font.advance(g) };
-        let mut kerning: Vec<f64> =
-            glyphs.iter().zip(&placements).map(|(&g, at)| units(at.advance - i32::from(natural(g)))).collect();
-        let advances = glyphs.iter().map(|&g| if vertical { self.glyph_height(g) } else { self.glyph_width(g) });
-        let advances = advances.collect();
-        let mut offsets: Vec<(f64, f64)> = placements.iter().map(|at| (units(at.x), units(at.y))).collect();
-        // Letters that only move along the line are kerned on both sides.
-        for i in 1..offsets.len() {
-            if !placements[i].is_attached && offsets[i].1 == 0.0 {
-                let (x, _) = std::mem::take(&mut offsets[i]);
-                kerning[i - 1] = round3(kerning[i - 1] + x);
-                kerning[i] = round3(kerning[i] - x);
-            }
-        }
-        if offsets.iter().all(|&offset| offset == (0.0, 0.0)) {
-            offsets.clear();
-        }
-        Ok(ShapedText {
-            glyphs,
-            codes,
-            advances,
-            kerning,
-            offsets,
-            vertical,
-            single_byte: self.simple,
-            replacements,
-            reversed_words,
-            spaces,
-        })
+        shaped.single_byte = self.simple;
+        Ok(shaped)
     }
 
     /// The glyph of a character, or an error if the font does not have it.
@@ -469,6 +527,10 @@ impl EmbeddedFont {
     /// The height of vertical text at size 1000, without recording glyphs.
     pub(crate) fn measure_vertical(&self, text: &str, kern: bool) -> Result<f64> {
         self.require_vertical()?;
+        if Need::of(text) == Need::Rules {
+            let shaping = Shaping { vertical: true, ..Shaping::default() };
+            return Ok(shape_run(&self.font, text, &shaping, kern)?.0.width_units());
+        }
         let glyphs = text.chars().map(|c| Ok(self.font.vertical_form(self.glyph(c)?))).collect::<Result<Vec<u16>>>()?;
         let kerning: f64 = self.vertical_kerning_for(&glyphs, kern).iter().sum();
         Ok(glyphs.iter().map(|&g| self.glyph_height(g)).sum::<f64>() + kerning)
@@ -537,7 +599,11 @@ impl EmbeddedFont {
             let program = Cff::parse(table)?.subset(&base, self.font.metrics().units_per_em, &cids)?;
             ("FontFile3", Dictionary::new().with("Subtype", Object::name("CIDFontType0C")), program)
         } else {
-            let program = subset(&self.font, &used)?;
+            let program = if self.typed.is_empty() {
+                subset(&self.font, &used)?
+            } else {
+                subset_with_layout(&self.font, &used, &self.typed)?
+            };
             ("FontFile2", Dictionary::new().with("Length1", program.len()), program)
         };
         if let Some(metadata) = self.metadata {

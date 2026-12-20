@@ -945,14 +945,17 @@ impl DocumentBuilder {
     /// Characters the font does not cover are an error. Pair kerning is
     /// applied unless disabled with [`DocumentBuilder::set_kerning`].
     ///
-    /// Every character has its own glyph; for ligatures and others, and for
-    /// marks that have to be placed, use [`DocumentBuilder::shape_with`].
-    /// Arabic, Devanagari and other scripts whose letters are joined or change
-    /// places always need it.
+    /// Every character has its own glyph; for ligatures and other rules of the
+    /// font, use [`DocumentBuilder::shape_with`]. Text that would be wrong
+    /// without rules is shaped with them here, too: scripts whose letters join
+    /// or change places, such as Arabic and Devanagari, text from right to
+    /// left, and marks on letters. It has to be a run with one direction and
+    /// one such script; others are an error, and
+    /// [`telchar_fonts::bidi`] divides them into runs.
     pub fn shape(&mut self, font: FontId, text: &str) -> Result<ShapedText> {
         let kern = self.kerning;
         match self.fonts.get_mut(font.0).ok_or_else(|| unknown_font(font))? {
-            FontEntry::Program(entry) => entry.shape(text, kern),
+            FontEntry::Program(entry) => entry.shape_plain(text, kern),
             FontEntry::Type3(entry) => entry.shape(text),
         }
     }
@@ -1015,14 +1018,7 @@ impl DocumentBuilder {
             FontEntry::Program(entry) => entry,
             FontEntry::Type3(entry) => return Ok(entry.shape(text)?.width(size)),
         };
-        let mut glyphs = Vec::with_capacity(text.len());
-        for c in text.chars() {
-            glyphs.push(f.glyph(c)?);
-        }
-        let advances: f64 = glyphs.iter().map(|&g| f.glyph_width(g)).sum();
-        let kerning: f64 = f.kerning_for(&glyphs, self.kerning).iter().sum();
-        // The sum of nothing is -0, which the last 0 makes positive.
-        Ok((advances + kerning + 0.0) * size / 1000.0)
+        Ok(f.measure(text, self.kerning)? * size / 1000.0)
     }
 
     /// Embeds an image as an image XObject (8.9.5), with its soft mask

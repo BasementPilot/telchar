@@ -41,7 +41,7 @@ pub fn glyph_closure(font: &Font, glyphs: &BTreeSet<u16>) -> Result<BTreeSet<u16
 /// indices are unchanged. When the font forbids subsetting (`fsType` bit 8)
 /// all glyphs are kept.
 pub fn subset(font: &Font, glyphs: &BTreeSet<u16>) -> Result<Vec<u8>> {
-    build(font, glyphs, None)
+    build(font, glyphs, Vec::new())
 }
 
 /// Like [`subset`], for a simple TrueType font: the subset contains the
@@ -57,18 +57,69 @@ pub fn subset_with_cmap(font: &Font, characters: &BTreeSet<char>) -> Result<Vec<
         };
         map.push((code, glyph));
     }
-    build(font, &map.iter().map(|&(_, g)| g).collect(), Some(cmap(&map, 1)?))
+    build(font, &map.iter().map(|&(_, g)| g).collect(), vec![(*b"cmap", cmap(&map, 1)?)])
 }
 
 /// Like [`subset`], for a symbolic simple TrueType font: a (3, 0) subtable
 /// maps the character codes to glyphs without any encoding (9.6.5.4).
 pub fn subset_with_codes(font: &Font, codes: &BTreeMap<u8, u16>) -> Result<Vec<u8>> {
     let map: Vec<(u16, u16)> = codes.iter().map(|(&code, &glyph)| (0xF000 + u16::from(code), glyph)).collect();
-    build(font, &codes.values().copied().collect(), Some(cmap(&map, 0)?))
+    build(font, &codes.values().copied().collect(), vec![(*b"cmap", cmap(&map, 0)?)])
+}
+
+/// Like [`subset`], with everything that shaping text of `characters` needs
+/// ([`Font::shape`]): a `cmap` table for them and the tables `GDEF`, `GSUB` and
+/// `GPOS`. `glyphs` should be those of [`Font::reachable_glyphs`].
+///
+/// The rules of instances of variable fonts ([`Font::instance`]) depend on
+/// coordinates that a subset does not have; their subsets have no rules.
+pub fn subset_with_layout(font: &Font, glyphs: &BTreeSet<u16>, characters: &BTreeSet<char>) -> Result<Vec<u8>> {
+    if font.coordinates().iter().any(|&value| value != 0.0) {
+        return subset(font, glyphs);
+    }
+    // Characters can be divided or joined before the rules apply.
+    let characters = font.prepared(characters).into_iter();
+    let map: Vec<(u32, u16)> = characters
+        .filter_map(|c| Some((u32::from(c), font.glyph_index(c)?)))
+        .filter(|(_, glyph)| glyphs.contains(glyph))
+        .collect();
+    let mut tables = vec![(*b"cmap", full_cmap(&map)?)];
+    for tag in [b"GDEF", b"GPOS", b"GSUB"] {
+        tables.extend(font.table(tag).map(|data| (*tag, data.to_vec())));
+    }
+    build(font, glyphs, tables)
+}
+
+/// A `cmap` table for ascending characters of all planes.
+fn full_cmap(map: &[(u32, u16)]) -> Result<Vec<u8>> {
+    let low: Vec<(u16, u16)> = map.iter().filter_map(|&(c, g)| Some((u16::try_from(c).ok()?, g))).collect();
+    let mut out = cmap(&low, 1)?;
+    if low.len() == map.len() {
+        return Ok(out);
+    }
+    // A second subtable (3, 10) of format 12, with 8 more bytes in front.
+    let mut groups: Vec<[u32; 3]> = Vec::new();
+    for &(c, glyph) in map {
+        let glyph = u32::from(glyph);
+        match groups.last_mut() {
+            Some([first, last, start]) if *last + 1 == c && *start + (c - *first) == glyph => *last = c,
+            _ => groups.push([c, c, glyph]),
+        }
+    }
+    let subtable = out.split_off(12);
+    out[3] = 2;
+    out[11] += 8;
+    out.extend([0, 3, 0, 10]);
+    out.extend((20 + subtable.len() as u32).to_be_bytes());
+    out.extend(subtable);
+    out.extend([0, 12, 0, 0]);
+    let numbers = [16 + 12 * groups.len() as u32, 0, groups.len() as u32];
+    out.extend(numbers.iter().chain(groups.iter().flatten()).flat_map(|v| v.to_be_bytes()));
+    Ok(out)
 }
 
 /// A `cmap` table with one subtable of format 4 for ascending codes.
-fn cmap(map: &[(u16, u16)], encoding: u16) -> Result<Vec<u8>> {
+pub(crate) fn cmap(map: &[(u16, u16)], encoding: u16) -> Result<Vec<u8>> {
     // Runs of codes with the same distance to their glyphs.
     let mut segments: Vec<(u16, u16, u16)> = Vec::new();
     for &(code, glyph) in map {
@@ -93,7 +144,8 @@ fn cmap(map: &[(u16, u16)], encoding: u16) -> Result<Vec<u8>> {
     Ok(words.iter().flat_map(|w| w.to_be_bytes()).collect())
 }
 
-fn build(font: &Font, glyphs: &BTreeSet<u16>, cmap: Option<Vec<u8>>) -> Result<Vec<u8>> {
+/// A subset with more tables; with any of them, it also has `OS/2`.
+fn build(font: &Font, glyphs: &BTreeSet<u16>, more: Vec<([u8; 4], Vec<u8>)>) -> Result<Vec<u8>> {
     if font.outlines() != crate::font::Outlines::TrueType {
         return Err(Error::unsupported("9.9.2", "this subset requires TrueType outlines; see cff::Cff::subset"));
     }
@@ -135,10 +187,9 @@ fn build(font: &Font, glyphs: &BTreeSet<u16>, cmap: Option<Vec<u8>>) -> Result<V
     let mut maxp = font.table(b"maxp").ok_or_else(|| font_error("maxp"))?.to_vec();
     maxp[4..6].copy_from_slice(&num_glyphs.to_be_bytes());
 
-    let mut tables: Vec<([u8; 4], Vec<u8>)> = Vec::new();
-    if let Some(cmap) = cmap {
+    let mut tables = more;
+    if !tables.is_empty() {
         tables.extend(font.table(b"OS/2").map(|data| (*b"OS/2", data.to_vec())));
-        tables.push((*b"cmap", cmap));
     }
     for tag in KEPT_TABLES {
         let data = match tag {
@@ -155,6 +206,7 @@ fn build(font: &Font, glyphs: &BTreeSet<u16>, cmap: Option<Vec<u8>>) -> Result<V
         };
         tables.push((*tag, data));
     }
+    tables.sort_by_key(|(tag, _)| *tag);
     Ok(assemble(&tables))
 }
 

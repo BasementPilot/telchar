@@ -11,9 +11,12 @@ mod indic;
 mod khmer;
 mod myanmar;
 mod position;
+mod reach;
 mod syllable;
 mod universal;
 
+use crate::bidi::is_control;
+use crate::bidi_data::{Class, class, mirrored};
 use crate::combining::combining_class;
 use crate::font::Font;
 use crate::joining::{Joining, composed, decomposed, joining};
@@ -44,6 +47,10 @@ pub struct Shaping {
     /// Whether the text is for vertical writing. Then marks keep the place
     /// of their own metrics.
     pub vertical: bool,
+    /// Whether the run goes from right to left, as the bidirectional algorithm
+    /// says ([`crate::bidi`]). `None` takes the direction of the letters; then
+    /// letters or digits of both directions are an error.
+    pub right_to_left: Option<bool>,
 }
 
 impl Shaping {
@@ -163,21 +170,80 @@ fn script_of(text: &str) -> Option<[u8; 4]> {
     })
 }
 
-/// The glyph of brackets in text from right to left.
-fn mirrored(c: char) -> char {
-    const PAIRS: [(char, char); 10] = [
-        ('(', ')'),
-        ('[', ']'),
-        ('{', '}'),
-        ('<', '>'),
-        ('«', '»'),
-        ('‹', '›'),
-        ('≤', '≥'),
-        ('\u{2329}', '\u{232A}'),
-        ('⟨', '⟩'),
-        ('⟦', '⟧'),
-    ];
-    PAIRS.iter().find_map(|&(a, b)| if c == a { Some(b) } else { (c == b).then_some(a) }).unwrap_or(c)
+/// A number for the script of a letter, to tell different scripts apart.
+/// `None` for characters that belong to many scripts.
+pub(crate) fn script_number(c: char) -> Option<u32> {
+    let code = u32::from(c);
+    if let Some(first) = syllable::first_of_script(c) {
+        return Some(first);
+    }
+    if let Some(script) = COMPLEX.iter().find(|s| (s.0..=s.1).contains(&code)) {
+        return Some(script.0);
+    }
+    if !c.is_alphabetic() || matches!(c, 'ª' | 'º') {
+        return None;
+    }
+    SCRIPTS.iter().find(|s| (s.0..=s.1).contains(&code)).map(|s| u32::from_be_bytes(*s.2))
+}
+
+/// What a text needs to look right.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Need {
+    /// One glyph for each character, one after the other, is right, though
+    /// rules of the font can make it look better.
+    Nothing,
+    /// There are marks, which can need a place on their letters.
+    Marks,
+    /// Letters run from right to left.
+    Order,
+    /// Letters join their neighbours or change places, so that the text is
+    /// wrong without the rules of the font. Whether it runs from right to
+    /// left is not said.
+    Rules,
+}
+
+impl Need {
+    /// What a text needs, at most.
+    ///
+    /// ```
+    /// use telchar_fonts::Need;
+    ///
+    /// assert_eq!(Need::of("Straße 5"), Need::Nothing);
+    /// assert_eq!(Need::of("x\u{302}"), Need::Marks);
+    /// assert_eq!(Need::of("שלום"), Need::Order);
+    /// assert_eq!(Need::of("سلام"), Need::Rules);
+    /// assert_eq!(Need::of("हिन्दी"), Need::Rules);
+    /// ```
+    #[must_use]
+    pub fn of(text: &str) -> Self {
+        // Most texts have no such characters.
+        if text.chars().all(|c| c < '\u{300}') {
+            return Self::Nothing;
+        }
+        text.chars().map(Self::of_character).max().unwrap_or(Self::Nothing)
+    }
+
+    fn of_character(c: char) -> Self {
+        let code = u32::from(c);
+        if code < 0x300 {
+            return Self::Nothing;
+        }
+        // Forms of Arabic letters that are characters of their own do not
+        // change any more.
+        let is_form = matches!(code, 0xFB50..=0xFDFF | 0xFE70..=0xFEFC);
+        match joining(c) {
+            _ if is_form => Self::Order,
+            Some(Joining::Dual | Joining::Left | Joining::Right) => Self::Rules,
+            _ if syllable::first_of_script(c).is_some() || within_complex(code) => Self::Rules,
+            Some(Joining::Transparent) if !is_format(c) => Self::Marks,
+            _ if matches!(class(c), Class::R | Class::Al | Class::An) || is_control(c) => Self::Order,
+            _ => Self::Nothing,
+        }
+    }
+}
+
+fn within_complex(code: u32) -> bool {
+    COMPLEX.iter().any(|s| (s.0..=s.1).contains(&code))
 }
 
 #[derive(Debug, Clone, Default)]
@@ -343,8 +409,9 @@ fn divide_vowels(characters: &mut Characters, has_glyph: impl Fn(char) -> bool) 
 
 impl Font {
     /// Shapes a run of text. Characters that the font does not cover are an
-    /// error, and so are text with letters or digits of both directions, and
-    /// scripts with rules that are not implemented, such as Syriac.
+    /// error, and so are text with letters or digits of both directions (see
+    /// [`crate::bidi`]), scripts with rules that are not implemented, such as
+    /// Syriac, and letters that join if the font has no rules for that.
     ///
     /// In many scripts of South and South East Asia, such as Devanagari,
     /// Khmer and Myanmar, letters are joined and signs change places within a
@@ -372,9 +439,12 @@ impl Font {
                 to_left = true;
             }
         }
-        if to_left && to_right {
-            return Err(font_error(
-                "text with letters or digits of both directions needs the bidirectional algorithm; shape each run alone",
+        if let Some(direction) = shaping.right_to_left {
+            to_left = direction;
+        } else if to_left && to_right {
+            return Err(Error::unsupported(
+                "9.4",
+                "text with letters or digits of both directions needs the bidirectional algorithm (telchar_fonts::bidi); shape each run alone",
             ));
         }
         let scripts: Vec<[u8; 4]> = match (shaping.script, syllables) {
@@ -431,6 +501,10 @@ impl Font {
             characters.iter().zip(&items).filter(|(c, _)| is_combining_mark(c.0)).map(|(_, i)| i.glyph).collect();
         let letters: Vec<char> = characters.iter().map(|c| c.0).collect();
         join(&letters, &mut items);
+        let is_joined =
+            syllables.is_none() && items.iter().any(|i| i.mask & (mask::INIT | mask::MEDI | mask::FINA) != 0);
+        let is_chosen = |(tag, _): &([u8; 4], u16)| matches!(tag, b"curs" | b"init" | b"medi" | b"fina");
+        let mut can_join = positions.as_ref().is_some_and(|p| p.has(b"curs")) || shaping.features.iter().any(is_chosen);
         if let Some(gsub) = self.table(b"GSUB") {
             let features = syllables.map_or_else(|| default_features(shaping.vertical), Script::features);
             let mut rules = Rules::new(gsub, gdef, self.coordinates(), &scripts, shaping, &features, false)?;
@@ -439,12 +513,17 @@ impl Font {
             if let Some(syllables) = syllables {
                 syllables.check(Some(&rules))?;
             }
+            can_join |= [b"init", b"medi", b"fina"].into_iter().any(|tag| rules.has(tag));
             rules.apply(&mut items, self.num_glyphs(), |stage, items| match syllables {
                 Some(syllables) => syllables.before(stage, self, Some(&rules), items),
                 None => Ok(()),
             })?;
         } else if let Some(syllables) = syllables {
             syllables.order_only(self, &mut items)?;
+        }
+        if is_joined && !can_join {
+            // Letters side by side could look like a right text.
+            return Err(Error::unsupported("9.4", "letters that join, with a font that has no rules for them"));
         }
         // Joiners have done their work, and are not shown.
         items.retain(|item| item.joiner.is_none() || item.is_substituted);

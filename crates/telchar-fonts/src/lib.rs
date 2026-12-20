@@ -13,6 +13,8 @@
 //! ```
 #![forbid(unsafe_code)]
 
+pub mod bidi;
+mod bidi_data;
 pub mod cff;
 mod cff2;
 mod charstring;
@@ -38,6 +40,8 @@ pub use embedded::{EmbeddedOutlines, EmbeddedProgram};
 pub use font::{Font, FontMetrics, Outlines, Permissions, TableRecord};
 pub use kerning::Kerning;
 pub use outline::{Outline, Segment};
-pub use shape::{Cluster, Placement, ShapedRun, Shaping, is_combining_mark};
-pub use subset::{checksum, glyph_closure, open_type_with_names, subset, subset_with_cmap, subset_with_codes};
+pub use shape::{Cluster, Need, Placement, ShapedRun, Shaping, is_combining_mark};
+pub use subset::{
+    checksum, glyph_closure, open_type_with_names, subset, subset_with_cmap, subset_with_codes, subset_with_layout,
+};
 pub use variation::{Axis, NamedInstance};
