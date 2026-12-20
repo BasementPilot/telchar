@@ -1,11 +1,14 @@
 //! Generates `examples/output/barcodes.pdf`: all kinds of barcodes as vector
 //! graphics, with the text for people below, in a tagged file. The first one
 //! is a code for a bank transfer, as it is on invoices; the parties are
-//! invented. The second page has QR codes in colours, with a logo, and the codes
-//! of boarding passes.
+//! invented. The second page has QR codes in colours, with a logo, the codes
+//! of boarding passes, a Micro QR code, GS1 codes for retail and a link with
+//! GS1 data that phones open (the domain is invented).
 #![allow(clippy::unwrap_used, missing_docs)]
 
-use telchar::barcodes::{AztecOptions, Barcode, CreditTransfer, DataMatrixShape, Pdf417Options, QrLevel, QrOptions};
+use telchar::barcodes::{
+    AztecOptions, Barcode, CreditTransfer, DataMatrixShape, Pdf417Options, QrLevel, QrOptions, gs1_digital_link,
+};
 use telchar::document::{
     Attributes, ColorSpace, DocumentBuilder, Element, ElementId, FillRule, FontId, Function, Layout, Metadata,
     PageBuilder, Rect, ResourceKind, Shading, StandardType as T, mm,
@@ -164,6 +167,18 @@ fn main() -> telchar::Result<()> {
     sheet.code("PDF417", &code, [20.0, 160.0, 70.0, 22.0], "PDF417: an invented boarding pass")?;
     let code = Barcode::aztec(pass, &AztecOptions::default())?;
     sheet.code("Aztec", &code, [120.0, 157.0, 25.0, 25.0], "Aztec code: an invented boarding pass")?;
+    let code = Barcode::micro_qr_code("TELCHAR-0107", QrLevel::Low)?;
+    sheet.code("Micro QR", &code, [20.0, 110.0, 15.0, 15.0], "Micro QR code: TELCHAR-0107")?;
+    let link = gs1_digital_link("https://example.com", &article)?;
+    let code = Barcode::qr_code(&link, &QrOptions::default())?;
+    sheet.code("GS1 Digital Link", &code, [60.0, 100.0, 30.0, 30.0], &format!("QR code: {link}"))?;
+    let code = Barcode::gs1_qr_code(&article, &QrOptions::default())?;
+    sheet.code("GS1 QR Code", &code, [120.0, 100.0, 30.0, 30.0], "GS1 QR code with article, expiry date and lot")?;
+    let code = Barcode::gs1_databar("0950110153000")?;
+    sheet.code("GS1 DataBar", &code, [20.0, 45.0, 40.0, 14.0], &format!("Barcode: {}", code.text()))?;
+    let code = Barcode::gs1_databar_expanded(&article)?;
+    let width = code.width() as f64 * 0.33;
+    sheet.code("GS1 DataBar Expanded", &code, [80.0, 45.0, width, 11.5], &format!("Barcode: {}", code.text()))?;
     let Sheet { mut doc, page, .. } = sheet;
     doc.add_page(page)?;
     let out = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/output/barcodes.pdf");

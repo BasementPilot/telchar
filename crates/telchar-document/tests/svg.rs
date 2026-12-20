@@ -132,7 +132,12 @@ fn what_is_not_drawn_is_an_error() {
         "<style>@import 'a.css';</style>".to_owned(),
         format!("{shape} filter='url(other.svg#a)'/>"),
         format!("{shape} filter='wobble(3px)'/>"),
-        format!("<filter id='a'><feTurbulence/></filter>{shape} filter='url(#a)'/>"),
+        format!("<filter id='a'><feTile/></filter>{shape} filter='url(#a)'/>"),
+        format!("<filter id='a'><feDiffuseLighting kernelUnitLength='2'/></filter>{shape} filter='url(#a)'/>"),
+        format!(
+            "<filter id='a' primitiveUnits='objectBoundingBox'><feTurbulence baseFrequency='.1'/></filter>\
+             {shape} filter='url(#a)'/>"
+        ),
         format!("<filter id='a'><feOffset in='BackgroundImage'/></filter>{shape} filter='url(#a)'/>"),
     ] {
         let found = error(&wrong);
@@ -168,6 +173,30 @@ fn filters_leave_drawings_as_they_are_if_they_can() {
     // A filter without effects hides everything, also one for something without a size.
     assert_eq!(pictures(&format!("<filter id='a'/>{word}")), (0, 0));
     assert_eq!(pictures(&format!("{shadow}<path d='M0 5H50' stroke='red' filter='url(#a)'/>")), (0, 0));
+}
+
+#[test]
+fn light_noise_and_displacement() {
+    let shape = "<rect x='10' y='10' width='50' height='50' fill='teal' filter='url(#a)'/>";
+    for effect in [
+        "<feDiffuseLighting in='SourceAlpha'><feDistantLight azimuth='45' elevation='30'/></feDiffuseLighting>",
+        "<feSpecularLighting surfaceScale='3'><fePointLight x='20' y='20' z='30'/></feSpecularLighting>",
+        "<feSpecularLighting><feSpotLight x='20' y='20' z='30' limitingConeAngle='20'/></feSpecularLighting>",
+        "<feTurbulence baseFrequency='.05' numOctaves='3'/>",
+        "<feTurbulence type='fractalNoise' baseFrequency='.1' stitchTiles='stitch'/>",
+        "<feTurbulence baseFrequency='.05' result='t'/><feDisplacementMap in='SourceGraphic' in2='t' scale='5'/>",
+    ] {
+        // The drawing becomes a picture.
+        assert_eq!(pictures(&format!("<filter id='a'>{effect}</filter>{shape}")), (1, 0), "{effect}");
+    }
+    // Without a light, or with a negative frequency, nothing is seen.
+    for nothing in ["<feDiffuseLighting/>", "<feTurbulence baseFrequency='-1'/>"] {
+        assert_eq!(pictures(&format!("<filter id='a'>{nothing}</filter>{shape}")), (0, 0), "{nothing}");
+    }
+    // A displacement by nothing leaves the drawing as it is.
+    let still = "<filter id='a'><feTurbulence result='t'/><feDisplacementMap in='SourceGraphic' in2='t'/></filter>";
+    assert_eq!(pictures(&format!("{still}{shape}")), (0, 0));
+    assert!(content(&format!("{still}{shape}")).contains("10 10 m\n60 10 l"));
 }
 
 #[test]

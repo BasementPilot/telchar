@@ -25,12 +25,12 @@ dependencies**.
 
 | Area | |
 |---|---|
-| Writing | Text in TrueType, OpenType, variable and web fonts as subsets, also Arabic, Hindi, Thai, Khmer and other scripts with rules of their own, emoji in colour, vector graphics, images, also SVG, soft shadows, QR codes and barcodes, codes for payments, colour management, transparency, forms, annotations, attachments, layers |
+| Writing | Text in TrueType, OpenType, variable and web fonts as subsets, also Arabic, Hindi, Thai, Khmer and other scripts with rules of their own, emoji in colour, vector graphics, images, also SVG, soft shadows and other effects, QR codes and barcodes, codes for payments, colour management, transparency, forms, annotations, attachments, layers |
 | Accessibility | Tagged PDF, checks for PDF/UA-1, PDF/UA-2 and Well-Tagged PDF |
 | Archiving and invoices | PDF/A-2, PDF/A-3 and PDF/A-4, also from existing files, ZUGFeRD and Factur-X |
 | Print | PDF/X-4, CMYK, spot colours, overprinting, output intents |
 | Reading | Text with positions, metadata, structure, forms, repair of damaged files |
-| Changing | Merging, splitting, making smaller, filling in forms, annotating, exchanging form data (FDF, XFDF), redacting |
+| Changing | Merging, splitting, making smaller, page numbers and watermarks, filling in forms, annotating, exchanging form data (FDF, XFDF), redacting |
 | Security | AES-256, signatures with time-stamps and long-term validation |
 | Drawing | Pages as pictures, proofs and plates, what is different between two files |
 
@@ -114,6 +114,7 @@ telchar render file.pdf --page 2 --dpi 150 --output page.png
 telchar fill form.pdf "Name=Mia Muster" --output filled.pdf
 telchar assemble a.pdf=1-3 b.pdf --output merged.pdf
 telchar sign contract.pdf --key my-key.p12 --output signed.pdf
+telchar stamp file.pdf --font Inter.ttf --text "{page} / {pages}" --output numbered.pdf
 telchar signatures signed.pdf --trust certificates.pem
 telchar repair damaged.pdf --output repaired.pdf
 ```
@@ -131,7 +132,7 @@ codes: 0 if all is well, 1 if problems were found, 2 for errors.
 | `telchar-render` | Pictures of pages |
 | `telchar-fonts` | Font engine: parsing, metrics, shaping, subsetting |
 | `telchar-images` | PNG, JPEG, WebP, TIFF, GIF and BMP |
-| `telchar-barcodes` | QR codes, Data Matrix, PDF417, Aztec and barcodes |
+| `telchar-barcodes` | QR codes, Data Matrix, PDF417, Aztec, GS1 DataBar and barcodes |
 | `telchar-filters` | Compression and image filters |
 | `telchar-file` | File structure, encryption, linearization, repair |
 | `telchar-syntax` | Objects, lexer, parser, serializer |

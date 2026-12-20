@@ -42,11 +42,25 @@ read by ZXing (in MuPDF), matrix codes also with a damaged spot, and QR codes wi
 The choice of the mask is calculated again. During development, the modules were compared with codes that MuPDF makes.
 A phone reads the codes on page 2 of `barcodes.pdf`, also those with a logo.
 
-**Not done:** Micro QR, GS1 DataBar, GS1 in QR codes, dividing a content among several QR codes, add-ons
-for EAN, the frame around ITF-14 and longer guard bars of EAN.
+**Not done:** dividing a content among several QR codes, add-ons for EAN, the frame around ITF-14 and longer guard bars
+of EAN, GS1 DataBar Limited and the stacked kinds of DataBar.
 
 **PDF417 and Aztec** came later, for tickets, boarding passes and cards. Rows of PDF417 are repeated in `Barcode::modules`, so that its modules
 are squares like those of other codes. The patterns of its 2787 codewords are a table that the standard defines; it was made by
 `tools/make_pdf417_table.py` from codes that another program drew, whose codewords were calculated here, and each pattern was
 checked against the rule of its cluster. Aztec codes have all sizes, but no runes and no GS1 marks. The capacities in the tests are those that are published for both
 codes. Macro PDF417, truncated PDF417 and MicroPDF417 are not done.
+
+**Micro QR codes, GS1 in QR codes, GS1 Digital Link and GS1 DataBar** came in 0.5. Micro QR has all eight symbols; the
+smallest one whose level is at least the one asked for is taken. GS1 QR codes begin with FNC1 in the first position, and
+the separator of fields of variable length is `%` in parts of capital letters, as in GS1 Data Matrix. `gs1_digital_link`
+makes the address of GS1 Digital Link (a web address with the key and its qualifiers in the path) for an ordinary QR code.
+DataBar Omnidirectional and DataBar Expanded (in one row) are made with the rules of their standard: the widths of the
+characters come from the formula of the standard, which the tests compare with a search through all patterns. Their
+standard (ISO/IEC 24724) was not at hand either. `tools/verify_barcodes.py` has ZXing read all of them, and where MuPDF
+makes the same code, its modules are compared: they are the same.
+
+**A Data Matrix code with Base 256 was not always readable**: a scrambled byte at the second last place that happened to
+have the value of the code that ends ASCII was taken for that code, and a byte of data was dropped. Now only codes that end
+in ASCII may lose that code.
+

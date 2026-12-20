@@ -140,9 +140,19 @@ fn values(item: Item, is_text: bool) -> Vec<u8> {
     }
 }
 
-/// The shortest codewords in ASCII, C40 and Text, and whether they end in
-/// ASCII.
-fn compact(items: &[Item]) -> (Vec<u8>, bool) {
+/// How codewords end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    /// In ASCII, after values of C40 or Text, or only ASCII.
+    Ascii,
+    /// In C40 or Text.
+    Values,
+    /// With bytes of Base 256, whose number is given: then ASCII follows.
+    Counted,
+}
+
+/// The shortest codewords in ASCII, C40 and Text, and how they end.
+fn compact(items: &[Item]) -> (Vec<u8>, End) {
     const FAR: usize = usize::MAX / 2;
     // The shortest way to each place and state: its length, and the place
     // and state before.
@@ -180,7 +190,7 @@ fn compact(items: &[Item]) -> (Vec<u8>, bool) {
     }
     // Without values that are left over.
     let mut state = [0, 1, 4].into_iter().min_by_key(|&s| ways[items.len()][s].0).unwrap_or(0);
-    let is_ascii = state == 0;
+    let end = if state == 0 { End::Ascii } else { End::Values };
     let mut at = items.len();
     let mut steps = Vec::new();
     while (at, state) != (0, 0) {
@@ -213,14 +223,14 @@ fn compact(items: &[Item]) -> (Vec<u8>, bool) {
             pending = rest.to_vec();
         }
     }
-    (out, is_ascii)
+    (out, end)
 }
 
 /// The codewords with padding, if they fit.
-fn fit(head: &[u8], (codes, is_ascii): &(Vec<u8>, bool), size: usize) -> Option<Vec<u8>> {
+fn fit(head: &[u8], (codes, end): &(Vec<u8>, End), size: usize) -> Option<Vec<u8>> {
     let mut out = [head, codes].concat();
     // The last codeword of a symbol is always ASCII.
-    if out.len() == size + 1 && *is_ascii && codes.len() > 2 && codes[codes.len() - 2] == UNLATCH {
+    if out.len() == size + 1 && *end == End::Ascii && codes.len() > 2 && codes[codes.len() - 2] == UNLATCH {
         // A codeword with this value can also be a part of C40 values, but
         // not at this place, because each change is a codeword of its own.
         out.remove(size - 1);
@@ -228,7 +238,7 @@ fn fit(head: &[u8], (codes, is_ascii): &(Vec<u8>, bool), size: usize) -> Option<
     if out.len() > size {
         return None;
     }
-    if !is_ascii && out.len() + 1 < size {
+    if *end == End::Values && out.len() + 1 < size {
         out.push(UNLATCH);
     }
     if out.len() < size {
@@ -242,7 +252,7 @@ fn fit(head: &[u8], (codes, is_ascii): &(Vec<u8>, bool), size: usize) -> Option<
 }
 
 /// All as bytes (Base 256).
-fn bytes(head: &[u8], items: &[Item]) -> Option<(Vec<u8>, bool)> {
+fn bytes(head: &[u8], items: &[Item]) -> Option<(Vec<u8>, End)> {
     let data: Vec<u8> =
         items.iter().map(|i| if let Item::Byte(b) = i { Some(*b) } else { None }).collect::<Option<_>>()?;
     let length = match data.len() {
@@ -254,7 +264,7 @@ fn bytes(head: &[u8], items: &[Item]) -> Option<(Vec<u8>, bool)> {
         let place = head.len() + out.len() + 1;
         out.push(((149 * place % 255 + 1 + usize::from(byte)) % 256) as u8);
     }
-    Some((out, true))
+    Some((out, End::Counted))
 }
 
 fn symbol(head: &[u8], items: &[Item], shape: DataMatrixShape, text: String) -> Result<Barcode> {
@@ -417,7 +427,7 @@ mod tests {
     #[test]
     fn codewords() {
         // The example of the standard.
-        assert_eq!(compact(&items("123456")), (vec![142, 164, 186], true));
+        assert_eq!(compact(&items("123456")), (vec![142, 164, 186], End::Ascii));
         // Capital letters are three in two codewords, also before the last
         // characters.
         let (codes, _) = compact(&items("AIMAIMAIMAIM"));
@@ -425,12 +435,12 @@ mod tests {
         assert_eq!(codes.len(), 9);
         assert_eq!(compact(&items("aimaimaimaim")).0[..3], [239, 91, 11]);
         // The end of C40 is not necessary before the last codeword.
-        let codes = (vec![230, 91, 11, 254, 66], true);
+        let codes = (vec![230, 91, 11, 254, 66], End::Ascii);
         assert_eq!(fit(&[], &codes, 4), Some(vec![230, 91, 11, 66]));
         assert_eq!(fit(&[], &codes, 5), Some(vec![230, 91, 11, 254, 66]));
-        assert_eq!(fit(&[], &(vec![230, 91, 11], false), 3), Some(vec![230, 91, 11]));
-        assert_eq!(fit(&[], &(vec![230, 91, 11], false), 4), Some(vec![230, 91, 11, 129]));
-        assert_eq!(fit(&[], &(vec![230, 91, 11], false), 5), Some(vec![230, 91, 11, 254, 129]));
+        assert_eq!(fit(&[], &(vec![230, 91, 11], End::Values), 3), Some(vec![230, 91, 11]));
+        assert_eq!(fit(&[], &(vec![230, 91, 11], End::Values), 4), Some(vec![230, 91, 11, 129]));
+        assert_eq!(fit(&[], &(vec![230, 91, 11], End::Values), 5), Some(vec![230, 91, 11, 254, 129]));
         assert_eq!(fit(&[], &codes, 3), None);
     }
 
@@ -440,5 +450,22 @@ mod tests {
             let (rows, columns) = (size.rows - 2 * size.regions.1, size.columns - 2 * size.regions.0);
             assert_eq!(rows * columns / 8, size.data + size.correction, "{} {}", size.rows, size.columns);
         }
+    }
+
+    /// Bytes of Base 256 that fill all but one codeword of the 32 × 32
+    /// symbol, of which the second last is 254 after scrambling: it is no
+    /// unlatch of C40 values.
+    #[test]
+    fn bytes_that_look_like_an_unlatch() {
+        let hex = "3234c39cc384c3a7c3a7c2a7c396c396c2b0c2b0c396c3a8c39cc396c3b1c3a4c3a7c3a8c3bcc39c696f66c3a4c39cc396c384c3a7c384c384c3b1";
+        let bytes: Vec<u8> =
+            (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
+        let items: Vec<Item> = bytes.iter().copied().map(Item::Byte).collect();
+        let (codes, end) = super::bytes(&[ECI, 27], &items).unwrap();
+        assert_eq!((codes.len() + 2, codes[codes.len() - 2], end), (63, UNLATCH, End::Counted));
+        // It does not fit, and the next size is taken.
+        assert_eq!(fit(&[ECI, 27], &(codes, end), 62), None);
+        let text = String::from_utf8(bytes).unwrap();
+        assert_eq!(Barcode::data_matrix(&text, DataMatrixShape::Square).unwrap().width(), 36);
     }
 }

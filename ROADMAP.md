@@ -79,3 +79,7 @@ clause-level status.
 | M68 | Signing on the command line, with time-stamps | 12.8 | Done (ADR 0057) |
 | M69 | Codes for payments: SEPA transfers, Swiss QR-bills | 8.5 | Done (ADR 0058) |
 | M70 | PDF417 and Aztec codes, WebP images, PDF/A-2, emoji in colour in form fields | 8.5, 8.9, ISO 19005-2, 12.7 | Done (ADR 0041, 0045, 0036, 0053) |
+| M71 | Stamps on pages of existing files; the command `stamp` | 8.10, 14.8.2.2 | Done (ADR 0060) |
+| M72 | Long-term signatures on the command line (PAdES B-LT, B-LTA) | 12.8.4 | Done (ADR 0061) |
+| M73 | Micro QR, GS1 QR codes, GS1 Digital Link, GS1 DataBar | 8.5 | Done (ADR 0041), without the texts of the standards |
+| M74 | Effects: text with outlines, gradients and pictures, text along paths, bevels, pictures in other colours, light and noise in SVG filters | 9.3.6, 8.7, 9.4.2 | Done (ADR 0059) |

@@ -76,6 +76,51 @@ fn main() {
         let text = random.text(length, alphabets);
         samples.add("QRCODE", text.as_bytes(), &Barcode::qr_code(&text, &options).unwrap(), none);
     }
+    // Micro QR: every symbol, with texts that fill it or not.
+    for i in 0..400 {
+        let level = LEVELS[i % 3];
+        let alphabets: &[&str] = match i % 4 {
+            0 => &[digits],
+            1 => &[digits, capitals],
+            2 => &[digits, capitals, small],
+            _ => &[small, latin],
+        };
+        let length = 1 + random.below(36);
+        let text = random.text(length, alphabets);
+        if let Ok(code) = Barcode::micro_qr_code(&text, level) {
+            samples.add("MICROQRCODE", text.as_bytes(), &code, none);
+        }
+    }
+    // GS1 in QR codes, with % among capitals.
+    for i in 0..200 {
+        let length = 1 + random.below(20);
+        let lot = random.text(length, &[digits, "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "%%%-./*:", small]);
+        let length = 1 + random.below(20);
+        let serial = random.text(length, &[digits, "ABCXYZ%"]);
+        let elements = [("01", "09501101530003"), ("10", &*lot), ("21", &*serial), ("17", "261231")];
+        let options = QrOptions { level: LEVELS[i % 4], ..QrOptions::default() };
+        let code = Barcode::gs1_qr_code(&elements, &options).unwrap();
+        samples.add("GS1-QRCODE", code.text().as_bytes(), &code, none);
+    }
+    // GS1 DataBar: GTINs, and element strings of all kinds.
+    for i in 0..300 {
+        let gtin = random.text(13, &[digits]);
+        let code = Barcode::gs1_databar(&gtin).unwrap();
+        samples.add("DATABAR", code.text().as_bytes(), &code, none);
+        let check = code.text()[4..].to_owned();
+        let length = 1 + random.below(16);
+        let lot = random.text(length, &[digits, "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "*,-./", small, "!%&()+:;<=>?_"]);
+        let weight = random.text(6, &[digits]);
+        let elements: Vec<(&str, &str)> = match i % 4 {
+            0 => vec![("01", &check)],
+            1 => vec![("01", &check), ("3103", &weight), ("10", &lot)],
+            2 => vec![("10", &lot), ("17", "261231"), ("21", &weight)],
+            _ => vec![("01", &check), ("10", &lot), ("21", &lot)],
+        };
+        if let Ok(code) = Barcode::gs1_databar_expanded(&elements) {
+            samples.add("GS1-DATABAREXPANDED", code.text().as_bytes(), &code, none);
+        }
+    }
     // A logo: a checkerboard or a dark square, which covers the middle.
     for i in 0..400 {
         let options = QrOptions { level: LEVELS[i % 4], logo_percent: 8 + (i % 23) as u8, ..QrOptions::default() };

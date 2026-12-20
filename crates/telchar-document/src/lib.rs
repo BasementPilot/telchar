@@ -79,10 +79,12 @@ pub mod icc_transform;
 pub mod image;
 mod image_check;
 mod image_color;
+pub mod image_effect;
 mod inline_image;
 pub mod invoice;
 mod jpeg2000;
 pub mod language;
+mod lighting;
 pub mod marked;
 pub mod measure;
 pub mod measure_reader;
@@ -143,6 +145,7 @@ mod tagging;
 pub mod tags;
 pub mod template;
 pub mod text;
+pub mod text_effect;
 pub mod transparency;
 pub mod type3;
 mod type3_check;
@@ -202,7 +205,7 @@ pub use content::{
 };
 pub use conversion::{ConversionOptions, InkConverter};
 pub use drawing::{DecodedImage, DecodedMask, DrawnFont, DrawnGlyph};
-pub use editor::DocumentEditor;
+pub use editor::{DocumentEditor, StampOptions};
 pub use fdf::{Fdf, FdfAnnotation, FdfAppearance, FdfField, FdfPage, FdfScripts, FdfTemplate, FdfValue, FlagChange};
 pub use fdf_exchange::{FdfReport, ImportedAnnotations};
 pub use field_font::FieldFont;
@@ -225,6 +228,7 @@ pub use halftone::{
 };
 pub use icc::{IccClass, IccColorSpace, IccProfile, ToneCurve};
 pub use image::{AlternateImage, ImageOptions, ImageSource};
+pub use image_effect::ColorAdjustment;
 pub use inline_image::InlineImage;
 pub use invoice::{Invoice, InvoiceFile, InvoiceProfile, InvoiceReport};
 pub use language::{MultiLanguageText, is_language_identifier, is_language_tag};
@@ -277,7 +281,7 @@ pub use rich_text::{
 pub use seed_value::{CertificateSeed, LockDocument, Seed, SeedPurpose, SeedValues};
 pub use shading::{ColorFunction, Geometry, MeshEdge, MeshVertex, Patch, Shading};
 pub use shading_reader::DrawnShading;
-pub use shadow::{Shadow, Silhouette, SoftImage};
+pub use shadow::{Bevel, Shadow, Silhouette, SoftImage};
 pub use signature::{AllowedChanges, AuthenticationMethod, FieldLock, SignatureFormat, SignatureOptions};
 pub use standard::StandardType;
 pub use structure::{Element, ElementId, ElementType, NamespaceId, PhoneticAlphabet};
@@ -291,6 +295,7 @@ pub use telchar_filters::{CcittParams, Jbig2Image, JpxChannel, JpxChannelKind, J
 pub use telchar_images::{StencilMask, TiffFile};
 pub use template::{ImportedPages, InsertedPages, PageTemplate};
 pub use text::{FontId, ShapedText, TextRenderingMode};
+pub use text_effect::{TextLook, TextOutline, TextPaint};
 pub use transparency::{SoftMask, TransparencyGroup};
 pub use type3::{Type3Font, Type3Glyph};
 pub use verify::{

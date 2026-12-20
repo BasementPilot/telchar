@@ -7,6 +7,7 @@
 mod help;
 mod http;
 mod sign;
+mod stamp;
 
 use std::io::Write;
 use std::path::Path;
@@ -36,11 +37,12 @@ fn main() -> ExitCode {
         Some("--help" | "-h" | "help") => return show_help(args.get(1)),
         _ => {}
     }
-    if args.first().is_some_and(|command| command == "sign") && args.len() > 1 {
+    if args.first().is_some_and(|command| command == "sign" || command == "stamp") && args.len() > 1 {
         if args.iter().any(|a| a == "--help" || a == "-h") {
             return show_help(args.first());
         }
-        return sign::run(&args[1..]).unwrap_or_else(|e| {
+        let run = if args[0] == "sign" { sign::run } else { stamp::run };
+        return run(&args[1..]).unwrap_or_else(|e| {
             eprintln!("error: {e}");
             ExitCode::from(2)
         });

@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" font-family="Inter" font-size="20">
+  <defs>
+    <filter id="bevel" x="-.1" y="-.1" width="1.2" height="1.2">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="2" result="blur"/>
+      <feSpecularLighting in="blur" surfaceScale="4" specularConstant=".8" specularExponent="16" lighting-color="#fff" result="light">
+        <feDistantLight azimuth="225" elevation="40"/>
+      </feSpecularLighting>
+      <feComposite in="light" in2="SourceAlpha" operator="in" result="shine"/>
+      <feComposite in="SourceGraphic" in2="shine" operator="arithmetic" k2="1" k3="1"/>
+    </filter>
+    <filter id="emboss" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="1.5"/>
+      <feDiffuseLighting surfaceScale="3" diffuseConstant="1" lighting-color="#ddd">
+        <feDistantLight azimuth="135" elevation="45"/>
+      </feDiffuseLighting>
+      <feComposite in2="SourceAlpha" operator="in"/>
+    </filter>
+    <filter id="point" filterUnits="userSpaceOnUse" x="110" y="10" width="80" height="80">
+      <feDiffuseLighting in="SourceGraphic" surfaceScale="2" lighting-color="gold">
+        <fePointLight x="150" y="30" z="40"/>
+      </feDiffuseLighting>
+    </filter>
+    <filter id="spot" filterUnits="userSpaceOnUse" x="10" y="110" width="80" height="80">
+      <feSpecularLighting in="SourceAlpha" surfaceScale="1" specularExponent="4" lighting-color="#8cf">
+        <feSpotLight x="20" y="120" z="60" pointsAtX="60" pointsAtY="160" pointsAtZ="0" specularExponent="2" limitingConeAngle="35"/>
+      </feSpecularLighting>
+    </filter>
+    <filter id="dark"><feDiffuseLighting in="SourceAlpha" diffuseConstant=".7"><feDistantLight elevation="60"/></feDiffuseLighting></filter>
+  </defs>
+  <rect x="10" y="10" width="80" height="80" rx="16" fill="#c33" filter="url(#bevel)"/>
+  <circle cx="150" cy="50" r="30" fill="#36a" filter="url(#point)"/>
+  <rect x="20" y="120" width="60" height="60" fill="black" filter="url(#spot)"/>
+  <text x="110" y="145" font-size="36" fill="black" filter="url(#emboss)">Aa</text>
+  <rect x="120" y="160" width="60" height="25" fill="green" filter="url(#dark)"/>
+</svg>

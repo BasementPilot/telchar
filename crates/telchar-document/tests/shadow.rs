@@ -2,8 +2,8 @@
 #![allow(clippy::unwrap_used, clippy::panic, missing_docs)]
 
 use telchar_document::{
-    CurvedPath, DeviceColor, Document, DocumentBuilder, FillRule, ImageSource, PageBuilder, Rect, Shadow, Silhouette,
-    SoftImage,
+    Bevel, CurvedPath, DeviceColor, Document, DocumentBuilder, FillRule, ImageSource, PageBuilder, Rect, Shadow,
+    Silhouette, SoftImage,
 };
 use telchar_images::{ColorSpace, Image};
 use telchar_syntax::{Error, ErrorKind, IndirectBody};
@@ -60,6 +60,40 @@ fn inner_shadows_stay_inside() {
     let places = [(101.0, 120.0), (106.1, 120.0), (120.0, 120.0), (139.0, 120.0)];
     let [left, edge, middle, right] = opacities(doc, shadow, &places)[..] else { panic!() };
     assert!(left >= 48 && (edge - 25).abs() <= 4 && middle == 0 && right == 0, "{left} {edge} {middle} {right}");
+}
+
+#[test]
+fn bevels_light_and_shade_edges() {
+    let mut doc = DocumentBuilder::new();
+    let images = doc.add_bevel(&square(), &Bevel::new(6.0)).unwrap();
+    let [light, shade] = images[..] else { panic!("{images:?}") };
+    // Light from the upper left: on the left and top edges, inside.
+    let places = [(101.5, 120.0), (120.0, 138.5), (138.5, 120.0), (120.0, 101.5), (120.0, 120.0), (98.0, 120.0)];
+    let mut copy = DocumentBuilder::new();
+    let bright = opacities(std::mem::replace(&mut doc, DocumentBuilder::new()), light, &places);
+    let images = copy.add_bevel(&square(), &Bevel::new(6.0)).unwrap();
+    let dark = opacities(copy, images[1], &places);
+    let [left, top, right, bottom, middle, outside] = bright[..] else { panic!() };
+    assert!(left > 30 && top > 30 && right == 0 && bottom == 0 && middle == 0 && outside == 0, "{bright:?}");
+    let [left, top, right, bottom, middle, outside] = dark[..] else { panic!() };
+    assert!(left == 0 && top == 0 && right > 30 && bottom > 30 && middle == 0 && outside == 0, "{dark:?}");
+    assert!(left <= 75 && right <= 75);
+    assert!(shade.area.llx >= 99.0 && shade.area.urx <= 141.0, "{:?}", shade.area);
+    // Nothing gives nothing, and wrong values are errors.
+    assert!(doc.add_bevel(&Silhouette::new(), &Bevel::new(3.0)).unwrap().is_empty());
+    for bevel in [
+        Bevel::new(0.0),
+        Bevel::new(f64::NAN),
+        Bevel { elevation: 0.0, ..Bevel::new(3.0) },
+        Bevel { opacity: 2.0, ..Bevel::new(3.0) },
+        Bevel { angle: f64::INFINITY, ..Bevel::new(3.0) },
+        Bevel { shade: DeviceColor::Gray(-1.0), ..Bevel::new(3.0) },
+    ] {
+        assert!(doc.add_bevel(&square(), &bevel).is_err(), "{bevel:?}");
+    }
+    // Light from straight above shows no edges.
+    let flat = doc.add_bevel(&square(), &Bevel { elevation: 90.0, ..Bevel::new(3.0) }).unwrap();
+    assert!(flat.is_empty() || flat.len() == 1, "{flat:?}");
 }
 
 #[test]

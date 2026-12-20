@@ -269,6 +269,49 @@ let glow = doc.add_shadow(&card, &Shadow::glow(DeviceColor::Rgb(1.0, 0.8, 0.2), 
 The example `shadows.rs` has shadows of text and pictures, inner shadows and
 soft edges.
 
+# Effects of text and pictures
+
+Text with an outline, filled with a gradient or a picture, along a curve, or
+invisible stays text that can be selected and searched:
+
+```
+use telchar::document::{
+    CurvedPath, DeviceColor, DocumentBuilder, PageBuilder, Rect, TextLook, TextOutline, TextPaint,
+};
+
+# let program = include_bytes!("../../../tests/fixtures/fonts/Inter-Regular.ttf");
+let mut doc = DocumentBuilder::new();
+let font = doc.add_font(&program[..])?;
+let mut page = PageBuilder::new(Rect::a4());
+let title = doc.shape(font, "Hollow")?;
+let look = TextLook::outlined(TextOutline::new(1.0, DeviceColor::Rgb(0.6, 0.1, 0.1)));
+page.draw_text_with_look(&mut doc, font, 40.0, 72.0, 760.0, &title, &look)?;
+// A picture fills the glyphs: it is repeated from this area on.
+# let picture = telchar::document::ImageSource::Raw(telchar::images::Image::new(1, 1, telchar::images::ColorSpace::Gray, 8, vec![90])?);
+let picture = doc.add_image(&picture)?;
+let pattern = doc.add_picture_pattern(picture, Rect::new(72.0, 680.0, 172.0, 780.0))?;
+let look = TextLook::filled(TextPaint::Pattern(pattern));
+page.draw_text_with_look(&mut doc, font, 40.0, 72.0, 700.0, &title, &look)?;
+let arc = CurvedPath::new((72.0, 500.0)).curve_to((150.0, 600.0), (350.0, 600.0), (430.0, 500.0));
+let text = doc.shape(font, "Along a curve")?;
+page.draw_text_on_path(&mut doc, font, 20.0, &arc, 30.0, &text)?;
+# doc.add_page(page)?;
+# Ok::<(), telchar::Error>(())
+```
+
+- A gradient is a pattern from `add_shading_pattern`. Patterns lie in the space
+  of the page, not of the text: place them where the text is.
+- `TextLook::invisible` is for the text that recognition of characters puts over
+  a scanned page.
+- [`add_bevel`](crate::document::DocumentBuilder::add_bevel) makes light and
+  shade along the edges inside shapes, text and pictures, which look raised. Draw
+  them after the shapes.
+- [`ImageSource::grayscale`](crate::document::ImageSource::grayscale),
+  `duotone` and `adjusted` give pictures in grey, in two colours, or with other
+  brightness, contrast and saturation, as the filters of CSS.
+
+The example `effects.rs` has all of them.
+
 Spot colours, ICC profiles, gradients, patterns and transparency are in the
 examples `color.rs` and `graphics.rs`, printing with CMYK in `pdfx4.rs`.
 
@@ -311,6 +354,11 @@ assert_eq!(code.text(), "4006381333931");
 - The text below the bars is yours to draw: `text` has it, with its check digit.
 - In accessible files, a code is a `Figure` with an alternative text that says
   what is in it.
+- Micro QR codes are for little space and short texts. GS1 data goes into
+  `gs1_qr_code`, `gs1_data_matrix`, `gs1_128` and `gs1_databar_expanded`, and
+  [`gs1_digital_link`](crate::barcodes::gs1_digital_link) makes a web address of
+  it for an ordinary QR code, which phones open. GS1 DataBar is the small code on
+  fruit and coupons.
 - For SEPA transfers (GiroCode), use
   [`CreditTransfer`](crate::barcodes::CreditTransfer), for Swiss QR-bills
   [`SwissPayment`](crate::barcodes::SwissPayment) with
@@ -422,6 +470,16 @@ assert_eq!(Document::open(&merged.pdf)?.pages()?.len(), 4);
 ```
 
 Links, outlines, forms and tags come along as far as their pages do.
+
+# Page numbers, headers and watermarks
+
+[`DocumentEditor::stamp_page`](crate::document::DocumentEditor::stamp_page)
+draws a form on a page of an existing file, in front of the content or behind
+it, upright also on rotated pages. On the command line:
+
+```text
+telchar stamp in.pdf --output out.pdf --font Inter.ttf --at bottom-right --text "{page} / {pages}"
+```
 
 # Smaller files
 
@@ -587,7 +645,10 @@ a smart card or a service. `Document::verify_signatures` says whether a
 signature is valid, whether its certificate is trusted, and what was changed
 afterwards. Telchar never opens network connections: the application fetches
 time-stamps and revocation lists. The example `signatures.rs` shows all of it.
-On the command line, `telchar sign` does the same with a key from a file.
+On the command line, `telchar sign` does the same with a key from a file; with
+`--long-term`, it fetches the answers of the authorities about the certificates and
+stores them in the file, so that the signature can be checked in years.
+This is the only use of the network, apart from time-stamps.
 
 # Pictures of pages
 

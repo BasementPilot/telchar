@@ -1,4 +1,4 @@
-//! QR codes, Data Matrix, Aztec and PDF417 codes, and barcodes: which modules are dark. Drawing
+//! QR codes, Micro QR, Data Matrix, Aztec and PDF417 codes, and barcodes: which modules are dark. Drawing
 //! them is the work of others, for example of `ContentBuilder::draw_barcode`
 //! in `telchar-document`.
 //!
@@ -18,8 +18,10 @@
 
 mod aztec;
 mod data_matrix;
+mod databar;
 mod gs1;
 mod linear;
+mod micro_qr;
 mod payment;
 mod pdf417;
 mod qr;
@@ -27,6 +29,7 @@ mod reed_solomon;
 
 pub use aztec::AztecOptions;
 pub use data_matrix::DataMatrixShape;
+pub use gs1::gs1_digital_link;
 pub use payment::{
     CreditTransfer, SwissCurrency, SwissParty, SwissPayment, creditor_reference, is_creditor_reference, is_iban,
     qr_reference,

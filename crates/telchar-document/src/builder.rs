@@ -245,6 +245,11 @@ impl PageBuilder {
         &mut self.content
     }
 
+    /// The resources and the content, both at once.
+    pub(crate) fn parts(&mut self) -> (&mut Resources, &mut ContentBuilder) {
+        (&mut self.resources, &mut self.content)
+    }
+
     /// The page's resources.
     pub fn resources(&mut self) -> &mut Resources {
         &mut self.resources

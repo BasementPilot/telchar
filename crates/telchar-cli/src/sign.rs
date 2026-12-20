@@ -4,15 +4,16 @@ use crate::{Failure, http, printable, write_new};
 use std::collections::BTreeMap;
 use std::process::ExitCode;
 use telchar::document::{
-    AllowedChanges, Document, DocumentBuilder, FormBuilder, ImageSource, Rect, ResourceKind, SignatureOptions,
-    SvgImage, VerificationOptions,
+    AllowedChanges, Document, DocumentBuilder, FormBuilder, ImageSource, Rect, ResourceKind, SignatureKind,
+    SignatureOptions, SvgImage, VerificationOptions,
 };
 use telchar::file::Random;
 use telchar::pki::cms::{KeySigner, Signer};
+use telchar::pki::revocation::{OcspResponse, RevocationList, ocsp_request};
 use telchar::pki::{Certificate, Time, chain::Store, envelope::KeyRecipient, pkcs12::KeyStore};
 use telchar::syntax::{Object, ObjectId};
 
-const OPTIONS: [&str; 16] = [
+const OPTIONS: [&str; 17] = [
     "--output",
     "--password",
     "--key",
@@ -29,15 +30,21 @@ const OPTIONS: [&str; 16] = [
     "--contact",
     "--certify",
     "--time-stamp",
+    "--trust",
 ];
+/// Options without a value.
+const FLAGS: [&str; 2] = ["--long-term", "--archive"];
 
 /// Signs a file. `args` is what follows the command.
 pub(crate) fn run(args: &[String]) -> Result<ExitCode, Failure> {
     let mut given = BTreeMap::new();
     let mut files = Vec::new();
+    let mut flags = Vec::new();
     let mut args = args.iter();
     while let Some(arg) = args.next() {
-        if !arg.starts_with("--") {
+        if FLAGS.contains(&arg.as_str()) {
+            flags.push(arg.as_str());
+        } else if !arg.starts_with("--") {
             files.push(arg.as_str());
         } else if !OPTIONS.contains(&arg.as_str()) {
             return Err(format!("there is no option {arg}; see `telchar help sign`").into());
@@ -60,6 +67,23 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, Failure> {
 
     let bytes = read(path)?;
     let (key, certificate, chain) = identity(key, &key_password, option("--certificates"))?;
+    let (long_term, archive) = (flags.contains(&"--long-term"), flags.contains(&"--archive"));
+    if archive && !(long_term && option("--time-stamp").is_some()) {
+        return Err("--archive needs --long-term and --time-stamp".into());
+    }
+    if option("--trust").is_some() && !long_term {
+        return Err("--trust is for --long-term".into());
+    }
+    // What the chains of long-term signatures end in.
+    let mut store = Store::default();
+    if long_term {
+        store.certificates = chain.clone();
+        store.certificates.push(certificate.clone());
+        store.trusted = store.certificates.iter().filter(|c| c.is_self_issued()).cloned().collect();
+        if let Some(path) = option("--trust") {
+            store.trusted.extend(Certificate::from_pem(&String::from_utf8_lossy(&read(path)?))?);
+        }
+    }
     let doc = match Document::open_with_password(&bytes, &password) {
         Ok(doc) => doc,
         // Perhaps it is encrypted for the same key.
@@ -127,13 +151,23 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, Failure> {
     if address.is_some() {
         options = options.time_stamp(&mut authority);
     }
-    let signed = doc.sign(&mut signer, options)?;
+    let mut signed = doc.sign(&mut signer, options)?;
+    if long_term {
+        signed = long_term_data(&signed, &password, store, now)?;
+        if archive {
+            let doc = Document::open_with_password(&signed, &password)?;
+            signed = doc.add_document_time_stamp(&mut authority, Some(Random::from_system()?))?;
+            println!("added a document time-stamp");
+        }
+    }
     let code = write_new(output, &signed)?;
 
     // Says what those who check the signature will object to.
     let checked = Document::open_with_password(&signed, &password)
         .and_then(|doc| doc.verify_signatures(&Store::default(), &VerificationOptions::default()));
-    if let Some(report) = checked.ok().as_ref().and_then(|reports| reports.last()) {
+    let reports = checked.ok().unwrap_or_default();
+    let signature = reports.iter().rev().find(|report| report.signature.kind != SignatureKind::DocumentTimeStamp);
+    if let Some(report) = signature {
         let subject = signer.certificate().subject_name();
         println!("{} is signed by {}", printable(&report.signature.field), printable(&subject));
         for problem in &report.problems {
@@ -141,6 +175,85 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, Failure> {
         }
     }
     Ok(code)
+}
+
+/// Data that shows that a certificate was not revoked.
+enum Evidence {
+    Response(OcspResponse),
+    List(RevocationList),
+}
+
+/// Asks the responders and fetches the lists that the certificate names.
+fn evidence(certificate: &Certificate, issuer: &Certificate) -> Result<(Evidence, String), String> {
+    let mut failed = Vec::new();
+    for address in certificate.ocsp_urls() {
+        let answer = http::ocsp(address, &ocsp_request(certificate, issuer));
+        match answer.and_then(|bytes| OcspResponse::from_der(&bytes).map_err(|e| e.to_string())) {
+            Ok(response) => return Ok((Evidence::Response(response), address.clone())),
+            Err(e) => failed.push(format!("{address}: {e}")),
+        }
+    }
+    for address in certificate.crl_urls() {
+        let answer = http::download(address);
+        match answer.and_then(|bytes| RevocationList::from_der(&bytes).map_err(|e| e.to_string())) {
+            Ok(list) => return Ok((Evidence::List(list), address.clone())),
+            Err(e) => failed.push(format!("{address}: {e}")),
+        }
+    }
+    let name = printable(&certificate.common_name());
+    if failed.is_empty() {
+        return Err(format!("the certificate of {name} names no address for revocation data"));
+    }
+    Err(format!("no revocation data for {name}: {}", failed.join("; ")))
+}
+
+/// Fetches what shows that the certificates of the new signature, and of
+/// its time-stamp, were not revoked, and stores it in the file, together
+/// with the certificates (12.8.4.3).
+fn long_term_data(signed: &[u8], password: &str, mut store: Store, now: Time) -> Result<Vec<u8>, Failure> {
+    let options = VerificationOptions { time: Some(now) };
+    let doc = Document::open_with_password(signed, password)?;
+    let report = doc.verify_signatures(&store, &options)?.pop().ok_or("the new signature is missing")?;
+    let validation = report.validation.as_ref().ok_or("the certificate of the new signature cannot be checked")?;
+    if !validation.is_trusted() {
+        let problems: Vec<String> = validation.problems.iter().map(ToString::to_string).collect();
+        return Err(format!(
+            "the certificate does not lead to a root certificate that was given; give it with --certificates or              --trust ({})",
+            problems.join("; ")
+        )
+        .into());
+    }
+    let mut chains = vec![(validation.chain.clone(), true)];
+    if let Some(stamp) = &report.time_stamp_validation {
+        chains.push((stamp.chain.clone(), false));
+    }
+    let mut asked = Vec::new();
+    for (chain, is_needed) in chains {
+        for pair in chain.windows(2) {
+            // The CA of the signer is often the one of the time-stamp authority.
+            if asked.contains(&pair[0]) {
+                continue;
+            }
+            asked.push(pair[0].clone());
+            match evidence(&pair[0], &pair[1]) {
+                Ok((found, address)) => {
+                    println!("revocation data of {} from {address}", printable(&pair[0].common_name()));
+                    match found {
+                        Evidence::Response(response) => store.responses.push(response),
+                        Evidence::List(list) => store.lists.push(list),
+                    }
+                }
+                Err(e) if is_needed => return Err(e.into()),
+                Err(e) => eprintln!("warning: time-stamp: {e}"),
+            }
+        }
+    }
+    let report = doc.verify_signatures(&store, &options)?.pop().ok_or("the new signature is missing")?;
+    let unknown = report.validation.map(|v| v.unknown_revocation).unwrap_or_default();
+    if !unknown.is_empty() {
+        return Err(format!("the revocation data does not cover {}", printable(&unknown.join(", "))).into());
+    }
+    Ok(doc.add_validation_data(&store, now, Some(Random::from_system()?))?)
 }
 
 fn read(path: &str) -> Result<Vec<u8>, Failure> {

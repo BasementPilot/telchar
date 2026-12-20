@@ -111,10 +111,15 @@ impl CurvedPath {
     /// The path as straight lines, where each curve becomes several lines.
     #[must_use]
     pub fn points(&self) -> Vec<Point> {
+        self.points_with(LINES_PER_CURVE)
+    }
+
+    /// The path as straight lines, with `lines` for each curve.
+    pub(crate) fn points_with(&self, lines: u32) -> Vec<Point> {
         let mut out = vec![self.start];
         for (from, step) in self.parts() {
             if let PathStep::Curve(b, c, d) = step {
-                let inner = (1..LINES_PER_CURVE).map(|i| f64::from(i) / f64::from(LINES_PER_CURVE));
+                let inner = (1..lines).map(|i| f64::from(i) / f64::from(lines));
                 out.extend(inner.map(|t| split([from, b, c, d], t).0[3]));
             }
             out.push(step.end());

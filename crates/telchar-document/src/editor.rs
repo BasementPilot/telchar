@@ -1,6 +1,11 @@
-//! Changing parts of an existing document that are not pages, fields or
+//! Changing parts of an existing document that are not fields or
 //! annotations: attached files (ISO 32000-2 7.11.4), collections (12.3.5),
-//! viewports (12.9), requirements (12.11) and document parts (14.12).
+//! viewports (12.9), requirements (12.11), document parts (14.12), and
+//! stamps on pages.
+
+mod stamp;
+
+pub use stamp::StampOptions;
 
 use crate::attachment::{AttachedFile, FileId, Relationship};
 use crate::builder::DocumentBuilder;
@@ -33,7 +38,7 @@ type Kinds = Vec<(String, Option<CollectionFieldKind>)>;
 
 impl<'a> Document<'a> {
     /// Begins to change attached files, the collection, viewports, document
-    /// parts and requirements. See [`DocumentEditor`].
+    /// parts and requirements, and to stamp pages. See [`DocumentEditor`].
     ///
     /// Fails if the document is signed or its encryption does not permit
     /// changes.
@@ -71,6 +76,7 @@ impl<'a> Document<'a> {
             parts_changed: false,
             requirements_changed: false,
             random: None,
+            stamps: BTreeMap::new(),
         })
     }
 }
@@ -122,6 +128,8 @@ pub struct DocumentEditor<'d, 'a> {
     parts_changed: bool,
     requirements_changed: bool,
     random: Option<Random>,
+    /// For each page, counted from 0.
+    stamps: BTreeMap<usize, Vec<stamp::Placed>>,
 }
 
 impl std::fmt::Debug for DocumentEditor<'_, '_> {
@@ -722,6 +730,7 @@ impl DocumentEditor<'_, '_> {
         if self.builder.has_pages() {
             return Err(err("pages cannot be added with the editor; see Document::insert_pages"));
         }
+        self.write_stamps()?;
         let before = self.adopt_dictionary(self.document.catalog(), &[]);
         let mut catalog = before.clone();
         self.write_files(&mut catalog)?;

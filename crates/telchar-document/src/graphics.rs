@@ -326,6 +326,11 @@ impl FormBuilder {
         &mut self.resources
     }
 
+    /// The resources and the content, both at once.
+    pub(crate) fn parts(&mut self) -> (&mut Resources, &mut ContentBuilder) {
+        (&mut self.resources, &mut self.content)
+    }
+
     /// Draws `text` like [`PageBuilder::draw_text`](crate::PageBuilder::draw_text).
     pub fn draw_text(
         &mut self,

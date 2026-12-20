@@ -1,5 +1,7 @@
-//! QR Code (ISO/IEC 18004), in all versions from 1 to 40.
+//! QR Code (ISO/IEC 18004), in all versions from 1 to 40, also with GS1
+//! element strings.
 
+use crate::gs1::{self, Item};
 use crate::reed_solomon::Field;
 use crate::{Barcode, invalid, too_long};
 use telchar_syntax::Result;
@@ -108,12 +110,34 @@ impl Barcode {
                 bits.push(0b0111, 4);
                 bits.push(26, 8);
             }
-            for (mode, part) in divide(text, version) {
-                mode.write(part, version, &mut bits);
-            }
+            write_parts(text, version, false, &mut bits);
             bits
         };
         symbol(parts, options, text.to_owned())
+    }
+
+    /// A QR code with GS1 element strings: application identifiers with
+    /// their values, such as `[("01", "09501101530003"), ("10", "AB-123")]`
+    /// (GS1 QR Code). Check digits are verified. For links that phones open,
+    /// see [`crate::gs1_digital_link`].
+    pub fn gs1_qr_code(elements: &[(&str, &str)], options: &QrOptions) -> Result<Self> {
+        let (items, text) = gs1::items(elements)?;
+        // The separator is the character GS, as in GS1 codes of bytes.
+        let data: String = items
+            .iter()
+            .map(|item| match item {
+                Item::Byte(b) => char::from(*b),
+                Item::Separator => SEPARATOR,
+            })
+            .collect();
+        let parts = |version: usize| {
+            let mut bits = Bits::default();
+            // FNC1 in the first position.
+            bits.push(0b0101, 4);
+            write_parts(&data, version, true, &mut bits);
+            bits
+        };
+        symbol(parts, &QrOptions { mark_utf8: false, ..options.clone() }, text)
     }
 
     /// A QR code with bytes that are no text. Programs that read it may
@@ -140,17 +164,29 @@ fn byte_bits(data: &[u8], version: usize) -> Bits {
     bits
 }
 
+/// The separator of GS1 element strings in the text of a code.
+pub(crate) const SEPARATOR: char = '\u{1d}';
+
+fn write_parts(text: &str, version: usize, is_gs1: bool, bits: &mut Bits) {
+    let heads = MODES.map(|mode| Some(4 + mode.count_bits(version)));
+    // Bytes take every character.
+    for (mode, part) in divide(text, heads, is_gs1).unwrap_or_default() {
+        let indicator = [0b0001, 0b0010, 0b0100][mode as usize];
+        mode.write(part, (indicator, 4), mode.count_bits(version), is_gs1, bits);
+    }
+}
+
 #[derive(Default)]
-struct Bits(Vec<bool>);
+pub(crate) struct Bits(pub(crate) Vec<bool>);
 
 impl Bits {
-    fn push(&mut self, value: usize, count: usize) {
+    pub(crate) fn push(&mut self, value: usize, count: usize) {
         self.0.extend((0..count).rev().map(|i| value >> i & 1 == 1));
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Mode {
+pub(crate) enum Mode {
     Digits,
     Capitals,
     Bytes,
@@ -169,24 +205,41 @@ impl Mode {
         sizes[usize::from(version > 9) + usize::from(version > 26)]
     }
 
-    /// The size of a character in sixths of a bit.
-    fn cost(self, c: char) -> Option<usize> {
+    /// The size of a character in sixths of a bit. In GS1 codes, capitals
+    /// show the separator as `%`, and `%` as `%%` (ISO/IEC 18004 7.4.8.1).
+    fn cost(self, c: char, is_gs1: bool) -> Option<usize> {
         match self {
             Self::Digits => c.is_ascii_digit().then_some(20),
+            Self::Capitals if is_gs1 && c == '%' => Some(66),
+            Self::Capitals if is_gs1 && c == SEPARATOR => Some(33),
             Self::Capitals => capital(c).map(|_| 33),
             Self::Bytes => Some(48 * c.len_utf8()),
         }
     }
 
-    fn write(self, part: &str, version: usize, bits: &mut Bits) {
+    /// Writes a part with its indicator (value and bits) and the number of
+    /// its characters.
+    pub(crate) fn write(self, part: &str, indicator: (usize, usize), count: usize, is_gs1: bool, bits: &mut Bits) {
         let values: Vec<usize> = match self {
-            Self::Bytes => return write_bytes(part.as_bytes(), version, bits),
+            Self::Bytes => {
+                bits.push(indicator.0, indicator.1);
+                bits.push(part.len(), count);
+                return part.bytes().for_each(|b| bits.push(b.into(), 8));
+            }
             Self::Digits => part.bytes().map(|b| usize::from(b - b'0')).collect(),
-            Self::Capitals => part.chars().filter_map(capital).collect(),
+            Self::Capitals => part
+                .chars()
+                .flat_map(|c| match c {
+                    '%' if is_gs1 => [capital('%'), capital('%')],
+                    SEPARATOR => [capital('%'), None],
+                    c => [capital(c), None],
+                })
+                .flatten()
+                .collect(),
         };
-        let (indicator, size, base) = if self == Self::Digits { (0b0001, 3, 10) } else { (0b0010, 2, 45) };
-        bits.push(indicator, 4);
-        bits.push(values.len(), self.count_bits(version));
+        let (size, base) = if self == Self::Digits { (3, 10) } else { (2, 45) };
+        bits.push(indicator.0, indicator.1);
+        bits.push(values.len(), count);
         for group in values.chunks(size) {
             let count = if size == 3 { [4, 7, 10][group.len() - 1] } else { [6, 11][group.len() - 1] };
             bits.push(group.iter().fold(0, |sum, v| sum * base + v), count);
@@ -201,21 +254,23 @@ fn write_bytes(data: &[u8], version: usize, bits: &mut Bits) {
 }
 
 /// The value in the mode for capital letters.
-fn capital(c: char) -> Option<usize> {
+pub(crate) fn capital(c: char) -> Option<usize> {
     "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:".find(c)
 }
 
-/// The division of a text into parts that needs the fewest bits.
-fn divide(text: &str, version: usize) -> Vec<(Mode, &str)> {
+/// The division of a text into parts that needs the fewest bits. `heads`
+/// are the bits of the indicator and the count of each mode, `None` for
+/// modes that cannot be used. `None` if a character fits in no mode.
+pub(crate) fn divide(text: &str, heads: [Option<usize>; 3], is_gs1: bool) -> Option<Vec<(Mode, &str)>> {
     // For each character and mode: the mode before it on the shortest way.
     let mut before = Vec::with_capacity(text.len());
-    let heads = MODES.map(|mode| 6 * (4 + mode.count_bits(version)));
+    let heads = heads.map(|head| head.map_or(usize::MAX, |bits| 6 * bits));
     let mut costs = heads;
     for c in text.chars() {
         let mut next = [usize::MAX; 3];
         let mut from = [0; 3];
         for (to, mode) in MODES.into_iter().enumerate() {
-            let Some(cost) = mode.cost(c) else { continue };
+            let Some(cost) = mode.cost(c, is_gs1).filter(|_| heads[to] != usize::MAX) else { continue };
             for (old, &sum) in costs.iter().enumerate().filter(|(_, sum)| **sum != usize::MAX) {
                 // Parts end with a whole bit.
                 let sum = if old == to { sum } else { sum.div_ceil(6) * 6 + heads[to] } + cost;
@@ -228,6 +283,9 @@ fn divide(text: &str, version: usize) -> Vec<(Mode, &str)> {
         costs = next;
     }
     let mut mode = (0..3).min_by_key(|&m| costs[m].div_ceil(6)).unwrap_or(2);
+    if costs[mode] == usize::MAX {
+        return None;
+    }
     let mut modes = vec![mode; before.len()];
     for (at, from) in before.iter().enumerate().rev() {
         modes[at] = mode;
@@ -243,7 +301,7 @@ fn divide(text: &str, version: usize) -> Vec<(Mode, &str)> {
             start = end;
         }
     }
-    parts
+    Some(parts)
 }
 
 /// The codewords that a version has room for.
@@ -587,9 +645,14 @@ mod tests {
         }
     }
 
+    fn parts_of(text: &str, version: usize, is_gs1: bool) -> Vec<(Mode, &str)> {
+        divide(text, MODES.map(|mode| Some(4 + mode.count_bits(version))), is_gs1).unwrap()
+    }
+
     #[test]
     fn parts() {
         use Mode::{Bytes, Capitals, Digits};
+        let divide = |text, version| parts_of(text, version, false);
         assert_eq!(divide("0123456789", 1), [(Digits, "0123456789")]);
         assert_eq!(divide("ABC-12", 1), [(Capitals, "ABC-12")]);
         // Another part is not worth it for a few characters.
@@ -597,13 +660,32 @@ mod tests {
         let text = "https://example.org/ 1234567890123456";
         assert_eq!(divide(text, 1), [(Bytes, "https://example.org/ "), (Digits, "1234567890123456")]);
         assert_eq!(divide("ÄÖ", 40), [(Bytes, "ÄÖ")]);
+        // Modes that cannot be used, and characters that fit in none.
+        let digits = [Some(7), None, None];
+        assert_eq!(super::divide("123", digits, false), Some(vec![(Digits, "123")]));
+        assert_eq!(super::divide("12A", digits, false), None);
+    }
+
+    #[test]
+    fn gs1_parts() {
+        use Mode::{Capitals, Digits};
+        // The separator and % among capitals.
+        let text = "10AB%\u{1d}2112345678901234";
+        let parts = parts_of(text, 1, true);
+        assert_eq!(parts, [(Capitals, "10AB%\u{1d}"), (Digits, "2112345678901234")]);
+        let mut bits = Bits::default();
+        Capitals.write("A%\u{1d}", (0b0010, 4), 9, true, &mut bits);
+        // A and %, % and % as the separator: 4 values.
+        let value =
+            |from: usize, count: usize| bits.0[from..from + count].iter().fold(0, |v, b| v * 2 + usize::from(*b));
+        assert_eq!((value(4, 9), value(13, 11), value(24, 11)), (4, 10 * 45 + 38, 38 * 45 + 38));
     }
 
     /// The example of the standard (Annex I).
     #[test]
     fn example_of_the_standard() {
         let mut bits = Bits::default();
-        divide("01234567", 1).into_iter().for_each(|(mode, part)| mode.write(part, 1, &mut bits));
+        write_parts("01234567", 1, false, &mut bits);
         let data = [16, 32, 12, 86, 97, 128, 236, 17, 236, 17, 236, 17, 236, 17, 236, 17];
         assert_eq!(fill(bits, 16), data);
     }

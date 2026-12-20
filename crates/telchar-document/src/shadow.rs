@@ -17,6 +17,7 @@ use crate::geometry::{Matrix, Rect};
 use crate::graphics::FormBuilder;
 use crate::grid::{Frame, Grid, color_of, over, to_byte};
 use crate::image::ImageSource;
+use crate::lighting::Lighting;
 use crate::text::{FontId, ShapedText};
 use std::rc::Rc;
 use telchar_filters::{DecodeLimits, decode_jpeg};
@@ -350,6 +351,57 @@ impl Shadow {
     }
 }
 
+/// How a bevel looks, for [`DocumentBuilder::add_bevel`]: light and shade
+/// along the edges inside shapes, as if they were raised with sloping
+/// edges.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Bevel {
+    /// How wide the sloping edge is, in points.
+    pub size: f64,
+    /// The direction from which the light comes, in degrees counterclockwise
+    /// from the right. The default is 135: from the upper left.
+    pub angle: f64,
+    /// How high the light is above the page, in degrees from 1 to 90. The
+    /// default is 30; higher light gives less shade.
+    pub elevation: f64,
+    /// The colour of the light. The default is white.
+    pub highlight: DeviceColor,
+    /// The colour of the shade. The default is black.
+    pub shade: DeviceColor,
+    /// How opaque light and shade are at most, from 0 to 1. The default is
+    /// 0.75.
+    pub opacity: f64,
+}
+
+impl Bevel {
+    /// A bevel with light from the upper left.
+    #[must_use]
+    pub fn new(size: f64) -> Self {
+        Self {
+            size,
+            angle: 135.0,
+            elevation: 30.0,
+            highlight: DeviceColor::WHITE,
+            shade: DeviceColor::BLACK,
+            opacity: 0.75,
+        }
+    }
+
+    fn check(&self) -> Result<()> {
+        if !(self.size > 0.0 && self.size <= 14_400.0) {
+            return Err(bad("the size of a bevel shall be above 0 and at most 14400"));
+        }
+        if !(self.angle.is_finite() && (1.0..=90.0).contains(&self.elevation)) {
+            return Err(bad("the elevation of the light of a bevel shall be from 1 to 90 degrees"));
+        }
+        if !(0.0..=1.0).contains(&self.opacity) {
+            return Err(bad("the opacity of a bevel shall be from 0 to 1"));
+        }
+        self.highlight.check()?;
+        self.shade.check()
+    }
+}
+
 /// A picture with the place where it belongs, for
 /// [`PageBuilder::draw_soft_image`].
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -399,6 +451,44 @@ impl DocumentBuilder {
         }
         soft.softness = 0.0;
         self.write_shadow(soft, frame, shadow)
+    }
+
+    /// Makes light and shade along the edges inside shapes, text and
+    /// pictures, which look raised then. Draw them after the shapes: first
+    /// the light, then the shade, as they are in the list. The list is empty
+    /// if there is nothing to see.
+    ///
+    /// The steepest part of the edge stands at 45 degrees. Light and shade
+    /// are transparent, which PDF/A-1 and older versions of PDF/X do not
+    /// allow.
+    pub fn add_bevel(&mut self, what: &Silhouette, bevel: &Bevel) -> Result<Vec<SoftImage>> {
+        bevel.check()?;
+        let Some(area) = what.extent() else { return Ok(Vec::new()) };
+        let frame = Frame::new(wider(area, 1.0 / FINEST)?, FINEST);
+        let shape = what.draw(&frame);
+        let deviation = bevel.size / 2.0;
+        let mut soft = shape.clone();
+        soft.blur(deviation * frame.scale, deviation * frame.scale);
+        // A blurred edge is steepest in its middle, by 1 / (sqrt(2 pi) s).
+        let surface_scale = (2.0 * std::f64::consts::PI).sqrt() * deviation / 2.0;
+        let normals = Lighting::normals(&soft, surface_scale, frame.scale);
+        let (angle, elevation) = (bevel.angle.to_radians(), bevel.elevation.to_radians());
+        let light = [angle.cos() * elevation.cos(), angle.sin() * elevation.cos(), elevation.sin()];
+        let flat = elevation.sin();
+        let (mut bright, mut dark) = (frame.empty(), frame.empty());
+        for (i, normal) in normals.iter().enumerate() {
+            let shown = shape.pixels[i][3] * bevel.opacity as f32;
+            let lit = normal[0] * light[0] + normal[1] * light[1] + normal[2] * light[2];
+            bright.pixels[i][3] = (((lit - flat) / (1.0 - flat).max(1e-9)).clamp(0.0, 1.0) as f32) * shown;
+            dark.pixels[i][3] = (((flat - lit) / flat).clamp(0.0, 1.0) as f32) * shown;
+        }
+        let mut out = Vec::new();
+        for (grid, color) in [(bright, bevel.highlight), (dark, bevel.shade)] {
+            if let Some((image, area)) = grid.write(frame, Some(color), false, self)? {
+                out.push(SoftImage { image, area });
+            }
+        }
+        Ok(out)
     }
 
     fn write_shadow(&mut self, mut grid: Grid, frame: Frame, shadow: &Shadow) -> Result<Option<SoftImage>> {
@@ -492,7 +582,7 @@ impl ImageSource {
     }
 
     /// Samples with three colours of 8 bits.
-    fn plain_pixels(&self) -> Result<Image> {
+    pub(crate) fn plain_pixels(&self) -> Result<Image> {
         let source = match self {
             Self::Raw(raw) if raw.color == ColorSpace::Cmyk => None,
             Self::Raw(raw) => Some(raw.clone()),

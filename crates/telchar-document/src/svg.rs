@@ -4,6 +4,7 @@
 mod canvas;
 mod draw;
 mod filter;
+mod noise;
 mod raster;
 mod server;
 mod style;

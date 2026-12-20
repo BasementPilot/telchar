@@ -1,8 +1,11 @@
-//! Requests to time-stamp authorities (RFC 3161 3.4) over HTTP (RFC 9112).
+//! Requests to time-stamp authorities (RFC 3161 3.4) and OCSP responders
+//! (RFC 6960 A.1), and revocation lists (RFC 5280 4.2.1.13), over HTTP
+//! (RFC 9112).
 //!
-//! This is the only part of the program that uses the network, and only for
-//! addresses that the user gives. There is no TLS: time-stamps are signed
-//! themselves, and their answer is checked.
+//! This is the only part of the program that uses the network: for
+//! addresses that the user gives, and for those in certificates when the
+//! user asks for long-term signatures. There is no TLS: all of these answers
+//! are signed themselves, and they are checked.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -11,6 +14,17 @@ use std::time::Duration;
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// How long answers and lines of their head can be.
 const MAX_ANSWER: u64 = 1 << 20;
+/// Revocation lists of large authorities have many entries.
+const MAX_LIST: u64 = 1 << 26;
+
+/// A kind of request.
+struct Request<'a> {
+    /// `None` for `GET`.
+    body: Option<(&'a [u8], &'a str)>,
+    /// The type of answer that is accepted, and checked if it is given.
+    accept: Option<&'a str>,
+    limit: u64,
+}
 const MAX_LINE: u64 = 1 << 13;
 
 /// The host, the port, and the path of an address.
@@ -36,8 +50,25 @@ fn parts(address: &str) -> Result<(&str, u16, &str), String> {
     Ok((name, port, path))
 }
 
-/// Sends a request and returns the body of the answer.
+/// Asks for a time-stamp token and returns the answer.
 pub(crate) fn time_stamp(address: &str, request: &[u8]) -> Result<Vec<u8>, String> {
+    let body = Some((request, "application/timestamp-query"));
+    send(address, &Request { body, accept: Some("application/timestamp-reply"), limit: MAX_ANSWER })
+}
+
+/// Asks for the status of a certificate.
+pub(crate) fn ocsp(address: &str, request: &[u8]) -> Result<Vec<u8>, String> {
+    let body = Some((request, "application/ocsp-request"));
+    send(address, &Request { body, accept: Some("application/ocsp-response"), limit: MAX_ANSWER })
+}
+
+/// Fetches a revocation list. Servers give them various types.
+pub(crate) fn download(address: &str) -> Result<Vec<u8>, String> {
+    send(address, &Request { body: None, accept: None, limit: MAX_LIST })
+}
+
+/// Sends a request and returns the body of the answer.
+fn send(address: &str, request: &Request<'_>) -> Result<Vec<u8>, String> {
     let (host, port, path) = parts(address)?;
     let failed = |e: std::io::Error| format!("cannot reach {host}: {e}");
     let mut last = format!("{host} is not known");
@@ -56,13 +87,15 @@ pub(crate) fn time_stamp(address: &str, request: &[u8]) -> Result<Vec<u8>, Strin
     stream.set_read_timeout(Some(TIMEOUT)).and(stream.set_write_timeout(Some(TIMEOUT))).map_err(failed)?;
     let host_field = if port == 80 { host.to_owned() } else { format!("{host}:{port}") };
     let slash = if path.starts_with('/') { "" } else { "/" };
-    let head = format!(
-        "POST {slash}{path} HTTP/1.1\r\nHost: {host_field}\r\nContent-Type: application/timestamp-query\r\n\
-         Accept: application/timestamp-reply\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        request.len()
-    );
-    stream.write_all(&[head.as_bytes(), request].concat()).map_err(failed)?;
-    answer(&mut BufReader::new(stream)).map_err(|e| format!("{host}: {e}"))
+    let accept = request.accept.map(|kind| format!("Accept: {kind}\r\n")).unwrap_or_default();
+    let (method, fields, body) = match request.body {
+        Some((body, kind)) => ("POST", format!("Content-Type: {kind}\r\nContent-Length: {}\r\n", body.len()), body),
+        None => ("GET", String::new(), &[][..]),
+    };
+    let head =
+        format!("{method} {slash}{path} HTTP/1.1\r\nHost: {host_field}\r\n{fields}{accept}Connection: close\r\n\r\n");
+    stream.write_all(&[head.as_bytes(), body].concat()).map_err(failed)?;
+    answer(&mut BufReader::new(stream), request.accept, request.limit).map_err(|e| format!("{host}: {e}"))
 }
 
 fn line(reader: &mut impl BufRead) -> Result<String, String> {
@@ -75,7 +108,7 @@ fn line(reader: &mut impl BufRead) -> Result<String, String> {
 }
 
 /// Reads an answer to its end.
-fn answer(reader: &mut impl BufRead) -> Result<Vec<u8>, String> {
+fn answer(reader: &mut impl BufRead, accept: Option<&str>, limit: u64) -> Result<Vec<u8>, String> {
     let (mut length, mut is_chunked, mut content_type);
     loop {
         let status = line(reader)?;
@@ -126,25 +159,27 @@ fn answer(reader: &mut impl BufRead) -> Result<Vec<u8>, String> {
             if size == 0 {
                 break;
             }
-            if size > MAX_ANSWER - body.len() as u64 {
+            if size > limit - body.len() as u64 {
                 return Err(long());
             }
             exactly(reader, size, &mut body)?;
             line(reader)?;
         }
     } else if let Some(length) = length {
-        if length > MAX_ANSWER {
+        if length > limit {
             return Err(long());
         }
         exactly(reader, length, &mut body)?;
     } else {
-        reader.take(MAX_ANSWER + 1).read_to_end(&mut body).map_err(|e| e.to_string())?;
-        if body.len() as u64 > MAX_ANSWER {
+        reader.take(limit + 1).read_to_end(&mut body).map_err(|e| e.to_string())?;
+        if body.len() as u64 > limit {
             return Err(long());
         }
     }
-    if !content_type.starts_with("application/timestamp-reply") {
-        return Err(format!("the answer is no time-stamp, but {content_type:?}"));
+    if let Some(kind) = accept
+        && !content_type.starts_with(kind)
+    {
+        return Err(format!("the answer is not {kind}, but {content_type:?}"));
     }
     Ok(body)
 }
@@ -181,7 +216,10 @@ mod tests {
 
     #[test]
     fn answers() {
-        let of = |text: &str| answer(&mut text.as_bytes()).map(|body| String::from_utf8(body).unwrap());
+        let of = |text: &str| {
+            answer(&mut text.as_bytes(), Some("application/timestamp-reply"), MAX_ANSWER)
+                .map(|body| String::from_utf8(body).unwrap())
+        };
         let ok = "HTTP/1.1 200 OK\r\nContent-Type: application/timestamp-reply\r\n";
         assert_eq!(of(&format!("{ok}Content-Length: 3\r\n\r\nabcd")).unwrap(), "abc");
         assert_eq!(of(&format!("{ok}\r\nabcd")).unwrap(), "abcd");
@@ -208,5 +246,9 @@ mod tests {
             let error = of(&wrong).unwrap_err();
             assert!(error.contains(message), "{error} / {message}");
         }
+        // Lists of any type, up to their own limit.
+        let list = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\nab";
+        assert_eq!(answer(&mut list.as_bytes(), None, MAX_LIST).unwrap(), b"ab");
+        assert!(answer(&mut list.as_bytes(), None, 1).unwrap_err().contains("too long"));
     }
 }

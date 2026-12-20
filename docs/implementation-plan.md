@@ -1,6 +1,11 @@
 # Implementation plan
 
-Current state: M1–M70 done, M40, M48, M53, M57 and M58 without the texts of their standards, with the limitations that CONFORMANCE.md lists.
+Current state: M1–M74 done, M40, M48, M53, M57 and M58 without the texts of their standards, with the limitations that CONFORMANCE.md lists.
+
+## Version 0.5.0
+
+Decided on 2026-12-20: M71 to M74 of ROADMAP.md (stamps, long-term signatures, more GS1 codes, effects). All are done;
+not released yet. Checking the amounts and taxes of electronic invoices is not part of Telchar.
 
 ## Version 0.4.0
 

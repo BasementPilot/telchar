@@ -1,5 +1,5 @@
 //! `telchar sign`.
-#![allow(missing_docs, clippy::unwrap_used, clippy::panic)]
+#![allow(missing_docs, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -160,5 +160,118 @@ fn wrong_calls_write_nothing() {
     ] {
         let (code, _, errors) = telchar(call, &[]);
         assert!(code == 2 && errors.contains(message) && !new.0.exists(), "{call:?}: {errors}");
+    }
+}
+
+/// Answers requests for long-term signatures, as the certificates of
+/// `tests/fixtures/pki/long-term` name them, and counts them.
+fn long_term_server() -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:47811").expect("the tests need the port 47811");
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        let read = |name: &str| std::fs::read_to_string(pki(&format!("long-term/{name}"))).unwrap();
+        let signer = KeySigner::from_pem(&read("tsa.key"), &read("tsa.pem"), Random::from_seed(b"tsa")).unwrap();
+        let mut authority = LocalAuthority::new(signer, "1.2.3", 1, Time::now).unwrap();
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut head, mut length) = (String::new(), 0);
+            while !head.ends_with("\r\n\r\n") {
+                let start = head.len();
+                reader.read_line(&mut head).unwrap();
+                if let Some(value) = head[start..].strip_prefix("Content-Length: ") {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            let mut request = vec![0; length];
+            reader.read_exact(&mut request).unwrap();
+            let first = head.lines().next().unwrap().to_owned();
+            let (kind, body) = match first.as_str() {
+                "POST /signer HTTP/1.1" => {
+                    ("application/ocsp-response", std::fs::read(pki("long-term/signer.ocsp")).unwrap())
+                }
+                "POST /tsa HTTP/1.1" => {
+                    ("application/ocsp-response", std::fs::read(pki("long-term/tsa.ocsp")).unwrap())
+                }
+                "GET /root.crl HTTP/1.1" => ("application/pkix-crl", std::fs::read(pki("long-term/root.crl")).unwrap()),
+                "POST /stamp HTTP/1.1" => ("application/timestamp-reply", authority.respond(&request).unwrap()),
+                _ => ("text/plain", Vec::new()),
+            };
+            log.lock().unwrap().push(first);
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n", body.len());
+            stream.write_all(&[head.as_bytes(), &body].concat()).unwrap();
+        }
+    });
+    seen
+}
+
+#[test]
+fn long_term_signatures() {
+    let seen = long_term_server();
+    let (lt, lta, without) = (New::file("long-term"), New::file("archive"), New::file("without-root"));
+    let (key, certificate) = (pki("long-term/signer.key"), pki("long-term/signer.pem"));
+    let chain = New::file("long-term-chain");
+    let pem = |name: &str| std::fs::read_to_string(pki(&format!("long-term/{name}"))).unwrap();
+    std::fs::write(chain.name(), pem("signer.pem") + &pem("ca.pem") + &pem("root.pem")).unwrap();
+    let call = ["sign", &example("letter.pdf"), "--key", &key, "--certificates", chain.name(), "--long-term"];
+    let stamp = ["--time-stamp", "http://127.0.0.1:47811/stamp"];
+
+    let (code, out, errors) = telchar(&[&call[..], &stamp, &["--output", lt.name()]].concat(), &[]);
+    assert!(code == 0, "{out}{errors}");
+    assert!(out.contains("revocation data of Long-term Signer from http://127.0.0.1:47811/signer"), "{out}");
+    assert!(out.contains("revocation data of Long-term CA from http://127.0.0.1:47811/root.crl"), "{out}");
+    assert!(out.contains("revocation data of Long-term TSA"), "{out}");
+    let root = pki("long-term/root.pem");
+    let (code, out, _) = telchar(&["signatures", lt.name(), "--trust", &root], &[]);
+    assert!(code == 0 && out.contains("time-stamp"), "{out}");
+    let bytes = std::fs::read(lt.name()).unwrap();
+    let doc = telchar::document::Document::open(&bytes).unwrap();
+    let dss = doc.catalog().get("DSS").unwrap();
+    let dss = doc.file().resolve(dss).unwrap();
+    let dss = dss.as_dictionary().unwrap();
+    assert!(dss.contains_key("OCSPs") && dss.contains_key("CRLs") && dss.contains_key("Certs"), "{dss:?}");
+
+    // With a document time-stamp at the end.
+    let (code, out, errors) = telchar(&[&call[..], &stamp, &["--archive", "--output", lta.name()]].concat(), &[]);
+    assert!(code == 0 && out.contains("added a document time-stamp"), "{out}{errors}");
+    let (_, out, _) = telchar(&["signatures", lta.name(), "--trust", &root], &[]);
+    assert!(out.contains("document time-stamp"), "{out}");
+    assert!(seen.lock().unwrap().iter().any(|r| r.starts_with("GET /root.crl")));
+
+    // Without the root, there is nothing to prove.
+    let (code, _, errors) = telchar(
+        &[
+            "sign",
+            &example("letter.pdf"),
+            "--key",
+            &key,
+            "--certificates",
+            &certificate,
+            "--long-term",
+            "--output",
+            without.name(),
+        ],
+        &[],
+    );
+    assert!(code == 2 && errors.contains("root certificate") && !without.0.exists(), "{errors}");
+    // Unless it is given in another way.
+    let below = New::file("below-root");
+    std::fs::write(below.name(), pem("signer.pem") + &pem("ca.pem")).unwrap();
+    let (code, out, errors) = telchar(
+        &[
+            &["sign", &example("letter.pdf"), "--key", &key, "--certificates", below.name(), "--long-term"][..],
+            &["--trust", &root, "--output", without.name()],
+        ]
+        .concat(),
+        &[],
+    );
+    assert!(code == 0 && out.contains("Long-term CA"), "{out}{errors}");
+    // The data of the time-stamp authority is not needed, but the signer's is.
+    let served = seen.lock().unwrap().len();
+    assert!(served >= 8, "{served}");
+    for wrong in [&["--archive"][..], &["--long-term", "--archive"], &["--trust", &root]] {
+        let (code, _, errors) = telchar(&[&call[..6], wrong, &["--output", without.name()]].concat(), &[]);
+        assert!(code == 2 && errors.contains("--"), "{errors}");
     }
 }

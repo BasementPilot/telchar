@@ -1,7 +1,10 @@
 """Independent check of barcodes (development tool only): reads thousands of
 codes, and those in the example file, with the decoder in MuPDF (ZXing) and
 QR codes also with OpenCV. Some codes are damaged before. Compares the
-choice of the mask in QR codes with a calculation of its own.
+choice of the mask in QR codes with a calculation of its own, and Micro QR
+codes and GS1 DataBar with those that MuPDF makes (zint): the same modules,
+mask included. Where MuPDF makes another DataBar Expanded, it has chosen
+other modes for the same content; both have to be read.
 
 usage: cargo build -p telchar-barcodes --examples
        python -I tools/verify_barcodes.py [<file.pdf>...]
@@ -75,12 +78,28 @@ def full_ascii(text):
     return re.sub(r"[$+/%][A-Z]", replace, text)
 
 
+def made_by_mupdf(kind, text, level=0):
+    """The modules of the code that MuPDF makes: rows of a matrix code, or
+    the bars."""
+    kinds = {"MICROQRCODE": mupdf.FZ_BARCODE_MICROQRCODE, "DATABAR": mupdf.FZ_BARCODE_DATABAR,
+             "GS1-DATABAREXPANDED": mupdf.FZ_BARCODE_DATABAREXPANDED}
+    value = {"DATABAR": text[4:17], "GS1-DATABAREXPANDED": re.sub(r"\((\d+)\)", r"[\1]", text)}.get(kind, text)
+    pixmap = mupdf.fz_new_barcode_pixmap(kinds[kind], value, 1, level, 0, 0)
+    samples = np.frombuffer(bytes(mupdf.fz_pixmap_samples_memoryview(pixmap)), np.uint8)
+    image = samples.reshape(pixmap.h(), pixmap.w(), pixmap.n())[:, :, 0] < 128
+    return image if kind == "MICROQRCODE" else image[image.shape[0] // 2:image.shape[0] // 2 + 1]
+
+
 def is_read(kind, text, found, what):
     if what is None:
         return False
+    if kind == "DATABAR":
+        return found == "databar" and what == text[4:]
     if kind.startswith("GS1-"):
         # Without parentheses; a separator follows a lot or serial number.
-        parts = re.findall(r"\((\d+)\)([^(]*)", text)
+        # Values may contain brackets, but not an identifier in them.
+        split = re.split(r"\((\d{2,4})\)", text)[1:]
+        parts = list(zip(split[::2], split[1::2]))
         plain = "".join(i + v + ("\x1d" if i in ("10", "21") else "") for i, v in parts).rstrip("\x1d")
         return found == kind[4:].lower() and printed(what) == plain
     if kind == "EAN13" and text.startswith("0"):
@@ -158,12 +177,41 @@ def check_sample(line):
     modules = np.array([c == "1" for c in modules]).reshape(-1, int(width))
     image = picture(modules, left, right)
     checks = {"read": is_read(kind, text, *decode(image))}
-    if len(modules) > 1 and not kind.endswith(("-LOGO", "-LOW")):
+    if kind == "DATABAR" and not checks["read"]:
+        # Some cannot be read by ZXing, even as MuPDF draws them itself.
+        own = mupdf.fz_new_barcode_pixmap(mupdf.FZ_BARCODE_DATABAR, text[4:17], 3, 0, 1, 0)
+        try:
+            found = mupdf.fz_string_from_barcode_type(mupdf.fz_decode_barcode_from_pixmap(own, 0)[1])
+        except Exception:
+            found = "none"
+        if found == "none":
+            checks = {"not read, as MuPDF's own": True}
+    if kind == "MICROQRCODE" and text.isascii() or kind in ("DATABAR", "GS1-DATABAREXPANDED"):
+        theirs = None
+        # The level of Micro QR codes is not in the samples: one of the same
+        # size.
+        for level in range(4 if kind == "MICROQRCODE" else 1):
+            try:
+                made = made_by_mupdf(kind, text, level)
+            except Exception:
+                # MuPDF does not make all, for example not values with brackets.
+                continue
+            if theirs is None or made.shape == modules.shape and (made == modules).all():
+                theirs = made
+        is_same_mode = theirs is not None and theirs.shape == modules.shape and (theirs == modules).all()
+        if theirs is not None and (kind != "GS1-DATABAREXPANDED" or is_same_mode):
+            checks["as made by MuPDF"] = theirs.shape == modules.shape and bool((theirs == modules).all())
+    # M1 only detects errors.
+    is_correcting = kind != "MICROQRCODE" or len(modules) > 11
+    if len(modules) > 1 and not kind.endswith(("-LOGO", "-LOW")) and is_correcting:
         # A spot: the correction has to work. The place avoids patterns.
         side = min(modules.shape)
         size = max(1, side // 16)
         chance = random.Random(line)
         y, x = (chance.randrange(side // 2, side * 3 // 4) for _ in range(2))
+        if kind == "MICROQRCODE":
+            # Below and right of the finder pattern and the format.
+            y, x = (chance.randrange(9, side) for _ in range(2))
         if kind == "AZTEC":
             # Left of the rings.
             x = chance.randrange(max(side // 2 - 7 - size, 1))
@@ -221,13 +269,22 @@ def check_file(path):
         ("itf", "15400141288763", (25, 30, 137, 32)),
     ]
     wrong = []
-    # In colours, with a logo, on the second page.
+    first = len(expected)
+    # In colours, with a logo, on the second page, and more.
     logos = grey(doc[1])
     expected += [("qrcode", "https://example.org/telchar", (20 + 60 * i, 200, 50, 50)) for i in range(3)]
     boarding = "M1MUSTER/ERIKA        E0107AB NUEBERXY 0107 110Y012A0001 100"
     expected += [("pdf417", boarding, (20, 160, 70, 22)), ("aztec", boarding, (120, 157, 25, 25))]
+    article = "01095011015300031727123110AB-123"
+    expected += [
+        ("microqrcode", "TELCHAR-0107", (20, 110, 15, 15)),
+        ("qrcode", "https://example.com/01/09501101530003/10/AB-123?17=271231", (60, 100, 30, 30)),
+        ("qrcode", article, (120, 100, 30, 30)),
+        ("databar", "09501101530003", (20, 45, 40, 14)),
+        ("databarexpanded", article, (80, 45, 93, 11.5)),
+    ]
     for i, (kind, text, (x, y, w, h)) in enumerate(expected):
-        image = logos if i >= len(expected) - 5 else image
+        image = logos if i >= first else image
         margin = 3
         box = [int(v * scale) for v in (297 - y - h - margin, 297 - y + margin, max(x - (5 if w == 50 else 9), 0), x + w + (5 if w == 50 else 9))]
         found, what = decode(np.ascontiguousarray(image[box[0]:box[1], box[2]:box[3]]))

@@ -4,6 +4,7 @@
 
 use super::canvas::{Canvas, intersection};
 use super::draw::{Instance, Painter, View, diagonal, unit_matrix};
+use super::noise::{Turbulence, displaced};
 use super::raster::{Raster, blended};
 use super::style::Style;
 use super::values::{color, length, numbers, opacity, split_outside};
@@ -15,6 +16,7 @@ use crate::coverage::blend::Mode;
 use crate::coverage::path::scale_of;
 use crate::geometry::{Matrix, Rect};
 use crate::grid::{Frame, Grid, Pixel, over};
+use crate::lighting::{Light, Lighting, Reflection};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use telchar_fonts::color::GlyphColor;
@@ -510,6 +512,7 @@ impl Painter<'_> {
                 "feOffset" => offset(0.0),
                 "feDropShadow" => blur(2.0) + offset(2.0),
                 "feMorphology" => self.pair(node, "radius", 0.0, unit).into_iter().fold(0.0, f64::max),
+                "feDisplacementMap" => self.number(node, "scale", 0.0).abs() / 2.0 * unit.0.max(unit.1),
                 _ => 0.0,
             };
         }
@@ -549,7 +552,7 @@ impl Painter<'_> {
                     None => previous(),
                 })
             };
-            let value = self.effect(filter, node, run, &input, &empty, object)?;
+            let value = self.effect(filter, node, run, &input, &empty, object, view)?;
             // Where it has an effect, if it is not the same as its inputs.
             let by_object = self.tree.nodes[filter].attribute("primitiveUnits") == Some("objectBoundingBox");
             let (unit, whole) = match object {
@@ -581,8 +584,11 @@ impl Painter<'_> {
         input: &dyn Fn(&str, usize) -> Result<Value>,
         empty: &Value,
         object: Option<Rect>,
+        view: View,
     ) -> Result<Value> {
         let element = &self.tree.nodes[node];
+        let by_object =
+            object.is_some() && self.tree.nodes[filter].attribute("primitiveUnits") == Some("objectBoundingBox");
         let unit = self.unit(filter, object);
         let scale = run.frame.scale;
         let is_linear = self.is_linear(node)?;
@@ -743,8 +749,115 @@ impl Painter<'_> {
                 self.spend(&run.frame, 2.0 * (x + y) + 2.0)?;
                 run.value(run.flat(&value).spread(x as usize, y as usize, is_dilate), run.area)
             }
+            "feTurbulence" => {
+                if by_object {
+                    return Err(unsupported("feTurbulence with primitiveUnits objectBoundingBox"));
+                }
+                let frequency = self.pair(node, "baseFrequency", 0.0, (1.0, 1.0));
+                if frequency.iter().any(|v| *v < 0.0 || !v.is_finite()) {
+                    return Ok(empty.clone());
+                }
+                // More octaves add less than the steps of colours.
+                let octaves = self.number(node, "numOctaves", 1.0).clamp(0.0, 24.0) as u32;
+                self.spend(&run.frame, 4.0 * f64::from(octaves))?;
+                let stitch = (element.attribute("stitchTiles").map(str::trim) == Some("stitch"))
+                    .then(|| self.region(node, Matrix::IDENTITY, view, empty.region))
+                    .transpose()?;
+                let turbulence = Turbulence {
+                    frequency,
+                    octaves,
+                    seed: self.number(node, "seed", 0.0),
+                    is_fractal: element.attribute("type").map(str::trim) == Some("fractalNoise"),
+                    stitch,
+                };
+                let grid = turbulence.grid(&run.frame);
+                run.value(if is_linear { converted(&grid, from_light) } else { grid }, empty.region)
+            }
+            tag @ ("feDiffuseLighting" | "feSpecularLighting") => {
+                let value = input("in", node)?;
+                if element.attribute("kernelUnitLength").is_some() {
+                    return Err(unsupported("lighting with the attribute kernelUnitLength"));
+                }
+                let Some(light) = self.light(node, by_object)? else { return Ok(empty.clone()) };
+                let reflection = if tag == "feDiffuseLighting" {
+                    let constant = self.number(node, "diffuseConstant", 1.0);
+                    if constant < 0.0 {
+                        return Ok(empty.clone());
+                    }
+                    Reflection::Diffuse { constant }
+                } else {
+                    let constant = self.number(node, "specularConstant", 1.0);
+                    if constant < 0.0 {
+                        return Ok(empty.clone());
+                    }
+                    Reflection::Specular {
+                        constant,
+                        exponent: self.number(node, "specularExponent", 1.0).clamp(1.0, 128.0),
+                    }
+                };
+                let white = GlyphColor { rgb: Some([255; 3]), alpha: 1.0 };
+                let found = match style.property(element, "lighting-color")?.as_deref() {
+                    Some(value) if value.eq_ignore_ascii_case("currentcolor") => style.color,
+                    Some(value) => color(value)?.unwrap_or(white),
+                    None => white,
+                };
+                let rgb = found.rgb.unwrap_or_default().map(|v| f32::from(v) / 255.0);
+                self.spend(&run.frame, 6.0)?;
+                let lighting = Lighting {
+                    light,
+                    reflection,
+                    surface_scale: self.number(node, "surfaceScale", 1.0),
+                    color: if is_linear { rgb.map(to_light) } else { rgb },
+                    unit: 1.0,
+                };
+                let grid = lighting.lit(&run.flat(&value), &run.frame);
+                run.value(if is_linear { converted(&grid, from_light) } else { grid }, value.region)
+            }
+            "feDisplacementMap" => {
+                let (value, map) = (input("in", node)?, input("in2", node)?);
+                let [x, y] =
+                    ["xChannelSelector", "yChannelSelector"].map(|name| match element.attribute(name).map(str::trim) {
+                        Some("R") => 0,
+                        Some("G") => 1,
+                        Some("B") => 2,
+                        _ => 3,
+                    });
+                let scale = self.number(node, "scale", 0.0);
+                if scale == 0.0 {
+                    return Ok(value);
+                }
+                // Only the map is in the space of colours of the effect.
+                let map = run.flat(&map);
+                let map = if is_linear { converted(&map, to_light) } else { (*map).clone() };
+                let pixels = [scale * unit.0 * run.frame.scale, scale * unit.1 * run.frame.scale];
+                run.value(displaced(&run.flat(&value), &map, pixels, [x, y]), value.region)
+            }
             tag => return Err(unsupported(&format!("the filter effect {tag}"))),
         })
+    }
+
+    /// The first source of light of a lighting effect.
+    fn light(&self, node: usize, by_object: bool) -> Result<Option<Light>> {
+        let Some(source) = self.tree.elements(node).find(|child| {
+            matches!(self.tree.nodes[*child].tag.as_str(), "feDistantLight" | "fePointLight" | "feSpotLight")
+        }) else {
+            return Ok(None);
+        };
+        let of = |name: &str, default: f64| self.number(source, name, default);
+        let tag = self.tree.nodes[source].tag.as_str();
+        if by_object && tag != "feDistantLight" {
+            return Err(unsupported("lights at points with primitiveUnits objectBoundingBox"));
+        }
+        Ok(Some(match tag {
+            "feDistantLight" => Light::Distant { azimuth: of("azimuth", 0.0), elevation: of("elevation", 0.0) },
+            "fePointLight" => Light::Point([of("x", 0.0), of("y", 0.0), of("z", 0.0)]),
+            _ => Light::Spot {
+                at: [of("x", 0.0), of("y", 0.0), of("z", 0.0)],
+                to: [of("pointsAtX", 0.0), of("pointsAtY", 0.0), of("pointsAtZ", 0.0)],
+                exponent: of("specularExponent", 1.0),
+                cone: self.tree.nodes[source].attribute("limitingConeAngle").and_then(plain_number).map(f64::abs),
+            },
+        }))
     }
 
     /// Whether an effect calculates with light, which is the default.

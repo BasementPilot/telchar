@@ -42,7 +42,7 @@ fn help_about_the_program() {
 #[test]
 fn help_about_each_command() {
     let commands = commands();
-    assert_eq!(commands.len(), 35);
+    assert_eq!(commands.len(), 36);
     for name in &commands {
         let (code, help, errors) = telchar(&["help", name]);
         assert!(code == 0 && errors.is_empty(), "{name}: {errors}");

@@ -7,6 +7,30 @@ What users of Telchar notice. The format is that of
 
 ## [Unreleased]
 
+### Added
+
+- The command `stamp` adds page numbers, headers, footers, watermarks, Bates numbers
+  and pictures to the pages of a file; `DocumentEditor::stamp_page` does it in the
+  library. Rotated pages and crop boxes are taken into account.
+- `telchar sign --long-term` stores the answers of the authorities about the
+  certificates in the file (PAdES B-LT), and `--archive` protects them with a
+  document time-stamp (PAdES B-LTA). `--trust` gives the root certificate.
+- Micro QR codes, GS1 QR codes, addresses of GS1 Digital Link
+  (`gs1_digital_link`), GS1 DataBar and GS1 DataBar Expanded.
+- Text with outlines, filled with a gradient or a picture, or invisible:
+  `TextLook` with `draw_text_with_look`, and `add_picture_pattern`.
+- `draw_text_on_path` writes text along a curve.
+- Bevels for shapes, text and pictures: `Bevel` and `add_bevel`.
+- `ImageSource::grayscale`, `duotone` and `adjusted` (brightness, contrast,
+  saturation).
+- SVG images: the filters for light (`feDiffuseLighting`, `feSpecularLighting`),
+  noise (`feTurbulence`) and `feDisplacementMap`.
+
+### Fixed
+
+- Some Data Matrix codes with bytes beyond ASCII lost a byte and could not be
+  read.
+
 ## [0.4.0] - 2026-12-20
 
 ### Added

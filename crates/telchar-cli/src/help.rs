@@ -239,6 +239,36 @@ pub(crate) const GROUPS: [(&str, &[Command]); 4] = [
                  --decrypt                    permit that the new file is not encrypted",
             ),
             command(
+                "stamp",
+                "<file> --output <new file> [settings] --text <text>...",
+                "add page numbers, headers, footers, watermarks or pictures",
+                "Each --text and --picture is drawn with the settings that come before it,\n\
+                 so that one call can add several things. Placeholders in texts: {page},\n\
+                 {pages}, {label} (the page label of the file) and {number}, which counts\n\
+                 the stamped pages, for Bates numbers.\n\n\
+                 --output <new file>   the new file\n\
+                 --text <text>         a line of text\n\
+                 --picture <file>      PNG, JPEG, WebP, TIFF, GIF, BMP or SVG\n\n\
+                 Settings:\n\
+                 --font <file>         the font of texts (needed for them)\n\
+                 --size <points>       the size of texts (default 10)\n\
+                 --width <points>      the width of pictures (default: their own size, at\n\
+                 \x20                     most what fits)\n\
+                 --at <place>          top-left, top, top-right, left, center, right,\n\
+                 \x20                     bottom-left, bottom (default) or bottom-right\n\
+                 --margin <points>     the distance from the edges (default 28, 1 cm)\n\
+                 --color <#rrggbb>     the colour of texts (default black)\n\
+                 --opacity <0 to 1>    1 is opaque (default)\n\
+                 --angle <degrees>     turned counter-clockwise; texts in the center follow\n\
+                 \x20                     the diagonal unless this is given\n\
+                 --below, --above      behind or in front of the content (default)\n\
+                 --pages <list>        such as 1,3-5,8- (default all)\n\
+                 --start <number>      the first {number} (default 1)\n\
+                 --digits <count>      zeros in front of {number} up to this length\n\n\
+                 Example: --font Arial.ttf --at bottom-right --text \"{page} / {pages}\"\n\
+                 \x20 --at center --size 60 --opacity 0.2 --text DRAFT",
+            ),
+            command(
                 "sign",
                 "<file> --key <file> --output <new file> [options]",
                 "sign a file with your certificate",
@@ -258,7 +288,15 @@ pub(crate) const GROUPS: [(&str, &[Command]); 4] = [
                  --reason, --location, --contact, --name <text>\n\
                  \x20                        details of the signature\n\
                  --certify <changes>      certify the document, and permit later changes: none,\n\
-                 \x20                        forms (also signing) or annotations (also forms)\n\n\
+                 \x20                        forms (also signing) or annotations (also forms)\n\
+                 --long-term              stores in the file what shows that the certificates\n\
+                 \x20                        were not revoked, from the addresses that they name\n\
+                 \x20                        (OCSP, revocation lists), so that the signature can\n\
+                 \x20                        still be checked when these are gone (PAdES B-LT)\n\
+                 --trust <file>           with --long-term: the root certificate (PEM), if\n\
+                 \x20                        --certificates does not contain it\n\
+                 --archive                with --long-term and --time-stamp: then adds a time-\n\
+                 \x20                        stamp of the whole document (PAdES B-LTA)\n\n\
                  Without these, the signature is invisible:\n\n\
                  --area <left>,<bottom>,<width>,<height>\n\
                  \x20                        its place in points, from the lower left corner; not\n\
