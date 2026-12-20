@@ -296,10 +296,38 @@ fn turn_around(items: &mut [Item], mut child: usize, new_parent: usize) {
     }
 }
 
-/// The features for the places of glyphs.
-pub(super) fn features() -> Vec<Feature> {
+/// The features for the places of glyphs. Kerning of vertical text has its own
+/// one.
+pub(super) fn features(vertical: bool) -> Vec<Feature> {
     // All of them are in the order of the lookups.
-    [b"abvm", b"blwm", b"mark", b"mkmk", b"curs", b"dist", b"kern"].map(|tag| Feature::new(tag, 0)).to_vec()
+    let tags = [b"abvm", b"blwm", b"mark", b"mkmk", b"curs", b"dist", b"kern"];
+    tags[..if vertical { 4 } else { tags.len() }].iter().map(|tag| Feature::new(tag, 0)).collect()
+}
+
+/// Puts the marks of vertical text on their letters. Marks for which the font
+/// has no rules keep the places of their own metrics.
+pub(super) fn place_vertically(font: &Font, items: &mut Vec<Item>, rules: &Rules<'_>) -> Result<()> {
+    rules.apply(items, font.num_glyphs(), |_, _| Ok(()))?;
+    let is_on_letter = |item: &Item| item.attachment.is_some_and(|a| !a.is_cursive);
+    items.iter_mut().filter(|i| is_on_letter(i)).for_each(|i| i.advance = 0);
+    // The glyph is drawn relative to this point, which is at the pen.
+    let origin =
+        |glyph: u16| Ok::<_, Error>((i32::from(font.advance(glyph)) / 2, i32::from(font.vertical_origin(glyph)?)));
+    let mut pen = 0_i32;
+    // Where the pen is at each glyph, downwards, and where the glyph is drawn.
+    let mut places: Vec<(i32, i32)> = Vec::with_capacity(items.len());
+    for item in items {
+        let (x, y) = origin(item.glyph)?;
+        let own = (x.saturating_neg(), pen.saturating_neg().saturating_sub(y));
+        let place = match item.attachment.and_then(|a| places.get(a.to)) {
+            Some(letter) => (letter.0.saturating_add(item.x), letter.1.saturating_add(item.y)),
+            None => (own.0.saturating_add(item.x), own.1.saturating_add(item.y)),
+        };
+        (item.x, item.y) = (place.0.saturating_sub(own.0), place.1.saturating_sub(own.1));
+        pen = pen.saturating_add(item.advance);
+        places.push(place);
+    }
+    Ok(())
 }
 
 /// How much room marks take.

@@ -24,6 +24,12 @@ pub(super) mod mask {
     pub(crate) const FINA: u32 = 1 << 9;
     pub(crate) const MEDI: u32 = 1 << 10;
     pub(crate) const INIT: u32 = 1 << 11;
+    pub(crate) const FIN2: u32 = 1 << 12;
+    pub(crate) const FIN3: u32 = 1 << 13;
+    pub(crate) const MED2: u32 = 1 << 14;
+    pub(crate) const LJMO: u32 = 1 << 15;
+    pub(crate) const VJMO: u32 = 1 << 16;
+    pub(crate) const TJMO: u32 = 1 << 17;
 }
 
 /// How the syllables of a script are formed.
@@ -42,6 +48,9 @@ pub(super) struct Script {
     /// Its tags in fonts with spaces between them, the preferred one first.
     tags: &'static str,
     pub(super) engine: Engine,
+    /// Whether letters join their neighbours, as in Arabic. Otherwise, forms
+    /// for the beginning and the end are for whole syllables.
+    pub(super) joins: bool,
     /// Whether text cannot be read without the rules of the font.
     needs_rules: bool,
     ranges: &'static [(u32, u32)],
@@ -55,7 +64,13 @@ const fn script(
     needs_rules: bool,
     ranges: &'static [(u32, u32)],
 ) -> Script {
-    Script { tags, engine, needs_rules, ranges, name }
+    Script { tags, engine, joins: false, needs_rules, ranges, name }
+}
+
+/// A script whose letters join. Text without rules for that is refused when
+/// letters meet.
+const fn joining(name: &'static str, tags: &'static str, ranges: &'static [(u32, u32)]) -> Script {
+    Script { tags, engine: Engine::Universal, joins: true, needs_rules: false, ranges, name }
 }
 
 const SCRIPTS: &[Script] = &[
@@ -73,6 +88,21 @@ const SCRIPTS: &[Script] = &[
     script("Myanmar", "mym2", Engine::Myanmar, true, &[(0x1000, 0x109F), (0xA9E0, 0xA9FF), (0xAA60, 0xAA7F)]),
     script("Khmer", "khmr", Engine::Khmer, true, &[(0x1780, 0x17FF)]),
     script("Tagalog", "tglg", Engine::Universal, false, &[(0x1700, 0x171F)]),
+    joining("N'Ko", "nko", &[(0x7C0, 0x7FF)]),
+    joining("Mandaic", "mand", &[(0x840, 0x85F)]),
+    joining("Mongolian", "mong", &[(0x1800, 0x18AF)]),
+    joining("Phags-pa", "phag", &[(0xA840, 0xA87F)]),
+    joining("Manichaean", "mani", &[(0x10AC0, 0x10AFF)]),
+    joining("Psalter Pahlavi", "phlp", &[(0x10B80, 0x10BAF)]),
+    joining("Hanifi Rohingya", "rohg", &[(0x10D00, 0x10D3F)]),
+    joining("Sogdian", "sogd", &[(0x10F30, 0x10F6F)]),
+    joining("Old Uyghur", "ougr", &[(0x10F70, 0x10FAF)]),
+    joining("Chorasmian", "chrs", &[(0x10FB0, 0x10FDF)]),
+    joining("Adlam", "adlm", &[(0x1E900, 0x1E95F)]),
+    script("Hanunoo", "hano", Engine::Universal, false, &[(0x1720, 0x173F)]),
+    script("Buhid", "buhd", Engine::Universal, false, &[(0x1740, 0x175F)]),
+    script("Tagbanwa", "tagb", Engine::Universal, false, &[(0x1760, 0x177F)]),
+    script("Tai Le", "tale", Engine::Universal, false, &[(0x1950, 0x197F)]),
     script("Limbu", "limb", Engine::Universal, false, &[(0x1900, 0x194F)]),
     script("Buginese", "bugi", Engine::Universal, false, &[(0x1A00, 0x1A1F)]),
     script("Tai Tham", "lana", Engine::Universal, false, &[(0x1A20, 0x1AAF)]),
@@ -82,16 +112,40 @@ const SCRIPTS: &[Script] = &[
     script("Lepcha", "lepc", Engine::Universal, false, &[(0x1C00, 0x1C4F)]),
     script("Syloti Nagri", "sylo", Engine::Universal, false, &[(0xA800, 0xA82F)]),
     script("Saurashtra", "saur", Engine::Universal, false, &[(0xA880, 0xA8DF)]),
+    script("Kayah Li", "kali", Engine::Universal, false, &[(0xA900, 0xA92F)]),
     script("Rejang", "rjng", Engine::Universal, false, &[(0xA930, 0xA95F)]),
     script("Javanese", "java", Engine::Universal, true, &[(0xA980, 0xA9DF)]),
     script("Cham", "cham", Engine::Universal, false, &[(0xAA00, 0xAA5F)]),
+    script("Tai Viet", "tavt", Engine::Universal, false, &[(0xAA80, 0xAADF)]),
     script("Meetei Mayek", "mtei", Engine::Universal, false, &[(0xAAE0, 0xAAFF), (0xABC0, 0xABFF)]),
+    script("Kharoshthi", "khar", Engine::Universal, true, &[(0x10A00, 0x10A5F)]),
+    script("Brahmi", "brah", Engine::Universal, true, &[(0x11000, 0x1107F)]),
     script("Kaithi", "kthi", Engine::Universal, true, &[(0x11080, 0x110CF)]),
     script("Chakma", "cakm", Engine::Universal, true, &[(0x11100, 0x1114F)]),
+    script("Mahajani", "mahj", Engine::Universal, false, &[(0x11150, 0x1117F)]),
     script("Sharada", "shrd", Engine::Universal, true, &[(0x11180, 0x111DF)]),
+    script("Khojki", "khoj", Engine::Universal, true, &[(0x11200, 0x1124F)]),
+    script("Multani", "mult", Engine::Universal, false, &[(0x11280, 0x112AF)]),
+    script("Khudawadi", "sind", Engine::Universal, true, &[(0x112B0, 0x112FF)]),
     script("Grantha", "gran", Engine::Universal, true, &[(0x11300, 0x1137F)]),
     script("Newa", "newa", Engine::Universal, true, &[(0x11400, 0x1147F)]),
     script("Tirhuta", "tirh", Engine::Universal, true, &[(0x11480, 0x114DF)]),
+    script("Siddham", "sidd", Engine::Universal, true, &[(0x11580, 0x115FF)]),
+    script("Modi", "modi", Engine::Universal, true, &[(0x11600, 0x1165F)]),
+    script("Takri", "takr", Engine::Universal, true, &[(0x11680, 0x116CF)]),
+    script("Ahom", "ahom", Engine::Universal, true, &[(0x11700, 0x1174F)]),
+    script("Dogra", "dogr", Engine::Universal, true, &[(0x11800, 0x1184F)]),
+    script("Dives Akuru", "diak", Engine::Universal, true, &[(0x11900, 0x1195F)]),
+    script("Nandinagari", "nand", Engine::Universal, true, &[(0x119A0, 0x119FF)]),
+    script("Zanabazar Square", "zanb", Engine::Universal, true, &[(0x11A00, 0x11A4F)]),
+    script("Soyombo", "soyo", Engine::Universal, true, &[(0x11A50, 0x11AAF)]),
+    script("Bhaiksuki", "bhks", Engine::Universal, true, &[(0x11C00, 0x11C6F)]),
+    script("Marchen", "marc", Engine::Universal, true, &[(0x11C70, 0x11CBF)]),
+    script("Masaram Gondi", "gonm", Engine::Universal, true, &[(0x11D00, 0x11D5F)]),
+    script("Gunjala Gondi", "gong", Engine::Universal, true, &[(0x11D60, 0x11DAF)]),
+    script("Makasar", "maka", Engine::Universal, false, &[(0x11EE0, 0x11EFF)]),
+    script("Kawi", "kawi", Engine::Universal, true, &[(0x11F00, 0x11F5F)]),
+    script("Miao", "plrd", Engine::Universal, false, &[(0x16F00, 0x16F9F)]),
 ];
 
 fn script_with(c: char) -> Option<&'static Script> {
@@ -110,7 +164,7 @@ pub(super) fn first_of_script(c: char) -> Option<u32> {
 
 impl Script {
     pub(super) fn tags(&self) -> Vec<[u8; 4]> {
-        self.tags.split(' ').filter_map(|tag| tag.as_bytes().try_into().ok()).collect()
+        self.tags.split(' ').filter_map(|tag| format!("{tag:4}").into_bytes().try_into().ok()).collect()
     }
 
     /// The script of a text whose syllables need rules, if it has one.
@@ -266,14 +320,16 @@ impl Script {
             Engine::Myanmar => myanmar::FIRST_STAGE,
             Engine::Universal => universal::ORDER_STAGE,
         };
-        if stage == orders {
+        // Fonts with rules for any script do not expect circles.
+        let is_for_any = rules.is_some_and(|r| r.script.is_some_and(|s| [*b"DFLT", *b"dflt", *b"latn"].contains(&s)));
+        if stage == orders && !is_for_any {
             self.add_circles(font, items);
         }
         match self.engine {
             Engine::Indic(script) => rules.map_or(Ok(()), |rules| script.before(stage, font, rules, items)),
             Engine::Khmer => khmer::before(stage, items),
             Engine::Myanmar => myanmar::before(stage, items),
-            Engine::Universal => universal::before(stage, items),
+            Engine::Universal => universal::before(stage, items, self.joins),
         }
     }
 }
@@ -455,9 +511,20 @@ fn looks_like_another(before: [char; 2], sign: char) -> bool {
             | ('\u{D8B}' | '\u{D8F}' | '\u{D94}', '\u{DDF}')
             | ('\u{D8D}', '\u{DD8}')
             | ('\u{D91}', '\u{DCA}' | '\u{DD9}' | '\u{DDA}' | '\u{DDC}'..='\u{DDE}')
+            | ('\u{11005}', '\u{11038}')
+            | ('\u{1100B}', '\u{1103E}')
+            | ('\u{1100F}', '\u{11042}')
+            | ('\u{11200}', '\u{1122C}' | '\u{11231}' | '\u{11233}')
+            | ('\u{11206}', '\u{1122C}')
+            | ('\u{1122C}', '\u{11230}' | '\u{11231}')
+            | ('\u{11240}', '\u{1122E}')
+            | ('\u{112B0}', '\u{112E0}' | '\u{112E5}'..='\u{112E8}')
             | ('\u{11481}', '\u{114B0}')
             | ('\u{1148B}' | '\u{1148D}', '\u{114BA}')
             | ('\u{114AA}', '\u{114B5}' | '\u{114B6}')
+            | ('\u{11600}' | '\u{11601}', '\u{11639}' | '\u{1163A}')
+            | ('\u{11680}', '\u{116AD}' | '\u{116B4}' | '\u{116B5}')
+            | ('\u{11686}', '\u{116B2}')
     ) || (before, sign) == (['\u{930}', '\u{94D}'], '\u{907}')
 }
 
@@ -520,14 +587,24 @@ pub(super) enum Joiner {
     Prevents,
     /// U+200D
     Joins,
-    /// Two Khmer letters for vowels that are not written.
+    /// Two Khmer letters for vowels that are not written, controls for the
+    /// direction and variation selectors.
     Nothing,
+    /// Characters that rules of fonts see like letters: the selectors for
+    /// Mongolian letters, tags of emoji and U+034F.
+    Seen,
 }
 
 impl Joiner {
     pub(super) fn of(c: char) -> Option<Self> {
         match syllabic(c).0 {
-            _ if matches!(c, '\u{17B4}' | '\u{17B5}') || crate::bidi::is_control(c) => Some(Self::Nothing),
+            _ if matches!(c, '\u{17B4}' | '\u{17B5}' | '\u{180E}')
+                || crate::bidi::is_control(c)
+                || super::is_variation_selector(c) =>
+            {
+                Some(Self::Nothing)
+            }
+            _ if matches!(u32::from(c), 0x34F | 0x180B..=0x180D | 0x180F | 0xE0020..=0xE007F) => Some(Self::Seen),
             Syllabic::NonJoiner => Some(Self::Prevents),
             Syllabic::Joiner => Some(Self::Joins),
             _ => None,

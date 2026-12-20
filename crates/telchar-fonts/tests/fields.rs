@@ -27,6 +27,13 @@ fn needs_of_texts() {
         ("Größe – 漢字 ไทย Ω", Need::Nothing),
         ("ที่", Need::Marks),
         ("x\u{301}", Need::Marks),
+        // Selectors, joiners, colours of skin and flags.
+        ("\u{845B}\u{E0100}", Need::Marks),
+        ("\u{1F469}\u{200D}\u{1F680}", Need::Marks),
+        ("\u{1F44B}\u{1F3FD}", Need::Marks),
+        ("\u{1F1E9}\u{1F1EA}", Need::Marks),
+        ("\u{1100}\u{1161}", Need::Rules),
+        ("ܐ", Need::Rules),
         ("עברית", Need::Order),
         // Forms of letters that are characters of their own.
         ("\u{FE8D}", Need::Order),
@@ -60,6 +67,10 @@ fn texts_have_only_reachable_glyphs() {
         ("TelcharTestMarks.ttf", "\u{E19}\u{E33}\u{E49}", 4),
         ("TelcharTestSyllables.ttf", "\u{915}\u{924}\u{930}\u{937}\u{93F}\u{94D}", 5),
         ("TelcharTestSyllables.ttf", "\u{1000}\u{1004}\u{103A}\u{1039}\u{1031}", 5),
+        ("TelcharTestScripts.ttf", "\u{263A}\u{845B}\u{FE0F}\u{E0100}\u{E0101}", 4),
+        ("TelcharTestScripts.ttf", "\u{1100}\u{1140}\u{1161}\u{11A8}\u{AC00}", 4),
+        ("TelcharTestScripts.ttf", "\u{710}\u{712}\u{715}", 5),
+        ("TelcharTestScripts.ttf", "\u{1820}\u{182A}\u{180B}", 5),
     ] {
         let font = font(name);
         let set: BTreeSet<char> = characters.chars().collect();

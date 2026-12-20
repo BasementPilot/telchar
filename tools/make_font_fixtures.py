@@ -1,5 +1,7 @@
 """Generates TelcharTestVF.ttf, TelcharTestVF.otf, TelcharTestType1.pfb,
-TelcharTestLayout.ttf, TelcharTestMarks.ttf and TelcharTestSyllables.ttf in tests/fixtures/fonts/ (development tool).
+TelcharTestLayout.ttf, TelcharTestMarks.ttf, TelcharTestSyllables.ttf,
+TelcharTestScripts.ttf, TelcharTestColor.ttf, TelcharTestStrikes.ttf and
+TelcharTestSbix.ttf in tests/fixtures/fonts/ (development tool).
 
 Fonts created from scratch for Telchar's tests (no third-party font data).
 Requires fontTools.
@@ -18,19 +20,30 @@ letters, and kerning for vertical writing. The marks font has rules for
 positions of all types. The syllables font has some letters of scripts in which
 letters change their order or are joined: Devanagari, Bengali, Khmer, Myanmar,
 Sinhala and Javanese, and letters of Tamil and Balinese without rules.
+
+The colour font has glyphs of both versions of the table COLR, one for each kind
+of painting and each way to combine two. The other two have pictures: in CBDT,
+without outlines, and in sbix.
 """
 import io
 import os
+import struct
+import zlib
 
 from fontTools.designspaceLib import AxisDescriptor, DesignSpaceDocument, InstanceDescriptor, RuleDescriptor, SourceDescriptor
 from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
 from fontTools.fontBuilder import FontBuilder
 from fontTools.misc import eexec
+from fontTools.misc.fixedTools import floatToFixed
 from fontTools.misc.psCharStrings import T1CharString
 from fontTools.pens.t2CharStringPen import T2CharStringPen
 from fontTools.pens.ttGlyphPen import TTGlyphPen
-from fontTools.ttLib import TTFont
+from fontTools.ttLib import TTFont, newTable
+from fontTools.ttLib.tables import otTables as ot
+from fontTools.ttLib.tables.sbixGlyph import Glyph as SbixGlyph
+from fontTools.ttLib.tables.sbixStrike import Strike as SbixStrike
 from fontTools.varLib import build
+from fontTools.varLib.varStore import OnlineVarStoreBuilder
 
 OUT = "tests/fixtures/fonts/"
 
@@ -571,9 +584,306 @@ def syllables():
     print(path, os.path.getsize(path))
 
 
+def scripts():
+    """Variation selectors, Korean letters, and letters that join in Syriac and
+    Mongolian."""
+    characters = {
+        " ": "space", "\u25CC": "circle", "\u263A": "smile", "\u845B": "kudzu", "\u2764": "heart",
+        "\u1100": "kL", "\u1140": "pL", "\u1161": "aV", "\u11A8": "kT", "\uAC00": "ka", "\u302E": "tone",
+        "\u0710": "alaph", "\u0712": "beth", "\u0715": "dalath",
+        "\u1820": "mA", "\u182A": "mBa", "\u180B": "fvs1",
+        "\U00011005": "bA", "\U00011013": "bKa", "\U00011038": "bAa",
+    }
+    forms = ["smile.emoji", "kudzu.old", "kL.l", "pL.l", "aV.v", "kT.t", "alaph.fina", "alaph.med2", "alaph.fin2",
+             "alaph.fin3", "beth.init", "beth.medi", "beth.fina", "dalath.fina", "mA.init", "mA.fina", "mA.fina.alt",
+             "mBa.init", "mBa.medi"]
+    order = [".notdef"] + list(characters.values()) + forms
+    shapes, metrics = {}, {}
+    for i, name in enumerate(order):
+        pen = TTGlyphPen(None)
+        width = 0 if name == "fvs1" else 400 + 10 * i
+        if name not in ("space", "fvs1"):
+            for j, point in enumerate([(50, 0), (50, 450), (width - 50, 450), (width - 50, 0)]):
+                pen.lineTo(point) if j else pen.moveTo(point)
+            pen.closePath()
+        shapes[name] = pen.glyph()
+        metrics[name] = (width, 50)
+    fb = FontBuilder(1000, isTTF=True)
+    fb.setupGlyphOrder(order)
+    # The second selector asks for the usual form of the letter.
+    fb.setupCharacterMap({ord(c): name for c, name in characters.items()},
+                         uvs=[(0x263A, 0xFE0F, "smile.emoji"), (0x845B, 0xE0100, "kudzu.old"), (0x845B, 0xE0101, None)])
+    fb.setupGlyf(shapes)
+    fb.setupHorizontalMetrics(metrics)
+    fb.setupHorizontalHeader(ascent=880, descent=-120)
+    fb.setupNameTable({"familyName": "Telchar Test Scripts", "styleName": "Regular", "psName": "TelcharTestScripts",
+                       "copyright": "Generated for Telchar tests; no restrictions"})
+    fb.setupOS2(sTypoAscender=880, sTypoDescender=-120, usWinAscent=880, usWinDescent=120, fsType=0, version=4)
+    fb.setupPost()
+    addOpenTypeFeaturesFromString(fb.font, """
+        languagesystem hang dflt;
+        languagesystem syrc dflt;
+        languagesystem mong dflt;
+        languagesystem brah dflt;
+        feature ljmo { script hang; sub kL by kL.l; sub pL by pL.l; } ljmo;
+        feature vjmo { script hang; sub aV by aV.v; } vjmo;
+        feature tjmo { script hang; sub kT by kT.t; } tjmo;
+        feature init { script syrc; sub beth by beth.init; script mong; sub mBa by mBa.init; sub mA by mA.init; } init;
+        feature medi { script syrc; sub beth by beth.medi; script mong; sub mBa by mBa.medi; } medi;
+        feature med2 { script syrc; sub alaph by alaph.med2; } med2;
+        feature fina {
+            script syrc; sub alaph by alaph.fina; sub beth by beth.fina; sub dalath by dalath.fina;
+            script mong; sub mA by mA.fina;
+        } fina;
+        feature fin2 { script syrc; sub alaph by alaph.fin2; } fin2;
+        feature fin3 { script syrc; sub alaph by alaph.fin3; } fin3;
+        feature rlig { script mong; sub mA.fina fvs1 by mA.fina.alt; } rlig;
+        feature abvs { script brah; sub bKa by bKa; } abvs;
+        """)
+    fb.font.recalcTimestamp = False
+    fb.font["head"].created = fb.font["head"].modified = 3_800_000_000
+    path = OUT + "TelcharTestScripts.ttf"
+    fb.save(path)
+    print(path, os.path.getsize(path))
+
+
+
+PALETTE = [(1.0, 0.0, 0.0, 1.0), (0.0, 0.6, 0.0, 1.0), (0.0, 0.0, 1.0, 1.0), (1.0, 0.8, 0.0, 1.0), (0.0, 0.0, 0.0, 0.5)]
+TEXT = 0xFFFF
+
+
+def simple(path, name, shapes, characters, metrics):
+    """A font without rules; the tables with colours are still missing."""
+    fb = FontBuilder(1000, isTTF=True)
+    fb.setupGlyphOrder(list(shapes))
+    fb.setupCharacterMap(characters)
+    fb.setupGlyf(shapes)
+    fb.setupHorizontalMetrics(metrics)
+    fb.setupHorizontalHeader(ascent=880, descent=-120)
+    fb.setupNameTable({"familyName": name, "styleName": "Regular", "psName": name.replace(" ", ""),
+                       "copyright": "Generated for Telchar tests; no restrictions"})
+    fb.setupOS2(sTypoAscender=880, sTypoDescender=-120, usWinAscent=880, usWinDescent=120, fsType=0, version=4)
+    fb.setupPost()
+    fb.font.recalcTimestamp = False
+    fb.font["head"].created = fb.font["head"].modified = 3_800_000_000
+    return fb
+
+
+def polygon(points):
+    pen = TTGlyphPen(None)
+    for i, point in enumerate(points):
+        pen.lineTo(point) if i else pen.moveTo(point)
+    if points:
+        pen.closePath()
+    return pen.glyph()
+
+
+def color():
+    """Paintings of both versions of COLR."""
+    f = ot.PaintFormat
+
+    def stops(*colors):
+        return {"Extend": "pad", "ColorStop": [(at, index, alpha) for at, index, alpha in colors]}
+
+    line = stops((0.0, 0, 1.0), (0.5, 3, 1.0), (1.0, 2, 1.0))
+    two = stops((0.0, 0, 1.0), (1.0, 2, 1.0))
+
+    def extend(how, of=line):
+        return {**of, "Extend": how}
+
+    def solid(index, alpha=1.0):
+        return {"Format": f.PaintSolid, "PaletteIndex": index, "Alpha": alpha}
+
+    def glyph(name, paint):
+        return {"Format": f.PaintGlyph, "Glyph": name, "Paint": paint}
+
+    def linear(of, x0, x1, skew=0):
+        return {"Format": f.PaintLinearGradient, "ColorLine": of, "x0": x0, "y0": 0, "x1": x1, "y1": 0,
+                "x2": x0 + skew, "y2": 700}
+
+    def radial(of, *circles):
+        return dict(zip(("x0", "y0", "r0", "x1", "y1", "r1"), circles), Format=f.PaintRadialGradient, ColorLine=of)
+
+    def sweep(of, start, end):
+        return {"Format": f.PaintSweepGradient, "ColorLine": of, "centerX": 450, "centerY": 350, "startAngle": start,
+                "endAngle": end}
+
+    def layers(*paints):
+        return {"Format": f.PaintColrLayers, "Layers": list(paints)}
+
+    variations = OnlineVarStoreBuilder(["wght"])
+    variations.setSupports([{"wght": (0.0, 1.0, 1.0)}])
+
+    def varied(*deltas):
+        first = None
+        for delta in deltas:
+            index = variations.storeDeltas([delta], round=round)
+            first = index if first is None else first
+        return first
+
+    # The opacity becomes 0.25 in the boldest form, and the end 300 more.
+    faint = varied(floatToFixed(-0.75, 14))
+    # (Equal differences would not be in a row.)
+    longer = varied(1, 2, 300, 3, 4, 5)
+    letters = {
+        # Version 0: a box in a colour of the font, and one in that of the text.
+        "A": [("box", 0), ("small", TEXT)],
+        "B": glyph("box", solid(1)),
+        "C": glyph("box", linear(line, 100, 800)),
+        "D": glyph("box", linear(extend("repeat"), 300, 500)),
+        "E": glyph("box", linear(extend("reflect"), 300, 500)),
+        "F": glyph("box", linear(line, 100, 800, skew=400)),
+        "G": glyph("box", radial(line, 450, 350, 50, 450, 350, 350)),
+        "H": glyph("box", radial(extend("repeat"), 400, 350, 50, 450, 350, 200)),
+        "I": glyph("box", radial(extend("reflect"), 450, 350, 0, 450, 350, 120)),
+        "J": glyph("box", radial(two, 250, 350, 150, 650, 350, 50)),
+        "K": glyph("box", sweep(line, 0, 360)),
+        "L": glyph("box", sweep(line, 45, 135)),
+        "M": glyph("box", sweep(extend("repeat"), 0, 90)),
+        "N": glyph("box", sweep(extend("reflect"), 0, 60)),
+        # Colours that are not opaque, on others.
+        "O": layers(glyph("box", solid(3)), glyph("small", solid(2, 0.5)), glyph("star", solid(4))),
+        "P": layers(glyph("box", solid(3)),
+                    glyph("star", linear(stops((0.0, 2, 1.0), (1.0, 2, 0.0)), 100, 800))),
+        "Q": layers(glyph("box", solid(3)),
+                    glyph("star", radial(stops((0.0, 0, 0.0), (1.0, 2, 1.0)), 450, 350, 0, 450, 350, 350))),
+        # Moved, scaled, turned, slanted.
+        "R": layers(
+            {"Format": f.PaintTranslate, "dx": -200, "dy": 200, "Paint": glyph("small", solid(0))},
+            {"Format": f.PaintScaleAroundCenter, "scaleX": 0.5, "scaleY": 1.5, "centerX": 450, "centerY": 350,
+             "Paint": glyph("small", solid(1))},
+            {"Format": f.PaintRotateAroundCenter, "angle": 30, "centerX": 450, "centerY": 350,
+             "Paint": glyph("small", linear(two, 300, 600))}),
+        "S": {"Format": f.PaintTranslate, "dx": 0, "dy": 100, "Paint":
+              {"Format": f.PaintSkew, "xSkewAngle": 20, "ySkewAngle": 0, "Paint":
+               {"Format": f.PaintScaleUniform, "scale": 0.5, "Paint": glyph("box", solid(2))}}},
+        "T": {"Format": f.PaintTransform, "Transform": (0.5, 0.2, -0.3, 0.6, 300, 50), "Paint": glyph("star", solid(0))},
+        # The painting of a glyph turned, not the glyph.
+        "U": glyph("star", {"Format": f.PaintRotateAroundCenter, "angle": 90, "centerX": 450, "centerY": 350,
+                            "Paint": linear(line, 100, 800)}),
+        "V": {"Format": f.PaintScale, "scaleX": 0.5, "scaleY": 0.5, "Paint": {"Format": f.PaintColrGlyph, "Glyph": "C"}},
+        "W": {"Format": f.PaintVarTranslate, "dx": 0, "dy": 0, "VarIndexBase": varied(6, 7), "Paint": layers(
+            glyph("small", {"Format": f.PaintVarSolid, "PaletteIndex": 0, "Alpha": 1.0, "VarIndexBase": faint}),)},
+        "X": glyph("box", {"Format": f.PaintVarLinearGradient, "x0": 100, "y0": 0, "x1": 400, "y1": 0, "x2": 100,
+                           "y2": 700, "VarIndexBase": longer, "ColorLine": {"Extend": "pad", "ColorStop": [
+                               (0.0, 0, 1.0, 0xFFFFFFFF), (1.0, 2, 1.0, 0xFFFFFFFF)]}}),
+        # A gradient of the colour of the text, which PDF cannot express.
+        "Y": glyph("box", linear(stops((0.0, TEXT, 1.0), (1.0, 2, 1.0)), 100, 800)),
+        # Wide enough for the limits of the picture to matter.
+        "Z": solid(1),
+    }
+    modes = [mode.name.lower() for mode in ot.CompositeMode]
+    for i, mode in enumerate(modes):
+        letters[f"mode{i}"] = {
+            "Format": f.PaintComposite, "CompositeMode": mode,
+            "SourcePaint": glyph("star", {"Format": f.PaintSolid, "PaletteIndex": 0, "Alpha": 0.8}),
+            "BackdropPaint": glyph("small", linear(stops((0.0, 1, 1.0), (1.0, 3, 1.0)), 200, 700)),
+        }
+    box = [(100, 0), (100, 700), (800, 700), (800, 0)]
+    shapes = {
+        ".notdef": polygon(box), "space": polygon([]), "box": polygon(box),
+        "small": polygon([(250, 150), (250, 550), (650, 550), (650, 150)]),
+        "star": polygon([(100, 0), (450, 250), (800, 0), (550, 350), (800, 700), (450, 450), (100, 700), (350, 350)]),
+        **{name: polygon(box) for name in letters},
+    }
+    characters = {0x20: "space", 0x61: "box", 0x1F600: "C"}
+    characters |= {ord(name) if len(name) == 1 else 0xE000 + int(name[4:]): name for name in letters}
+    metrics = {name: (900, {"space": 0, "small": 250}.get(name, 100)) for name in shapes}
+    fb = simple("", "Telchar Test Color", shapes, characters, metrics)
+    fb.setupFvar([("wght", 400, 400, 900, "Weight")], [])
+    store = variations.finish()
+    # With variations, fontTools does not write version 0 at the same time.
+    fb.setupCOLR(letters, clipBoxes={"Z": (200, 100, 700, 600)})
+    fb.font["COLR"].table.VarStore = store
+    fb.setupCPAL([PALETTE])
+    path = OUT + "TelcharTestColor.ttf"
+    fb.save(path)
+    print(path, os.path.getsize(path))
+
+
+def png(width, height, pixel):
+    """A picture from a function that gives the colour of a pixel."""
+    rows = b"".join(b"\0" + b"".join(bytes(pixel(x, y)) for x in range(width)) for y in range(height))
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b"")
+
+
+def quarters(size):
+    """Red, green, blue, and a quarter that is not opaque."""
+    def pixel(x, y):
+        return [[(255, 0, 0, 255), (0, 160, 0, 255)], [(0, 0, 255, 255), (0, 0, 0, 96)]][2 * y // size][2 * x // size]
+    return png(size, size, pixel)
+
+
+def pictures():
+    """Fonts with pictures."""
+    box = polygon([(100, 0), (100, 700), (800, 700), (800, 0)])
+    characters = {0x20: "space", 0x41: "A", 0x42: "B", 0x43: "C", 0x1F600: "A"}
+    metrics = {".notdef": (900, 100), "space": (300, 0), "A": (1000, 100), "B": (1000, 0), "C": (900, 100)}
+    shapes = {".notdef": box, "space": polygon([]), "A": polygon([(100, 50), (100, 700), (800, 700), (800, 50)]), "B": polygon([]),
+              "C": box}
+
+    # sbix: two sizes; B is the same picture as A; C has none. The places count
+    # from the lower left corner of the outline, which B does not have.
+    fb = simple("", "Telchar Test Sbix", shapes, characters, metrics)
+    sbix = newTable("sbix")
+    sbix.version, sbix.flags, sbix.numStrikes = 1, 1, 2
+    for size in (10, 20):
+        strike = SbixStrike(ppem=size, resolution=72)
+        strike.glyphs["A"] = SbixGlyph(glyphName="A", graphicType="png ", imageData=quarters(size), originOffsetX=-1,
+                                       originOffsetY=-2)
+        strike.glyphs["B"] = SbixGlyph(glyphName="B", graphicType="dupe", referenceGlyphName="A")
+        sbix.strikes[size] = strike
+    fb.font["sbix"] = sbix
+    path = OUT + "TelcharTestSbix.ttf"
+    fb.save(path)
+    print(path, os.path.getsize(path))
+
+    # CBDT: image format 17 and 18 in index formats 1 and 2, without outlines.
+    fb = simple("", "Telchar Test Strikes", shapes, characters, metrics)
+    order = list(shapes)
+    size = 20
+    picture = quarters(size)
+    small = struct.pack(">BBbbB", size, size, 1, 18, 22) + struct.pack(">I", len(picture)) + picture
+    big = struct.pack(">BBbbBbbB", size, size, 1, 18, 22, 0, 0, 0) + struct.pack(">I", len(picture)) + picture
+    data = struct.pack(">HH", 3, 0) + small + big
+    first, second = order.index("A"), order.index("B")
+    one = struct.pack(">HHIII", 1, 17, 4, 0, len(small))
+    other = struct.pack(">HHIII", 1, 18, 4 + len(small), 0, len(big))
+    entries = struct.pack(">HHIHHI", first, first, 16, second, second, 16 + len(one))
+    tables = entries + one + other
+    metrics_of_line = struct.pack(">bbBbbbbbbbbb", 18, -2, 22, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    record = struct.pack(">IIII", 56, len(tables), 2, 0) + metrics_of_line * 2
+    record += struct.pack(">HHBBBb", first, second, size, size, 32, 1)
+    for tag, content in (("CBDT", data), ("CBLC", struct.pack(">HHI", 3, 0, 1) + record + tables)):
+        fb.font[tag] = table = newTable(tag)
+        table.__class__ = type(tag, (RawTable,), {})
+        table.data = content
+    for tag in ("glyf", "loca"):
+        del fb.font[tag]
+    path = OUT + "TelcharTestStrikes.ttf"
+    fb.font["maxp"].recalc = lambda font: None
+    fb.save(path)
+    print(path, os.path.getsize(path))
+
+
+class RawTable:
+    """A table of which the bytes are given."""
+
+    def compile(self, font):
+        return self.data
+
+
 layout()
 marks()
 syllables()
+scripts()
+color()
+pictures()
 variable(False)
 variable(True)
 type1()

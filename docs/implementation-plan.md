@@ -4,7 +4,7 @@ Current state: M1–M59 done, M40, M48, M53, M57 and M58 without the texts of th
 
 ## Next: version 0.3.0
 
-Decided on 2026-12-19: M54 to M59 of ROADMAP.md, which are done. PDF/X-6 comes later. What remains is the release.
+Decided on 2026-12-19: M54 to M59 of ROADMAP.md, later also M60 to M64. All are done. PDF/X-6 comes later. What remains is the release.
 
 ## (done) M4 Filters (7.4) — crate `telchar-filters`
 - ASCIIHexDecode, ASCII85Decode (encode + decode), RunLengthDecode, LZWDecode
@@ -169,6 +169,12 @@ algorithm. Form fields, text boxes and rich text use both, also when they are fi
 `Document::optimize` reduces embedded fonts to the glyphs in use and joins subsets of the same font.
 `Document::convert_to_pdfa` embeds missing fonts from given files; 240 of 243 files of other programs can be converted.
 
+### Done: M63 and M64, more scripts and glyphs with colours (ADR 0052, 0053)
+
+Variation selectors, Korean from single letters, Syriac, the other scripts of the Universal Shaping Engine, and marks in
+vertical text (`tools/verify_syllables.py`). Emoji are drawn in colour with Type 3 fonts
+(`tools/verify_color_glyphs.py`).
+
 ### Done: audit with damaged and foreign files (ADR 0002, addendum)
 
 307 files of other programs went through all commands and were compared with MuPDF, PDFium and pdfminer; millions of
@@ -216,7 +222,7 @@ outside of ISO 32000-2. Tables, page layout and HTML belong to a layout engine.
 - Work of a viewer: halftoning; running scripts, media and presentations (for rendering see above); evaluating requirements; converting colours between devices and coordinates between map projections.
 - Scripts and actions from form data: an import never adds them to a document (ADR 0018).
 - Work of a layout library: line breaking, placing the runs of bidirectional text (fonts `bidi` tells their order), rotating Latin text in vertical lines.
-- Syriac, Hangul with single letters and a few rare scripts (ADR 0048), `avar` version 2 and fonts with the expert encoding
+- The Syriac abbreviation mark (ADR 0052), glyphs of the font table `SVG ` in colour (ADR 0053), `avar` version 2 and fonts with the expert encoding
   of CFF, which are an error.
 - Limits that protect against malicious files, and choices of the writer that the standard permits, such as encodings.
 - Opening other files that a document or form data name, such as appearances in them; lists and links in rich text, whose

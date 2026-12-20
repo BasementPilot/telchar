@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, OnceLock};
 use telchar_file::PdfFile;
 use telchar_fonts::bidi::{self, Directions};
-use telchar_fonts::{EmbeddedOutlines, EmbeddedProgram, Font, Need, Outlines, Shaping};
+use telchar_fonts::{EmbeddedOutlines, EmbeddedProgram, Font, Need, Outlines, Shaping, is_invisible};
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, PdfString, Result};
 
 /// A font for the text of form fields, see
@@ -111,7 +111,7 @@ impl Shaper {
 
 /// Whether a font can show a text, or why not.
 pub(crate) fn check_program(font: &Font, text: &str) -> Result<()> {
-    let is_seen = |c: &char| !c.is_control() && !bidi::is_control(*c);
+    let is_seen = |c: &char| !c.is_control() && !is_invisible(*c);
     if let Some(c) = text.chars().filter(is_seen).find(|&c| font.text_glyph(c).is_none()) {
         return Err(no_character(c));
     }
@@ -158,7 +158,7 @@ impl TextFont {
     /// Whether each character of a text has its own glyph, in this order.
     pub(crate) fn is_plain(&self, text: &str) -> bool {
         match Need::of(text) {
-            Need::Nothing => !text.chars().any(bidi::is_control),
+            Need::Nothing => !text.chars().any(is_invisible),
             // The places that the font gives marks need its rules.
             Need::Marks => self.shaper.is_none(),
             Need::Order | Need::Rules => false,
@@ -167,7 +167,7 @@ impl TextFont {
 
     fn codes<'t>(&self, text: impl Iterator<Item = char> + 't) -> Result<(Vec<u8>, f64)> {
         let (mut codes, mut width) = (Vec::new(), 0.0);
-        for c in text.filter(|&c| !bidi::is_control(c)) {
+        for c in text.filter(|&c| !is_invisible(c)) {
             let (code, own) = self.glyph(c).ok_or_else(|| no_character(c))?;
             codes.extend_from_slice(code);
             width += own;
@@ -200,7 +200,7 @@ impl TextFont {
     fn part(&self, text: &str, right_to_left: bool) -> Result<Part> {
         let need = need_of(text);
         // The character that is missing says more than its glyph or a rule.
-        let missing = || text.chars().find(|&c| self.glyph(c).is_none() && !bidi::is_control(c));
+        let missing = || text.chars().find(|&c| self.glyph(c).is_none() && !is_invisible(c));
         let has_marks = || text.chars().any(telchar_fonts::is_combining_mark);
         match &self.shaper {
             Some(shaper) if need != Need::Nothing => {
@@ -376,7 +376,7 @@ impl DocumentBuilder {
         let latin: BTreeMap<char, u8> = tables::WIN_ANSI.iter().rev().map(|&(code, c)| (c, code)).collect();
         let simple = characters.chars().all(|c| latin.contains_key(&c));
         let characters: String = characters.chars().filter(|&c| !bidi::is_control(c)).collect();
-        if let Some(c) = characters.chars().find(|&c| font.glyph_index(c).is_none()) {
+        if let Some(c) = characters.chars().find(|&c| font.glyph_index(c).is_none() && !is_invisible(c)) {
             return Err(Error::new(
                 ErrorKind::InvalidContent,
                 format!("character U+{:04X} is not in font {}", u32::from(c), base_font_name(&font)),
@@ -395,16 +395,19 @@ impl DocumentBuilder {
             }
         } else {
             let mut embedded = EmbeddedFont::new(font.clone(), id)?;
+            embedded.set_color(false);
             let shaped = embedded.shape(&available.iter().collect::<String>(), false)?;
             for ((&c, code), &width) in available.iter().zip(&shaped.codes).zip(&shaped.advances) {
                 codes.insert(c, (code.to_be_bytes().to_vec(), width));
             }
             if Need::of(&characters) != Need::Nothing {
                 let mut glyphs = BTreeMap::new();
-                for (glyph, text) in font.reachable_glyphs(&available)? {
+                let mut typed = available.clone();
+                typed.extend(characters.chars().filter(|&c| is_invisible(c)));
+                for (glyph, text) in font.reachable_glyphs(&typed)? {
                     glyphs.insert(glyph, (embedded.add_glyph(glyph, &text)?, embedded.glyph_width(glyph)));
                 }
-                embedded.typed.clone_from(&available);
+                embedded.typed = typed;
                 shaper = Some(Arc::new(Shaper { font: font.clone(), glyphs }));
             }
             self.embed_font(embedded);

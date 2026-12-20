@@ -36,6 +36,15 @@ What users of Telchar notice. The format is that of
 - `shape_with` also shapes scripts in which letters are joined and change places:
   those of India, Sinhala, Tibetan, Khmer, Myanmar, Javanese, Balinese and others.
   Until now, they were an error.
+- Emoji and other glyphs with colours are shown in colour, also in vertical text
+  and in files for archives. `DocumentBuilder::set_color_glyphs` turns this off.
+  `Font::color_glyph` in `telchar-fonts` tells how such a glyph is painted. Form
+  fields show emoji in one colour.
+- Variation selectors choose the form of a character, such as emoji or text, and
+  old forms of Chinese characters.
+- Syriac, Korean written as single letters, Mongolian, N'Ko, Adlam and many rare
+  scripts are shaped. Until now, they were an error.
+- Accents and other marks are also placed in vertical text.
 - Form fields, text boxes and rich text show Arabic, Hebrew, Hindi, Khmer and
   other scripts correctly, also mixed with Latin text, and also when a field is
   filled in later.

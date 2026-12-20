@@ -337,8 +337,9 @@ impl Document<'_> {
             {
                 different.push((code, stated, actual));
             }
-            if let (Some((_, Some([down, origin]))), Some((advance, top))) = (metrics, program.vertical(glyph))
-                && (differs(-down, advance) || top.is_some_and(|top| differs(origin, top)))
+            // The position vector can differ: it also puts marks on letters.
+            if let (Some((_, Some([down, _]))), Some((advance, _))) = (metrics, program.vertical(glyph))
+                && differs(-down, advance)
             {
                 vertical += 1;
             }

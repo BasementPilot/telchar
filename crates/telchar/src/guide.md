@@ -130,6 +130,31 @@ page.draw_shaped_text(&mut doc, font, 24.0, 72.0, 700.0, &text)?;
 # }
 ```
 
+# Emoji
+
+With a font that has them, emoji are drawn in colour. The other letters of the
+text have the colour that is set:
+
+```rust
+use telchar::document::{DocumentBuilder, PageBuilder, Rect};
+
+# fn main() -> telchar::Result<()> {
+# let program = include_bytes!("../../../tests/fixtures/fonts/TelcharTestColor.ttf");
+let mut doc = DocumentBuilder::new();
+let font = doc.add_font(&program[..])?;
+let mut page = PageBuilder::new(Rect::a4());
+page.draw_text(&mut doc, font, 24.0, 72.0, 700.0, "a \u{1F600}")?;
+// In the colour of the text, if the font has outlines for that.
+doc.set_color_glyphs(font, false)?;
+page.draw_text(&mut doc, font, 24.0, 72.0, 650.0, "a \u{1F600}")?;
+# Ok(())
+# }
+```
+
+Each emoji is in the file once, however often it is shown. A font that is made
+of pictures or of many gradients can still make a file large;
+[`Document::optimize`](crate::document::Document::optimize) reduces it.
+
 # Text of both directions
 
 Text with Arabic or Hebrew and also Latin letters or numbers consists of runs.

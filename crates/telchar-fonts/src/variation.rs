@@ -194,10 +194,10 @@ impl Store {
 
 /// Which item of a store belongs to a glyph; without a map they are in the
 /// order of the glyphs.
-struct IndexMap(Option<Vec<(u16, u16)>>);
+pub(crate) struct IndexMap(Option<Vec<(u16, u16)>>);
 
 impl IndexMap {
-    fn parse(data: &[u8], at: usize) -> Result<Self> {
+    pub(crate) fn parse(data: &[u8], at: usize) -> Result<Self> {
         if at == 0 {
             return Ok(Self(None));
         }
@@ -213,6 +213,15 @@ impl IndexMap {
             map.push(((value >> inner_bits) as u16, (value & ((1 << inner_bits) - 1)) as u16));
         }
         Ok(Self(Some(map)))
+    }
+
+    /// The same for numbers of 32 bits, which name the set, too, if there is no
+    /// map.
+    pub(crate) fn item_of(&self, number: u32) -> Option<(u16, u16)> {
+        match &self.0 {
+            None => Some(((number >> 16) as u16, number as u16)),
+            Some(map) => map.get(number as usize).or(map.last()).copied(),
+        }
     }
 
     fn item(&self, glyph: u16) -> Option<(u16, u16)> {

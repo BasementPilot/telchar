@@ -419,6 +419,15 @@ impl Font {
             let outlines = font.convert_cff2(&all, font.required(b"CFF2")?, &vec![0.0; axes])?;
             all.insert(*b"CFF ", outlines);
             return Self::parse_with(assemble(&all.into_iter().collect::<Vec<_>>()), 0, coordinates);
+        } else if tables.contains_key(b"CBDT") && tables.contains_key(b"CBLC") {
+            // Only pictures: the outlines are empty.
+            let mut font = Self { data, tables, ..Self::empty(Outlines::TrueType) };
+            font.read_head_maxp_hhea()?;
+            let mut all = font.all_tables();
+            all.insert(*b"glyf", Vec::new());
+            let size = if font.long_loca { 4 } else { 2 };
+            all.insert(*b"loca", vec![0; (usize::from(font.num_glyphs) + 1) * size]);
+            return Self::parse_with(assemble(&all.into_iter().collect::<Vec<_>>()), 0, coordinates);
         } else {
             return Err(font_error("font has neither glyf/loca nor CFF outlines"));
         };
@@ -727,6 +736,16 @@ impl Font {
         self.cmap.get(&u32::from(c)).copied().filter(|&g| g != 0)
     }
 
+    /// The glyph for a character followed by a variation selector (`cmap`
+    /// format 14). `None` if the font has no such form; a text shows the usual
+    /// glyph then.
+    #[must_use]
+    pub fn variant_glyph(&self, c: char, selector: char) -> Option<u16> {
+        // Damaged tables are like missing ones.
+        let form = variant(self.table(b"cmap")?, c.into(), selector.into()).ok()??;
+        form.map_or_else(|| self.glyph_index(c), Some).filter(|&glyph| glyph != 0 && glyph < self.num_glyphs)
+    }
+
     /// The glyph that shows `c` in a text: its own, or for characters that
     /// differ only in how lines are broken, the one that looks the same. Many
     /// fonts have no glyphs for the soft hyphen (U+00AD), which ends lines
@@ -973,6 +992,50 @@ impl Font {
     pub fn data(&self) -> &[u8] {
         &self.data
     }
+}
+
+/// Looks for a character with a variation selector in a `cmap` table: `None`
+/// if it has no such pair, `Some(None)` for the usual glyph.
+fn variant(cmap: &[u8], c: u32, selector: u32) -> Result<Option<Option<u16>>> {
+    let count = usize::from(u16_at(cmap, 2)?);
+    let is_wanted = |at: &usize| cmap.get(*at..*at + 4) == Some(&[0, 0, 0, 5]);
+    let Some(record) = (0..count).map(|i| 4 + i * 8).find(is_wanted) else { return Ok(None) };
+    let start = Reader::at(cmap, record + 4).u32()? as usize;
+    if u16_at(cmap, start)? != 14 {
+        return Ok(None);
+    }
+    let u24 = |at: usize| {
+        Ok::<u32, Error>((u32::from(u16_at(cmap, at)?) << 8) + u32::from(Reader::at(cmap, at + 2).bytes(1)?[0]))
+    };
+    // All lists are in ascending order. Returns the place of the last entry
+    // that does not come after `wanted`.
+    let find = |list: usize, size: usize, wanted: u32| -> Result<Option<usize>> {
+        let (mut low, mut high) = (0, Reader::at(cmap, list).u32()? as usize);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if u24(list + 4 + middle * size)? <= wanted { low = middle + 1 } else { high = middle }
+        }
+        Ok(low.checked_sub(1).map(|i| list + 4 + i * size))
+    };
+    let Some(record) = find(start + 6, 11, selector)? else { return Ok(None) };
+    if u24(record)? != selector {
+        return Ok(None);
+    }
+    let mut offsets = Reader::at(cmap, record + 3);
+    let (usual, others) = (offsets.u32()? as usize, offsets.u32()? as usize);
+    if usual != 0
+        && let Some(range) = find(start + usual, 4, c)?
+        && c - u24(range)? <= u32::from(Reader::at(cmap, range + 3).bytes(1)?[0])
+    {
+        return Ok(Some(None));
+    }
+    if others != 0
+        && let Some(entry) = find(start + others, 5, c)?
+        && u24(entry)? == c
+    {
+        return Ok(Some(Some(u16_at(cmap, entry + 3)?)));
+    }
+    Ok(None)
 }
 
 /// Parses a cmap subtable of format 0, 4, 6 or 12.

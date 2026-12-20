@@ -18,6 +18,7 @@ mod bidi_data;
 pub mod cff;
 mod cff2;
 mod charstring;
+pub mod color;
 mod combining;
 pub mod embedded;
 pub mod embedded_subset;
@@ -42,7 +43,7 @@ pub use embedded_subset::{GlyphLookup, subset_embedded};
 pub use font::{Font, FontMetrics, Outlines, Permissions, TableRecord};
 pub use kerning::Kerning;
 pub use outline::{Outline, Segment};
-pub use shape::{Cluster, Need, Placement, ShapedRun, Shaping, is_combining_mark};
+pub use shape::{Cluster, Need, Placement, ShapedRun, Shaping, is_combining_mark, is_invisible, is_variation_selector};
 pub use subset::{
     checksum, glyph_closure, open_type_with_names, subset, subset_with_cmap, subset_with_codes, subset_with_layout,
 };

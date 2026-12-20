@@ -41,6 +41,7 @@ mod cmap;
 pub mod collection;
 pub mod collection_reader;
 pub mod color;
+mod color_glyph;
 pub mod color_reader;
 pub mod content;
 mod content_use;
@@ -188,6 +189,7 @@ pub use collection_reader::{CollectionFile, CollectionInfo, FolderInfo, PayloadI
 pub use color::{
     ColorSpace, DeviceN, DeviceNAttributes, EmbeddedColorSpace, MixingHints, NamedColorSpace, WHITE_D50, WHITE_D65,
 };
+pub use color_glyph::ColorCode;
 pub use content::{
     ContentBuilder, FillRule, LineCap, LineJoin, Operation, check_mark_nesting, check_nesting, parse_content,
     parse_damaged_content,

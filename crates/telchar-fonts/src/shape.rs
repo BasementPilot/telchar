@@ -7,6 +7,7 @@
 //! runs (the bidirectional algorithm) and into lines is the task of a layout
 //! engine.
 
+mod hangul;
 mod indic;
 mod khmer;
 mod myanmar;
@@ -44,8 +45,8 @@ pub struct Shaping {
     pub script: Option<[u8; 4]>,
     /// The OpenType tag of the language, such as `TRK ` for Turkish.
     pub language: Option<[u8; 4]>,
-    /// Whether the text is for vertical writing. Then marks keep the place
-    /// of their own metrics.
+    /// Whether the text is for vertical writing. Marks stand on their letters
+    /// as in horizontal text.
     pub vertical: bool,
     /// Whether the run goes from right to left, as the bidirectional algorithm
     /// says ([`crate::bidi`]). `None` takes the direction of the letters; then
@@ -63,7 +64,8 @@ impl Shaping {
     }
 }
 
-/// Where a glyph is, in font units.
+/// Where a glyph is, in font units. In vertical text, it is relative to the
+/// place that the metrics for vertical writing give the glyph.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Placement {
     /// How far the glyph is to the right of the pen.
@@ -106,20 +108,6 @@ pub struct ShapedRun {
     pub right_to_left: bool,
 }
 
-/// Other scripts whose signs change places or that need rules of their own.
-const COMPLEX: &[(u32, u32, &str)] = &[
-    (0x0700, 0x074F, "Syriac"),
-    (0x1100, 0x11FF, "Hangul with single letters"),
-    (0x1720, 0x177F, "other scripts of the Philippines"),
-    (0x1950, 0x197F, "Tai Le"),
-    (0xA840, 0xA87F, "Phags-pa"),
-    (0xA900, 0xA92F, "Kayah Li"),
-    (0xA960, 0xA97F, "Hangul with single letters"),
-    (0xAA80, 0xAADF, "Tai Viet"),
-    (0x10A00, 0x10A5F, "Kharoshthi"),
-    (0x11000, 0x11FFF, "some scripts of South Asia"),
-];
-
 const RIGHT_TO_LEFT: &[(u32, u32)] =
     &[(0x0590, 0x08FF), (0xFB1D, 0xFDFF), (0xFE70, 0xFEFC), (0x10800, 0x10FFF), (0x1E800, 0x1EFFF)];
 
@@ -136,30 +124,31 @@ const SCRIPTS: &[(u32, u32, &[u8; 4])] = &[
     (0x531, 0x58F, b"armn"),
     (0x590, 0x5FF, b"hebr"),
     (0x600, 0x6FF, b"arab"),
+    (0x700, 0x74F, b"syrc"),
     (0x750, 0x77F, b"arab"),
     (0x780, 0x7BF, b"thaa"),
-    (0x7C0, 0x7FF, b"nko "),
-    (0x840, 0x85F, b"mand"),
-    (0x860, 0x8FF, b"arab"),
+    (0x860, 0x86F, b"syrc"),
+    (0x870, 0x8FF, b"arab"),
     (0xE00, 0xE7F, b"thai"),
     (0xE80, 0xEFF, b"lao "),
     (0x10A0, 0x10FF, b"geor"),
+    (0x1100, 0x11FF, b"hang"),
     (0x1200, 0x139F, b"ethi"),
     (0x13A0, 0x13FF, b"cher"),
-    (0x1800, 0x18AF, b"mong"),
     (0x1E00, 0x1EFF, b"latn"),
     (0x1F00, 0x1FFF, b"grek"),
     (0x3041, 0x30FF, b"kana"),
     (0x3105, 0x312F, b"bopo"),
+    (0x3131, 0x318E, b"hang"),
     (0x3400, 0x4DBF, b"hani"),
     (0x4E00, 0x9FFF, b"hani"),
+    (0xA960, 0xA97C, b"hang"),
     (0xAC00, 0xD7A3, b"hang"),
+    (0xD7B0, 0xD7FB, b"hang"),
     (0xF900, 0xFAFF, b"hani"),
     (0xFB1D, 0xFB4F, b"hebr"),
     (0xFB50, 0xFDFF, b"arab"),
     (0xFE70, 0xFEFC, b"arab"),
-    (0x10D00, 0x10D3F, b"rohg"),
-    (0x1E900, 0x1E95F, b"adlm"),
     (0x20000, 0x3FFFF, b"hani"),
 ];
 
@@ -177,9 +166,6 @@ pub(crate) fn script_number(c: char) -> Option<u32> {
     if let Some(first) = syllable::first_of_script(c) {
         return Some(first);
     }
-    if let Some(script) = COMPLEX.iter().find(|s| (s.0..=s.1).contains(&code)) {
-        return Some(script.0);
-    }
     if !c.is_alphabetic() || matches!(c, 'ª' | 'º') {
         return None;
     }
@@ -192,7 +178,8 @@ pub enum Need {
     /// One glyph for each character, one after the other, is right, though
     /// rules of the font can make it look better.
     Nothing,
-    /// There are marks, which can need a place on their letters.
+    /// There are marks, which can need a place on their letters, or
+    /// characters that change others, such as selectors and joiners.
     Marks,
     /// Letters run from right to left.
     Order,
@@ -234,16 +221,15 @@ impl Need {
         match joining(c) {
             _ if is_form => Self::Order,
             Some(Joining::Dual | Joining::Left | Joining::Right) => Self::Rules,
-            _ if syllable::first_of_script(c).is_some() || within_complex(code) => Self::Rules,
+            _ if syllable::first_of_script(c).is_some() || hangul::is_letter(c) => Self::Rules,
             Some(Joining::Transparent) if !is_format(c) => Self::Marks,
             _ if matches!(class(c), Class::R | Class::Al | Class::An) || is_control(c) => Self::Order,
+            // Joiners and selectors, and parts of emoji: colours of skin and
+            // the letters of flags.
+            _ if is_invisible(c) || matches!(code, 0x1F3FB..=0x1F3FF | 0x1F1E6..=0x1F1FF) => Self::Marks,
             _ => Self::Nothing,
         }
     }
-}
-
-fn within_complex(code: u32) -> bool {
-    COMPLEX.iter().any(|s| (s.0..=s.1).contains(&code))
 }
 
 #[derive(Debug, Clone, Default)]
@@ -410,8 +396,12 @@ fn divide_vowels(characters: &mut Characters, has_glyph: impl Fn(char) -> bool) 
 impl Font {
     /// Shapes a run of text. Characters that the font does not cover are an
     /// error, and so are text with letters or digits of both directions (see
-    /// [`crate::bidi`]), scripts with rules that are not implemented, such as
-    /// Syriac, and letters that join if the font has no rules for that.
+    /// [`crate::bidi`]), and letters that join if the font has no rules for
+    /// that.
+    ///
+    /// Variation selectors choose the form of a character that the font has
+    /// for them (`cmap` format 14); without such a form, the usual one is
+    /// shown. Single letters of Korean are put together to syllables.
     ///
     /// In many scripts of South and South East Asia, such as Devanagari,
     /// Khmer and Myanmar, letters are joined and signs change places within a
@@ -427,17 +417,16 @@ impl Font {
         let syllables = Script::of(text)?;
         let (mut to_right, mut to_left) = (false, false);
         for c in text.chars() {
-            let code = u32::from(c);
-            if syllables.is_none()
-                && let Some((.., name)) = COMPLEX.iter().find(|s| (s.0..=s.1).contains(&code))
-            {
-                return Err(Error::unsupported("9.4", format!("shaping of {name}")));
-            }
-            if c.is_numeric() || c.is_alphabetic() && !within(RIGHT_TO_LEFT, c) {
-                to_right = true;
-            } else if c.is_alphabetic() {
+            // Digits of some scripts run from right to left, too.
+            if c.is_numeric() && matches!(class(c), Class::R) || c.is_alphabetic() && within(RIGHT_TO_LEFT, c) {
                 to_left = true;
+            } else if c.is_numeric() || c.is_alphabetic() {
+                to_right = true;
             }
+        }
+        if !to_left && !to_right {
+            // Marks alone.
+            to_left = text.chars().any(|c| within(RIGHT_TO_LEFT, c));
         }
         if let Some(direction) = shaping.right_to_left {
             to_left = direction;
@@ -454,12 +443,15 @@ impl Font {
         };
         let gdef = self.table(b"GDEF");
         let mut positions = match self.table(b"GPOS") {
-            Some(gpos) if !shaping.vertical => Some(Rules {
-                variations: self.layout_variations(),
-                right_to_left: to_left,
-                ..Rules::new(gpos, gdef, self.coordinates(), &scripts, shaping, &position::features(), true)?
-            }),
-            _ => None,
+            Some(gpos) => {
+                let features = position::features(shaping.vertical);
+                Some(Rules {
+                    variations: self.layout_variations(),
+                    right_to_left: to_left && !shaping.vertical,
+                    ..Rules::new(gpos, gdef, self.coordinates(), &scripts, shaping, &features, true)?
+                })
+            }
+            None => None,
         };
         let places_marks = positions.as_ref().is_some_and(|p| p.places_marks);
 
@@ -481,10 +473,10 @@ impl Font {
                 divide_vowels(&mut characters, |c| self.glyph_index(c).is_some());
             }
         }
-        let characters = self.compose(characters);
-        for (c, range) in &characters {
+        let (characters, chosen) = self.choose_variants(hangul::prepare(self, self.compose(characters)));
+        for ((c, range), chosen) in characters.iter().zip(chosen) {
             let joiner = Joiner::of(*c);
-            let glyph = self.text_glyph(*c).or(joiner.map(|_| 0)).ok_or_else(|| {
+            let glyph = chosen.or_else(|| self.text_glyph(*c)).or(joiner.map(|_| 0)).ok_or_else(|| {
                 let name = self.postscript_name().unwrap_or_default();
                 Error::new(
                     telchar_syntax::ErrorKind::InvalidContent,
@@ -501,12 +493,18 @@ impl Font {
             characters.iter().zip(&items).filter(|(c, _)| is_combining_mark(c.0)).map(|(_, i)| i.glyph).collect();
         let letters: Vec<char> = characters.iter().map(|c| c.0).collect();
         join(&letters, &mut items);
-        let is_joined =
-            syllables.is_none() && items.iter().any(|i| i.mask & (mask::INIT | mask::MEDI | mask::FINA) != 0);
+        let has_jamo = hangul::choose_forms(&characters, &mut items);
+        let is_joined = syllables.is_none_or(|script| script.joins)
+            && items.iter().any(|i| i.mask & (mask::INIT | mask::MEDI | mask::FINA) != 0);
         let is_chosen = |(tag, _): &([u8; 4], u16)| matches!(tag, b"curs" | b"init" | b"medi" | b"fina");
         let mut can_join = positions.as_ref().is_some_and(|p| p.has(b"curs")) || shaping.features.iter().any(is_chosen);
+        let mut can_stack = false;
         if let Some(gsub) = self.table(b"GSUB") {
-            let features = syllables.map_or_else(|| default_features(shaping.vertical), Script::features);
+            let mut features = syllables.map_or_else(|| default_features(shaping.vertical), Script::features);
+            if has_jamo {
+                // Contextual alternates are not meant for these letters.
+                features.retain(|feature| feature.tag != *b"calt");
+            }
             let mut rules = Rules::new(gsub, gdef, self.coordinates(), &scripts, shaping, &features, false)?;
             rules.places_marks = places_marks;
             rules.definitions.marks.clone_from(&marks);
@@ -514,6 +512,10 @@ impl Font {
                 syllables.check(Some(&rules))?;
             }
             can_join |= [b"init", b"medi", b"fina"].into_iter().any(|tag| rules.has(tag));
+            can_stack = [b"ljmo", b"vjmo", b"tjmo"].into_iter().any(|tag| rules.has(tag));
+            if rules.has(b"stch") && text.contains('\u{70F}') {
+                return Err(Error::unsupported("9.4", "the Syriac mark for abbreviations (U+070F)"));
+            }
             rules.apply(&mut items, self.num_glyphs(), |stage, items| match syllables {
                 Some(syllables) => syllables.before(stage, self, Some(&rules), items),
                 None => Ok(()),
@@ -521,13 +523,16 @@ impl Font {
         } else if let Some(syllables) = syllables {
             syllables.order_only(self, &mut items)?;
         }
-        if is_joined && !can_join {
+        if is_joined && !can_join || has_jamo && !can_stack {
             // Letters side by side could look like a right text.
             return Err(Error::unsupported("9.4", "letters that join, with a font that has no rules for them"));
         }
         // Joiners have done their work, and are not shown.
         items.retain(|item| item.joiner.is_none() || item.is_substituted);
         let wants = |tag: &[u8; 4]| !shaping.features.contains(&(*tag, 0));
+        if let Some(positions) = &mut positions {
+            positions.definitions.marks = marks;
+        }
         if shaping.vertical {
             for i in 0..items.len() {
                 let next = items.get(i + 1).filter(|_| wants(b"vkrn")).map(|n| n.glyph);
@@ -535,10 +540,10 @@ impl Font {
                 let kerning = next.map_or(0, |next| self.vertical_kerning(glyph, next));
                 items[i].advance = i32::from(self.vertical_advance(glyph)) + i32::from(kerning);
             }
-        } else {
-            if let Some(positions) = &mut positions {
-                positions.definitions.marks = marks;
+            if let Some(rules) = &positions {
+                position::place_vertically(self, &mut items, rules)?;
             }
+        } else {
             let width = match syllables {
                 Some(syllables) if syllables.marks_take_room() => MarkWidth::Own,
                 Some(_) => MarkWidth::NoneBefore,
@@ -632,6 +637,26 @@ impl Font {
         characters.extend(std::iter::once(letter).chain(marks.into_iter().rev()).map(|c| (c, range.clone())));
     }
 
+    /// Finds the glyphs that variation selectors choose. Selectors for which
+    /// the font has no form remain; they are not shown.
+    fn choose_variants(&self, characters: Characters) -> (Characters, Vec<Option<u16>>) {
+        let mut out = Characters::with_capacity(characters.len());
+        let mut chosen: Vec<Option<u16>> = Vec::with_capacity(characters.len());
+        for (c, range) in characters {
+            if is_variation_selector(c)
+                && let (Some(last), Some(glyph @ None)) = (out.last_mut(), chosen.last_mut())
+                && let Some(form) = self.variant_glyph(last.0, c)
+            {
+                *glyph = Some(form);
+                last.1.end = last.1.end.max(range.end);
+                continue;
+            }
+            out.push((c, range));
+            chosen.push(None);
+        }
+        (out, chosen)
+    }
+
     /// Composes letters and marks: one glyph is better than two, if the font
     /// has it.
     fn compose(&self, characters: Characters) -> Characters {
@@ -662,13 +687,14 @@ impl Font {
 }
 
 /// Chooses the forms of letters that join their neighbours.
-fn join(letters: &[char], items: &mut [Item]) {
-    let letters: Vec<(usize, Option<Joining>)> = letters
+fn join(characters: &[char], items: &mut [Item]) {
+    let letters: Vec<(usize, Option<Joining>)> = characters
         .iter()
         .map(|&c| joining(c))
         .enumerate()
         .filter(|(_, kind)| *kind != Some(Joining::Transparent))
         .collect();
+    let is_alaph = |index: usize| characters.get(index) == Some(&'\u{710}');
     let to_next = |kind: Option<Joining>| matches!(kind, Some(Joining::Dual | Joining::Left | Joining::Causing));
     let to_last = |kind: Option<Joining>| matches!(kind, Some(Joining::Dual | Joining::Right | Joining::Causing));
     for (n, &(index, kind)) in letters.iter().enumerate() {
@@ -678,13 +704,40 @@ fn join(letters: &[char], items: &mut [Item]) {
         let before = n.checked_sub(1).is_some_and(|i| to_next(letters[i].1)) && to_last(kind);
         let after = letters.get(n + 1).is_some_and(|l| to_last(l.1)) && to_next(kind);
         if let Some(item) = items.get_mut(index) {
-            item.mask |= match (before, after) {
+            if is_alaph(index) {
+                let last = n.checked_sub(1).map(|i| letters[i]).filter(|last| last.1.is_some());
+                let is_end = letters.get(n + 1).is_none_or(|next| next.1.is_none());
+                item.mask |= alaph_form(before, last.and_then(|last| characters.get(last.0)), is_end);
+                continue;
+            }
+            let form = match (before, after) {
                 (false, false) => mask::ISOL,
                 (false, true) => mask::INIT,
                 (true, true) => mask::MEDI,
                 (true, false) => mask::FINA,
             };
+            item.mask |= form;
+            // Selectors for the forms of Mongolian letters go with them.
+            let next = characters.iter().zip(&mut *items).skip(index + 1);
+            next.take_while(|(c, _)| matches!(u32::from(**c), 0x180B..=0x180D | 0x180F)).for_each(|i| i.1.mask |= form);
         }
+    }
+}
+
+/// The form of the Syriac letter Alaph, which depends on the letter before it:
+/// whether that joins it, and whether it is a Dalath or Rish.
+fn alaph_form(is_joined: bool, last: Option<&char>, is_end: bool) -> u32 {
+    match last {
+        Some(_) if is_joined => {
+            if is_end {
+                mask::FINA
+            } else {
+                mask::MED2
+            }
+        }
+        Some('\u{715}' | '\u{716}' | '\u{72A}' | '\u{72F}') if is_end => mask::FIN3,
+        Some(_) if is_end => mask::FIN2,
+        _ => mask::ISOL,
     }
 }
 
@@ -752,13 +805,25 @@ impl Side {
 /// Substitutions for scripts without syllables.
 fn default_features(vertical: bool) -> Vec<Feature> {
     let mut out = vec![Feature::new(b"rvrn", 0), Feature::new(b"ccmp", 1), Feature::new(b"locl", 1)];
-    let forms = [(b"isol", mask::ISOL), (b"fina", mask::FINA), (b"medi", mask::MEDI), (b"init", mask::INIT)];
+    let letters = [(b"ljmo", mask::LJMO), (b"vjmo", mask::VJMO), (b"tjmo", mask::TJMO)];
+    out.extend(letters.map(|(tag, mask)| Feature { mask, ..Feature::new(tag, 1) }));
+    let forms = [
+        (b"isol", mask::ISOL),
+        (b"fina", mask::FINA),
+        (b"fin2", mask::FIN2),
+        (b"fin3", mask::FIN3),
+        (b"medi", mask::MEDI),
+        (b"med2", mask::MED2),
+        (b"init", mask::INIT),
+    ];
     out.extend((2..).zip(forms).map(|(stage, (tag, mask))| Feature { mask, ..Feature::new(tag, stage) }));
-    out.push(Feature::new(b"rlig", 6));
-    out.extend([b"calt", b"clig", b"liga", b"rclt"].map(|tag| Feature::new(tag, 7)));
+    out.push(Feature::new(b"rlig", 9));
+    out.extend([b"calt", b"clig", b"liga", b"rclt"].map(|tag| Feature::new(tag, 10)));
     if vertical {
-        out.push(Feature::new(b"vert", 7));
+        out.push(Feature::new(b"vert", 10));
     }
+    // Only to know whether the font has it.
+    out.push(Feature { mask: 0, ..Feature::new(b"stch", 10) });
     out
 }
 
@@ -766,14 +831,29 @@ fn default_features(vertical: bool) -> Vec<Feature> {
 /// before it.
 #[must_use]
 pub fn is_combining_mark(c: char) -> bool {
-    joining(c) == Some(Joining::Transparent) && !is_format(c)
+    joining(c) == Some(Joining::Transparent) && !is_format(c) && !is_invisible(c)
+}
+
+/// Whether a character chooses the form of the one before it, and is not
+/// shown itself: for example, whether an emoji is coloured, or one of several
+/// ways to write a Chinese or Japanese character.
+#[must_use]
+pub fn is_variation_selector(c: char) -> bool {
+    matches!(u32::from(c), 0xFE00..=0xFE0F | 0xE0100..=0xE01EF)
+}
+
+/// Whether a character is never shown itself, so that a font does not need a
+/// glyph for it: joiners, controls for the direction and selectors.
+#[must_use]
+pub fn is_invisible(c: char) -> bool {
+    Joiner::of(c).is_some()
 }
 
 /// Characters that control others and are no marks.
 fn is_format(c: char) -> bool {
     matches!(
         u32::from(c),
-        0xAD | 0x600..=0x605 | 0x61C | 0x6DD | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F | 0xFEFF
+        0xAD | 0x600..=0x605 | 0x61C | 0x6DD | 0x70F | 0x890 | 0x891 | 0x8E2 | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F | 0xFEFF
     )
 }
 
@@ -1110,7 +1190,7 @@ impl<'a> Rules<'a> {
                 Some(Joiner::Prevents) => is_context && !lookup.rule.sees_non_joiner,
                 Some(Joiner::Joins) => is_context || !lookup.rule.sees_joiner,
                 Some(Joiner::Nothing) => true,
-                None => false,
+                Some(Joiner::Seen) | None => false,
             };
             if !is_skipped {
                 return Ok(None);

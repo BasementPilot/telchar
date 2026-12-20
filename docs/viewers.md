@@ -63,6 +63,12 @@ but files should also work there.
 | ignores `CharSet` and `SubmitCoordinates` when submitting | none |
 | shows no rollover and down appearances of markup annotations and links, and no rounded borders of links | none |
 
+## Other programs
+
+- Emoji (ADR 0053): `Windows.Data.Pdf`, the PDF engine of Windows, shows soft transitions within them in wrong colours,
+  because it does not scale soft masks in glyphs of Type 3 fonts. MuPDF shows the parts that have the colour of the text black.
+  Browsers (PDFium) show both correctly. Acrobat was not tried with them.
+
 ## Not testable here
 
 - Pictures of videos: Acrobat starts the player for renditions and rich media, then crashes in the Windows library

@@ -1,7 +1,10 @@
 //! Which glyphs any text of some characters can get, for fonts that are
 //! embedded before the text is known, such as those of form fields.
 
-use super::{Matching, Need, Rules, Shaping, default_features, script_number, script_of, syllable::Script};
+use super::{
+    Matching, Need, Rules, Shaping, default_features, hangul, is_variation_selector, script_number, script_of,
+    syllable::Script,
+};
 use crate::bidi_data::mirrored;
 use crate::font::Font;
 use crate::joining::{compositions, decomposed};
@@ -35,6 +38,9 @@ impl Font {
         for &c in &all {
             scripts.entry(script_number(c)).or_default().push(c);
         }
+        for (c, selector, glyph) in self.variants_of(&all, characters) {
+            out.entry(glyph).or_insert_with(|| String::from_iter([c, selector]));
+        }
         let Some(gsub) = self.table(b"GSUB") else { return Ok(out) };
         let common = scripts.remove(&None).unwrap_or_default();
         if scripts.is_empty() {
@@ -46,10 +52,12 @@ impl Font {
             let plan = syllables.map_or_else(|| default_features(false), Script::features);
             let gdef = self.table(b"GDEF");
             let rules = Rules::new(gsub, gdef, self.coordinates(), &tags, &Shaping::default(), &plan, false)?;
-            let mut own: Glyphs = text
-                .chars()
-                .chain(common.chars())
-                .filter_map(|c| self.text_glyph(c))
+            let own: BTreeSet<char> = text.chars().chain(common.chars()).collect();
+            let variants = self.variants_of(&own, characters).into_iter().map(|variant| variant.2);
+            let mut own: Glyphs = own
+                .iter()
+                .filter_map(|&c| self.text_glyph(c))
+                .chain(variants)
                 .filter_map(|glyph| Some((glyph, out.get(&glyph)?.clone())))
                 .collect();
             rules.reach(&mut own, self.num_glyphs())?;
@@ -58,6 +66,19 @@ impl Font {
             }
         }
         Ok(out)
+    }
+
+    /// The glyphs that the variation selectors among `selectors` choose for
+    /// `characters`.
+    pub(crate) fn variants_of(
+        &self,
+        characters: &BTreeSet<char>,
+        selectors: &BTreeSet<char>,
+    ) -> Vec<(char, char, u16)> {
+        let selectors = selectors.iter().copied().filter(|&c| is_variation_selector(c));
+        let of =
+            |selector| characters.iter().filter_map(move |&c| Some((c, selector, self.variant_glyph(c, selector)?)));
+        selectors.flat_map(of).collect()
     }
 
     /// The characters with those that take their place before the rules of the
@@ -76,6 +97,18 @@ impl Font {
                 if all.insert(c) {
                     open.push(c);
                 }
+            }
+        }
+        // Korean syllables and their letters.
+        for (leading, vowel, trailing) in characters.iter().filter_map(|&c| hangul::letters(c)) {
+            all.extend([Some(leading), Some(vowel), trailing].into_iter().flatten());
+        }
+        let trailing: Vec<Option<char>> = std::iter::once(None).chain(all.iter().copied().map(Some)).collect();
+        let is_jamo = |c: &&char| hangul::is_letter(**c);
+        let jamo: Vec<char> = all.iter().filter(is_jamo).copied().collect();
+        for &leading in &jamo {
+            for &vowel in jamo.iter().filter(|&&vowel| hangul::syllable(leading, vowel, None).is_some()) {
+                all.extend(trailing.iter().filter_map(|&trailing| hangul::syllable(leading, vowel, trailing)));
             }
         }
         // Each composition can be a part of another one.

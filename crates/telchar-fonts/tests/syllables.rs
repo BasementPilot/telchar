@@ -166,10 +166,6 @@ fn what_cannot_be_shown() {
     let two = error("\u{915}\u{93F} \u{1000}\u{1031}").to_string();
     assert!(two.contains("Devanagari and Myanmar"), "{two}");
     assert!(error("\u{916}").to_string().contains("U+0916"));
-    // Scripts with other rules, which are not implemented.
-    for text in ["\u{710}", "\u{1100}\u{1161}", "\u{A840}", "\u{11013}"] {
-        assert!(matches!(error(text).kind, ErrorKind::Unsupported(_)), "{text}");
-    }
     // Rules of other scripts do not matter: these letters need none.
     assert_eq!(glyphs(" \u{25CC} "), "0020 25CC 0020");
 }

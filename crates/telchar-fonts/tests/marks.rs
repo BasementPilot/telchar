@@ -179,10 +179,10 @@ fn fonts_with_other_rules() {
     let run = font.shape("AB", &Shaping::default()).unwrap();
     let advance = |c| i32::from(font.advance(font.glyph_index(c).unwrap()));
     assert_eq!(run.clusters[1].placements[0].advance, advance('B'));
-    // Vertical text has no places for marks.
+    // In vertical text, too.
     let vertical = Shaping { vertical: true, ..Shaping::default() };
-    let run = marks().shape("x\u{301}d", &vertical).unwrap();
-    assert!(run.clusters.iter().all(|c| c.glyphs.len() == 1 && (c.placements[0].x, c.placements[0].y) == (0, 0)));
+    let run = font.shape("AB", &vertical).unwrap();
+    assert!(run.clusters.iter().all(|c| (c.placements[0].x, c.placements[0].y) == (0, 0)));
 }
 
 /// Sets each byte of the rules to other values. No text may then lead to a

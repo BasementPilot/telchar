@@ -163,6 +163,7 @@ impl Type3Entry {
         let glyphs = text.chars().map(|c| self.glyph(c)).collect::<Result<Vec<_>>>()?;
         let codes: Vec<u16> = glyphs.iter().map(|g| g.0.into()).collect();
         Ok(ShapedText {
+            colored: BTreeMap::new(),
             glyphs: codes.clone(),
             codes,
             advances: glyphs.iter().map(|g| g.1).collect(),

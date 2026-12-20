@@ -136,7 +136,8 @@ fn arabic() {
 fn what_cannot_be_shaped() {
     let font = layout();
     let error = |text: &str| font.shape(text, &Shaping::default()).unwrap_err();
-    assert!(matches!(error("ܐ").kind, ErrorKind::Unsupported(_)));
+    // This font has no letters of Syria; the sign takes the words after it.
+    assert!(matches!(error("\u{70F}").kind, ErrorKind::InvalidContent | ErrorKind::Unsupported(_)));
     assert!(error("ب a").to_string().contains("both directions"));
     assert!(error("ب 12").to_string().contains("both directions"));
     assert!(error("Ω").to_string().contains("U+03A9"));

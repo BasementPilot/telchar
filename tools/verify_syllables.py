@@ -44,14 +44,29 @@ SCRIPTS = {
     "BALINESE": ((0x1B00, 0x1B7F),), "BATAK": ((0x1BC0, 0x1BFF),), "LEPCHA": ((0x1C00, 0x1C4F),),
     "JAVANESE": ((0xA980, 0xA9DF),), "CHAM": ((0xAA00, 0xAA5F),), "MEETEI_MAYEK": ((0xAAE0, 0xAAFF), (0xABC0, 0xABFF)),
     "KAITHI": ((0x11080, 0x110CF),), "CHAKMA": ((0x11100, 0x1114F),), "SHARADA": ((0x11180, 0x111DF),),
+    "SYRIAC": ((0x700, 0x74F), (0x860, 0x86F)), "HANGUL": ((0x1100, 0x11FF), (0xA960, 0xA97C), (0xD7B0, 0xD7FB)),
+    "MONGOLIAN": ((0x1820, 0x1878), (0x180B, 0x180E)), "PHAGS_PA": ((0xA840, 0xA873),), "HANUNOO": ((0x1720, 0x1734),),
+    "BUHID": ((0x1740, 0x1753),), "TAGBANWA": ((0x1760, 0x1773),), "TAI_LE": ((0x1950, 0x1974),),
+    "KAYAH_LI": ((0xA900, 0xA92D),), "TAI_VIET": ((0xAA80, 0xAADF),), "KHAROSHTHI": ((0x10A00, 0x10A5F),),
+    "BRAHMI": ((0x11000, 0x1107F),), "MAHAJANI": ((0x11150, 0x11176),), "KHOJKI": ((0x11200, 0x11241),),
+    "MULTANI": ((0x11280, 0x112A9),), "KHUDAWADI": ((0x112B0, 0x112F9),), "SIDDHAM": ((0x11580, 0x115DD),),
+    "MODI": ((0x11600, 0x11659),), "TAKRI": ((0x11680, 0x116C9),), "AHOM": ((0x11700, 0x11746),),
+    "DOGRA": ((0x11800, 0x1183B),), "DIVES_AKURU": ((0x11900, 0x11959),), "NANDINAGARI": ((0x119A0, 0x119E4),),
+    "ZANABAZAR_SQUARE": ((0x11A00, 0x11A47),), "SOYOMBO": ((0x11A50, 0x11AA2),), "BHAIKSUKI": ((0x11C00, 0x11C6C),),
+    "MARCHEN": ((0x11C70, 0x11CB6),), "MASARAM_GONDI": ((0x11D00, 0x11D59),), "GUNJALA_GONDI": ((0x11D60, 0x11DA9),),
+    "MAKASAR": ((0x11EE0, 0x11EF8),), "KAWI": ((0x11F00, 0x11F59),), "MIAO": ((0x16F00, 0x16F9F),),
+    "NKO": ((0x7C0, 0x7FD),), "MANDAIC": ((0x840, 0x85E),), "HANIFI_ROHINGYA": ((0x10D00, 0x10D27),),
+    "ADLAM": ((0x1E900, 0x1E95F),), "MANICHAEAN": ((0x10AC0, 0x10AF6),), "SOGDIAN": ((0x10F30, 0x10F59),), "OLD_UYGHUR": ((0x10F70, 0x10F89),),
+    "CHORASMIAN": ((0x10FB0, 0x10FCB),), "PSALTER_PAHLAVI": ((0x10B80, 0x10BAF),),
     "GRANTHA": ((0x11300, 0x1137F),), "NEWA": ((0x11400, 0x1147F),), "TIRHUTA": ((0x11480, 0x114DF),),
 }
 SYSTEM = {
     "Nirmala.ttc": "DEVANAGARI BENGALI GURMUKHI GUJARATI ORIYA TAMIL TELUGU KANNADA MALAYALAM SINHALA CHAKMA MEETEI_MAYEK",
-    "LeelawUI.ttf": "KHMER BUGINESE", "mmrtext.ttf": "MYANMAR", "himalaya.ttf": "TIBETAN", "javatext.ttf": "JAVANESE",
+    "LeelawUI.ttf": "KHMER BUGINESE", "mmrtext.ttf": "MYANMAR",
+    "seguihis.ttf": "SYRIAC", "malgun.ttf": "HANGUL", "monbaiti.ttf": "MONGOLIAN", "phagspa.ttf": "PHAGS_PA", "taile.ttf": "TAI_LE", "himalaya.ttf": "TIBETAN", "javatext.ttf": "JAVANESE",
 }
 # The MuPDF font for this script has no rules for it.
-WITHOUT_RULES = {"BUGINESE"}
+WITHOUT_RULES = {"BUGINESE", "ZANABAZAR_SQUARE"}
 
 
 class Info(ctypes.Structure):
@@ -113,6 +128,7 @@ def normal(text):
 def made_up(characters, is_word, rng):
     """One or two syllables, or a random sequence."""
     letters = [c for c in characters if unicodedata.category(c) == "Lo"]
+    letters = letters or [c for c in characters if unicodedata.category(c)[0] == "L"]
     marks = [c for c in characters if unicodedata.category(c)[0] == "M"]
     joining = [c for c in marks if unicodedata.combining(c) == 9]
     signs = [c for c in marks if c not in joining]
@@ -146,6 +162,8 @@ def compare(library, name, path, script):
     characters = [chr(c) for first, last in SCRIPTS[script] for c in range(first, last + 1)
                   if c in characters and unicodedata.category(chr(c)) != "Cn"]
     good, report = True, []
+    if not any(unicodedata.category(c)[0] == "L" for c in characters):
+        return True, [f"---- {name} has no letters of {script}"]
     for kind in ("words", "random"):
         rng = random.Random(name + script + kind + os.environ.get("SEED", ""))
         texts = [made_up(characters, kind == "words", rng) for _ in range(WORDS)]
@@ -187,8 +205,9 @@ def main():
     with tempfile.TemporaryDirectory() as folder:
         jobs = []
         for script in SCRIPTS:
-            if script not in WITHOUT_RULES and not files:
-                font = fitz.Font(ordering=-1, script=getattr(fitz.mupdf, f"UCDN_SCRIPT_{script}"))
+            number = getattr(fitz.mupdf, f"UCDN_SCRIPT_{script}", None)
+            if script not in WITHOUT_RULES and not files and number is not None and (not wanted or script in wanted):
+                font = fitz.Font(ordering=-1, script=number)
                 path = os.path.join(folder, script + ".otf")
                 with open(path, "wb") as f:
                     f.write(font.buffer)

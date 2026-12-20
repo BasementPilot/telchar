@@ -12,6 +12,7 @@ use crate::attachment::{FileAttachment, FileId, Files};
 use crate::attributes::Attributes;
 use crate::collection::CollectionParts;
 use crate::color::{ColorSpace, EmbeddedColorSpace};
+use crate::color_glyph::ColorNames;
 use crate::content::ContentBuilder;
 use crate::drawing::DrawnFont;
 use crate::form::{FieldId, Widget};
@@ -932,8 +933,38 @@ impl DocumentBuilder {
     ) -> Result<f64> {
         let object = if text.vertical { self.vertical_font_object(font)? } else { self.font_object(font)? };
         let name = resources.add(ResourceKind::Font, object);
-        content.begin_text().font(&name, size).move_text(x, y).show(text).end_text();
+        let mut fonts = BTreeMap::new();
+        if let FontEntry::Program(entry) = self.fonts.get_mut(font.0).ok_or_else(|| unknown_font(font))?
+            && let Some(colors) = &mut entry.color
+        {
+            for number in text.colored.values().map(|code| code.font) {
+                if let Some(id) = colors.id(number, || self.writer.reserve()) {
+                    fonts.entry(number).or_insert_with(|| resources.add(ResourceKind::Font, id));
+                }
+            }
+        }
+        content.begin_text().font(&name, size).move_text(x, y);
+        content.color_names = (!fonts.is_empty()).then_some(ColorNames { base: name, fonts });
+        content.show(text).end_text();
+        content.color_names = None;
         Ok(text.width(size))
+    }
+
+    /// Whether glyphs that have colours of their own, such as emoji, are shown
+    /// with them (default: true) or in the colour of the text, if the font has
+    /// outlines for that, too. This is for the text that is shaped afterwards.
+    ///
+    /// The colours come from the tables `COLR`, `sbix` and `CBDT` of the font,
+    /// and are written as a Type 3 font with device colours (RGB).
+    /// [`PageBuilder::draw_text`], [`PageBuilder::draw_vertical_text`] and
+    /// [`PageBuilder::draw_shaped_text`] show them, and the same of forms; form
+    /// fields and [`ContentBuilder::show`] show the outlines.
+    pub fn set_color_glyphs(&mut self, font: FontId, colors: bool) -> Result<()> {
+        match self.fonts.get_mut(font.0).ok_or_else(|| unknown_font(font))? {
+            FontEntry::Program(entry) => entry.set_color(colors),
+            FontEntry::Type3(_) => return Err(type3_has_no("other way to show its glyphs")),
+        }
+        Ok(())
     }
 
     /// Whether shaping applies the font's pair kerning (default: true).
@@ -1708,7 +1739,12 @@ impl DocumentBuilder {
         let mut fonts = BTreeMap::new();
         for font in &self.fonts {
             match font {
-                FontEntry::Program(font) => fonts.extend(self.drawn_font(font)?.iter().cloned()),
+                FontEntry::Program(font) => {
+                    fonts.extend(self.drawn_font(font)?.iter().cloned());
+                    if let Some(colors) = &font.color {
+                        colors.write(&mut copy, &font.font)?;
+                    }
+                }
                 FontEntry::Type3(font) => font.clone().write(&mut copy)?,
             }
         }
@@ -2178,6 +2214,9 @@ impl DocumentBuilder {
                 }
             };
             self.write_font(&f, &mut tags)?;
+            if let Some(colors) = &f.color {
+                colors.write(self, &f.font)?;
+            }
         }
         let fonts = std::mem::take(&mut self.form.fonts);
         fonts.iter().try_for_each(|f| f.write(self, &mut tags))

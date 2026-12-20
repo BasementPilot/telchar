@@ -2,6 +2,7 @@
 //! (clause 8) and a parser that validates operators against Annex A.
 
 use crate::color::PaintSpaces;
+use crate::color_glyph::ColorNames;
 use crate::geometry::{Matrix, Rect};
 use telchar_barcodes::Barcode;
 use telchar_syntax::{
@@ -297,6 +298,8 @@ pub struct ContentBuilder {
     /// The font size, once a font was chosen, and the text rise.
     pub(crate) font_size: Option<f64>,
     pub(crate) rise: f64,
+    /// Where glyphs with colours are, while such a text is shown.
+    pub(crate) color_names: Option<ColorNames>,
     space_stack: Vec<(PaintSpaces, TextState)>,
     uncolored: bool,
 }

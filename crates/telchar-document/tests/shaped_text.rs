@@ -469,3 +469,42 @@ fn marks_without_kerning_and_in_justified_lines() {
     let text = doc.shape_with(simple, "x\u{301}", &Shaping::default()).unwrap();
     assert_eq!((text.single_byte, text.offsets[1]), (true, (-400.0, 200.0)));
 }
+
+#[test]
+fn marks_in_vertical_text() {
+    let mut doc = DocumentBuilder::new();
+    doc.set_compress(false);
+    let font = doc.add_font(data("TelcharTestMarks.ttf")).unwrap();
+    let mut page = PageBuilder::new(Rect::a4());
+    let plain = page.draw_vertical_text(&mut doc, font, 10.0, 100.0, 800.0, "xa").unwrap();
+    let height = page.draw_vertical_text(&mut doc, font, 10.0, 200.0, 800.0, "x\u{301}\u{323}a").unwrap();
+    assert_eq!(height, plain);
+    // The same mark at another letter has another place, so another code.
+    page.draw_vertical_text(&mut doc, font, 10.0, 300.0, 800.0, "b\u{301}").unwrap();
+    doc.add_page(page).unwrap();
+    let bytes = doc.finish().unwrap();
+    let doc = Document::open(&bytes).unwrap();
+    assert_eq!(doc.check(), vec![]);
+    let text = doc.page_text(&doc.pages().unwrap()[0]).unwrap().text();
+    assert!(text.contains('x') && text.matches('\u{301}').count() == 2, "{text:?}");
+    // On the letters as in horizontal text. There, the acute is 100 to the
+    // right of x and 200 above its usual place. Here, the position vector of x
+    // is (250, 880), and the marks follow 1000 further down.
+    let metrics = w2(&doc);
+    for place in [[150.0, -320.0], [50.0, 530.0], [100.0, -70.0]] {
+        assert_eq!(metrics.iter().filter(|m| m[1..] == place).count(), 1, "{place:?} {metrics:?}");
+    }
+}
+
+/// The vertical metrics of single codes: advance and position vector.
+fn w2(doc: &Document<'_>) -> Vec<[f64; 3]> {
+    let mut out = Vec::new();
+    for id in doc.file().object_ids() {
+        let Ok(Some(IndirectBody::Object(Object::Dictionary(dict)))) = doc.file().get(id) else { continue };
+        for list in dict.get_array("W2").unwrap_or_default().iter().filter_map(Object::as_array) {
+            let numbers: Vec<f64> = list.iter().map(|n| n.as_number().unwrap()).collect();
+            out.extend(numbers.as_chunks::<3>().0);
+        }
+    }
+    out
+}

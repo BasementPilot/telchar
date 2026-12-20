@@ -77,27 +77,38 @@ pub(super) fn category(c: char) -> u64 {
     use Positional as P;
     use Syllabic as Y;
     match u32::from(c) {
-        0x200D | 0x34F => return SKIPPED,
+        0x200D | 0x34F | 0x180B..=0x180D | 0x180F | 0xFE00..=0xFE0F | 0xE0100..=0xE01EF => return SKIPPED,
         0x1A60 => return SAKOT,
         0xDCA => return HVM,
         0x25CC => return GB,
         0x1B6B..=0x1B73 => return SM,
         // Where the engine does not follow the database.
         0xF7F => return SYMBOL,
-        0xF3E => return V_AFTER,
+        0xF3E | 0x10A0C => return V_AFTER,
         0xF3F => return V_BEFORE,
         0x1112A | 0x1112B | 0x11131 | 0x11132 => return V_ABOVE,
         0x11127..=0x11129 | 0x1112D | 0x11130 => return V_BELOW,
         0xF86 | 0xF87 | 0x193A | 0x1A7B | 0x1A7C | 0xAA29 | 0x11302 | 0x11303 | 0x114C1 => return VM_ABOVE,
         0x1BF2 | 0x1BF3 => return IS,
         0xF72 | 0xF7A..=0xF7D | 0xF80 | 0xF18 | 0xF19 => return V_BELOW,
-        0xF74 | 0x1A18 => return V_ABOVE,
+        0xF74 | 0x1A18 | 0xAAB4 => return V_ABOVE,
         0xF00 | 0xF01 | 0xF04..=0xF06 | 0x111DA => return B,
-        0x1A7F => return VM_BELOW,
+        0x1A7F | 0x10A0D => return VM_BELOW,
         0x11134 => return CM_ABOVE,
-        0xF71 => return CM_BELOW,
-        0xA9BE => return M_AFTER,
+        0xF71 | 0x10A38 => return CM_BELOW,
+        0xA9BE | 0x11942 => return M_AFTER,
         0xAA35 => return M_ABOVE,
+        _ => {}
+    }
+    // Marks of scripts that the database does not describe: those that change
+    // letters, and tones.
+    match u32::from(c) {
+        0x10D27 | 0x18A9 | 0x1E94A => return CM_ABOVE,
+        0x859..=0x85B | 0x10AE5 | 0x10AE6 | 0x10F46..=0x10F50 | 0x10F82..=0x10F85 => return CM_BELOW,
+        0x7EB..=0x7F3 | 0x7FD | 0x10D24..=0x10D26 | 0x1E944..=0x1E949 => return VM_ABOVE,
+        0x16F4F => return CM_BELOW,
+        0x16F51..=0x16F87 => return V_AFTER,
+        0x16F8F..=0x16F92 => return VM_AFTER,
         _ => {}
     }
     let (what, place, kind) = syllabic(c);
@@ -213,7 +224,7 @@ pub(super) fn features() -> Vec<Feature> {
     out
 }
 
-pub(super) fn before(stage: usize, items: &mut [Item]) -> Result<()> {
+pub(super) fn before(stage: usize, items: &mut [Item], joins: bool) -> Result<()> {
     match stage {
         // As long as each glyph is a character.
         FIRST_STAGE => {
@@ -242,7 +253,9 @@ pub(super) fn before(stage: usize, items: &mut [Item]) -> Result<()> {
             }
         }),
         ORDER_STAGE => {
-            choose_forms(items);
+            if !joins {
+                choose_forms(items);
+            }
             return for_each(items, |syllable, _| {
                 order(syllable);
                 Ok(())

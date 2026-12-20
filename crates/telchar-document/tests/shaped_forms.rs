@@ -12,6 +12,7 @@ use telchar_syntax::{ErrorKind, IndirectBody, Object, Result};
 const LAYOUT: &str = "TelcharTestLayout.ttf";
 const MARKS: &str = "TelcharTestMarks.ttf";
 const SYLLABLES: &str = "TelcharTestSyllables.ttf";
+const SCRIPTS: &str = "TelcharTestScripts.ttf";
 const INTER: &str = "Inter-Regular.ttf";
 /// All characters of the first font, with beh, lam and alef.
 const LETTERS: &str = " ()abcfilstx\u{627}\u{628}\u{644}\u{64E}";
@@ -243,4 +244,25 @@ fn text_on_pages() {
     let own = doc.add_type3_font(own).unwrap();
     assert!(doc.shape(own, "aa").is_ok());
     assert!(matches!(doc.shape(own, "בב").unwrap_err().kind, ErrorKind::Unsupported("9.6.4")));
+}
+
+#[test]
+fn chosen_forms_and_korean_letters() {
+    let characters = "\u{263A}\u{FE0F}\u{845B}\u{E0100}\u{1100}\u{1161}\u{11A8}\u{AC00}";
+    let code = |value: &str| shown(&with_value(SCRIPTS, characters, value).unwrap());
+    // The selector is no glyph of its own, but chooses another one.
+    assert_eq!((code("\u{263A}").concat().len(), code("\u{263A}\u{FE0F}").concat().len()), (1, 1));
+    assert_ne!(code("\u{263A}"), code("\u{263A}\u{FE0F}"));
+    assert_ne!(code("\u{845B}"), code("\u{845B}\u{E0100}"));
+    // One syllable, and three forms of letters.
+    assert_eq!(code("\u{1100}\u{1161}"), code("\u{AC00}"));
+    assert_eq!(code("\u{1100}\u{1161}\u{11A8}").concat().len(), 3);
+    // Others can type the same in the finished file.
+    let empty = with_value(SCRIPTS, characters, "").unwrap();
+    for value in ["\u{263A}\u{FE0F}\u{263A}", "\u{845B}\u{E0100}", "\u{1100}\u{1161}\u{11A8}", "\u{AC00}"] {
+        let typed = filled(&empty, value).unwrap();
+        assert_eq!(shown(&typed), shown(&with_value(SCRIPTS, characters, value).unwrap()), "{value:?}");
+    }
+    let error = filled(&empty, "x").unwrap_err();
+    assert!(error.to_string().contains("U+0078"), "{error}");
 }

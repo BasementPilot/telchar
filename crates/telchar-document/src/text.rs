@@ -3,6 +3,7 @@
 //! horizontal and vertical writing (see [`crate::type3`] for Type 3 fonts), font descriptors (9.8), embedded subsets (9.9), ToUnicode CMaps
 //! (9.10.3) and the text operators (9.3, 9.4).
 
+use crate::color_glyph::{ColorCode, ColorFonts};
 use crate::content::ContentBuilder;
 use crate::drawing::DrawnFont;
 use crate::marked::SpanProperties;
@@ -12,7 +13,9 @@ use std::fmt::Write as _;
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 use telchar_filters::flate_stream;
-use telchar_fonts::{Cff, Font, Need, Outlines, Placement, Shaping, subset, subset_with_layout};
+use telchar_fonts::{
+    Cff, Font, Need, Outlines, Placement, Shaping, is_combining_mark, is_invisible, subset, subset_with_layout,
+};
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, PdfString, Result, Stream};
 
 /// A font registered with a [`crate::DocumentBuilder`].
@@ -57,7 +60,13 @@ pub struct ShapedText {
     /// The glyphs that are spaces between words (U+0020 and U+00A0), as
     /// indices into `glyphs`, for [`ShapedText::justified`].
     pub spaces: Vec<usize>,
+    /// Which glyphs have colours of their own, by their place. `codes` has
+    /// their outlines.
+    pub colored: BTreeMap<usize, ColorCode>,
 }
+
+const ONLY_PICTURES: &str =
+    "the font has only a picture of a glyph; draw the text with draw_text or draw_shaped_text, which show it";
 
 impl ShapedText {
     /// The text with wider or narrower spaces between the words, so that it
@@ -152,13 +161,21 @@ pub(crate) fn spaces(text: impl Iterator<Item = char>) -> Vec<usize> {
 }
 
 /// How text is shaped if nobody asked for it. Letters with marks get no
-/// ligatures, like the text without marks next to them.
-fn plain_shaping(need: Need) -> Shaping {
+/// ligatures, like the text without marks next to them, unless characters such
+/// as joiners ask for them.
+fn plain_shaping(need: Need, text: &str) -> Shaping {
     let shaping = Shaping::default();
-    if need > Need::Marks {
+    let asks = |c: char| !is_combining_mark(c) && Need::of(c.encode_utf8(&mut [0; 4])) == Need::Marks;
+    if need > Need::Marks || text.chars().any(asks) {
         return shaping;
     }
     shaping.with_feature(b"liga", 0).with_feature(b"clig", 0).with_feature(b"calt", 0)
+}
+
+/// The same for vertical text, if it needs rules.
+fn vertical_shaping(text: &str) -> Option<Shaping> {
+    let need = Need::of(text);
+    matches!(need, Need::Marks | Need::Rules).then(|| Shaping { vertical: true, ..plain_shaping(need, text) })
 }
 
 /// Shapes a run. The result has no codes yet; with it comes the text that each
@@ -234,6 +251,7 @@ pub(crate) fn shape_run(font: &Font, text: &str, shaping: &Shaping, kern: bool) 
         offsets.clear();
     }
     let shaped = ShapedText {
+        colored: BTreeMap::new(),
         glyphs,
         codes: Vec::new(),
         advances,
@@ -256,11 +274,17 @@ pub(crate) struct EmbeddedFont {
     pub(crate) id: ObjectId,
     /// Whether this is a simple font (9.6), whose codes have one byte.
     simple: bool,
+    /// The fonts for glyphs with colours; `None` if there are none or they are
+    /// not wanted.
+    pub(crate) color: Option<ColorFonts>,
     /// Used character codes: glyph and the text it represents.
     used: BTreeMap<u16, (u16, String)>,
     /// Codes assigned to further texts of an already used glyph. In simple
     /// fonts, all codes.
     aliases: BTreeMap<(u16, String), u16>,
+    /// The codes of glyphs that are moved in vertical text, such as marks on
+    /// letters: by how much in thousandths of the size, to the right and up.
+    moved: BTreeMap<(u16, String, [i64; 2]), u16>,
     /// The Type 0 font dictionary for vertical writing, if it is used.
     vertical_id: Option<ObjectId>,
     /// The codes used in vertical text.
@@ -284,11 +308,13 @@ impl EmbeddedFont {
             ));
         }
         Ok(Self {
+            color: font.has_color().then(ColorFonts::default),
             font,
             id,
             simple: false,
             used: BTreeMap::new(),
             aliases: BTreeMap::new(),
+            moved: BTreeMap::new(),
             vertical_id: None,
             vertical: BTreeSet::new(),
             metadata: None,
@@ -367,20 +393,37 @@ impl EmbeddedFont {
             Some(existing) if *existing == what => return Ok(g),
             Some(_) => {}
         }
+        let code = self.further_code()?;
+        self.aliases.insert(what.clone(), code);
+        self.assign(code, what);
+        Ok(code)
+    }
+
+    /// The code of a glyph that is moved in vertical text.
+    fn moved_code(&mut self, glyph: u16, text: &str, (x, y): (f64, f64)) -> Result<u16> {
+        let key = (glyph, text.to_owned(), [x, y].map(|v| v.round() as i64));
+        if let Some(&code) = self.moved.get(&key) {
+            return Ok(code);
+        }
+        let code = self.further_code()?;
+        self.moved.insert(key, code);
+        self.assign(code, (glyph, text.to_owned()));
+        Ok(code)
+    }
+
+    /// A code that is not the number of the glyph.
+    fn further_code(&self) -> Result<u16> {
         // Large fonts have no codes after the last glyph. There, the last
         // unused code is taken, unless the whole font is embedded.
-        let after = u16::try_from(usize::from(self.font.num_glyphs()) + self.aliases.len()).ok();
+        let further = self.aliases.len() + self.moved.len();
+        let after = u16::try_from(usize::from(self.font.num_glyphs()) + further).ok();
         let code = match after.filter(|code| !self.used.contains_key(code)) {
             None if !self.font.permissions().no_subsetting() => {
                 (1..=u16::MAX).rev().find(|code| !self.used.contains_key(code))
             }
             after => after,
         };
-        let code =
-            code.ok_or_else(|| Error::new(ErrorKind::LimitExceeded, "no free character codes left in the font"))?;
-        self.aliases.insert(what.clone(), code);
-        self.assign(code, what);
-        Ok(code)
+        code.ok_or_else(|| Error::new(ErrorKind::LimitExceeded, "no free character codes left in the font"))
     }
 
     fn assign(&mut self, code: u16, what: (u16, String)) {
@@ -399,6 +442,37 @@ impl EmbeddedFont {
         self.used.values().map(|(g, _)| *g).collect()
     }
 
+    /// The same for a text with one glyph for each character.
+    fn colors_of(&mut self, glyphs: &[u16], text: &str) -> Result<BTreeMap<usize, ColorCode>> {
+        if !self.font.has_color() {
+            return Ok(BTreeMap::new());
+        }
+        self.color_codes(glyphs, &text.chars().map(String::from).collect::<Vec<_>>())
+    }
+
+    /// Finds the glyphs with colours, and what could not be seen.
+    fn color_codes(&mut self, glyphs: &[u16], texts: &[String]) -> Result<BTreeMap<usize, ColorCode>> {
+        let mut out = BTreeMap::new();
+        let only_pictures = self.font.has_only_pictures();
+        for (i, (&glyph, text)) in glyphs.iter().zip(texts).enumerate() {
+            let code = match &mut self.color {
+                Some(fonts) => fonts.code(&self.font, glyph, text)?,
+                None => None,
+            };
+            if let Some(mut code) = code {
+                let origin = f64::from(self.font.vertical_origin(glyph)?) * self.scale();
+                code.back = round3(self.glyph_width(glyph) / 2.0);
+                code.origin = [code.back, round3(origin)];
+                out.insert(i, code);
+            } else if only_pictures && text.chars().any(|c| !c.is_whitespace() && !is_invisible(c)) {
+                let message =
+                    format!("the font {} has only pictures, and none that can stand for {text:?}", self.base_name());
+                return Err(Error::new(ErrorKind::InvalidContent, message));
+            }
+        }
+        Ok(out)
+    }
+
     /// Maps `text` to glyphs and records them. Characters the font does not
     /// cover are an error rather than a silent `.notdef`.
     pub(crate) fn shape(&mut self, text: &str, kern: bool) -> Result<ShapedText> {
@@ -412,7 +486,9 @@ impl EmbeddedFont {
             advances.push(self.glyph_width(g));
         }
         let kerning = self.kerning_for(&glyphs, kern);
+        let colored = self.colors_of(&glyphs, text)?;
         Ok(ShapedText {
+            colored,
             glyphs,
             codes,
             advances,
@@ -431,7 +507,7 @@ impl EmbeddedFont {
     pub(crate) fn shape_plain(&mut self, text: &str, kern: bool) -> Result<ShapedText> {
         match Need::of(text) {
             Need::Nothing => self.shape(text, kern),
-            need => self.shape_with(text, &plain_shaping(need), kern),
+            need => self.shape_with(text, &plain_shaping(need, text), kern),
         }
     }
 
@@ -439,7 +515,7 @@ impl EmbeddedFont {
     pub(crate) fn measure(&self, text: &str, kern: bool) -> Result<f64> {
         let need = Need::of(text);
         if need != Need::Nothing {
-            return Ok(shape_run(&self.font, text, &plain_shaping(need), kern)?.0.width_units());
+            return Ok(shape_run(&self.font, text, &plain_shaping(need, text), kern)?.0.width_units());
         }
         let glyphs = text.chars().map(|c| self.glyph(c)).collect::<Result<Vec<u16>>>()?;
         let advances: f64 = glyphs.iter().map(|&g| self.glyph_width(g)).sum();
@@ -459,8 +535,8 @@ impl EmbeddedFont {
     /// The same for vertical writing, with the vertical forms of glyphs.
     pub(crate) fn shape_vertical(&mut self, text: &str, kern: bool) -> Result<ShapedText> {
         self.require_vertical()?;
-        if Need::of(text) == Need::Rules {
-            return self.shape_with(text, &Shaping { vertical: true, ..Shaping::default() }, kern);
+        if let Some(shaping) = vertical_shaping(text) {
+            return self.shape_with(text, &shaping, kern);
         }
         let mut glyphs = Vec::with_capacity(text.len());
         let mut codes = Vec::with_capacity(text.len());
@@ -473,7 +549,9 @@ impl EmbeddedFont {
         }
         let advances = glyphs.iter().map(|&g| self.glyph_height(g)).collect();
         let kerning = self.vertical_kerning_for(&glyphs, kern);
+        let colored = self.colors_of(&glyphs, text)?;
         Ok(ShapedText {
+            colored,
             glyphs,
             codes,
             advances,
@@ -485,6 +563,15 @@ impl EmbeddedFont {
             reversed_words: Vec::new(),
             spaces: spaces(text.chars()),
         })
+    }
+
+    /// Whether glyphs with colours are shown with them.
+    pub(crate) fn set_color(&mut self, colors: bool) {
+        if !colors {
+            self.color = None;
+        } else if self.color.is_none() && self.font.has_color() {
+            self.color = Some(ColorFonts::default());
+        }
     }
 
     /// Simple fonts have only one writing mode (9.7.1).
@@ -502,12 +589,29 @@ impl EmbeddedFont {
             self.require_vertical()?;
         }
         let (mut shaped, texts) = shape_run(&self.font, text, shaping, kern)?;
-        for (&glyph, text) in shaped.glyphs.iter().zip(&texts) {
-            let code = self.code_for(glyph, text)?;
+        if self.font.has_color() {
+            shaped.colored = self.color_codes(&shaped.glyphs, &texts)?;
+        }
+        for (i, (&glyph, text)) in shaped.glyphs.iter().zip(&texts).enumerate() {
+            let offset = shaped.offset(i);
+            let code = if vertical && offset != (0.0, 0.0) && !shaped.colored.contains_key(&i) {
+                // No operator moves a glyph to the side in vertical text, but
+                // the metrics of its code can.
+                self.moved_code(glyph, text, offset)?
+            } else {
+                self.code_for(glyph, text)?
+            };
+            if vertical && let Some(colored) = shaped.colored.get_mut(&i) {
+                colored.origin = [colored.origin[0] - offset.0, colored.origin[1] - offset.1];
+                colored.back += offset.0;
+            }
             if vertical {
                 self.use_vertically(code);
             }
             shaped.codes.push(code);
+        }
+        if vertical {
+            shaped.offsets.clear();
         }
         shaped.single_byte = self.simple;
         Ok(shaped)
@@ -527,8 +631,7 @@ impl EmbeddedFont {
     /// The height of vertical text at size 1000, without recording glyphs.
     pub(crate) fn measure_vertical(&self, text: &str, kern: bool) -> Result<f64> {
         self.require_vertical()?;
-        if Need::of(text) == Need::Rules {
-            let shaping = Shaping { vertical: true, ..Shaping::default() };
+        if let Some(shaping) = vertical_shaping(text) {
             return Ok(shape_run(&self.font, text, &shaping, kern)?.0.width_units());
         }
         let glyphs = text.chars().map(|c| Ok(self.font.vertical_form(self.glyph(c)?))).collect::<Result<Vec<u16>>>()?;
@@ -633,7 +736,7 @@ impl EmbeddedFont {
             .with("DW", crate::geometry::number(self.glyph_width(0).round()))
             .with("W", self.widths_array());
         self.set_vertical_metrics(&mut cid_font)?;
-        if !cff && self.aliases.is_empty() {
+        if !cff && self.aliases.is_empty() && self.moved.is_empty() {
             cid_font.set("CIDToGIDMap", Object::name("Identity"));
         } else if !cff {
             let last = self.used.keys().next_back().copied().unwrap_or(0);
@@ -673,6 +776,7 @@ impl EmbeddedFont {
     fn set_vertical_metrics(&self, cid_font: &mut Dictionary) -> Result<()> {
         let mut metrics: BTreeMap<u16, (i16, u16)> = BTreeMap::new();
         let mut frequency: BTreeMap<(i16, u16), usize> = BTreeMap::new();
+        let moved: BTreeMap<u16, [i64; 2]> = self.moved.iter().map(|((.., offset), code)| (*code, *offset)).collect();
         for code in &self.vertical {
             let Some((g, _)) = self.used.get(code) else { continue };
             let value = (self.font.vertical_origin(*g)?, self.font.vertical_advance(*g));
@@ -692,7 +796,12 @@ impl EmbeddedFont {
         let others = metrics.into_iter().filter_map(|(code, value)| {
             let width = self.glyph_width(self.used.get(&code)?.0);
             let (origin, advance) = scaled(value);
-            (value != default || width != default_width).then(|| (code, [advance, number(width / 2.0), origin]))
+            let Some(&[x, y]) = moved.get(&code) else {
+                let is_other = value != default || width != default_width;
+                return is_other.then(|| (code, [advance, number(width / 2.0), origin]));
+            };
+            let origin = f64::from(value.0) * self.scale() - y as f64;
+            Some((code, [advance, number(width / 2.0 - x as f64), number(round3(origin))]))
         });
         let others = runs(others);
         if !others.is_empty() {
@@ -1006,6 +1115,9 @@ impl ContentBuilder {
         if !text.offsets.is_empty() {
             self.fail(format!("{operator} cannot move single glyphs; use T* and TJ, or text without kerning (9.4.3)"));
         }
+        if text.colored.values().any(|code| !code.has_outline) {
+            self.fail(ONLY_PICTURES);
+        }
         if !text.replacements.is_empty() || !text.reversed_words.is_empty() {
             self.fail(format!("{operator} cannot show marked content; use T* and Tj for this text (14.6)"));
         }
@@ -1083,6 +1195,48 @@ impl ContentBuilder {
         true
     }
 
+    /// Shows a glyph with its colours, if there is a font with them, and then
+    /// moves by `adjust`. Returns whether it did.
+    fn show_in_color(&mut self, text: &ShapedText, at: usize, adjust: f64) -> bool {
+        let Some(code) = text.colored.get(&at) else { return false };
+        let name = self.color_names.as_ref().and_then(|names| Some((names.fonts.get(&code.font)?, &names.base)));
+        let Some(((font, base), size)) = name.map(|(a, b)| (a.clone(), b.clone())).zip(self.font_size) else {
+            if !code.has_outline {
+                self.fail(ONLY_PICTURES);
+            }
+            return false;
+        };
+        let string = Object::String(PdfString::hex(vec![code.code]));
+        let show = |content: &mut Self, items: Vec<Object>| {
+            content.object(&Object::Array(items));
+            content.raw(b" TJ\n");
+        };
+        self.font(&font, size);
+        let number = crate::geometry::number;
+        if text.vertical {
+            // These fonts write only to the right (9.7.1): back to the middle,
+            // and then down with the other font.
+            let [x, y] = code.origin;
+            let rise = self.rise;
+            self.raise(rise, -y);
+            show(self, vec![number(x), string, number(code.back)]);
+            self.raise(rise, 0.0);
+            self.font(&base, size);
+            let advance = text.advances.get(at).copied().unwrap_or(0.0);
+            // Some programs move to the side for a number without a string.
+            let empty = Object::String(PdfString::hex(Vec::new()));
+            show(self, vec![empty, number(round3(advance + adjust))]);
+        } else {
+            let mut items = vec![string];
+            if adjust != 0.0 {
+                items.push(number(round3(adjust)));
+            }
+            show(self, items);
+            self.font(&base, size);
+        }
+        true
+    }
+
     /// Sets the text rise for a glyph that is moved up by `height` in glyph
     /// space.
     fn raise(&mut self, rise: f64, height: f64) {
@@ -1134,7 +1288,10 @@ impl ContentBuilder {
         for word in &text.reversed_words {
             let mut end = word.end;
             while end > word.start {
-                let is_end = |&i: &usize| adjust_after(i) != 0.0 || text.offset(i) != text.offset(i + 1);
+                let has_color = |i: usize| text.colored.contains_key(&i);
+                let is_end = |&i: &usize| {
+                    adjust_after(i) != 0.0 || text.offset(i) != text.offset(i + 1) || has_color(i) || has_color(i + 1)
+                };
                 let start = (word.start..end - 1).rev().find(is_end).map_or(word.start, |i| i + 1);
                 let (x, y) = text.offset(start);
                 if y != height {
@@ -1143,9 +1300,13 @@ impl ContentBuilder {
                 }
                 let mut items: Vec<Object> = Vec::new();
                 move_to(&mut items, pen, edges[start] + x);
-                items.push(Object::String(text.string(&text.codes[start..end])));
-                self.object(&Object::Array(items));
-                self.raw(b" TJ\n");
+                if has_color(start) && self.color_names.is_some() {
+                    self.show_items(text, &mut items, &mut Vec::new());
+                }
+                if !self.show_in_color(text, start, 0.0) {
+                    items.push(Object::String(text.string(&text.codes[start..end])));
+                    self.show_items(text, &mut items, &mut Vec::new());
+                }
                 pen = edges[end - 1] + x + text.advances[end - 1];
                 end = start;
             }
@@ -1175,7 +1336,7 @@ impl ContentBuilder {
         let codes = text.codes.get(range.clone()).unwrap_or_default();
         let adjust = adjust.get(range.start..).unwrap_or_default();
         let adjust = adjust.get(..codes.len()).unwrap_or(adjust);
-        if adjust.is_empty() {
+        if adjust.is_empty() && text.colored.is_empty() {
             self.require_text("Tj");
             self.object(&Object::String(text.string(codes)));
             self.raw(b" Tj\n");
@@ -1195,8 +1356,16 @@ impl ContentBuilder {
                 self.raise(rise, y);
                 height = y;
             }
-            run.push(*g);
             let a = adjust.get(i).copied().unwrap_or(0.0);
+            if text.colored.contains_key(&(range.start + i)) {
+                if self.color_names.is_some() {
+                    self.show_items(text, &mut items, &mut run);
+                }
+                if self.show_in_color(text, range.start + i, a) {
+                    continue;
+                }
+            }
+            run.push(*g);
             if a != 0.0 {
                 items.push(Object::String(text.string(&std::mem::take(&mut run))));
                 items.push(crate::geometry::number(round3(a)));
@@ -1266,6 +1435,7 @@ mod tests {
     fn show_adjusted_groups_runs() {
         let t = ShapedText {
             glyphs: vec![1, 2, 3],
+            colored: BTreeMap::new(),
             codes: vec![1, 2, 3],
             advances: vec![500.0; 3],
             kerning: vec![0.0; 3],

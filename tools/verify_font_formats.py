@@ -235,6 +235,9 @@ def main():
             ok &= open_type(path, names, glyph_set, None, unknown)
             continue
         font = TTFont(path)
+        if not {"glyf", "CFF ", "CFF2"} & set(font.keys()):
+            print(f"{path}: no outlines")
+            continue
         tolerance = 1.2 if "glyf" in font else 0.1
         locations = [{}]
         if "fvar" in font:
