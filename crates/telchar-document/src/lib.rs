@@ -266,7 +266,7 @@ pub use presentation::{
 };
 pub use presentation_check::ArticleInfo;
 pub use production::{MarkDetails, PrinterMark, Separation, Trapped};
-pub use reader::{Document, LinkEntry, OutlineEntry, PageInfo};
+pub use reader::{Document, DocumentForThread, LinkEntry, OutlineEntry, PageInfo};
 pub use redaction::{Redacted, RedactedPage, RedactionOptions, RedactionReport, RedactionTrace};
 pub use reference::{ImportedPage, PageReference, PageReferenceInfo, TargetMatch};
 pub use requirement::{Requirement, RequirementInfo, RequirementKind};

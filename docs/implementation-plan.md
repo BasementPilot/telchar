@@ -195,6 +195,17 @@ text, pictures and assembled pages of the same files again: differences that rem
 does not read output intents of pages, takes ZapfDingbats codes as letters) or from documented choices (gray as black
 ink of a CMYK output intent, images enlarged without `Interpolate` are not smoothed).
 
+### Done: using all processors for `optimize` and `compare`
+
+Measured in December 2026 on 8 cores (16 threads), against version 0.5.0, with files that are the same byte for byte:
+`optimize` of the ITU-T T.800 standard (11 MB, many images) 2.4 s instead of 17.2 s, the PDF 2.0 standard 5.4 s instead of
+14.1 s, the Altona test suite (126 MB) 34 s instead of 109 s, a ZUGFeRD appendix 2.8 s instead of 3.9 s; `compare` of the
+T.800 standard with a stamped copy 3.4 s instead of 18.6 s, of the PDF 2.0 standard 5.8 s instead of 23.3 s.
+Each thread gets a `Document::for_thread` copy. Before this, `optimize` unpacked the fonts that stay whole once for every
+other font program, and built the path of keys to every object without using it. Making a document with text is about
+a fifth faster, because Flate compression is. Link-time optimization was tried and changed nothing. Drawing a single page
+has no single slow part left; it is the next candidate for threads, in bands of the page.
+
 ### Done: drawing whole pages faster, and reading fonts
 
 Measured in December 2026 with the first 300 pages of the PDF 2.0 standard at 96 dpi, on one core: the pictures of

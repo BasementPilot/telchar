@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use telchar_file::pki::envelope::Recipient;
-use telchar_file::{Diagnostic, PdfFile, Version, check_file};
+use telchar_file::{Diagnostic, FileForThread, PdfFile, Version, check_file};
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result};
 
 /// Upper bound on page tree nodes visited, guarding against malicious files.
@@ -73,6 +73,50 @@ pub struct Document<'a> {
     pub(crate) recent_fonts: RefCell<RecentFonts>,
 }
 
+/// A document that can be moved to other threads and shared between them,
+/// from [`Document::for_thread`]: several threads can work on one document
+/// at the same time, each with its own [`Document`].
+///
+/// ```
+/// use telchar_document::{Document, DocumentBuilder, PageBuilder, Rect};
+///
+/// let mut builder = DocumentBuilder::new();
+/// for _ in 0..4 {
+///     builder.add_page(PageBuilder::new(Rect::a4()))?;
+/// }
+/// let bytes = builder.finish()?;
+/// let doc = Document::open(&bytes)?;
+/// let copy = doc.for_thread();
+/// let counts: Vec<usize> = std::thread::scope(|scope| {
+///     let threads: Vec<_> = (0..2).map(|_| scope.spawn(|| copy.document().pages().map_or(0, |p| p.len()))).collect();
+///     threads.into_iter().filter_map(|thread| thread.join().ok()).collect()
+/// });
+/// assert_eq!(counts, [4, 4]);
+/// # Ok::<(), telchar_syntax::Error>(())
+/// ```
+#[derive(Debug, Clone)]
+pub struct DocumentForThread<'a> {
+    file: FileForThread<'a>,
+    catalog_id: ObjectId,
+    catalog: Dictionary,
+    fonts: BTreeMap<ObjectId, Arc<DrawnFont>>,
+}
+
+impl<'a> DocumentForThread<'a> {
+    /// The document for this thread. Fonts that were read for drawing are read
+    /// again, except those of unwritten pages.
+    #[must_use]
+    pub fn document(&self) -> Document<'a> {
+        Document {
+            file: self.file.file(),
+            catalog_id: self.catalog_id,
+            catalog: self.catalog.clone(),
+            fonts: self.fonts.clone(),
+            recent_fonts: RefCell::default(),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Inherited {
     media_box: Option<Object>,
@@ -105,6 +149,17 @@ impl<'a> Document<'a> {
         let catalog_id = file.root()?;
         let catalog = file.get_dictionary(catalog_id)?;
         Ok(Self { file, catalog_id, catalog, fonts: BTreeMap::new(), recent_fonts: RefCell::default() })
+    }
+
+    /// A copy for other threads: see [`DocumentForThread`].
+    #[must_use]
+    pub fn for_thread(&self) -> DocumentForThread<'a> {
+        DocumentForThread {
+            file: self.file.for_thread(),
+            catalog_id: self.catalog_id,
+            catalog: self.catalog.clone(),
+            fonts: self.fonts.clone(),
+        }
     }
 
     pub(crate) fn with_fonts(self, fonts: BTreeMap<ObjectId, Arc<DrawnFont>>) -> Self {

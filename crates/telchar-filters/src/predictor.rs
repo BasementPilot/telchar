@@ -181,18 +181,30 @@ pub fn encode_png(data: &[u8], p: &PredictorParams) -> Result<Vec<u8>> {
     let mut prev: &[u8] = &zero;
     let mut candidates = vec![vec![0u8; row]; 5];
     for cur in data.chunks(row) {
+        // The bytes to the left and above it; 0 for the first pixel.
+        let start = bpp.min(row);
+        let (first, rest) = cur.split_at(start);
+        let (left, up, up_left) = (&cur[..row - start], &prev[start..], &prev[..row - start]);
         for (tag, cand) in candidates.iter_mut().enumerate() {
-            for i in 0..row {
-                let left = if i >= bpp { cur[i - bpp] } else { 0 };
-                let up_left = if i >= bpp { prev[i - bpp] } else { 0 };
+            let (cand_first, cand_rest) = cand.split_at_mut(start);
+            for ((out, x), up) in cand_first.iter_mut().zip(first).zip(prev) {
                 let pred = match tag {
-                    0 => 0,
-                    1 => left,
-                    2 => prev[i],
-                    3 => ((u16::from(left) + u16::from(prev[i])) / 2) as u8,
-                    _ => paeth(left, prev[i], up_left),
+                    0 | 1 => 0,
+                    3 => up / 2,
+                    _ => *up,
                 };
-                cand[i] = cur[i].wrapping_sub(pred);
+                *out = x.wrapping_sub(pred);
+            }
+            let places = cand_rest.iter_mut().zip(rest).zip(left.iter().zip(up).zip(up_left));
+            match tag {
+                0 => cand_rest.copy_from_slice(rest),
+                1 => places.for_each(|((out, x), ((left, _), _))| *out = x.wrapping_sub(*left)),
+                2 => places.for_each(|((out, x), ((_, up), _))| *out = x.wrapping_sub(*up)),
+                3 => places.for_each(|((out, x), ((left, up), _))| {
+                    *out = x.wrapping_sub(((u16::from(*left) + u16::from(*up)) / 2) as u8);
+                }),
+                _ => places
+                    .for_each(|((out, x), ((left, up), corner))| *out = x.wrapping_sub(paeth(*left, *up, *corner))),
             }
         }
         let score = |c: &[u8]| c.iter().map(|&b| u64::from((b as i8).unsigned_abs())).sum::<u64>();
@@ -281,5 +293,58 @@ mod tests {
         assert_eq!(decode_predictor(&[2, 1, 2, 3], &p).unwrap(), [1, 2, 3]);
         let p = params(2, 1 << 32, 8, 40);
         assert_eq!(decode_predictor(&[1, 2, 3], &p).unwrap(), [1, 2, 3]);
+    }
+
+    /// Prediction before the filters were applied one after another.
+    fn old_encode_png(data: &[u8], p: &PredictorParams) -> Result<Vec<u8>> {
+        let row = p.row_bytes()?;
+        let bpp = p.pixel_bytes();
+        if row == 0 || !data.len().is_multiple_of(row) {
+            return Err(err("data length is not a whole number of rows"));
+        }
+        let zero = vec![0u8; row];
+        let mut out = Vec::with_capacity(data.len() + data.len() / row);
+        let mut prev: &[u8] = &zero;
+        let mut candidates = vec![vec![0u8; row]; 5];
+        for cur in data.chunks(row) {
+            for (tag, cand) in candidates.iter_mut().enumerate() {
+                for i in 0..row {
+                    let left = if i >= bpp { cur[i - bpp] } else { 0 };
+                    let up_left = if i >= bpp { prev[i - bpp] } else { 0 };
+                    let pred = match tag {
+                        0 => 0,
+                        1 => left,
+                        2 => prev[i],
+                        3 => ((u16::from(left) + u16::from(prev[i])) / 2) as u8,
+                        _ => paeth(left, prev[i], up_left),
+                    };
+                    cand[i] = cur[i].wrapping_sub(pred);
+                }
+            }
+            let score = |c: &[u8]| c.iter().map(|&b| u64::from((b as i8).unsigned_abs())).sum::<u64>();
+            let (best, _) = candidates.iter().enumerate().min_by_key(|(_, c)| score(c)).unwrap_or((0, &candidates[0]));
+            out.push(best as u8);
+            out.extend_from_slice(&candidates[best]);
+            prev = cur;
+        }
+        Ok(out)
+    }
+
+    #[test]
+    fn png_prediction_is_the_same_as_before() {
+        let mut state = 5u32;
+        for (colors, bpc, columns) in
+            [(1, 8, 1), (1, 8, 37), (3, 8, 20), (4, 8, 9), (4, 16, 7), (1, 1, 61), (3, 4, 5), (2, 2, 3)]
+        {
+            let p = params(15, colors, bpc, columns);
+            let data: Vec<u8> = (0..p.row_bytes().unwrap() * 23)
+                .map(|i| {
+                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    // Smooth parts and noise, so that each filter wins somewhere.
+                    if i % 50 < 30 { (i / 3) as u8 } else { (state >> 24) as u8 }
+                })
+                .collect();
+            assert_eq!(encode_png(&data, &p).unwrap(), old_encode_png(&data, &p).unwrap());
+        }
     }
 }

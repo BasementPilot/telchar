@@ -1,7 +1,7 @@
 //! Differences between two documents (ADR 0044).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use telchar_document::{Document, DocumentBuilder, FillRule, PageBuilder, Rect};
+use telchar_document::{Document, DocumentBuilder, Encryption, FillRule, PageBuilder, Rect};
 use telchar_render::{CompareOptions, Comparison, RenderOptions, Size, compare_documents, draw_comparison};
 
 const INTER: &[u8] = include_bytes!("../../../tests/fixtures/fonts/Inter-Regular.ttf");
@@ -183,4 +183,67 @@ fn what_cannot_be_read_is_reported() {
     let result = compare_documents(&doc, &doc, &wrong).unwrap();
     assert_eq!(result.not_compared, 2);
     assert!(result.faults.len() == 2 && result.faults[0].starts_with("old page 1: no picture"), "{:?}", result.faults);
+}
+
+/// Many pages, so that several threads draw them; the old one can be
+/// encrypted.
+fn many_pages(changed: Option<usize>, encryption: Option<Encryption>) -> Vec<u8> {
+    let mut doc = DocumentBuilder::new();
+    let font = doc.add_font(INTER).unwrap();
+    for number in 0..70u32 {
+        let mut page = PageBuilder::new(Rect::from_size(200.0, 100.0));
+        let word = if changed == Some(number as usize) { "changed" } else { "page" };
+        page.draw_text(&mut doc, font, 10.0, 20.0, 60.0, &format!("This is {word} {number}")).unwrap();
+        page.content()
+            .fill_gray(f64::from(number % 7) / 7.0)
+            .rect(20.0, 20.0, 5.0 + f64::from(number), 10.0)
+            .fill(FillRule::NonZero);
+        doc.add_page(page).unwrap();
+    }
+    if let Some(encryption) = encryption {
+        doc.set_encryption(encryption).unwrap();
+    }
+    doc.finish().unwrap()
+}
+
+#[test]
+fn many_pages_in_order_also_encrypted() {
+    let options = options();
+    let new = many_pages(Some(41), None);
+    let plain = compare(&many_pages(None, None), &new, &options);
+    assert_eq!(plain.pages.len(), 70);
+    let changed: Vec<_> = plain.pages.iter().filter(|p| p.has_changed()).map(|p| (p.old, p.new)).collect();
+    assert_eq!(changed, [(Some(41), Some(41))]);
+    assert_eq!(texts(&plain), [("page".to_owned(), "changed".to_owned())]);
+    assert_eq!(plain.text[0].removed[0].page, 41);
+
+    // The threads need neither the password nor the file again.
+    let bytes = many_pages(None, Some(Encryption::new("user", "owner")));
+    assert!(Document::open(&bytes).is_err());
+    let old = Document::open_with_password(&bytes, "user").unwrap();
+    let new = Document::open(&new).unwrap();
+    let encrypted = compare_documents(&old, &new, &options).unwrap();
+    assert_eq!(encrypted, plain);
+}
+
+#[test]
+fn copies_for_threads_of_encrypted_documents() {
+    let bytes = many_pages(None, Some(Encryption::new("user", "owner")));
+    let doc = Document::open_with_password(&bytes, "user").unwrap();
+    let copy = doc.for_thread();
+    let texts: Vec<String> = std::thread::scope(|scope| {
+        let threads: Vec<_> = [3, 69]
+            .map(|number| {
+                let copy = &copy;
+                scope.spawn(move || {
+                    let doc = copy.document();
+                    let pages = doc.pages().unwrap();
+                    let mut reader = doc.text_reader(&telchar_document::TextOptions::default()).unwrap();
+                    reader.page(&pages[number]).unwrap().lines().into_iter().map(|line| line.text).collect()
+                })
+            })
+            .into();
+        threads.into_iter().map(|thread| thread.join().unwrap()).collect()
+    });
+    assert_eq!(texts, ["This is page 3", "This is page 69"]);
 }

@@ -735,8 +735,11 @@ limits are in `docs/security.md` of the repository.
 # Speed, threads and browsers
 
 - Compile with `--release`; without optimization Telchar is 5 to 20 times slower.
-- To use several threads for one file, let each open its own `Document` with
-  the same bytes.
+- `Document::optimize` and `compare_documents` use all processors. Where
+  there are no threads, such as in browsers, they work on one.
+- To use several threads for one file yourself, give each a
+  `Document::for_thread` copy and let it make its own `Document` with
+  `DocumentForThread::document`. This needs no password again.
 - Telchar compiles for `wasm32-unknown-unknown`. There it has neither random
   numbers nor a clock: pass random numbers to `Encryption::with_random` and
   `SignatureOptions::random`, and the time to `SignatureOptions::time` and

@@ -124,6 +124,27 @@ impl<'f, 'a> Rewrite<'f, 'a> {
         Ok(out)
     }
 
+    /// The same objects in the same order, without the keys.
+    pub(crate) fn reachable_ids(&self, roots: &[(&str, ObjectId)]) -> Result<Vec<ObjectId>> {
+        let mut seen: BTreeSet<ObjectId> = BTreeSet::new();
+        let mut queue: VecDeque<ObjectId> = roots.iter().map(|root| root.1).filter(|id| seen.insert(*id)).collect();
+        let mut out = Vec::new();
+        while let Some(id) = queue.pop_front() {
+            let Some(body) = self.get(id)? else { continue };
+            let mut visit = |other: ObjectId| {
+                if !self.deleted.contains(&other) && seen.insert(other) {
+                    queue.push_back(other);
+                }
+            };
+            match &body {
+                IndirectBody::Object(object) => each_reference(object, &mut visit),
+                IndirectBody::Stream(stream) => stream.dict.iter().for_each(|(_, o)| each_reference(o, &mut visit)),
+            }
+            out.push(id);
+        }
+        Ok(out)
+    }
+
     /// Writes everything that can be reached from the roots as a new file.
     pub(crate) fn write(
         &self,
@@ -139,9 +160,9 @@ impl<'f, 'a> Rewrite<'f, 'a> {
             writer.set_encryption(encryption)?;
         }
         let roots: Vec<(&str, ObjectId)> = std::iter::once(("", root)).chain(info.map(|id| ("", id))).collect();
-        let objects = self.reachable(&roots)?;
-        let numbers: BTreeMap<ObjectId, ObjectId> = objects.iter().map(|(id, _)| (*id, writer.reserve())).collect();
-        for (id, _) in &objects {
+        let objects = self.reachable_ids(&roots)?;
+        let numbers: BTreeMap<ObjectId, ObjectId> = objects.iter().map(|id| (*id, writer.reserve())).collect();
+        for id in &objects {
             let body = match self.get(*id)? {
                 None => continue,
                 Some(IndirectBody::Object(object)) => renumbered(&object, &numbers).unwrap_or(Object::Null).into(),
@@ -160,6 +181,15 @@ impl<'f, 'a> Rewrite<'f, 'a> {
 pub(crate) fn longer(path: &str, key: &[u8]) -> String {
     let key = String::from_utf8_lossy(key);
     if path.is_empty() { key.into_owned() } else { format!("{path}.{key}") }
+}
+
+fn each_reference(object: &Object, visit: &mut dyn FnMut(ObjectId)) {
+    match object {
+        Object::Reference(id) => visit(*id),
+        Object::Array(items) => items.iter().for_each(|o| each_reference(o, visit)),
+        Object::Dictionary(dict) => dict.iter().for_each(|(_, o)| each_reference(o, visit)),
+        _ => {}
+    }
 }
 
 fn named_references(object: &Object, path: &str, out: &mut Vec<(ObjectId, String)>) {

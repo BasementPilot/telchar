@@ -37,7 +37,7 @@ impl Level {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Symbol {
     Literal(u8),
     Match { length: u16, distance: u16 },
@@ -130,66 +130,99 @@ fn hash(data: &[u8], i: usize) -> usize {
     (v.wrapping_mul(2_654_435_761) >> (32 - HASH_BITS)) as usize
 }
 
-fn lz77(data: &[u8], max_chain: usize) -> Vec<Symbol> {
-    let n = data.len();
-    let mut head = vec![usize::MAX; 1 << HASH_BITS];
-    let mut prev = vec![usize::MAX; WINDOW];
-    let mut out = Vec::with_capacity(n / 2);
-    let insert = |head: &mut [usize], prev: &mut [usize], i: usize| {
-        if i + MIN_MATCH <= n {
-            let h = hash(data, i);
-            prev[i % WINDOW] = head[h];
-            head[h] = i;
+/// How many bytes at the start of both are equal. `b` is not longer.
+fn common_length(a: &[u8], b: &[u8]) -> usize {
+    let (left, right) = (a.as_chunks::<8>().0, b.as_chunks::<8>().0);
+    for (i, (x, y)) in left.iter().zip(right).enumerate() {
+        let difference = u64::from_le_bytes(*x) ^ u64::from_le_bytes(*y);
+        if difference != 0 {
+            return i * 8 + (difference.trailing_zeros() / 8) as usize;
         }
-    };
-    let find = |head: &[usize], prev: &[usize], i: usize| -> (usize, usize) {
-        if i + MIN_MATCH > n {
+    }
+    let done = right.len() * 8;
+    done + a[done..].iter().zip(&b[done..]).take_while(|(x, y)| x == y).count()
+}
+
+/// The last positions of each hash, and for each position in the window how
+/// far away the one before it is (0 for none).
+struct Chains {
+    head: Vec<usize>,
+    back: Vec<u16>,
+}
+
+impl Chains {
+    fn insert(&mut self, data: &[u8], i: usize) {
+        if i + MIN_MATCH <= data.len() {
+            let head = &mut self.head[hash(data, i)];
+            // Positions count from 1 here, 0 is none.
+            self.back[i % WINDOW] = if *head == 0 { 0 } else { u16::try_from(i + 1 - *head).unwrap_or(0) };
+            *head = i + 1;
+        }
+    }
+
+    /// The nearest of the longest matches with more than `known` bytes.
+    fn find(&self, data: &[u8], i: usize, known: usize, max_chain: usize) -> (usize, usize) {
+        if i + MIN_MATCH > data.len() {
             return (0, 0);
         }
-        let max_len = MAX_MATCH.min(n - i);
-        let (mut best_len, mut best_dist) = (0, 0);
-        let mut candidate = head[hash(data, i)];
-        let mut chain = max_chain;
-        while candidate != usize::MAX && candidate < i && i - candidate <= WINDOW && chain > 0 {
-            if data[candidate + best_len.min(max_len - 1)] == data[i + best_len.min(max_len - 1)] {
-                let len = data[candidate..].iter().zip(&data[i..i + max_len]).take_while(|(a, b)| a == b).count();
-                if len > best_len {
-                    best_len = len;
-                    best_dist = i - candidate;
-                    if len == max_len {
+        let current = &data[i..data.len().min(i + MAX_MATCH)];
+        let (mut best, mut best_distance) = (known.max(MIN_MATCH - 1), 0);
+        let head = self.head[hash(data, i)];
+        if head == 0 || best >= current.len() {
+            return (0, 0);
+        }
+        let mut distance = i + 1 - head;
+        for _ in 0..max_chain {
+            if distance > WINDOW {
+                break;
+            }
+            let candidate = &data[i - distance..];
+            // A longer match has the same bytes around the end of the best one.
+            if candidate[best - 1..=best] == current[best - 1..=best] {
+                let length = common_length(candidate, current);
+                if length > best {
+                    (best, best_distance) = (length, distance);
+                    if length == current.len() {
                         break;
                     }
                 }
             }
-            let next = prev[candidate % WINDOW];
-            if next == usize::MAX || next >= candidate {
-                break;
+            match self.back[(i - distance) % WINDOW] {
+                0 => break,
+                step => distance += usize::from(step),
             }
-            candidate = next;
-            chain -= 1;
         }
-        if best_len >= MIN_MATCH { (best_len, best_dist) } else { (0, 0) }
-    };
+        if best_distance == 0 { (0, 0) } else { (best, best_distance) }
+    }
+}
+
+fn lz77(data: &[u8], max_chain: usize) -> Vec<Symbol> {
+    let n = data.len();
+    let mut chains = Chains { head: vec![0; 1 << HASH_BITS], back: vec![0; WINDOW] };
+    let mut out = Vec::with_capacity(n / 2);
     let mut i = 0;
+    let mut found = None;
     while i < n {
-        let (len, dist) = find(&head, &prev, i);
+        let (len, dist) = found.take().unwrap_or_else(|| chains.find(data, i, 0, max_chain));
+        chains.insert(data, i);
         if len == 0 {
             out.push(Symbol::Literal(data[i]));
-            insert(&mut head, &mut prev, i);
             i += 1;
             continue;
         }
         // Lazy matching: prefer a longer match starting at the next byte.
-        insert(&mut head, &mut prev, i);
-        let (next_len, _) = if len < 32 { find(&head, &prev, i + 1) } else { (0, 0) };
-        if next_len > len {
-            out.push(Symbol::Literal(data[i]));
-            i += 1;
-            continue;
+        if len < 32 {
+            let next = chains.find(data, i + 1, len, max_chain);
+            if next.0 > len {
+                out.push(Symbol::Literal(data[i]));
+                i += 1;
+                found = Some(next);
+                continue;
+            }
         }
         out.push(Symbol::Match { length: len as u16, distance: dist as u16 });
         for k in i + 1..i + len {
-            insert(&mut head, &mut prev, k);
+            chains.insert(data, k);
         }
         i += len;
     }
@@ -221,34 +254,34 @@ pub(crate) fn code_lengths(freqs: &[u32], limit: usize) -> Vec<u8> {
         _ => {}
     }
     leaves.sort_unstable();
-    // Each item: weight and the leaf symbols it contains (with multiplicity).
-    let leaf_items: Vec<(u64, Vec<usize>)> = leaves.iter().map(|&(w, s)| (w, vec![s])).collect();
-    let mut current = leaf_items.clone();
+    // For each round, the items in order of weight: leaves (true) and pairs of
+    // items of the round before. Leaves come first if weights are equal.
+    let mut rounds = vec![vec![true; leaves.len()]];
+    let mut weights: Vec<u64> = leaves.iter().map(|l| l.0).collect();
     for _ in 1..limit {
-        let mut packages = Vec::with_capacity(current.len() / 2);
-        for pair in current.as_chunks::<2>().0 {
-            let mut syms = pair[0].1.clone();
-            syms.extend_from_slice(&pair[1].1);
-            packages.push((pair[0].0 + pair[1].0, syms));
+        let mut packages = weights.as_chunks::<2>().0.iter().map(|[a, b]| a + b).peekable();
+        let mut rest = leaves.iter().map(|l| l.0).peekable();
+        let (mut merged, mut kinds) = (Vec::new(), Vec::new());
+        loop {
+            let is_leaf = match (rest.peek(), packages.peek()) {
+                (Some(leaf), Some(package)) => leaf <= package,
+                (Some(_), None) => true,
+                (None, Some(_)) => false,
+                (None, None) => break,
+            };
+            merged.extend(if is_leaf { rest.next() } else { packages.next() });
+            kinds.push(is_leaf);
         }
-        // Merge leaves and packages by weight (stable: leaves first on ties).
-        let mut merged = Vec::with_capacity(leaf_items.len() + packages.len());
-        let (mut a, mut b) = (0, 0);
-        while a < leaf_items.len() || b < packages.len() {
-            if b >= packages.len() || (a < leaf_items.len() && leaf_items[a].0 <= packages[b].0) {
-                merged.push(leaf_items[a].clone());
-                a += 1;
-            } else {
-                merged.push(packages[b].clone());
-                b += 1;
-            }
-        }
-        current = merged;
+        weights = merged;
+        rounds.push(kinds);
     }
-    for item in current.iter().take(2 * leaves.len() - 2) {
-        for &s in &item.1 {
-            lengths[s] += 1;
+    let mut taken = 2 * leaves.len() - 2;
+    for kinds in rounds.iter().rev() {
+        let count = kinds.iter().take(taken).filter(|is_leaf| **is_leaf).count();
+        for (_, symbol) in &leaves[..count] {
+            lengths[*symbol] += 1;
         }
+        taken = 2 * (taken.min(kinds.len()) - count);
     }
     lengths
 }
@@ -536,5 +569,165 @@ mod tests {
         let (out, used) = inflate(&d, LIMIT).unwrap();
         assert_eq!(out, data);
         assert_eq!(used, len);
+    }
+
+    /// The search before matches were compared eight bytes at a time.
+    fn old_lz77(data: &[u8], max_chain: usize) -> Vec<Symbol> {
+        let n = data.len();
+        let mut head = vec![usize::MAX; 1 << HASH_BITS];
+        let mut prev = vec![usize::MAX; WINDOW];
+        let mut out = Vec::with_capacity(n / 2);
+        let insert = |head: &mut [usize], prev: &mut [usize], i: usize| {
+            if i + MIN_MATCH <= n {
+                let h = hash(data, i);
+                prev[i % WINDOW] = head[h];
+                head[h] = i;
+            }
+        };
+        let find = |head: &[usize], prev: &[usize], i: usize| -> (usize, usize) {
+            if i + MIN_MATCH > n {
+                return (0, 0);
+            }
+            let max_len = MAX_MATCH.min(n - i);
+            let (mut best_len, mut best_dist) = (0, 0);
+            let mut candidate = head[hash(data, i)];
+            let mut chain = max_chain;
+            while candidate != usize::MAX && candidate < i && i - candidate <= WINDOW && chain > 0 {
+                if data[candidate + best_len.min(max_len - 1)] == data[i + best_len.min(max_len - 1)] {
+                    let len = data[candidate..].iter().zip(&data[i..i + max_len]).take_while(|(a, b)| a == b).count();
+                    if len > best_len {
+                        best_len = len;
+                        best_dist = i - candidate;
+                        if len == max_len {
+                            break;
+                        }
+                    }
+                }
+                let next = prev[candidate % WINDOW];
+                if next == usize::MAX || next >= candidate {
+                    break;
+                }
+                candidate = next;
+                chain -= 1;
+            }
+            if best_len >= MIN_MATCH { (best_len, best_dist) } else { (0, 0) }
+        };
+        let mut i = 0;
+        while i < n {
+            let (len, dist) = find(&head, &prev, i);
+            if len == 0 {
+                out.push(Symbol::Literal(data[i]));
+                insert(&mut head, &mut prev, i);
+                i += 1;
+                continue;
+            }
+            // Lazy matching: prefer a longer match starting at the next byte.
+            insert(&mut head, &mut prev, i);
+            let (next_len, _) = if len < 32 { find(&head, &prev, i + 1) } else { (0, 0) };
+            if next_len > len {
+                out.push(Symbol::Literal(data[i]));
+                i += 1;
+                continue;
+            }
+            out.push(Symbol::Match { length: len as u16, distance: dist as u16 });
+            for k in i + 1..i + len {
+                insert(&mut head, &mut prev, k);
+            }
+            i += len;
+        }
+        out
+    }
+
+    /// Package-merge before the items were counted instead of copied.
+    fn old_code_lengths(freqs: &[u32], limit: usize) -> Vec<u8> {
+        let mut lengths = vec![0u8; freqs.len()];
+        let mut leaves: Vec<(u64, usize)> =
+            freqs.iter().enumerate().filter(|&(_, &f)| f > 0).map(|(s, &f)| (u64::from(f), s)).collect();
+        match leaves.len() {
+            0 => return lengths,
+            1 => {
+                lengths[leaves[0].1] = 1;
+                return lengths;
+            }
+            _ => {}
+        }
+        leaves.sort_unstable();
+        // Each item: weight and the leaf symbols it contains (with multiplicity).
+        let leaf_items: Vec<(u64, Vec<usize>)> = leaves.iter().map(|&(w, s)| (w, vec![s])).collect();
+        let mut current = leaf_items.clone();
+        for _ in 1..limit {
+            let mut packages = Vec::with_capacity(current.len() / 2);
+            for pair in current.as_chunks::<2>().0 {
+                let mut syms = pair[0].1.clone();
+                syms.extend_from_slice(&pair[1].1);
+                packages.push((pair[0].0 + pair[1].0, syms));
+            }
+            // Merge leaves and packages by weight (stable: leaves first on ties).
+            let mut merged = Vec::with_capacity(leaf_items.len() + packages.len());
+            let (mut a, mut b) = (0, 0);
+            while a < leaf_items.len() || b < packages.len() {
+                if b >= packages.len() || (a < leaf_items.len() && leaf_items[a].0 <= packages[b].0) {
+                    merged.push(leaf_items[a].clone());
+                    a += 1;
+                } else {
+                    merged.push(packages[b].clone());
+                    b += 1;
+                }
+            }
+            current = merged;
+        }
+        for item in current.iter().take(2 * leaves.len() - 2) {
+            for &s in &item.1 {
+                lengths[s] += 1;
+            }
+        }
+        lengths
+    }
+
+    fn pseudo_random(seed: u32, len: usize, modulus: u8) -> Vec<u8> {
+        let mut state = seed;
+        (0..len)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                ((state >> 24) as u8) % modulus.max(1)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn matches_are_the_same_as_before() {
+        let mut inputs = sample_inputs();
+        // Content streams, repeats near the end of the window, and long runs
+        // after different data.
+        inputs.push(b"BT /F1 12 Tf 72 712 Td (Telchar) Tj ET\nq 1 0 0 1 0 0 cm 0 0 m 10 10 l S Q\n".repeat(3000));
+        let mut far = pseudo_random(7, 40_000, 255);
+        far.extend_from_within(..WINDOW - 20);
+        far.extend_from_within(5..20_000);
+        inputs.push(far);
+        let mut runs = pseudo_random(9, 5000, 3);
+        runs.extend([b'x'; 1000]);
+        runs.extend(pseudo_random(11, 5000, 16));
+        inputs.push(runs);
+        for data in &inputs {
+            for level in [Level::Fast, Level::Default, Level::Best] {
+                assert_eq!(lz77(data, level.chain()), old_lz77(data, level.chain()), "len {} {level:?}", data.len());
+            }
+        }
+    }
+
+    #[test]
+    fn code_lengths_are_the_same_as_before() {
+        for seed in 0..300u32 {
+            let len = 2 + (seed as usize * 7) % 290;
+            let freqs: Vec<u32> = pseudo_random(seed, len, 255)
+                .iter()
+                .map(|&b| if b % 5 == 0 { 0 } else { u32::from(b).pow(seed % 4) })
+                .collect();
+            for limit in [7, 15] {
+                if freqs.iter().filter(|&&f| f > 0).count() <= 1 << limit {
+                    assert_eq!(code_lengths(&freqs, limit), old_code_lengths(&freqs, limit), "seed {seed}");
+                }
+            }
+        }
     }
 }

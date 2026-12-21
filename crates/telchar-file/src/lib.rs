@@ -46,7 +46,7 @@ pub use identity::ObjectKey;
 pub use integrity::{ByteRange, UnsignedFile};
 pub use linearized::Linearization;
 pub use public_key::RecipientRights;
-pub use reader::{PdfFile, Section, SectionKind, parse_startxref};
+pub use reader::{FileForThread, PdfFile, Section, SectionKind, parse_startxref};
 pub use repair::{Repaired, repair, repair_with_recipient};
 pub use security::{
     Access, CryptMethod, Encryption, EncryptionAlgorithm, EncryptionInfo, Permissions, SecurityHandler,

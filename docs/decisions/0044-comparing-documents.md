@@ -19,6 +19,10 @@ small pictures of 48 pixels if one side has more of them, otherwise in order.
 Nothing is shifted to fit: what moved looks different, also the rest of a page after a new line. The list of words says then
 what really changed.
 
+**Pages are read and drawn by all processors** (December 2026), in parts of some pages each, with their own copy of the
+documents (`Document::for_thread`), so that encrypted documents need no password again. The results are put in order
+and are the same as with one processor.
+
 **What was not compared is not equal.** Pages that cannot be read or drawn are counted in `Comparison::not_compared`, and the
 command ends with an error then. What is only drawn inexactly, such as fonts that are not embedded, is listed.
 The exit codes are those of `diff`: 0, 1, and 2 for errors.

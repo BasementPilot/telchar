@@ -94,7 +94,59 @@ struct Memory<'a> {
     added: FileWriter,
 }
 
+/// A parsed file that can be moved to other threads and shared between them,
+/// from [`PdfFile::for_thread`]. Each thread makes its own [`PdfFile`] of
+/// it, which needs no password again and reads with the same limits.
+#[derive(Debug, Clone)]
+pub struct FileForThread<'a> {
+    input: &'a [u8],
+    header: Header,
+    startxref: u64,
+    sections: Vec<Section>,
+    xref: BTreeMap<u32, XrefEntry>,
+    limits: DecodeLimits,
+    security: Option<Security>,
+    memory: Option<Memory<'a>>,
+}
+
+impl<'a> FileForThread<'a> {
+    /// The file for this thread. Objects that were already read are read
+    /// again when they are needed.
+    #[must_use]
+    pub fn file(&self) -> PdfFile<'a> {
+        let copy = self.clone();
+        PdfFile {
+            input: copy.input,
+            header: copy.header,
+            startxref: copy.startxref,
+            sections: copy.sections,
+            xref: copy.xref,
+            limits: copy.limits,
+            object_streams: RefCell::new(BTreeMap::new()),
+            kept: Cell::new(0),
+            security: copy.security,
+            memory: copy.memory,
+            identity: Identity::default(),
+        }
+    }
+}
+
 impl<'a> PdfFile<'a> {
+    /// A copy for other threads: see [`FileForThread`].
+    #[must_use]
+    pub fn for_thread(&self) -> FileForThread<'a> {
+        FileForThread {
+            input: self.input,
+            header: self.header,
+            startxref: self.startxref,
+            sections: self.sections.clone(),
+            xref: self.xref.clone(),
+            limits: self.limits,
+            security: self.security.clone(),
+            memory: self.memory.clone(),
+        }
+    }
+
     /// The objects of a writer and of its [`FileWriter::addition`] as a file
     /// that exists only in memory: they can be read, but there are no bytes.
     /// Objects that are reserved but not set are missing.

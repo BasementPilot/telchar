@@ -99,7 +99,7 @@ impl Document<'_> {
         if shown.is_unclear {
             return Ok(Counts::default());
         }
-        let reachable: Vec<ObjectId> = objects.reachable(roots)?.into_iter().map(|(id, _)| id).collect();
+        let reachable: Vec<ObjectId> = objects.reachable_ids(roots)?;
         let whole = whole_fonts(objects, &reachable, &shown.known)?;
         let mut programs = self.programs(objects, &reachable, &whole)?;
         self.assign(&mut programs, &shown.uses);
@@ -205,12 +205,15 @@ impl Document<'_> {
             programs[index].descriptors.insert(id);
         }
         // One program of several that are equal can be whole.
-        let is_whole = |program: &Program| {
-            whole.iter().any(|&id| {
-                let Ok(Some(IndirectBody::Stream(stream))) = objects.get(id) else { return false };
-                decode_with(self.file(), &stream).is_ok_and(|data| data == program.data)
-            })
-        };
+        let mut data_of_whole: BTreeMap<usize, Vec<Vec<u8>>> = BTreeMap::new();
+        for &id in whole {
+            let Ok(Some(IndirectBody::Stream(stream))) = objects.get(id) else { continue };
+            if let Ok(data) = decode_with(self.file(), &stream) {
+                data_of_whole.entry(data.len()).or_default().push(data);
+            }
+        }
+        let is_whole =
+            |program: &Program| data_of_whole.get(&program.data.len()).is_some_and(|all| all.contains(&program.data));
         programs.retain(|program| !is_whole(program));
         Ok(programs)
     }

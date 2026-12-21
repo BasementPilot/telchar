@@ -47,7 +47,9 @@ that uses them.
 
 - **Time and memory.** Telchar has no time limit and no limit for all streams
   together. A service should handle files from strangers in a process or worker
-  that it can end, with bounds for both.
+  that it can end, with bounds for both. `optimize` and `compare` use all
+  processors; `optimize` keeps up to 256 MiB of decoded data, or one larger
+  stream, while they are compressed at the same time.
 - **Trust.** `Document::verify_signatures` needs the certificates to trust and
   current revocation data. A signature that is valid is not yet one from
   somebody you know: check `is_trusted` and what was changed after signing.

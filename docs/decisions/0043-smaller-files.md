@@ -37,4 +37,9 @@ Pillow (libjpeg) reads the photos.
 
 **Fonts** lose glyphs that are not in use since ADR 0050.
 
+**All processors** (December 2026): the streams are decoded one after another, because the file is read through caches
+that only one thread may use, and then compressed by all processors together, up to 256 MiB of decoded data at a time.
+The file is the same byte for byte. Flate compression compares eight bytes at a time and no longer searches twice for the
+same match; the codes come out the same.
+
 **Not done:** reducing JPEG 2000 and JBIG2 images, encoding JBIG2, and linearizing the result.

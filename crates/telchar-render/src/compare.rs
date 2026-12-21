@@ -5,6 +5,8 @@ use crate::difference::{Run, common, in_order};
 use crate::{Frame, PixelArea, Preview, RenderOptions, Rendering, Size};
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use telchar_document::{Document, PageInfo, Quad, TextOptions};
 use telchar_syntax::{Error, ErrorKind, Result};
 
@@ -16,6 +18,9 @@ const SMALL: u32 = 48;
 const MAX_PAIRS: usize = 10_000;
 /// Between the two pages of a picture, in pixels.
 const GAP: usize = 16;
+/// The stack of other threads, which is smaller than that of the main one by
+/// default.
+const STACK: usize = 8 << 20;
 
 /// How [`compare_documents`] works.
 #[derive(Debug, Clone)]
@@ -141,15 +146,27 @@ struct Side<'s, 'a> {
 impl<'s, 'a> Side<'s, 'a> {
     fn read(name: &'static str, doc: &'s Document<'a>, annotations: bool, faults: &mut Vec<String>) -> Result<Self> {
         let pages = doc.pages()?;
-        let mut reader = doc.text_reader(&TextOptions { annotations, layers: None })?;
+        let options = TextOptions { annotations, layers: None };
+        doc.text_reader(&options)?;
+        let copy = doc.for_thread();
+        let parts = in_parts(pages.len(), |range| {
+            let doc = copy.document();
+            let mut reader = doc.text_reader(&options);
+            let mut read = |number: usize| {
+                let text = reader.as_mut().map_err(|error| error.clone())?.page(&pages[number])?;
+                let lines = text.lines().into_iter().flat_map(|line| line.words);
+                let words = lines.map(|w| ChangedWord { page: number, text: w.text, quad: w.quad }).collect();
+                Ok((words, text.faults.iter().map(ToString::to_string).collect()))
+            };
+            range.map(&mut read).collect::<Vec<Result<(Vec<ChangedWord>, Vec<String>)>>>()
+        });
         let (mut words, mut ranges, mut unread) = (Vec::new(), Vec::new(), 0);
-        for (number, page) in pages.iter().enumerate() {
+        for (number, part) in parts.into_iter().enumerate() {
             let start = words.len();
-            match reader.page(page) {
-                Ok(text) => {
-                    faults.extend(text.faults.iter().map(|fault| format!("{name} page {}: {fault}", number + 1)));
-                    let found = text.lines().into_iter().flat_map(|line| line.words);
-                    words.extend(found.map(|w| ChangedWord { page: number, text: w.text, quad: w.quad }));
+            match part {
+                Ok((found, problems)) => {
+                    faults.extend(problems.iter().map(|fault| format!("{name} page {}: {fault}", number + 1)));
+                    words.extend(found);
                 }
                 Err(error) => {
                     unread += 1;
@@ -337,6 +354,40 @@ fn distance(a: [u8; 4], b: [u8; 4]) -> u8 {
     a.iter().zip(&b).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0)
 }
 
+/// Calls `work` for parts of `0..count` on all processors, and puts the
+/// results in order. With one processor, or where there are no threads, such
+/// as in browsers, this thread does everything.
+fn in_parts<T: Send>(count: usize, work: impl Fn(Range<usize>) -> Vec<T> + Sync) -> Vec<T> {
+    let threads = std::thread::available_parallelism().map_or(1, usize::from).min(count);
+    if threads < 2 {
+        return work(0..count);
+    }
+    // Several parts for each thread, because pages take different times.
+    let length = count.div_ceil(threads * 4).max(1);
+    let next = AtomicUsize::new(0);
+    let done = Mutex::new(BTreeMap::new());
+    let run = || {
+        loop {
+            let start = next.fetch_add(length, Ordering::Relaxed);
+            if start >= count {
+                break;
+            }
+            let results = work(start..(start + length).min(count));
+            if let Ok(mut done) = done.lock() {
+                done.insert(start, results);
+            }
+        }
+    };
+    std::thread::scope(|scope| {
+        for _ in 1..threads {
+            // If a thread cannot start, the others do its work.
+            let _ = std::thread::Builder::new().stack_size(STACK).spawn_scoped(scope, run);
+        }
+        run();
+    });
+    done.into_inner().unwrap_or_default().into_values().flatten().collect()
+}
+
 /// Returns the number of pages that cannot be drawn.
 fn compare_pictures(
     old: &Side<'_, '_>,
@@ -345,31 +396,52 @@ fn compare_pictures(
     options: &CompareOptions,
     faults: &mut Vec<String>,
 ) -> usize {
-    let mut not_drawn = 0;
-    let mut previews = [Preview::new(options.render.clone()), Preview::new(options.render.clone())];
-    for pair in pages {
-        let (Some(a), Some(b)) = (pair.old, pair.new) else { continue };
-        let mut is_drawn = true;
-        for (side, page, preview) in [(old, a, 0), (new, b, 1)] {
-            let preview = &mut previews[preview];
-            let mut fault = |message: String| faults.push(format!("{} page {}: {message}", side.name, page + 1));
-            match preview.draw_page(side.doc, &side.pages[page]) {
-                Ok(_) => preview.picture().warnings.iter().for_each(|w| fault(w.to_string())),
-                Err(error) => {
-                    is_drawn = false;
-                    not_drawn += 1;
-                    fault(format!("no picture: {error}"));
+    let copies = [old.doc.for_thread(), new.doc.for_thread()];
+    let (names, infos) = ([old.name, new.name], [&old.pages, &new.pages]);
+    let pairs: Vec<_> = pages.iter().map(|p| (p.old, p.new)).collect();
+    let results = in_parts(pairs.len(), |range| {
+        let docs = copies.each_ref().map(|copy| copy.document());
+        let mut previews = [Preview::new(options.render.clone()), Preview::new(options.render.clone())];
+        let mut compare = |at: usize| {
+            let mut found = Drawn::default();
+            let (Some(a), Some(b)) = pairs[at] else { return found };
+            for (side, page) in [(0, a), (1, b)] {
+                let mut fault =
+                    |message: String| found.faults.push(format!("{} page {}: {message}", names[side], page + 1));
+                match previews[side].draw_page(&docs[side], &infos[side][page]) {
+                    Ok(_) => previews[side].picture().warnings.iter().for_each(|w| fault(w.to_string())),
+                    Err(error) => {
+                        found.not_drawn += 1;
+                        fault(format!("no picture: {error}"));
+                    }
                 }
             }
-        }
-        if is_drawn {
-            let [a, b] = &previews;
-            let (a, b) = (a.picture(), b.picture());
-            pair.is_resized = (a.width, a.height) != (b.width, b.height);
-            pair.areas = different_areas(a, b, options.tolerance);
-        }
+            if found.not_drawn == 0 {
+                let (a, b) = (previews[0].picture(), previews[1].picture());
+                found.is_resized = (a.width, a.height) != (b.width, b.height);
+                found.areas = different_areas(a, b, options.tolerance);
+            }
+            found
+        };
+        range.map(&mut compare).collect()
+    });
+    let mut not_drawn = 0;
+    for (pair, found) in pages.iter_mut().zip(results) {
+        faults.extend(found.faults);
+        not_drawn += found.not_drawn;
+        (pair.is_resized, pair.areas) = (found.is_resized, found.areas);
     }
     not_drawn
+}
+
+/// What was found for a pair of pages.
+#[derive(Default)]
+struct Drawn {
+    faults: Vec<String>,
+    /// Pages that cannot be drawn.
+    not_drawn: usize,
+    is_resized: bool,
+    areas: Vec<PixelArea>,
 }
 
 /// The areas in which two pictures differ.

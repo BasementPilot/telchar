@@ -193,12 +193,28 @@ impl Document<'_> {
             (reduced, not_reduced) = self.reduce_images(&mut objects, &roots, resolution, options.quality)?;
         }
         let mut compressed = 0;
-        for (id, _) in objects.reachable(&roots)? {
-            let Some(IndirectBody::Stream(stream)) = objects.get(id)? else { continue };
-            // Damaged data stay as they are.
-            if let Ok(Some(smaller)) = compress(&objects, &stream) {
-                objects.set(id, smaller);
-                compressed += 1;
+        let mut waiting: Vec<(ObjectId, Job)> = Vec::new();
+        let mut size = 0;
+        let mut ids = objects.reachable_ids(&roots)?.into_iter();
+        loop {
+            let next = ids.next();
+            if let Some(id) = &next {
+                let Some(IndirectBody::Stream(stream)) = objects.get(*id)? else { continue };
+                // Damaged data stay as they are.
+                if let Ok(Some(job)) = prepare(&objects, &stream) {
+                    size += job.data.len();
+                    waiting.push((*id, job));
+                }
+            }
+            if size >= MAX_WAITING || next.is_none() {
+                for (id, smaller) in pack_all(std::mem::take(&mut waiting)) {
+                    objects.set(id, smaller);
+                    compressed += 1;
+                }
+                size = 0;
+            }
+            if next.is_none() {
+                break;
             }
         }
         // Data that were compressed in different ways can be equal now.
@@ -349,7 +365,7 @@ impl Document<'_> {
 
 /// Removes `PieceInfo` and `Thumb`.
 fn discard_private_data(objects: &mut Rewrite<'_, '_>, roots: &[(&str, ObjectId)]) -> Result<()> {
-    for (id, _) in objects.reachable(roots)? {
+    for id in objects.reachable_ids(roots)? {
         match objects.get(id)? {
             Some(IndirectBody::Object(Object::Dictionary(mut dict))) => {
                 // Other dictionaries could use these names for something else.
@@ -424,10 +440,10 @@ fn redirected_body(body: IndirectBody, stays: &BTreeMap<ObjectId, ObjectId>) -> 
 fn merge(objects: &mut Rewrite<'_, '_>, roots: &[(&str, ObjectId)]) -> Result<usize> {
     let mut total = 0;
     for _ in 0..MAX_ROUNDS {
-        let reachable = objects.reachable(roots)?;
+        let reachable = objects.reachable_ids(roots)?;
         let mut groups: HashMap<u64, Vec<ObjectId>> = HashMap::new();
         let mut stays: BTreeMap<ObjectId, ObjectId> = BTreeMap::new();
-        for (id, _) in &reachable {
+        for id in &reachable {
             let Some(body) = objects.get(*id)? else { continue };
             if !can_be_shared(&body) {
                 continue;
@@ -459,7 +475,7 @@ fn merge(objects: &mut Rewrite<'_, '_>, roots: &[(&str, ObjectId)]) -> Result<us
             break;
         }
         total += stays.len();
-        for (id, _) in reachable.iter().filter(|(id, _)| !stays.contains_key(id)) {
+        for id in reachable.iter().filter(|id| !stays.contains_key(id)) {
             let Some(body) = objects.get(*id)? else { continue };
             let new = redirected_body(body.clone(), &stays);
             if new != body {
@@ -475,8 +491,24 @@ fn is_general(name: &[u8]) -> bool {
     matches!(name, b"FlateDecode" | b"LZWDecode" | b"ASCII85Decode" | b"ASCIIHexDecode" | b"RunLengthDecode")
 }
 
-/// The stream with less data, if there is a way.
-fn compress(objects: &Rewrite<'_, '_>, stream: &Stream) -> Result<Option<Stream>> {
+/// Decoded data that wait to be compressed at the same time, in bytes. A
+/// single larger stream is compressed on its own.
+const MAX_WAITING: usize = 256 << 20;
+
+/// What is needed for compressing a stream, without the file.
+struct Job {
+    dict: Dictionary,
+    data: Vec<u8>,
+    old: usize,
+    /// Only the general filters are removed: the parameters of the rest.
+    image: Option<(Object, Option<Object>)>,
+    /// Components, bits, width and height of an image.
+    form: Option<(usize, u8, u32, u32)>,
+}
+
+/// Decodes the data of a stream that may get smaller. `None` for data that
+/// stay as they are, such as metadata and filters that are not understood.
+fn prepare(objects: &Rewrite<'_, '_>, stream: &Stream) -> Result<Option<Job>> {
     let dict = &stream.dict;
     // Programs that know nothing about PDF look for metadata (14.3.2).
     if stream.is_external() || dict.has_type("Metadata") || stream.data.is_empty() {
@@ -484,7 +516,34 @@ fn compress(objects: &Rewrite<'_, '_>, stream: &Stream) -> Result<Option<Stream>
     }
     let pipeline = resolved_pipeline(objects, dict, ["Filter", "DecodeParms"])?;
     let general = pipeline.iter().take_while(|spec| is_general(spec.name.as_bytes())).count();
+    if pipeline.len() > general + 1 || (general == 0 && !pipeline.is_empty()) {
+        return Ok(None);
+    }
     let data = telchar_filters::decode_data(&stream.data, &pipeline[..general], &DecodeLimits::default())?;
+    let mut job = Job { dict: dict.clone(), data, old: stream.data.len(), image: None, form: None };
+    if let [last] = &pipeline[general..] {
+        if !is_image_filter(&last.name) || job.data.len() >= stream.data.len() {
+            return Ok(None);
+        }
+        let params = match objects.entry(dict, "DecodeParms")? {
+            Object::Array(items) => items.get(general).cloned(),
+            _ => None,
+        };
+        job.image = Some((Object::Name(last.name.clone()), params.filter(|p| *p != Object::Null)));
+    } else if dict.get_name("Subtype").is_some_and(|s| *s == "Image") {
+        job.form = image_form(objects, dict, &job.data);
+    }
+    Ok(Some(job))
+}
+
+/// The stream with less data, if there is a way.
+fn compress(objects: &Rewrite<'_, '_>, stream: &Stream) -> Result<Option<Stream>> {
+    Ok(prepare(objects, stream)?.and_then(pack))
+}
+
+/// The smallest form of the data, if it is smaller than before.
+fn pack(job: Job) -> Option<Stream> {
+    let Job { dict, data, old, image, form } = job;
     let with = |filter: Option<Object>, params: Option<Object>, data: Vec<u8>| {
         let mut dict = dict.clone();
         for key in ["Filter", "DecodeParms", "DL", "Length"] {
@@ -498,72 +557,83 @@ fn compress(objects: &Rewrite<'_, '_>, stream: &Stream) -> Result<Option<Stream>
         }
         Stream::new(dict, data)
     };
-    if let [last] = &pipeline[general..] {
-        // Photos and scans without another filter around them.
-        if general == 0 || !is_image_filter(&last.name) || data.len() >= stream.data.len() {
-            return Ok(None);
-        }
-        let params = match objects.entry(dict, "DecodeParms")? {
-            Object::Array(items) => items.get(general).cloned(),
-            _ => None,
-        };
-        let params = params.filter(|p| *p != Object::Null);
-        return Ok(Some(with(Some(Object::Name(last.name.clone())), params, data)));
+    if let Some((filter, params)) = image {
+        return Some(with(Some(filter), params, data));
     }
-    if general < pipeline.len() {
-        return Ok(None);
-    }
-
     let mut best = with(Some(Object::name("FlateDecode")), None, encode_zlib(&data, Level::Best));
     if data.len() <= best.data.len() {
         best = with(None, None, data.clone());
     }
-    if dict.get_name("Subtype").is_some_and(|s| *s == "Image") {
-        for other in image_forms(objects, dict, &data, &with) {
-            if other.data.len() + 60 < best.data.len() {
-                best = other;
-            }
+    for other in form.map(|form| image_forms(form, &data, &with)).unwrap_or_default() {
+        if other.data.len() + 60 < best.data.len() {
+            best = other;
         }
     }
-    Ok((best.data.len() < stream.data.len()).then_some(best))
+    (best.data.len() < old).then_some(best)
+}
+
+/// Compresses with all processors, and returns what got smaller. With one
+/// processor, or where there are no threads, such as in browsers, this thread
+/// does everything.
+fn pack_all(jobs: Vec<(ObjectId, Job)>) -> Vec<(ObjectId, Stream)> {
+    let mut jobs = jobs;
+    // The largest ones first, so that no thread is left alone with one.
+    jobs.sort_by_key(|(_, job)| job.data.len());
+    let threads = std::thread::available_parallelism().map_or(1, usize::from).min(jobs.len());
+    if threads < 2 {
+        return jobs.into_iter().filter_map(|(id, job)| Some((id, pack(job)?))).collect();
+    }
+    let queue = std::sync::Mutex::new(jobs);
+    let done = std::sync::Mutex::new(Vec::new());
+    let work = || {
+        loop {
+            let next = queue.lock().ok().and_then(|mut queue| queue.pop());
+            let Some((id, job)) = next else { break };
+            if let (Some(stream), Ok(mut done)) = (pack(job), done.lock()) {
+                done.push((id, stream));
+            }
+        }
+    };
+    std::thread::scope(|scope| {
+        for _ in 1..threads {
+            // If a thread cannot start, the others do its work.
+            let _ = std::thread::Builder::new().spawn_scoped(scope, work);
+        }
+        work();
+    });
+    done.into_inner().unwrap_or_default()
+}
+
+/// Components, bits, width and height of an image whose samples are all
+/// there, so that other forms of them can be tried.
+fn image_form(objects: &Rewrite<'_, '_>, dict: &Dictionary, data: &[u8]) -> Option<(usize, u8, u32, u32)> {
+    let is_mask = objects.entry(dict, "ImageMask").is_ok_and(|o| o == Object::Boolean(true));
+    let integer = |key| objects.entry(dict, key).ok().and_then(|o| o.as_integer());
+    let colors =
+        if is_mask { 1 } else { color_space(objects, dict.get("ColorSpace").unwrap_or(&Object::Null)).ok()?.0 };
+    let depth = if is_mask { 1 } else { u8::try_from(integer("BitsPerComponent")?).ok()? };
+    let columns = u32::try_from(integer("Width")?).ok()?;
+    let rows = u32::try_from(integer("Height")?).ok()?;
+    let is_whole = matches!(depth, 1 | 2 | 4 | 8 | 16)
+        && row_bytes(columns, colors, depth).checked_mul(rows as usize) == Some(data.len());
+    is_whole.then_some((colors, depth, columns, rows))
 }
 
 /// Forms of the samples of an image that are often smaller: what differs from
 /// the neighbours, and the codes of fax machines.
 fn image_forms(
-    objects: &Rewrite<'_, '_>,
-    dict: &Dictionary,
+    (colors, depth, columns, rows): (usize, u8, u32, u32),
     data: &[u8],
     with: &dyn Fn(Option<Object>, Option<Object>, Vec<u8>) -> Stream,
 ) -> Vec<Stream> {
-    let is_mask = objects.entry(dict, "ImageMask").is_ok_and(|o| o == Object::Boolean(true));
-    let integer = |key| objects.entry(dict, key).ok().and_then(|o| o.as_integer());
-    let components = if is_mask {
-        Some(1)
-    } else {
-        color_space(objects, dict.get("ColorSpace").unwrap_or(&Object::Null)).ok().map(|s| s.0)
-    };
-    let bits = if is_mask { Some(1) } else { integer("BitsPerComponent") };
-    let (Some(colors), Some(bits), Some(width), Some(height)) = (components, bits, integer("Width"), integer("Height"))
-    else {
-        return Vec::new();
-    };
-    let (Ok(depth), Ok(columns), Ok(rows)) = (u8::try_from(bits), u32::try_from(width), u32::try_from(height)) else {
-        return Vec::new();
-    };
     let mut out = Vec::new();
-    if !matches!(depth, 1 | 2 | 4 | 8 | 16)
-        || row_bytes(columns, colors, depth).checked_mul(rows as usize) != Some(data.len())
-    {
-        return out;
-    }
     let params = PredictorParams { predictor: 15, colors, bits_per_component: depth.into(), columns: columns as usize };
     if let Ok(differences) = encode_png(data, &params) {
         let entries = Dictionary::new()
             .with("Predictor", 15)
             .with("Colors", colors as i64)
-            .with("BitsPerComponent", bits)
-            .with("Columns", width);
+            .with("BitsPerComponent", i64::from(depth))
+            .with("Columns", i64::from(columns));
         out.push(with(Some(Object::name("FlateDecode")), Some(entries.into()), encode_zlib(&differences, Level::Best)));
     }
     if (colors, depth) == (1, 1) {
@@ -687,7 +757,7 @@ fn used_elsewhere(
     let mut seen = BTreeSet::new();
     let mut queue = Vec::new();
     let is = |dict: &Dictionary, name: &str| dict.get_name("Subtype").is_some_and(|s| *s == name);
-    for (id, _) in objects.reachable(roots)? {
+    for id in objects.reachable_ids(roots)? {
         let Some(body) = objects.get(id)? else { continue };
         let Some(dict) = body.dictionary() else { continue };
         let paints = match &body {

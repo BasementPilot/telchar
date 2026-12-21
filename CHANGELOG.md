@@ -7,6 +7,20 @@ What users of Telchar notice. The format is that of
 
 ## [Unreleased]
 
+### Added
+
+- `Document::for_thread` gives a copy of an opened document that other threads
+  can use, also of encrypted documents, without the password or the file again.
+
+### Changed
+
+- `optimize` and `compare` use all processors, with the same results. On 8
+  cores, comparing long documents takes a quarter to a fifth of the time, and
+  `optimize` up to a seventh for files with many images; files with few
+  streams gain less.
+- Flate compression is faster with the same bytes, and `optimize` no longer
+  unpacks some fonts once for every other font.
+
 ## [0.5.0] - 2026-12-20
 
 ### Added
