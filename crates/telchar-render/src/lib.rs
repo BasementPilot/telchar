@@ -73,6 +73,23 @@ pub enum Size {
     },
 }
 
+/// How the size of a page becomes a whole number of pixels. The scale is the
+/// same in all cases: at 72 pixels per inch, a point is a pixel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum Rounding {
+    /// Up, so that nothing of the page is cut off. The upper left corner of
+    /// the picture is that of the page, and there can be some paper beyond
+    /// the right and the lower edge.
+    #[default]
+    Up,
+    /// To the nearest number, as other programs do. The lower left corner of
+    /// the picture is that of the page, so that a page whose origin is there
+    /// keeps its pixels at whole units. At the right and the upper edge, up to
+    /// half a pixel is cut off or added.
+    Nearest,
+}
+
 /// A font for text whose font is not embedded in the file.
 #[derive(Debug, Clone)]
 pub struct RenderFont {
@@ -100,6 +117,24 @@ pub enum Purpose {
 pub struct RenderOptions {
     /// The size; 96 pixels per inch by default.
     pub size: Size,
+    /// What happens to a part of a pixel at the edges: the size is rounded up
+    /// by default.
+    ///
+    /// ```
+    /// use telchar_document::{DocumentBuilder, PageBuilder, Rect};
+    /// use telchar_render::{RenderOptions, Rounding, Size, render_unwritten};
+    ///
+    /// let (doc, page) = (DocumentBuilder::new(), PageBuilder::new(Rect::from_size(100.25, 20.25)));
+    /// let mut options = RenderOptions { size: Size::Dpi(72.0), ..RenderOptions::default() };
+    /// let picture = render_unwritten(&doc, &page, &options)?;
+    /// assert_eq!((picture.width, picture.height), (101, 21));
+    ///
+    /// options.rounding = Rounding::Nearest;
+    /// let picture = render_unwritten(&doc, &page, &options)?;
+    /// assert_eq!((picture.width, picture.height), (100, 20));
+    /// # Ok::<(), telchar_syntax::Error>(())
+    /// ```
+    pub rounding: Rounding,
     /// Which part of the page is shown: `CropBox` by default, as in viewers.
     /// `None` is the whole `MediaBox`.
     pub page_box: Option<PageBox>,
@@ -150,6 +185,7 @@ impl Default for RenderOptions {
     fn default() -> Self {
         Self {
             size: Size::Dpi(96.0),
+            rounding: Rounding::Up,
             page_box: Some(PageBox::Crop),
             rotate: 0,
             background: [255; 4],
@@ -367,20 +403,37 @@ impl Frame {
         if !scale.is_finite() || scale <= 0.0 {
             return Err(invalid("the size of a picture shall be positive"));
         }
-        // Differences that come from rounding do not add a pixel.
-        let pixels = |length: f64| (length * scale - 1e-3).ceil().max(1.0);
+        let pixels = |length: f64| {
+            let length = length * scale;
+            match options.rounding {
+                // Differences that come from calculating do not add a pixel.
+                Rounding::Up => (length - 1e-3).ceil(),
+                Rounding::Nearest => length.round(),
+            }
+            .max(1.0)
+        };
         let (width, height) = (pixels(w), pixels(h));
         if width * height > options.max_pixels as f64 || width.max(height) > 1e6 {
             return Err(Error::new(ErrorKind::LimitExceeded, format!("a picture of {width} x {height} pixels")));
         }
         let s = scale;
         // Pixels are counted from the top, and the page is turned clockwise.
-        let view = match turns {
+        let mut view = match turns {
             0 => Matrix { a: s, b: 0.0, c: 0.0, d: -s, e: -area.llx * s, f: area.ury * s },
             1 => Matrix { a: 0.0, b: s, c: s, d: 0.0, e: -area.lly * s, f: -area.llx * s },
             2 => Matrix { a: -s, b: 0.0, c: 0.0, d: s, e: area.urx * s, f: -area.lly * s },
             _ => Matrix { a: 0.0, b: -s, c: -s, d: 0.0, e: area.ury * s, f: area.urx * s },
         };
+        if options.rounding == Rounding::Nearest {
+            // The lower edge of the page is that of the picture.
+            view.f = height
+                + s * match turns {
+                    0 => area.lly,
+                    1 => -area.urx,
+                    2 => -area.ury,
+                    _ => area.llx,
+                };
+        }
         let guides = if options.guidelines { guides::of_page(doc, page) } else { Vec::new() };
         Ok(Self { width: width as u32, height: height as u32, view, dpi: scale * 72.0 / unit, turns, guides })
     }

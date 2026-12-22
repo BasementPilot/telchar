@@ -24,6 +24,12 @@ A page is one of a file, or a `PageBuilder` that was never written to a file: wr
 every key would be wasted time. Options are the size (dpi, scale, or fit into a frame), the page box, the background, and what a
 picture is for (below).
 
+**The size is rounded up, or to the nearest pixel** (`RenderOptions::rounding`). Up is the default: nothing is cut off, and the
+upper left corner of the page is that of the picture. Some other programs round to the nearest number. Pictures can only be
+compared with theirs if the size and the edges are the same, so `Rounding::Nearest` puts the lower left corner of the
+page on that of the picture: the scale stays, and content at whole units has sharp edges at 72 pixels per inch. Up to half a
+pixel at the right and the upper edge is lost or added.
+
 **Telchar finds what has changed.** A layout engine that had to report changed areas could forget one, and old pixels
 would stay. `Preview` always gets the whole page. It divides the picture into tiles of at least 16 pixels and calculates
 for each a hash of everything that is painted there, in its order: shapes, positions, colours, clipping paths, images.

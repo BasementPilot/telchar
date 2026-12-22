@@ -114,7 +114,9 @@ table on further pages. Scripts with rules of their own, such as Arabic,
 Devanagari and Khmer, and letters with accents that the font has to place are
 shown correctly by `draw_text`, too. Ligatures, small capitals and other features
 need [`shape_with`](crate::document::DocumentBuilder::shape_with), which also
-tells the places of the glyphs:
+tells the places of the glyphs. For an editor that has to know which glyph belongs
+to which part of the text, there is
+[`ShapedRun::left_to_right`](crate::fonts::ShapedRun::left_to_right):
 
 ```rust
 use telchar::document::{DocumentBuilder, PageBuilder, Rect};

@@ -109,6 +109,87 @@ pub struct ShapedRun {
     pub right_to_left: bool,
 }
 
+/// A glyph of a line, with its place and the text that it belongs to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShownGlyph<'r> {
+    /// The glyph.
+    pub glyph: u16,
+    /// How far it is to the right of the start of the run, in font units.
+    pub x: i32,
+    /// How far it is above the baseline.
+    pub y: i32,
+    /// How far the pen moves after it. The sum is the width of the run.
+    pub advance: i32,
+    /// Whether it is a mark on another glyph.
+    pub is_attached: bool,
+    /// The bytes of the text that its cluster stands for. All glyphs of a
+    /// cluster have the same: it is selected as a whole.
+    pub text: Range<usize>,
+    /// The characters that the glyph itself stands for
+    /// ([`Cluster::characters`]), which is nothing for some.
+    pub characters: &'r str,
+}
+
+impl ShapedRun {
+    /// The glyphs of horizontal text in the order in which they are shown,
+    /// from left to right, with their places.
+    ///
+    /// Clusters and the glyphs in them are in the order of the text. In a run
+    /// from right to left, both are turned around here, so that marks come
+    /// before their letter, as other shaping engines return them. Only the
+    /// clusters turned around would be wrong: marks have places relative to
+    /// the pen, which the letter moves.
+    ///
+    /// ```
+    /// use telchar_fonts::{Font, Shaping};
+    ///
+    /// let font = Font::parse(&include_bytes!("../../../tests/fixtures/fonts/TelcharTestMarks.ttf")[..])?;
+    /// // The letter shin with a vowel sign and a dot, and another shin.
+    /// let run = font.shape("\u{5E9}\u{5B8}\u{5C1}\u{5E9}", &Shaping::default())?;
+    /// let glyphs = run.left_to_right();
+    /// // The second letter is on the left.
+    /// assert_eq!((glyphs[0].x, glyphs[0].text.clone(), glyphs[0].characters), (0, 6..8, "\u{5E9}"));
+    /// // The marks have a cluster together, because the font wants them in
+    /// // another order than the text has.
+    /// assert_eq!([&glyphs[1], &glyphs[2]].map(|g| (g.text.clone(), g.characters)), [
+    ///     (2..6, "\u{5B8}"),
+    ///     (2..6, "\u{5C1}"),
+    /// ]);
+    /// assert_eq!((glyphs[3].x, glyphs[3].text.clone()), (glyphs[0].advance, 0..2));
+    /// # Ok::<(), telchar_syntax::Error>(())
+    /// ```
+    #[must_use]
+    pub fn left_to_right(&self) -> Vec<ShownGlyph<'_>> {
+        let mut glyphs: Vec<_> = self
+            .clusters
+            .iter()
+            .flat_map(|cluster| {
+                let characters = cluster.characters.iter().map(String::as_str).chain(std::iter::repeat(""));
+                cluster.glyphs.iter().zip(&cluster.placements).zip(characters).map(
+                    move |((&glyph, place), characters)| ShownGlyph {
+                        glyph,
+                        x: place.x,
+                        y: place.y,
+                        advance: place.advance,
+                        is_attached: place.is_attached,
+                        text: cluster.text.clone(),
+                        characters,
+                    },
+                )
+            })
+            .collect();
+        if self.right_to_left {
+            glyphs.reverse();
+        }
+        let mut pen = 0i32;
+        for glyph in &mut glyphs {
+            glyph.x = glyph.x.saturating_add(pen);
+            pen = pen.saturating_add(glyph.advance);
+        }
+        glyphs
+    }
+}
+
 const RIGHT_TO_LEFT: &[(u32, u32)] =
     &[(0x0590, 0x08FF), (0xFB1D, 0xFDFF), (0xFE70, 0xFEFC), (0x10800, 0x10FFF), (0x1E800, 0x1EFFF)];
 

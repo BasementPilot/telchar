@@ -59,6 +59,36 @@ fn marks_on_letters() {
 }
 
 #[test]
+fn glyphs_from_left_to_right() {
+    let font = marks();
+    // From left to right, the order is that of the text.
+    let run = font.shape("x\u{301}x", &Shaping::default()).unwrap();
+    let glyphs = run.left_to_right();
+    assert_eq!(glyphs.iter().map(|g| (g.x, g.y)).collect::<Vec<_>>(), [(0, 0), (100, 200), (500, 0)]);
+    assert_eq!(glyphs.iter().map(|g| g.text.clone()).collect::<Vec<_>>(), [0..1, 1..3, 3..4]);
+    assert_eq!(glyphs.iter().map(|g| g.is_attached).collect::<Vec<_>>(), [false, true, false]);
+    // From right to left, the glyphs within a cluster are turned around, too.
+    for text in ["\u{5E9}\u{5B8}\u{5C1}\u{5E9}", "\u{628}\u{651}\u{64E}\u{628}\u{650}", "\u{644}\u{64E}\u{627}\u{628}"]
+    {
+        let run = font.shape(text, &Shaping::default()).unwrap();
+        let mut glyphs = run.left_to_right();
+        assert_eq!(glyphs.iter().map(|g| g.advance).sum::<i32>(), placed(text).1, "{text}");
+        glyphs.reverse();
+        assert_eq!(glyphs.iter().map(|g| (g.x, g.y)).collect::<Vec<_>>(), placed(text).0, "{text}");
+        let in_text: Vec<u16> = run.clusters.iter().flat_map(|c| c.glyphs.clone()).collect();
+        assert_eq!(glyphs.iter().map(|g| g.glyph).collect::<Vec<_>>(), in_text, "{text}");
+        // Each byte of the text belongs to a glyph, and the ranges are in order.
+        let mut end = 0;
+        for glyph in &glyphs {
+            assert!(glyph.text.start <= end && glyph.text.end >= end, "{text}: {:?}", glyph.text);
+            end = glyph.text.end;
+        }
+        assert_eq!(end, text.len());
+    }
+    assert!(font.shape("", &Shaping::default()).unwrap().left_to_right().is_empty());
+}
+
+#[test]
 fn marks_on_marks() {
     // The second one is (10, 120) away from the first.
     assert_eq!(placed("x\u{301}\u{302}").0, [(0, 0), (100, 200), (110, 320)]);

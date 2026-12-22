@@ -28,7 +28,8 @@ text before `Tf` is an error, and so is character spacing, which would separate 
 is only written where the glyphs say something else. From right to left, the letter comes before its marks, as 14.8.2.5.3
 asks for. MuPDF reads most of these texts, PDFium changes the order of marks in scripts from right to left whatever the
 order in the file is (tested with eight ways of writing). All three can show a space or a new line at a raised
-mark, with or without `ActualText`. `Document::page_text` reads all.
+mark, with or without `ActualText`. `Document::page_text` reads all, with marks in the order of the font
+(`docs/glyph-map.md`).
 
 **Checked** with `tools/verify_shaping.py`: glyphs and places of HarfBuzz (in MuPDF) for the test fonts and about 30 fonts
 of Windows, with Arabic, Hebrew, Thai, Lao, Greek, Cyrillic and Latin words, before and after writing a file.

@@ -17,7 +17,8 @@ fn stream<'s>(dict: &str, data: &'s [u8]) -> Source<'s> {
 
 /// Graphics states and colour spaces that all the pages have.
 const RESOURCES: &str = "/ExtGState<</Off<</OP false/op false/OPM 0>>/On<</OP true/OPM 0>>/Non<</OP true/OPM 1>>\
-    /Stroke<</OP true/op false/OPM 1>>/Multiply<</BM/Multiply>>/Half<</ca 0.5/CA 0.5>>>>\
+    /Stroke<</OP true/op false/OPM 1>>/Multiply<</BM/Multiply>>/Half<</ca 0.5/CA 0.5>>\
+    /Normal<</ca 0.8>>/Difference<</BM/Difference/ca 0.8>>/Exclusion<</BM/Exclusion/ca 0.8>>>>\
     /ColorSpace<</Orange[/Separation/Orange/DeviceCMYK 5 0 R]/Cyan[/Separation/Cyan/DeviceCMYK 6 0 R]\
     /All[/Separation/All/DeviceCMYK 5 0 R]/None[/Separation/None/DeviceCMYK 5 0 R]\
     /Both[/DeviceN[/Cyan/Orange]/DeviceCMYK 7 0 R]/Lab[/Lab<</WhitePoint[0.9505 1 1.089]>>]>>";
@@ -152,6 +153,36 @@ fn transparency_and_overprinting() {
     // it keeps is in its result, and is multiplied with itself (11.7.4.3).
     assert_eq!(over("/Multiply gs /Non gs 0.5 0 0 0 k 0 0 20 10 re f"), [90, 0, 36, 0, 84]);
     assert_eq!(over("/Multiply gs 0.5 0 0 0 k 0 0 20 10 re f"), [90, 0, 20, 0, 60]);
+}
+
+#[test]
+fn spot_colours_in_modes_that_do_not_preserve_white() {
+    // Difference and Exclusion apply to process colours only, and spot colours
+    // have Normal instead (11.7.4.2). Otherwise 80 % of a spot colour that
+    // nothing uses would appear where process colours are painted.
+    let spot = " /Orange cs 1 scn 15 0 5 10 re f";
+    for mode in ["Normal", "Difference", "Exclusion"] {
+        let field = |content: &str| format!("q /{mode} gs {content} 0 0 10 10 re f Q{spot}");
+        let inks = separate("", &field("0 1 0 0 k"), &[]);
+        assert_eq!([5, 12, 17].map(|x| tints(&inks, x)[4]), [0, 0, 100], "{mode}");
+        assert_eq!(tints(&inks, 5)[1], 80, "{mode}");
+        // On paper that is painted white, the mode has a colour to work with:
+        // Difference of white and white would be all of the ink.
+        let inks = separate("", &format!("0 0 0 0 k 0 0 20 10 re f {}", field("0 1 0 0 k")), &[]);
+        assert_eq!([5, 12, 17].map(|x| tints(&inks, x)[4]), [0, 0, 100], "{mode} on white");
+        // The process colours do have the mode.
+        let expected = if mode == "Normal" { [0, 80, 0, 0, 0] } else { [80, 0, 80, 80, 0] };
+        assert_eq!(tints(&inks, 5), expected, "{mode} on white");
+        // The same in a group.
+        let group = "/Subtype/Form/BBox[0 0 20 10]/Group<</S/Transparency/I true/CS/DeviceCMYK>>";
+        let form = [stream(&format!("{group}/Resources<<{RESOURCES}>>"), b"0 1 0 0 k 0 0 10 10 re f")];
+        let inks = separate("/XObject<</G 8 0 R>>", &format!("q /{mode} gs /G Do Q{spot}"), &form);
+        assert_eq!([5, 12, 17].map(|x| tints(&inks, x)[4]), [0, 0, 100], "{mode} in a group");
+        // The spot colour itself replaces 80 % of what is there.
+        let below = "/Orange cs 0.5 scn 0 0 10 10 re f ";
+        let inks = separate("", &format!("{below}{}", field("/Orange cs 1 scn")), &[]);
+        assert_eq!(tints(&inks, 5)[4], 90, "{mode}");
+    }
 }
 
 #[test]

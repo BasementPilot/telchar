@@ -9,7 +9,7 @@ use telchar_document::{
 use telchar_file::{FileWriter, TrailerInfo, Version};
 use telchar_fonts::{Font, Segment};
 use telchar_images::{PngColor, encode_png};
-use telchar_render::{RenderFont, RenderOptions, Rendering, Size, render_page, render_unwritten};
+use telchar_render::{RenderFont, RenderOptions, Rendering, Rounding, Size, render_page, render_unwritten};
 use telchar_syntax::{ErrorKind, IndirectBody, Object, ObjectId, Stream, parse_object};
 
 const INTER: &[u8] = include_bytes!("../../../tests/fixtures/fonts/Inter-Regular.ttf");
@@ -85,6 +85,49 @@ fn sizes() {
     // 1 unit is 1/36 inch (Table 31).
     let large = drawn(&file("/UserUnit 2", b"", &[]), &RenderOptions { size: Size::Dpi(72.0), ..plain() });
     assert_eq!((large.width, large.height, large.dpi), (40, 20, 72.0));
+}
+
+#[test]
+fn rounding_to_the_nearest_pixel() {
+    // A page of 20.25 x 10.25 units that does not begin at 0, with a black
+    // rectangle of 10 x 10 in its lower left corner.
+    let picture = |corner: (f64, f64), more: (f64, f64), rotate: i32, rounding| {
+        let mut page = PageBuilder::new(Rect::new(corner.0, corner.1, corner.0 + more.0, corner.1 + more.1));
+        page.content().rect(corner.0, corner.1, 10.0, 10.0).fill(FillRule::NonZero);
+        let options = RenderOptions { rotate, rounding, ..plain() };
+        render_unwritten(&DocumentBuilder::new(), &page, &options).unwrap()
+    };
+    let black = |picture: &Rendering| {
+        let pixels = picture.pixels.as_chunks::<4>().0;
+        let other = pixels.iter().filter(|p| **p != BLACK && **p != WHITE).count();
+        (picture.width, picture.height, pixels.iter().filter(|p| **p == BLACK).count(), other)
+    };
+    for corner in [(0.0, 0.0), (3.0, -7.0)] {
+        let nearest = picture(corner, (20.25, 10.25), 0, Rounding::Nearest);
+        assert_eq!(black(&nearest), (20, 10, 100, 0), "{corner:?}");
+        assert_eq!([nearest.pixel(0, 9), nearest.pixel(9, 0), nearest.pixel(10, 5)], [BLACK, BLACK, WHITE]);
+        // Upwards, the rectangle has parts of two rows.
+        assert_eq!(black(&picture(corner, (20.25, 10.25), 0, Rounding::Up)), (21, 11, 90, 20));
+    }
+    // From a half on, there is another pixel.
+    let more = picture((0.0, 0.0), (20.5, 10.75), 0, Rounding::Nearest);
+    assert_eq!(black(&more), (21, 11, 100, 0));
+    assert_eq!([more.pixel(0, 10), more.pixel(0, 0)], [BLACK, WHITE]);
+    // The corner of the picture counts, however the page is turned: turned by
+    // 270 degrees, the rectangle is in the lower right one.
+    let at = |rotate| picture((0.0, 0.0), (20.25, 10.0), rotate, Rounding::Nearest);
+    assert_eq!(black(&at(270)), (10, 20, 100, 0));
+    assert_eq!([at(270).pixel(9, 19), at(270).pixel(9, 9)], [BLACK, WHITE]);
+    assert_eq!((at(90).width, at(90).height), (10, 20));
+    assert_eq!([at(90).pixel(5, 5), at(90).pixel(5, 11)], [BLACK, WHITE]);
+    assert_eq!((at(180).width, at(180).height), (20, 10));
+    assert_eq!([at(180).pixel(15, 5), at(180).pixel(8, 5)], [BLACK, WHITE]);
+    // Sizes that are whole are the same in both ways, and there is always a
+    // pixel.
+    let both = [Rounding::Up, Rounding::Nearest].map(|rounding| picture((0.0, 0.0), (20.0, 10.0), 0, rounding));
+    assert_eq!(both[0], both[1]);
+    let tiny = picture((0.0, 0.0), (0.25, 0.25), 0, Rounding::Nearest);
+    assert_eq!((tiny.width, tiny.height), (1, 1));
 }
 
 #[test]

@@ -11,6 +11,11 @@ What users of Telchar notice. The format is that of
 
 - `Document::for_thread` gives a copy of an opened document that other threads
   can use, also of encrypted documents, without the password or the file again.
+- `RenderOptions::rounding`: with `Rounding::Nearest`, the size of a picture is
+  rounded to the nearest pixel instead of up, with the same scale.
+- `ShapedRun::left_to_right` gives the glyphs of a run in the order in which they
+  are shown, with their places and the bytes of the text that they belong to; see
+  `docs/glyph-map.md` and the example `glyph_map`.
 
 ### Changed
 

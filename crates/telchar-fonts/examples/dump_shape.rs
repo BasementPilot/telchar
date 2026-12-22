@@ -18,21 +18,9 @@ fn main() {
     for line in std::fs::read_to_string(&args[2]).unwrap().lines() {
         match font.shape(line, &Shaping::default()) {
             Ok(run) => {
-                let mut glyphs: Vec<_> = run
-                    .clusters
-                    .iter()
-                    .flat_map(|c| c.glyphs.iter().copied().zip(c.placements.iter().copied()))
-                    .collect();
-                if run.right_to_left {
-                    glyphs.reverse();
-                }
-                let mut pen = 0;
-                let mut place = |(glyph, at): &(u16, telchar_fonts::Placement)| {
-                    let text = format!("{glyph},{},{}", pen + at.x, at.y);
-                    pen += at.advance;
-                    text
-                };
-                println!("{}", glyphs.iter().map(&mut place).collect::<Vec<_>>().join(" "));
+                let glyphs = run.left_to_right();
+                let places = glyphs.iter().map(|g| format!("{},{},{}", g.glyph, g.x, g.y));
+                println!("{}", places.collect::<Vec<_>>().join(" "));
             }
             Err(error) => println!("error: {error}"),
         }
