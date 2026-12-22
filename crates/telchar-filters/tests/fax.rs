@@ -130,6 +130,11 @@ fn errors_of_data() {
     assert!(encode_ccitt(&[0; 3], &CcittParams::group4(16, 0)).is_err());
     assert!(encode_ccitt(&[0; 4], &CcittParams::group4(16, 3)).is_err());
     assert!(encode_ccitt(&[0; 4], &CcittParams::group4(0, 0)).is_err());
+    // Lines without pixels would need no data and never end.
+    for k in [-1, 0, 4] {
+        let error = decode_ccitt(&[0x55; 10], &CcittParams { k, columns: 0, ..CcittParams::default() }, LIMIT);
+        assert!(error.unwrap_err().message.contains("Columns"));
+    }
 }
 
 #[test]
@@ -159,6 +164,9 @@ fn parameters_of_streams() {
         decode_stream(&Stream::new(dict, bits("1 1")), &DecodeLimits::default())
     };
     assert_eq!(decode(CcittParams::group4(8, 2).to_dict()).unwrap(), [0xFF; 2]);
+    // Group 4 data have no end-of-line patterns, so they cannot be promised.
+    let with = |k: i32| CcittParams { k, end_of_line: true, ..CcittParams::default() }.to_dict();
+    assert_eq!((with(-1).get("EndOfLine"), with(0).get("EndOfLine")), (None, Some(&true.into())));
     let group4 = Dictionary::new().with("K", -7).with("Columns", 16).with("Rows", 2).with("EndOfBlock", false);
     assert_eq!(decode(group4.clone()).unwrap(), [0xFF; 4]);
     for (key, value) in [

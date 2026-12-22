@@ -9,7 +9,7 @@ use crate::button::NewButton;
 use crate::content::{ContentBuilder, Operation, parse_content};
 use crate::decode::decode_with;
 use crate::field_font::{TextFont, check_program, read_field_font};
-use crate::fields::{FormField, form};
+use crate::fields::{FormField, form, is_missing};
 use crate::form::{ChoiceKind, ChoiceOption, FieldSelection, check_text, choice_value, flags};
 use crate::geometry::Rect;
 use crate::reader::Document;
@@ -20,6 +20,7 @@ use crate::structure::err;
 use crate::text::base_font_name;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use telchar_file::{Access, IncrementalUpdate, PdfFile, Random};
 use telchar_filters::flate_stream;
 use telchar_fonts::Font;
@@ -141,7 +142,8 @@ pub struct FieldInfo {
 
 /// Looks up an attribute that fields inherit (12.7.4.1).
 pub(crate) fn inherited(file: &PdfFile<'_>, dict: &Dictionary, key: &str) -> Result<Option<Object>> {
-    let mut dict = dict.clone();
+    let mut node: Rc<Dictionary>;
+    let mut dict = dict;
     for _ in 0..MAX_DEPTH {
         if let Some(value) = dict.get(key) {
             // References to streams stay references.
@@ -151,7 +153,8 @@ pub(crate) fn inherited(file: &PdfFile<'_>, dict: &Dictionary, key: &str) -> Res
             }
         }
         let Some(parent) = dict.get_reference("Parent") else { return Ok(None) };
-        dict = file.get_dictionary(parent)?;
+        node = file.get_node(parent)?;
+        dict = &node;
     }
     Err(Error::new(ErrorKind::LimitExceeded, "the field tree is too deep"))
 }
@@ -211,6 +214,9 @@ pub(crate) fn button_options(file: &PdfFile<'_>, field: &FormField) -> Result<Ve
     };
     let mut options = Vec::new();
     for (i, &widget) in order.iter().enumerate() {
+        if is_missing(file, widget)? {
+            continue;
+        }
         for state in on_states(file, &file.get_dictionary(widget)?)? {
             let text = match names.get(i) {
                 Some(name) => text_of(file, name)?,
@@ -824,7 +830,7 @@ impl<'d, 'a> FormFiller<'d, 'a> {
         let (id, dict) = (self.fields[index].id, self.fields[index].dict.clone());
         let inherits = dict
             .get_reference("Parent")
-            .and_then(|parent| self.document.file().get_dictionary(parent).ok())
+            .and_then(|parent| self.document.file().get_node(parent).ok())
             .is_some_and(|parent| matches!(inherited(self.document.file(), &parent, "V"), Ok(Some(_))));
         let dict = self.changed.entry(id).or_insert(dict);
         if change.value != Object::Null {

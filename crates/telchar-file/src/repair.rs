@@ -5,7 +5,7 @@
 //! works with something that was put together again (ADR 0002).
 
 use crate::header::{Version, parse_header, write_header};
-use crate::reader::{PdfFile, SectionKind};
+use crate::reader::{PdfFile, Section, SectionKind};
 use crate::security::Credential;
 use crate::xref::{XrefEntry, XrefSection, write_xref_section, write_xref_stream_data};
 use std::collections::{BTreeMap, BTreeSet};
@@ -138,6 +138,8 @@ impl Repair {
                             return Ok(Repaired { pdf: self.bytes, notes: self.notes });
                         }
                         self.notes.push(format!("objects that cannot be read: {}", list(&lost)));
+                        // The offsets that can be read count from there.
+                        self.base = file.header().base;
                         Some((entries, lost, file.xref().clone(), file.trailer().clone()))
                     }
                     Ok(_) => {
@@ -155,10 +157,12 @@ impl Repair {
                 None
             }
         };
-        self.find_header();
+        if known.is_none() {
+            self.find_header();
+        }
         let mut candidates = candidates(&self.bytes);
         candidates.retain(|c| c.at >= self.base);
-        let (found, mut trailers) = self.scan(&candidates);
+        let (found, mut trailers, broken) = self.scan(&candidates);
         let mut objects: BTreeMap<u32, Found> = BTreeMap::new();
         for object in found {
             objects.insert(object.id.number, object);
@@ -186,6 +190,7 @@ impl Repair {
             if !missing.is_empty() {
                 self.notes.push(format!("objects that are lost: {}", list(&missing)));
             }
+            keep_free(&mut entries, &missing);
             return self.finish(entries, &trailer);
         }
 
@@ -208,8 +213,12 @@ impl Repair {
         };
         let containers = of_type(&objects, "ObjStm");
         let mut catalogs = of_type(&objects, "Catalog");
-        let mut trees: Vec<ObjectId> =
-            objects.values().filter(|o| o.dictionary().is_some_and(is_tree)).map(|o| o.id).collect();
+        // A damaged node can look like a stream; it does not lead to pages.
+        let mut trees: Vec<ObjectId> = objects
+            .values()
+            .filter(|o| !matches!(o.body, FoundBody::Stream(..)) && o.dictionary().is_some_and(is_tree))
+            .map(|o| o.id)
+            .collect();
 
         let mut trailer = Dictionary::new();
         for name in ["Info", "ID", "Encrypt", "Root"] {
@@ -244,6 +253,14 @@ impl Repair {
 
         let rough = self.draft(&entries, &trailer)?;
         let file = open(&rough, key)?;
+        let lost = readable(&file).1;
+        if !lost.is_empty() {
+            self.notes.push(format!("objects that are lost: {}", list(&lost)));
+            lost.iter().for_each(|number| {
+                entries.remove(number);
+            });
+        }
+        keep_free(&mut entries, &[lost, broken].concat());
         let has_pages = |id: &ObjectId| {
             let root = file.get_dictionary(*id);
             let pages = root.and_then(|root| file.resolve(root.get("Pages").unwrap_or(&Object::Null)));
@@ -306,7 +323,8 @@ impl Repair {
 
     /// The objects and trailers in the order of the file. Each byte is read
     /// only a few times, whatever the file contains.
-    fn scan(&mut self, candidates: &[Candidate]) -> (Vec<Found>, Vec<(usize, Dictionary)>) {
+    /// Also the numbers of objects that cannot be read.
+    fn scan(&mut self, candidates: &[Candidate]) -> (Vec<Found>, Vec<(usize, Dictionary)>, Vec<u32>) {
         let input = &self.bytes[..];
         let ends = (positions(input, b"endstream"), positions(input, b"endobj"));
         let integers: BTreeMap<ObjectId, i64> = candidates.iter().filter_map(|c| integer_at(input, c)).collect();
@@ -348,7 +366,7 @@ impl Repair {
                 trailers.push((at, dict));
             }
         }
-        (found, trailers)
+        (found, trailers, broken)
     }
 
     /// The entries of objects: where they are, or of a better copy at the end.
@@ -408,14 +426,16 @@ impl Repair {
     fn finish(mut self, mut entries: XrefSection, from: &Dictionary) -> Result<Repaired> {
         let last = entries.keys().next_back().copied().unwrap_or(0);
         let in_stream = entries.values().any(|e| matches!(e, XrefEntry::Compressed { .. } | XrefEntry::Null { .. }));
-        let number = last.checked_add(1).ok_or_else(|| Error::new(ErrorKind::LimitExceeded, "too many objects"))?;
+        // That of the new cross-reference stream.
+        let number = last.checked_add(1).or_else(|| (1..last).rev().find(|n| !entries.contains_key(n)));
+        let number = number.ok_or_else(|| Error::new(ErrorKind::LimitExceeded, "too many objects"))?;
         // Numbers without an object are free (7.5.4), unless a wrong number
         // makes them too many.
         entries.remove(&0);
         let mut free = Vec::new();
         if u64::from(last) <= entries.len() as u64 * 16 + 10_000 {
             entries.retain(|_, e| !matches!(e, XrefEntry::Free { .. }));
-            free = (1..last).filter(|n| !entries.contains_key(n)).collect();
+            free = (1..=last).filter(|n| !entries.contains_key(n)).collect();
         }
         for (i, &n) in std::iter::once(&0).chain(&free).enumerate() {
             let next = free.get(i).copied().map_or(0, u64::from);
@@ -423,7 +443,7 @@ impl Repair {
             entries.insert(n, XrefEntry::Free { next, generation });
         }
 
-        let mut trailer = Dictionary::new().with("Size", i64::from(number) + i64::from(in_stream));
+        let mut trailer = Dictionary::new().with("Size", i64::from(last.max(if in_stream { number } else { 0 })) + 1);
         for name in ["Root", "Info", "ID", "Encrypt"] {
             if let Some(value) = from.get(name) {
                 trailer.insert(Name::from_static(name), value.clone());
@@ -464,6 +484,16 @@ fn open<'a>(bytes: &'a [u8], key: &mut Key<'_>) -> Result<PdfFile<'a>> {
     Ok(file)
 }
 
+/// Marks the numbers of lost objects as free. Otherwise a new object could get
+/// one of them, and what refers to the lost object would lead to it.
+fn keep_free(entries: &mut XrefSection, lost: &[u32]) {
+    // A number can be damaged, too; a very large one would make the file odd.
+    let greatest = entries.keys().next_back().copied().unwrap_or(0).saturating_add(10_000).min(u32::MAX - 1);
+    for &number in lost.iter().filter(|&&n| n <= greatest) {
+        entries.entry(number).or_insert(XrefEntry::Free { next: 0, generation: MAX_GENERATION });
+    }
+}
+
 /// Whether this is the root of a page tree.
 fn is_tree(dict: &Dictionary) -> bool {
     dict.has_type("Pages") && !dict.contains_key("Parent")
@@ -481,12 +511,12 @@ fn readable(file: &PdfFile<'_>) -> (XrefSection, Vec<u32>) {
             lost.push(id.number);
         }
     }
-    // The old cross-reference streams are of no use any more.
-    for section in file.sections() {
-        if let SectionKind::Stream(id) = section.kind {
-            entries.remove(&id.number);
-        }
-    }
+    // The old cross-reference streams are of no use any more. Their numbers
+    // are not reliable: if the offsets are too large by one byte, that of
+    // `31 0 obj` leads to `1 0 obj`.
+    let is_stream = |s: &&Section| matches!(s.kind, SectionKind::Stream(_));
+    let streams: BTreeSet<u64> = file.sections().iter().filter(is_stream).map(|s| s.offset).collect();
+    entries.retain(|_, e| !matches!(e, XrefEntry::InUse { offset, .. } if streams.contains(offset)));
     (entries, lost)
 }
 

@@ -79,3 +79,27 @@ fn licences_and_damage() {
         let _ = subset_embedded(&[(&damaged, &wanted)], GlyphLookup::CodesAndNames);
     }
 }
+
+/// Damaged programs can name the same subtable of `cmap` thousands of times.
+#[test]
+fn repeated_character_tables_do_not_take_long() {
+    let mut program = data("TelcharTestMarks.ttf");
+    let record = (0..).map(|i| 12 + 16 * i).find(|&at| &program[at..at + 4] == b"cmap").unwrap();
+    let count = u16::MAX;
+    let start = 4 + 8 * u32::from(count);
+    let mut cmap = [&[0, 0][..], &count.to_be_bytes()].concat();
+    for _ in 0..count {
+        cmap.extend([0, 3, 0, 1]);
+        cmap.extend(start.to_be_bytes());
+    }
+    // One group of format 12 for all characters.
+    cmap.extend([0, 12, 0, 0]);
+    cmap.extend([28, 0, 1, 0, 0x10_FFFF, 1].iter().flat_map(|v: &u32| v.to_be_bytes()));
+    let at = program.len() as u32;
+    program[record + 8..record + 12].copy_from_slice(&at.to_be_bytes());
+    program[record + 12..record + 16].copy_from_slice(&(cmap.len() as u32).to_be_bytes());
+    program.extend(cmap);
+    let started = std::time::Instant::now();
+    subset_embedded(&[(&program, &BTreeSet::from([1]))], GlyphLookup::Codes).unwrap().unwrap();
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+}

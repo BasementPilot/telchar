@@ -429,6 +429,72 @@ fn work_is_limited() {
     assert_eq!(clauses(&picture), ["10.7"]);
 }
 
+/// What takes long although it paints few pixels counts as well.
+#[test]
+fn work_that_paints_little_is_limited() {
+    let limited = |bytes: &[u8]| {
+        let options = RenderOptions { max_work: 100_000, ..plain() };
+        assert_eq!(clauses(&drawn(bytes, &RenderOptions::default())), [""; 0]);
+        assert_eq!(clauses(&drawn(bytes, &options)), ["10.7"]);
+    };
+    // Lines back and forth, which are edges of one area or clipping path.
+    let zigzag = "0 0 m ".to_owned() + &"20 10 l 1 0 l ".repeat(2000);
+    limited(&file("", format!("{zigzag} f").as_bytes(), &[]));
+    limited(&file("", format!("{zigzag} S").as_bytes(), &[]));
+    limited(&file("", format!("{zigzag} W n 0 0 20 10 re f").as_bytes(), &[]));
+    // Triangles in one mesh, and patches.
+    let resources = "/Resources<</Shading<</S 5 0 R>>>>";
+    let mesh = |kind: u8| {
+        format!(
+            "<</ShadingType {kind}/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 8/ColorSpace/DeviceGray\
+             /Decode[0 25.5 0 25.5 0 1]>>"
+        )
+    };
+    let triangles = [0, 0, 0, 0, 0, 200, 0, 9, 0, 0, 100, 99].repeat(2000);
+    limited(&file(resources, b"/S sh", &[(&mesh(4), Some(&triangles))]));
+    let boundary = [0, 0, 0, 30, 0, 60, 0, 100, 60, 100, 130, 100, 200, 100, 200, 60, 200, 30, 200, 0, 130, 0, 60, 0];
+    let patches = [&[0][..], &boundary, &[0, 50, 100, 150]].concat().repeat(500);
+    limited(&file(resources, b"/S sh", &[(&mesh(6), Some(&patches))]));
+}
+
+/// The last thing on a page can be the one that is not complete.
+#[test]
+fn work_that_ends_in_a_group_is_reported() {
+    let group = "<</Subtype/Form/BBox[0 0 20 10]/Group<</S/Transparency/K true>>>>";
+    let data = "0 0 20 10 re f ".repeat(50);
+    let page = "/Resources<</XObject<</F 5 0 R>>/ExtGState<</G<</ca .5>>>>>>";
+    let bytes = file(page, b"/G gs /F Do", &[(group, Some(data.as_bytes()))]);
+    let picture = drawn(&bytes, &RenderOptions { max_work: 1000, ..plain() });
+    assert_eq!(clauses(&picture), ["10.7"]);
+}
+
+/// Small files can say very much: here, each part would take gigabytes or
+/// hours.
+#[test]
+fn content_that_is_used_very_often_is_limited() {
+    let font = "/Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>";
+    let has = |picture: &Rendering, what: &str| picture.warnings.iter().any(|w| w.message.contains(what));
+    // A long string.
+    let picture = content(font, &format!("BT /F 1 Tf ({}) Tj ET", "a".repeat(3_000_000)));
+    assert!(has(&picture, "too many glyphs"), "{:?}", picture.warnings);
+    // Transparent glyphs below each other, which are compared.
+    let column = "(a) Tj 0 -2 Td ".repeat(300_000);
+    let state = "/ExtGState<</G<</ca .5>>>>";
+    let picture = content(&format!("{font}{state}"), &format!("/G gs BT /F 1 Tf {column} ET"));
+    assert_eq!(clauses(&picture), ["9.9"]);
+    // A long form.
+    let spaces = " ".repeat(50_000_000);
+    let form = [("<</Subtype/Form/BBox[0 0 9 9]>>", Some(spaces.as_bytes()))];
+    let picture = drawn(&file("/Resources<</XObject<</F 5 0 R>>>>", "/F Do ".repeat(30).as_bytes(), &form), &plain());
+    assert!(has(&picture, "too much content"), "{:?}", picture.warnings);
+    // Soft masks at other places.
+    let group = [("<</Subtype/Form/BBox[0 0 9 9]/Group<</S/Transparency>>>>", Some(&b"0 0 5 5 re f"[..]))];
+    let masks = "1 0 0 1 .001 0 cm /G gs ".repeat(60_000);
+    let page = "/Resources<</ExtGState<</G<</SMask<</S/Alpha/G 5 0 R>>>>>>>>";
+    let picture = drawn(&file(page, masks.as_bytes(), &group), &plain());
+    assert!(has(&picture, "too many operations"), "{:?}", picture.warnings);
+}
+
 /// A page shows what comes before an error in its data, like in other
 /// programs.
 #[test]
@@ -459,4 +525,38 @@ fn damaged_data_are_shown_as_far_as_possible() {
     let picture = drawn(&bytes, &plain());
     assert_eq!([picture.pixel(0, 0), picture.pixel(19, 9)], [WHITE, BLACK]);
     assert!(picture.warnings[0].message.contains("the data of an image are damaged"), "{:?}", picture.warnings);
+}
+
+#[test]
+fn text_that_clips_without_its_font() {
+    let resources = "/Resources<</Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>>>";
+    for mode in [4, 7] {
+        let content = format!("BT {mode} Tr /F 10 Tf 5 1 Td (n) Tj ET 1 0 0 rg 0 0 20 10 re f");
+        let picture = drawn(&file(resources, content.as_bytes(), &[]), &plain());
+        assert_eq!([picture.pixel(7, 6), picture.pixel(2, 6), picture.pixel(15, 6)], [RED, WHITE, WHITE], "{mode}");
+    }
+}
+
+#[test]
+fn enormous_images_without_data() {
+    for size in ["/Width 2147483647/Height 2", "/Width 1/Height 2147483647", "/Width 60000/Height 60000"] {
+        let image = format!("<</Subtype/Image {size}/BitsPerComponent 1/ColorSpace/DeviceGray>>");
+        let page = "/Resources<</XObject<</X 5 0 R>>>>";
+        let bytes = file(page, b"20 0 0 10 0 0 cm /X Do", &[(&image, Some(b"ab"))]);
+        assert_eq!(drawn(&bytes, &plain()).warnings.len(), 1, "{size}");
+    }
+}
+
+#[test]
+fn programs_that_are_undefined_at_some_places() {
+    // The quotient is 1, except at 0. No ink is white.
+    let shading =
+        "/Resources<</Shading<</S<</ShadingType 1/ColorSpace/DeviceGray/Matrix[20 0 0 20 0 0]/Function 5 0 R>>>>>>";
+    let quotient = ("<</FunctionType 4/Domain[0 1 0 1]/Range[0 1]>>", Some(&b"{pop dup div}"[..]));
+    let picture = drawn(&file(shading, b"0 g 0 0 20 10 re f /S sh", &[quotient]), &plain());
+    assert_eq!((picture.pixel(5, 5), picture.warnings.len()), (WHITE, 0));
+    let ink = "/Resources<</ColorSpace<</C[/Separation/Ink/DeviceGray 5 0 R]>>>>";
+    let tint = ("<</FunctionType 4/Domain[0 1]/Range[0 1]>>", Some(&b"{dup dup div exch sub}"[..]));
+    let picture = drawn(&file(ink, b"0 g 0 0 20 10 re f /C cs 0 scn 0 0 20 10 re f", &[tint]), &plain());
+    assert_eq!((picture.pixel(5, 5), picture.warnings.len()), (WHITE, 0));
 }

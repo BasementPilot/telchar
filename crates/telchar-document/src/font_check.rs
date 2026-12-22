@@ -70,14 +70,18 @@ pub(crate) struct Use {
     /// Whether a glyph is visible or clips, that is, not only text rendering
     /// mode 3 is used (9.3.6).
     pub(crate) rendered: bool,
-    /// The strings, up to a limit, and whether they are visible or clip.
+    /// The number of bytes of all codes; `None` if they can have different
+    /// lengths.
+    code_length: Option<usize>,
+    /// The codes, or the strings if the codes can have different lengths, up
+    /// to a limit, and whether they are visible or clip.
     strings: BTreeMap<Vec<u8>, bool>,
     /// Whether there were more strings than the limit.
     pub(crate) is_incomplete: bool,
 }
 
 /// Upper bound on the different strings kept for each font.
-const MAX_STRINGS: usize = 100_000;
+const MAX_STRINGS: usize = 1_000_000;
 
 /// The fonts that content shows text with.
 #[derive(Default)]
@@ -94,7 +98,14 @@ impl Uses {
             None => self.list.iter().position(|u| u.id.is_none() && u.dict == *dict),
         };
         let index = known.unwrap_or_else(|| {
-            self.list.push(Use { id, dict: dict.clone(), ..Use::default() });
+            let code_length = match dict.get_name("Subtype").map(Name::as_bytes) {
+                Some(b"Type0") => dict
+                    .get_name("Encoding")
+                    .is_some_and(|name| *name == "Identity-H" || *name == "Identity-V")
+                    .then_some(2),
+                _ => Some(1),
+            };
+            self.list.push(Use { id, dict: dict.clone(), code_length, ..Use::default() });
             self.list.len() - 1
         });
         if let Some(id) = id {
@@ -107,12 +118,16 @@ impl Uses {
                 continue;
             }
             entry.rendered |= rendered;
-            if let Some(visible) = entry.strings.get_mut(s.as_bytes()) {
-                *visible |= rendered;
-            } else if entry.strings.len() < MAX_STRINGS {
-                entry.strings.insert(s.as_bytes().to_vec(), rendered);
-            } else {
-                entry.is_incomplete = true;
+            // Where all codes have the same length, there are few of them, so
+            // that none is missing in long documents.
+            for part in s.as_bytes().chunks(entry.code_length.unwrap_or(usize::MAX)) {
+                if let Some(visible) = entry.strings.get_mut(part) {
+                    *visible |= rendered;
+                } else if entry.strings.len() < MAX_STRINGS {
+                    entry.strings.insert(part.to_vec(), rendered);
+                } else {
+                    entry.is_incomplete = true;
+                }
             }
         }
     }
@@ -208,11 +223,14 @@ impl Document<'_> {
         if used.rendered && !embedded {
             push(FontRule::Embedding, format!("{label} is used for rendering and shall be embedded"));
         }
+        let glyph_map = reader.get(&cid_font, "CIDToGIDMap")?;
         if embedded
             && cid_font.get_name("Subtype").is_some_and(|s| *s == "CIDFontType2")
-            && reader.get(&cid_font, "CIDToGIDMap")? == Object::Null
+            && glyph_map.as_reference().is_none()
+            && glyph_map.as_name().is_none_or(|n| *n != "Identity")
         {
-            push(FontRule::CidToGidMap, format!("the CIDFont of {label} shall have a CIDToGIDMap"));
+            let what = "shall have a CIDToGIDMap that is a stream or Identity";
+            push(FontRule::CidToGidMap, format!("the CIDFont of {label} {what}"));
         }
         let encoding = reader.get(reader.dict, "Encoding")?;
         if encoding.as_name().is_some_and(|n| !is_predefined(n)) {
@@ -273,6 +291,7 @@ impl Document<'_> {
         let has_program = matches!(kind, Some(b"Type0" | b"Type1" | b"MMType1" | b"TrueType"));
         let program = has_program.then(|| FontProgram::read(self, reader)).transpose()?;
         let notdef = if composite { BTreeSet::new() } else { codes_of_notdef(reader)? };
+        let without_procedure = if kind == Some(b"Type3") { codes_without_procedure(reader)? } else { BTreeSet::new() };
         let mut codes: BTreeMap<&[u8], Shown> = BTreeMap::new();
         for (string, &rendered) in &used.strings {
             let mut rest = string.as_slice();
@@ -284,7 +303,11 @@ impl Document<'_> {
                 let new = || Shown {
                     cid,
                     rendered: false,
-                    glyph: program.as_ref().map_or(Selected::Unknown, |p| p.select(code, cid)),
+                    glyph: match &program {
+                        Some(program) => program.select(code, cid),
+                        None if code.first().is_some_and(|c| without_procedure.contains(c)) => Selected::Missing,
+                        None => Selected::Unknown,
+                    },
                     is_not_defined: code.first().is_some_and(|c| notdef.contains(c)),
                 };
                 codes.entry(code).or_insert_with(new).rendered |= rendered;
@@ -556,7 +579,8 @@ fn needs_unicode(
     if kind == Some(b"Type0") {
         let info = reader.dictionary(&reader.cid_font()?, "CIDSystemInfo")?;
         let Object::String(ordering) = reader.get(&info, "Ordering")? else { return Ok(true) };
-        return Ok(![&b"GB1"[..], b"CNS1", b"Japan1", b"KR"].contains(&ordering.as_bytes()));
+        // Korea1 is deprecated in PDF 2.0, but still named there (9.10.2).
+        return Ok(![&b"GB1"[..], b"CNS1", b"Japan1", b"Korea1", b"KR"].contains(&ordering.as_bytes()));
     }
     let encoding = reader.get(reader.dict, "Encoding")?;
     if matches!(
@@ -585,6 +609,18 @@ fn codes_of_notdef(reader: &FontReader<'_, '_>) -> Result<BTreeSet<u8>> {
     Ok(differences(reader)?.into_iter().filter(|(_, name)| name == ".notdef").map(|(code, _)| code).collect())
 }
 
+/// The codes of a Type 3 font without a glyph, or with one that has no
+/// procedure (9.6.4).
+fn codes_without_procedure(reader: &FontReader<'_, '_>) -> Result<BTreeSet<u8>> {
+    let procedures = reader.dictionary(reader.dict, "CharProcs")?;
+    let encoding = reader.get(reader.dict, "Encoding")?;
+    // An encoding that the font is based on has names for other codes.
+    let is_complete = encoding.as_dictionary().is_some_and(|d| !d.contains_key("BaseEncoding"));
+    let names = differences(reader)?;
+    let is_missing = |code: &u8| names.get(code).map_or(is_complete, |name| !procedures.contains_key(name));
+    Ok((0..=255).filter(is_missing).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -604,5 +640,19 @@ mod tests {
         let (mode, base) = cmap_content(b"/Base-H usecmap begincmap /WMode 1 def /CMapName /X def");
         assert_eq!((mode, base), (Some(1), Some(Name::new("Base-H").unwrap())));
         assert_eq!(cmap_content(b"<< 1"), (None, None));
+    }
+
+    /// Long documents in Chinese or Japanese have more lines than this.
+    #[test]
+    fn fonts_that_show_many_strings() {
+        let font =
+            Dictionary::new().with("Subtype", Object::name("Type0")).with("Encoding", Object::name("UniGB-UTF16-H"));
+        let id = Some(ObjectId { number: 1, generation: 0 });
+        let mut uses = Uses::default();
+        for i in 0..150_000 {
+            let line = telchar_syntax::PdfString::literal(format!("{i:06}").into_bytes());
+            uses.add(id, &font, true, &[line.into()]);
+        }
+        assert!(!uses.list[0].is_incomplete);
     }
 }

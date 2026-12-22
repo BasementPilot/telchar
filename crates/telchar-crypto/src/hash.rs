@@ -118,8 +118,9 @@ impl Hash {
         }
     }
 
-    /// Length of the blocks that HMAC uses.
-    const fn block(self) -> usize {
+    /// Length of the blocks that HMAC and the key derivation of PKCS #12 use.
+    #[must_use]
+    pub const fn block(self) -> usize {
         match self {
             Self::Sha1 | Self::Sha256 => 64,
             Self::Sha384 | Self::Sha512 => 128,

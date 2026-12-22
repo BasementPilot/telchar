@@ -92,3 +92,30 @@ fn nothing_can_be_read() {
     assert!(out.len() <= 100);
     assert_eq!(error.unwrap().kind, ErrorKind::LimitExceeded);
 }
+
+/// The rows before one that is damaged remain.
+#[test]
+fn a_row_with_an_unknown_predictor() {
+    let mut rows = [2, 1, 1, 1].repeat(100);
+    rows.extend([9, 1, 1, 1, 2, 1, 1, 1]);
+    let filter = "<</Filter/FlateDecode/DecodeParms<</Predictor 12/Columns 3>>>>";
+    let (out, error) = decode(filter, &encode_zlib(&rows, Level::Default));
+    assert!(error.unwrap().contains("tag 9"));
+    assert_eq!((out.len(), &out[297..]), (300, [100, 100, 100].as_slice()));
+}
+
+/// Filters after another one stop at the limit too, and not behind their data,
+/// which can be 64 times as long.
+#[test]
+fn the_limit_applies_to_every_filter() {
+    let limits = DecodeLimits { max_output: 1000, ..DecodeLimits::default() };
+    for (filter, data) in [("RunLengthDecode", [129, 0].repeat(400)), ("ASCII85Decode", b"z".repeat(900))] {
+        let dict = format!("<</Filter[/FlateDecode/{filter}]>>");
+        let Object::Dictionary(dict) = parse_object(dict.as_bytes()).unwrap() else { panic!() };
+        let (pipeline, data) = (filter_pipeline(&dict).unwrap(), encode_zlib(&data, Level::Default));
+        assert_eq!(decode_data(&data, &pipeline, &limits).unwrap_err().kind, ErrorKind::LimitExceeded, "{filter}");
+        let (out, error) = decode_damaged_data(&data, &pipeline, &limits);
+        assert!((800..=1000).contains(&out.len()), "{filter}: {}", out.len());
+        assert_eq!(error.unwrap().kind, ErrorKind::LimitExceeded);
+    }
+}

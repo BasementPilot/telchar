@@ -1,9 +1,10 @@
 //! Certificate revocation lists (RFC 5280 5) and OCSP (RFC 6960).
 
 use crate::der::{self, Reader, Value};
-use crate::names::{ALL_REASONS, GeneralName, Point, named_bits, same_name};
+use crate::names::{ALL_REASONS, GeneralName, MAX_COMPARISONS, Point, named_bits, same_name};
 use crate::x509::extension;
 use crate::{Certificate, Error, Result, SignatureAlgorithm, Time, key, oid};
+use std::collections::BTreeMap;
 use telchar_crypto::Hash;
 
 /// What revocation data says about a certificate.
@@ -95,7 +96,7 @@ impl RevocationList {
         let mut fields = signed.reader();
         fields.optional(der::INTEGER)?;
         fields.expect(der::SEQUENCE)?;
-        let issuer = fields.expect(der::SEQUENCE)?.encoded;
+        let issuer_name = fields.expect(der::SEQUENCE)?.encoded;
         let this_update = Time::parse(&fields.next()?)?;
         let next_update = match fields.peek() {
             Some(der::UTC_TIME | der::GENERALIZED_TIME) => Some(Time::parse(&fields.next()?)?),
@@ -106,7 +107,7 @@ impl RevocationList {
             signed: signed.encoded.to_vec(),
             signature: signature.to_vec(),
             algorithm: SignatureAlgorithm::parse(&algorithm, None),
-            issuers: vec![issuer.to_vec()],
+            issuers: vec![issuer_name.to_vec()],
             this_update,
             next_update,
             revoked: Vec::new(),
@@ -123,8 +124,9 @@ impl RevocationList {
         };
         if let Some(entries) = fields.optional(der::SEQUENCE)? {
             let mut issuer = 0;
+            let mut known = BTreeMap::from([(issuer_name.to_vec(), 0)]);
             for entry in entries.reader().values()? {
-                out.add_entry(&entry, &mut issuer)?;
+                out.add_entry(&entry, &mut issuer, &mut known)?;
             }
         }
         if let Some(extensions) = fields.optional(der::context(0))? {
@@ -148,7 +150,8 @@ impl RevocationList {
     }
 
     /// `issuer` is the one of the entry before (RFC 5280 5.3.3).
-    fn add_entry(&mut self, entry: &Value<'_>, issuer: &mut usize) -> Result<()> {
+    /// `known` are the places of the names in `issuers`.
+    fn add_entry(&mut self, entry: &Value<'_>, issuer: &mut usize, known: &mut BTreeMap<Vec<u8>, usize>) -> Result<()> {
         let mut reader = entry.reader();
         let serial = reader.integer()?.to_vec();
         let time = Time::parse(&reader.next()?)?;
@@ -165,8 +168,8 @@ impl RevocationList {
                             _ => None,
                         });
                         let name = name.ok_or_else(|| Error::Malformed("issuer of a revoked certificate".into()))?;
-                        *issuer = self.issuers.iter().position(|known| *known == name).unwrap_or_else(|| {
-                            self.issuers.push(name);
+                        *issuer = *known.entry(name).or_insert_with_key(|name| {
+                            self.issuers.push(name.clone());
                             self.issuers.len() - 1
                         });
                     }
@@ -224,6 +227,10 @@ impl RevocationList {
     pub(crate) fn covers(&self, certificate: &Certificate) -> u16 {
         let kind = if certificate.is_authority() { self.authorities } else { self.users };
         if self.unusable || !kind {
+            return 0;
+        }
+        let names: usize = certificate.extensions.points.iter().map(|point| point.names(&[]).len() + 1).sum();
+        if names.saturating_mul(self.points.len()) > MAX_COMPARISONS {
             return 0;
         }
         // RFC 5280 6.3.3: the points of the certificate, and at last its
@@ -471,7 +478,7 @@ impl Single {
         let Ok(hash) = self.hash else { return false };
         !self.unusable
             && self.serial == certificate.serial()
-            && self.issuer_name == hash.digest(issuer.subject())
+            && self.issuer_name == hash.digest(certificate.issuer())
             && self.issuer_key == hash.digest(issuer.public_key_bits())
     }
 }
@@ -488,7 +495,7 @@ pub fn ocsp_request(certificate: &Certificate, issuer: &Certificate) -> Vec<u8> 
     let algorithm = der::sequence(&[&der::oid(key::hash_oid(hash)), &der::NULL]);
     let id = der::sequence(&[
         &algorithm,
-        &der::octets(&hash.digest(issuer.subject())),
+        &der::octets(&hash.digest(certificate.issuer())),
         &der::octets(&hash.digest(issuer.public_key_bits())),
         &der::encode(der::INTEGER, &[certificate.serial()]),
     ]);
@@ -498,7 +505,7 @@ pub fn ocsp_request(certificate: &Certificate, issuer: &Certificate) -> Vec<u8> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::x509::tests::{certificate, fixture};
 
@@ -574,6 +581,98 @@ mod tests {
         assert!(response("unauthorized.ocsp").check(&certificate("p256"), &ca).is_none());
         // tryLater
         assert!(matches!(OcspResponse::from_der(&[0x30, 3, 0x0a, 1, 3]), Err(Error::External(_))));
+    }
+
+    /// The issuer is identified by its name in the certificate that is checked
+    /// (RFC 6960 4.1.1), which the issuer may write in another way.
+    #[test]
+    fn names_of_issuers_in_responses() {
+        let cert = certificate("p256");
+        let mut der = certificate("ca").der().to_vec();
+        let text = b"\x0c\x0fTelchar Test CA";
+        let at = der.windows(text.len()).rposition(|w| w == text).unwrap();
+        // PrintableString instead of UTF8String.
+        der[at] = 0x13;
+        let ca = Certificate::from_der(&der).unwrap();
+        assert!(cert.may_be_issued_by(&ca) && ca.subject() != cert.issuer());
+        let good = OcspResponse::from_der(&fixture("good.ocsp")).unwrap();
+        assert_eq!(good.check(&cert, &ca).unwrap().status, Status::Good);
+        assert_eq!(ocsp_request(&cert, &ca), ocsp_request(&cert, &certificate("ca")));
+    }
+
+    /// A list of `ca`, with these reasons in its scope and an entry
+    /// for `p256` with this reason.
+    pub(crate) fn list(this_update: Time, scope: Option<u8>, reason: Option<u8>) -> RevocationList {
+        let ca = certificate("ca");
+        let key = key::PrivateKey::from_pem(&String::from_utf8(fixture("ca.key")).unwrap()).unwrap();
+        let algorithm = key.public_key().unwrap().default_algorithm();
+        let time = Time::encode_generalized;
+        let extension =
+            |id: &str, content: &[u8]| der::sequence(&[&der::sequence(&[&der::oid(id), &der::octets(content)])]);
+        let entry = reason.map(|reason| {
+            der::sequence(&[&der::sequence(&[
+                &der::encode(der::INTEGER, &[certificate("p256").serial()]),
+                &time(this_update),
+                &extension(oid::CRL_REASON, &der::encode(der::ENUMERATED, &[&[reason]])),
+            ])])
+        });
+        let scope = scope.map(|bits| {
+            let scope = der::sequence(&[&der::encode(0x83, &[&[0, bits]])]);
+            der::encode(der::context(0), &[&extension(oid::ISSUING_DISTRIBUTION_POINT, &scope)])
+        });
+        let signed = der::sequence(&[
+            &der::small(1),
+            &algorithm.encode(),
+            ca.subject(),
+            &time(this_update),
+            &time(Time(this_update.0 + 100 * 86_400)),
+            &entry.unwrap_or_default(),
+            &scope.unwrap_or_default(),
+        ]);
+        let signature = key.sign(algorithm, &signed, &mut telchar_crypto::Random::from_seed(b"list")).unwrap();
+        let signature = der::encode(der::BIT_STRING, &[&[0], &signature]);
+        RevocationList::from_der(&der::sequence(&[&signed, &algorithm.encode(), &signature])).unwrap()
+    }
+
+    /// Comparing all pairs of names would take minutes.
+    #[test]
+    fn many_distribution_points() {
+        let names = |start: usize| -> Vec<GeneralName> {
+            let name =
+                |i| der::sequence(&[&der::encode(der::SET, &[&der::sequence(&[&der::oid(&format!("1.2.{i}"))])])]);
+            (start..start + 5_000).map(|i| GeneralName::Directory(name(i))).collect()
+        };
+        let mut list = RevocationList::from_der(&fixture("ca.crl")).unwrap();
+        let mut cert = certificate("p256");
+        assert_eq!(list.covers(&cert), ALL_REASONS);
+        list.points = names(0);
+        cert.extensions.points = names(5_000).into_iter().map(Point::of).collect();
+        let start = std::time::Instant::now();
+        assert_eq!(list.covers(&cert), 0);
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+    }
+
+    /// The time is not quadratic in the number of issuers.
+    #[test]
+    fn many_issuers() {
+        let name = |i: usize| {
+            let text = der::encode(0x0c, &[format!("{i}").as_bytes()]);
+            der::sequence(&[&der::encode(der::SET, &[&der::sequence(&[&der::oid("2.5.4.3"), &text])])])
+        };
+        let time = Time::encode_generalized(date(2026, 1));
+        let entry = |i: usize| {
+            let issuer = der::octets(&der::sequence(&[&der::encode(0xa4, &[&name(i)])]));
+            let extension = der::sequence(&[&der::oid(oid::CERTIFICATE_ISSUER), &issuer]);
+            der::sequence(&[&der::small(1), &time, &der::sequence(&[&extension])])
+        };
+        let entries: Vec<u8> = (0..80_000).flat_map(|i| entry(i % 70_000)).collect();
+        let algorithm = der::sequence(&[&der::oid("1.2.840.10045.4.3.2")]);
+        let signed = der::sequence(&[&algorithm, &name(0), &time, &der::sequence(&[&entries])]);
+        let bytes = der::sequence(&[&signed, &algorithm, &der::encode(der::BIT_STRING, &[&[0, 1]])]);
+        let start = std::time::Instant::now();
+        let list = RevocationList::from_der(&bytes).unwrap();
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+        assert_eq!((list.issuers.len(), list.revoked.len(), list.revoked[70_009].issuer), (70_000, 80_000, 9));
     }
 
     #[test]

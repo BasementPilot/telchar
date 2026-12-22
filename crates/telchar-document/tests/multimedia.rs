@@ -79,6 +79,8 @@ fn renditions() {
     let loud = doc.add_rendition(&loud).unwrap();
     let plain = doc.add_rendition(&Rendition::media(clip).with_name("Plain")).unwrap();
     let either = doc.add_rendition(&Rendition::first_of([loud, plain])).unwrap();
+    // The document can still be finished after an error.
+    assert!(doc.add_rendition(&Rendition::first_of([loud]).with_name("Plain")).is_err());
 
     let form = poster(&mut doc);
     let mut page = page();
@@ -636,7 +638,8 @@ fn diagnostics_of_renditions() {
     assert_eq!(rendition_problems(&clip(&format!("{file} /CT (audio/wav)")), &[]), Vec::<String>::new());
 
     let cases = [
-        ("null".into(), "13.2.3", "dictionary"),
+        ("[1]".into(), "13.2.3", "dictionary"),
+        ("null".into(), "12.6.4.14", "rendition R"),
         ("<< /S /XX >>".into(), "13.2.3", "MR, SR"),
         ("<< /S /SR >>".into(), "13.2.3.3", "array R"),
         ("<< /S /MR >>".into(), "13.2.3.2", "clip C or players"),
@@ -745,8 +748,10 @@ fn diagnostics_of_rich_media() {
     expect(&settings("/Deactivation << /Condition /XA >>"), "13.7.2.2.3", "XD, PC, PI");
     let place = "/Presentation << /Style /Windowed /Window << /Position << /HAlign /Left >> >> >>";
     expect(&settings(&format!("/Activation << {place} >>")), "13.7.2.2.7", "Near, Center, Far");
-    expect(&with("", "", ""), "13.7.2.3.3", "Instances");
-    expect(&with("", "", "/Instances []"), "13.7.2.3.3", "at least one");
+    // Instances are optional (Table 342).
+    assert_eq!(with("", "", ""), Vec::<String>::new());
+    assert_eq!(with("", "", "/Instances []"), Vec::<String>::new());
+    expect(&with("", "", "/Instances [<< /Asset 15 0 R >>]"), "13.7.2.3.3", "references in Instances");
     expect(&with("", "/Views [17 0 R]", good), "13.7.2.3.6", "from Instances");
     let assets = |names: &str| {
         let found = with("", "", good);
@@ -868,4 +873,28 @@ fn linearized() {
     assert_eq!(read.check(), []);
     assert_eq!(read.renditions().unwrap()[0].0, "N");
     assert_eq!(read.multimedia(&read.pages().unwrap()[0]).unwrap().len(), 1);
+}
+
+/// Many annotations can share artwork with many views.
+#[test]
+fn shared_artwork_is_read_once() {
+    let mut doc = DocumentBuilder::new();
+    let mut page = page();
+    let (form, mut model) = (poster(&mut doc), Artwork3D::u3d(u3d()));
+    for index in 0..1000 {
+        model = model.with_view(View3D::new(format!("View {index}")));
+    }
+    let artwork = doc.add_artwork(&model).unwrap();
+    for _ in 0..1000 {
+        page.add_annotation(&mut doc, Annotation::artwork(ArtworkAnnotation::new(RECT, form, artwork))).unwrap();
+    }
+    doc.add_page(page).unwrap();
+    let bytes = doc.finish().unwrap();
+    let read = Document::open(&bytes).unwrap();
+    let start = std::time::Instant::now();
+    assert_eq!(read.check(), []);
+    // The list would have a million views.
+    let listed = read.multimedia(&read.pages().unwrap()[0]);
+    assert!(listed.is_err_and(|e| e.message.contains("too many views")));
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
 }

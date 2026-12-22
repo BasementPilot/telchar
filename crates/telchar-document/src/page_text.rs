@@ -23,8 +23,15 @@ use telchar_syntax::{
 const MAX_FORMS: usize = 32;
 /// The operations of a page that are interpreted.
 const MAX_OPERATIONS: usize = 5_000_000;
+/// How deep `q` can be nested.
+const MAX_STATES: usize = 10_000;
 /// The glyphs of a page that are returned.
 const MAX_GLYPHS: usize = 2_000_000;
+/// The bytes of content streams and replacement texts that are read for a
+/// page. Both can be used many times.
+const MAX_BYTES: usize = 1_000_000_000;
+/// The bytes of the replacement texts that are returned.
+const MAX_REPLACEMENTS: usize = 100_000_000;
 /// A gap of this part of the font size separates words.
 const WORD_GAP: f64 = 0.15;
 /// What glyphs stand for whose text belongs to another glyph (WORD JOINER).
@@ -162,6 +169,8 @@ struct Mark {
     item: Option<(i64, Option<ObjectId>)>,
     /// Where the replaced glyphs begin, and the text for them.
     replaced: Option<(usize, String)>,
+    /// Whether this sequence or one around it has such a text.
+    is_replaced: bool,
 }
 
 /// The state of the interpretation of one page.
@@ -169,6 +178,8 @@ struct Walk<'w, 'd, 'a> {
     reader: &'w mut TextReader<'d, 'a>,
     out: PageText,
     left: usize,
+    bytes_left: usize,
+    replacements_left: usize,
     active: Vec<ObjectId>,
     /// Surrounding sequences, also around form XObjects.
     marks: Vec<Mark>,
@@ -212,6 +223,8 @@ impl TextReader<'_, '_> {
             reader: self,
             out: PageText::default(),
             left: MAX_OPERATIONS,
+            bytes_left: MAX_BYTES,
+            replacements_left: MAX_REPLACEMENTS,
             active: Vec::new(),
             marks: Vec::new(),
         };
@@ -274,6 +287,23 @@ impl Walk<'_, '_, '_> {
         }
     }
 
+    /// What could be read, or `otherwise` with a fault: damaged objects do
+    /// not hide the text around them.
+    fn found<T>(&mut self, result: Result<T>, otherwise: T) -> T {
+        result.unwrap_or_else(|error| {
+            self.fault(error.message);
+            otherwise
+        })
+    }
+
+    /// Counts what is read against the limit of the page.
+    fn spend(&mut self, bytes: usize) -> Result<()> {
+        let left = self.bytes_left.checked_sub(bytes);
+        self.bytes_left =
+            left.ok_or_else(|| Error::new(ErrorKind::LimitExceeded, "the page has too much content together"))?;
+        Ok(())
+    }
+
     fn entry(&self, dict: &Dictionary, key: &str) -> Result<Object> {
         self.reader.doc.file().resolve(dict.get(key).unwrap_or(&Object::Null))
     }
@@ -292,6 +322,7 @@ impl Walk<'_, '_, '_> {
 
     /// Interprets a content stream; `form` is the XObject that it belongs to.
     fn content(&mut self, data: &[u8], resources: &Dictionary, state: State, form: Option<ObjectId>) -> Result<()> {
+        self.spend(data.len())?;
         let (operations, error) = parse_damaged_content(data);
         if let Some(error) = error {
             self.fault(error.message);
@@ -310,19 +341,37 @@ impl Walk<'_, '_, '_> {
         });
         let base = self.marks.len();
         let mut state = state;
-        let mut saved: Vec<State> = Vec::new();
+        // With the text matrices, inside of text objects (9.4.1).
+        let mut saved: Vec<(State, Option<(Matrix, Matrix)>)> = Vec::new();
         let (mut matrix, mut line) = (Matrix::IDENTITY, Matrix::IDENTITY);
+        let mut in_text = false;
         for (index, op) in operations.iter().enumerate() {
             let is_visible = visible.get(index).copied().unwrap_or(true);
             match op.operator.as_slice() {
-                b"q" => saved.push(state.clone()),
-                b"Q" => state = saved.pop().unwrap_or(state),
+                b"q" => {
+                    if saved.len() >= MAX_STATES {
+                        return Err(Error::new(ErrorKind::LimitExceeded, "graphics states are nested too deeply"));
+                    }
+                    saved.push((state.clone(), in_text.then_some((matrix, line))));
+                }
+                b"Q" => {
+                    if let Some((before, matrices)) = saved.pop() {
+                        state = before;
+                        if let Some(matrices) = matrices.filter(|_| in_text) {
+                            (matrix, line) = matrices;
+                        }
+                    }
+                }
                 b"cm" => {
                     if let Some([a, b, c, d, e, f]) = numbers(op) {
                         state.ctm = Matrix { a, b, c, d, e, f }.then(&state.ctm);
                     }
                 }
-                b"BT" => (matrix, line) = (Matrix::IDENTITY, Matrix::IDENTITY),
+                b"BT" => {
+                    in_text = true;
+                    (matrix, line) = (Matrix::IDENTITY, Matrix::IDENTITY);
+                }
+                b"ET" => in_text = false,
                 b"Tc" => state.character_spacing = numbers(op).map_or(0.0, |[v]| v),
                 b"Tw" => state.word_spacing = numbers(op).map_or(0.0, |[v]| v),
                 b"Tz" => state.scale = numbers(op).map_or(1.0, |[v]| v / 100.0),
@@ -331,17 +380,16 @@ impl Walk<'_, '_, '_> {
                 b"Tr" => state.mode = numbers(op).map_or(0, |[v]| v as i64),
                 b"Tf" => {
                     if let [Object::Name(name), size] = op.operands.as_slice() {
-                        let font = self.resource(resources, "Font", name)?;
+                        let font = self.resource(resources, "Font", name);
+                        let font = self.found(font, Object::Null);
                         self.set_font(&mut state, &font, size.as_number().unwrap_or(0.0));
                     }
                 }
                 b"gs" => {
                     if let [Object::Name(name)] = op.operands.as_slice() {
-                        let dict = self.resource(resources, "ExtGState", name)?;
-                        let dict = self.reader.doc.file().resolve(&dict)?.as_dictionary().cloned().unwrap_or_default();
-                        if let Some([font, size]) = self.entry(&dict, "Font")?.as_array() {
-                            let size = self.reader.doc.file().resolve(size)?.as_number().unwrap_or(0.0);
-                            self.set_font(&mut state, font, size);
+                        let font = self.font_of_state(resources, name);
+                        if let Some((font, size)) = self.found(font, None) {
+                            self.set_font(&mut state, &font, size);
                         }
                     }
                 }
@@ -389,23 +437,40 @@ impl Walk<'_, '_, '_> {
                     let mark = self.mark(op, resources, form)?;
                     self.marks.push(mark);
                 }
-                b"EMC" if self.marks.len() > base => self.close_mark(),
+                b"EMC" if self.marks.len() > base => self.close_mark()?,
                 b"Do" if is_visible => {
-                    if let [Object::Name(name)] = op.operands.as_slice()
-                        && let Some(id) = self.resource(resources, "XObject", name)?.as_reference()
-                        && let Some(IndirectBody::Stream(stream)) = self.reader.doc.file().get(id)?
-                        && stream.dict.get_name("Subtype").is_some_and(|s| *s == "Form")
-                    {
-                        self.form(id, &stream, resources, &state)?;
+                    if let [Object::Name(name)] = op.operands.as_slice() {
+                        let form = self.form_named(resources, name);
+                        if let Some((id, stream)) = self.found(form, None) {
+                            self.form(id, &stream, resources, &state)?;
+                        }
                     }
                 }
                 _ => {}
             }
         }
         while self.marks.len() > base {
-            self.close_mark();
+            self.close_mark()?;
         }
         Ok(())
+    }
+
+    /// The font that a graphics state parameter dictionary sets, and its size.
+    fn font_of_state(&self, resources: &Dictionary, name: &Name) -> Result<Option<(Object, f64)>> {
+        let file = self.reader.doc.file();
+        let dict = file.resolve(&self.resource(resources, "ExtGState", name)?)?;
+        let Some(dict) = dict.as_dictionary() else { return Ok(None) };
+        let font = self.entry(dict, "Font")?;
+        let Some([font, size]) = font.as_array() else { return Ok(None) };
+        Ok(Some((font.clone(), file.resolve(size)?.as_number().unwrap_or(0.0))))
+    }
+
+    /// A form XObject; `None` for other ones.
+    fn form_named(&self, resources: &Dictionary, name: &Name) -> Result<Option<(ObjectId, Stream)>> {
+        let Some(id) = self.resource(resources, "XObject", name)?.as_reference() else { return Ok(None) };
+        let Some(IndirectBody::Stream(stream)) = self.reader.doc.file().get(id)? else { return Ok(None) };
+        let is_form = stream.dict.get_name("Subtype").is_some_and(|s| *s == "Form");
+        Ok(is_form.then_some((id, stream)))
     }
 
     fn set_font(&mut self, state: &mut State, font: &Object, size: f64) {
@@ -429,12 +494,14 @@ impl Walk<'_, '_, '_> {
             self.fault(error.message);
         }
         // Old files let forms use the resources of the page.
-        let own = match self.entry(&stream.dict, "Resources")? {
+        let own = self.entry(&stream.dict, "Resources");
+        let own = match self.found(own, Object::Null) {
             Object::Dictionary(own) => own,
             _ => resources.clone(),
         };
         let mut state = state.clone();
-        if let &[a, b, c, d, e, f] = self.numbers(&stream.dict, "Matrix")?.as_slice() {
+        let matrix = self.numbers(&stream.dict, "Matrix");
+        if let &[a, b, c, d, e, f] = self.found(matrix, Vec::new()).as_slice() {
             state.ctm = Matrix { a, b, c, d, e, f }.then(&state.ctm);
         }
         self.active.push(id);
@@ -445,44 +512,59 @@ impl Walk<'_, '_, '_> {
 
     /// What a marked-content sequence says about its text.
     fn mark(&mut self, op: &Operation, resources: &Dictionary, form: Option<ObjectId>) -> Result<Mark> {
-        let around = self.marks.last().cloned().unwrap_or_default();
-        let mut mark = Mark { replaced: None, ..around };
+        let mut mark = self.around();
         let tag = op.operands.first().and_then(Object::as_name);
         mark.is_artifact |= tag.is_some_and(|t| *t == "Artifact");
         mark.is_reversed |= tag.is_some_and(|t| *t == "ReversedChars");
         let properties = match op.operands.get(1) {
-            Some(Object::Name(name)) => self.resource(resources, "Properties", name)?,
-            Some(object) => object.clone(),
+            Some(Object::Name(name)) => self.resource(resources, "Properties", name),
+            Some(object) => Ok(object.clone()),
             None => return Ok(mark),
         };
-        let properties = self.reader.doc.file().resolve(&properties)?;
+        let properties = properties.and_then(|object| self.reader.doc.file().resolve(&object));
+        let properties = self.found(properties, Object::Null);
         let Some(properties) = properties.as_dictionary() else { return Ok(mark) };
-        if let Some(id) = self.entry(properties, "MCID")?.as_integer() {
+        let id = self.entry(properties, "MCID");
+        if let Some(id) = self.found(id, Object::Null).as_integer() {
             mark.item = Some((id, form));
         }
         // The text of the outermost sequence counts.
-        if let Object::String(text) = self.entry(properties, "ActualText")?
-            && !self.marks.iter().any(|m| m.replaced.is_some())
-        {
-            mark.replaced = Some((self.out.glyphs.len(), decode_text_string(text.as_bytes())?.text));
+        if !mark.is_replaced {
+            let text = self.entry(properties, "ActualText");
+            if let Object::String(text) = self.found(text, Object::Null) {
+                self.spend(text.as_bytes().len())?;
+                let text = decode_text_string(text.as_bytes()).map(|decoded| Some(decoded.text));
+                mark.replaced = self.found(text, None).map(|text| (self.out.glyphs.len(), text));
+                mark.is_replaced = mark.replaced.is_some();
+            }
         }
         Ok(mark)
     }
 
-    fn close_mark(&mut self) {
+    /// What the surrounding sequences say about the text in them, without the
+    /// text that replaces it.
+    fn around(&self) -> Mark {
+        self.marks.last().map_or_else(Mark::default, |m| Mark { replaced: None, item: m.item, ..*m })
+    }
+
+    fn close_mark(&mut self) -> Result<()> {
         // Text for something without glyphs has no place.
         if let Some((start, text)) = self.marks.pop().and_then(|m| m.replaced)
             && start < self.out.glyphs.len()
         {
+            let left = self.replacements_left.checked_sub(text.len());
+            self.replacements_left = left
+                .ok_or_else(|| Error::new(ErrorKind::LimitExceeded, "the texts of the page are too long together"))?;
             self.out.replacements.push((start..self.out.glyphs.len(), text));
         }
+        Ok(())
     }
 
     /// Shows strings, and moves the text matrix (9.4.4).
     fn show(&mut self, state: &State, matrix: &mut Matrix, items: &[Object], is_visible: bool) -> Result<()> {
         let font = state.font.as_ref().ok_or_else(|| err("text is shown without a font that can be read (9.3.1)"))?;
         let glyphs = font.glyphs();
-        let mark = self.marks.last().cloned().unwrap_or_default();
+        let mark = self.around();
         let name = font.name();
         let index = self.out.fonts.iter().position(|known| known == name).unwrap_or(self.out.fonts.len());
         let is_vertical = glyphs.is_vertical();
@@ -532,7 +614,8 @@ impl Walk<'_, '_, '_> {
 
     /// The appearances of annotations that can be seen.
     fn annotations(&mut self, page: &PageInfo) -> Result<()> {
-        for annotation in annotation_list(self.reader.doc.file(), page)? {
+        let list = annotation_list(self.reader.doc.file(), page);
+        for annotation in self.found(list, Vec::new()) {
             if let Err(error) = self.annotation(page, &annotation) {
                 if error.kind == ErrorKind::LimitExceeded {
                     return Err(error);
@@ -788,7 +871,13 @@ impl PageText {
     pub fn text_of_item(&self, mcid: i64, form: Option<ObjectId>) -> String {
         let is_part = |g: &&TextGlyph| g.item == Some((mcid, form));
         // Where the glyphs of a range are among those of the item.
-        let before = |at: usize| self.glyphs[..at.min(self.glyphs.len())].iter().filter(is_part).count();
+        let mut count = 0;
+        let counted = self.glyphs.iter().map(|glyph| {
+            count += usize::from(is_part(&glyph));
+            count
+        });
+        let before: Vec<usize> = std::iter::once(0).chain(counted).collect();
+        let before = |at: usize| before[at.min(self.glyphs.len())];
         let ranges = self.replacements.iter().map(|(r, text)| (before(r.start)..before(r.end), text.clone()));
         let part = PageText {
             glyphs: self.glyphs.iter().filter(is_part).cloned().collect(),

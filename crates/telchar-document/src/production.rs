@@ -11,6 +11,8 @@ use crate::builder::DocumentBuilder;
 use crate::color::{ColorSpace, check_colorants, write_colorants};
 use crate::reader::{Document, PageInfo};
 use crate::tags::Push;
+use std::collections::BTreeMap;
+use std::rc::Rc;
 use telchar_file::Version;
 use telchar_syntax::{
     Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result, encode_text_string, read_text_string,
@@ -162,6 +164,21 @@ impl DocumentBuilder {
     }
 }
 
+/// The lists of the pages that belong together, while separations are read.
+struct SeparationLists {
+    /// The indices of the pages.
+    positions: BTreeMap<ObjectId, usize>,
+    /// The lists that are objects of their own.
+    known: BTreeMap<ObjectId, Rc<Vec<usize>>>,
+}
+
+impl SeparationLists {
+    fn new(pages: &[PageInfo]) -> Self {
+        let positions = pages.iter().enumerate().rev().map(|(i, page)| (page.id, i)).collect();
+        Self { positions, known: BTreeMap::new() }
+    }
+}
+
 impl Document<'_> {
     /// Whether the document is trapped, as its information dictionary says
     /// (14.3.3); `Unknown` without an entry. In PDF 2.0 this entry is
@@ -183,19 +200,20 @@ impl Document<'_> {
     /// for ordinary documents.
     pub fn separations(&self) -> Result<Vec<Vec<Separation>>> {
         let pages = self.pages()?;
+        let mut lists = SeparationLists::new(&pages);
         let mut groups = Vec::new();
         let mut seen = vec![false; pages.len()];
         for (index, page) in pages.iter().enumerate() {
             if seen[index] {
                 continue;
             }
-            let Some((group, _)) = self.separation(&pages, index)? else { continue };
+            let Some((group, _)) = self.separation(&pages, index, &mut lists)? else { continue };
             let mut out = Vec::new();
-            for member in group {
+            for &member in group.iter() {
                 if std::mem::replace(&mut seen[member], true) {
                     return Err(bad(format!("page {member} belongs to two separations (14.11.4)")));
                 }
-                let (_, separation) = self.separation(&pages, member)?.ok_or_else(|| {
+                let (_, separation) = self.separation(&pages, member, &mut lists)?.ok_or_else(|| {
                     bad(format!("page {member} is a separation and shall have SeparationInfo (Table 400)"))
                 })?;
                 out.push(separation);
@@ -209,17 +227,32 @@ impl Document<'_> {
     }
 
     /// The pages with which a page belongs together, and its own separation.
-    fn separation(&self, pages: &[PageInfo], index: usize) -> Result<Option<(Vec<usize>, Separation)>> {
+    fn separation(
+        &self,
+        pages: &[PageInfo],
+        index: usize,
+        lists: &mut SeparationLists,
+    ) -> Result<Option<(Rc<Vec<usize>>, Separation)>> {
         let page = &pages[index];
         let Some(d) = self.resolved_dictionary(&page.dict, "SeparationInfo")? else { return Ok(None) };
         let get = |key: &str| d.get(key).map_or(Ok(Object::Null), |o| self.file().resolve(o));
-        let Object::Array(list) = get("Pages")? else {
-            return Err(bad("Pages of a separation shall be an array (Table 400)"));
+        // Usually all pages of a group refer to the same list.
+        let id = d.get_reference("Pages");
+        let group = match id.and_then(|id| lists.known.get(&id)) {
+            Some(group) => group.clone(),
+            None => {
+                let Object::Array(list) = get("Pages")? else {
+                    return Err(bad("Pages of a separation shall be an array (Table 400)"));
+                };
+                let position = |o: &Object| lists.positions.get(&o.as_reference()?).copied();
+                let group: Option<Vec<usize>> = list.iter().map(position).collect();
+                let group = group
+                    .ok_or_else(|| bad("Pages of a separation shall contain pages of the document (Table 400)"))?;
+                let group = Rc::new(group);
+                lists.known.extend(id.map(|id| (id, group.clone())));
+                group
+            }
         };
-        let position = |o: &Object| o.as_reference().and_then(|id| pages.iter().position(|p| p.id == id));
-        let group: Option<Vec<usize>> = list.iter().map(position).collect();
-        let group =
-            group.ok_or_else(|| bad("Pages of a separation shall contain pages of the document (Table 400)"))?;
         let colorant = match get("DeviceColorant")? {
             Object::Name(name) => String::from_utf8_lossy(name.as_bytes()).into_owned(),
             Object::String(name) => read_text_string(name.as_bytes()),
@@ -281,8 +314,10 @@ impl Document<'_> {
             push("14.3.3", e.message);
         }
         let Ok(pages) = self.pages() else { return };
+        let mut lists = SeparationLists::new(&pages);
+        let separations: Vec<_> = (0..pages.len()).map(|index| self.separation(&pages, index, &mut lists)).collect();
         for (index, page) in pages.iter().enumerate() {
-            match self.separation(&pages, index) {
+            match &separations[index] {
                 Err(e) if matches!(e.kind, ErrorKind::Unsupported(_)) => {}
                 Err(e) => push("14.11.4", format!("page {index}: {}", e.message)),
                 Ok(None) => {}
@@ -290,9 +325,9 @@ impl Document<'_> {
                     if !group.contains(&index) {
                         push("14.11.4", format!("page {index}: Pages shall contain the page itself (Table 400)"));
                     }
-                    for &other in &group {
-                        let has_same = match self.separation(&pages, other) {
-                            Ok(Some((list, _))) => list == group,
+                    for &other in group.iter() {
+                        let has_same = match &separations[other] {
+                            Ok(Some((list, _))) => Rc::ptr_eq(list, group) || list == group,
                             Ok(None) => false,
                             // Reported for that page.
                             Err(_) => true,
@@ -300,6 +335,8 @@ impl Document<'_> {
                         if !has_same {
                             let message = format!("page {index}: page {other} shall have the same Pages (Table 400)");
                             push("14.11.4", message);
+                            // One is enough: there can be very many.
+                            break;
                         }
                     }
                 }

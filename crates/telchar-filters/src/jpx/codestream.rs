@@ -221,12 +221,15 @@ pub(super) struct Quantization {
 }
 
 impl Quantization {
+    /// The sub-bands of a component with 32 decomposition levels.
+    const MOST_STEPS: usize = 3 * 32 + 1;
+
     fn parse(r: &mut Reader<'_>) -> Result<Self> {
         let style = r.u8()?;
         let steps: Vec<(u8, u16)> = match style & 31 {
-            0 => r.rest().iter().map(|b| (b >> 3, 0)).collect(),
+            0 => r.rest().iter().take(Self::MOST_STEPS).map(|b| (b >> 3, 0)).collect(),
             1 | 2 => {
-                let values = r.rest().as_chunks::<2>().0.iter().map(|b| u16::from_be_bytes(*b));
+                let values = r.rest().as_chunks::<2>().0.iter().take(Self::MOST_STEPS).map(|b| u16::from_be_bytes(*b));
                 values.map(|v| ((v >> 11) as u8, v & 0x7FF)).collect()
             }
             _ => return Err(bad("unknown style of quantization")),
@@ -497,5 +500,21 @@ impl<'a> Codestream<'a> {
             data: tile.data.concat(),
             packet_headers: tile.packet_headers.clone(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each tile has a copy for every component.
+    #[test]
+    fn steps_that_no_sub_band_has() {
+        for style in [0x40, 0x42] {
+            let data = [&[style][..], &[0x48; 60000]].concat();
+            let quantization = Quantization::parse(&mut Reader(&data)).unwrap();
+            assert_eq!(quantization.steps.len(), 97);
+            assert!(quantization.step(96).is_ok() && quantization.step(97).is_err());
+        }
     }
 }

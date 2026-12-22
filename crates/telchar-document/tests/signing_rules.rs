@@ -578,6 +578,11 @@ fn pages_from_templates() {
         let rotated = change_object(&once, pages[0].id, |d| d.set("Rotate", 90));
         assert_eq!(forbidden(&rotated), ["page 1 changed"]);
         let root = document.catalog().get_reference("Pages").unwrap();
+        // An object that only some viewers find, as its generation is wrong.
+        for id in [pages[0].id, root] {
+            let hidden = change_object(&once, id, |d| d.set("Rotate", ObjectId::new(root.number, 7).unwrap()));
+            assert!(forbidden(&hidden).contains(&"the attributes of the pages changed".to_owned()));
+        }
         let inherited = change_object(&once, root, |d| d.set("Rotate", 90));
         assert!(forbidden(&inherited).contains(&"page 1 changed".to_owned()));
         let moved = change_list(&once, root, "Kids", |kids| kids.swap(0, 2));
@@ -817,6 +822,25 @@ fn structure_of_signed_documents() {
     assert!(Document::open(&signed).unwrap().annotate().is_err());
     assert_eq!(forbidden(&sign(&signed, options())), NONE);
     is_reported(&change_object(&signed, p, |d| d.set("Alt", PdfString::literal("x"))));
+}
+
+/// The children of an element that is no indirect object are compared, too.
+#[test]
+fn direct_structure_elements() {
+    let bytes = tagged();
+    let document = Document::open(&bytes).unwrap();
+    let (root, p) = (element(&document, "Document"), element(&document, "P"));
+    let bytes = change_list(&bytes, root, "K", |kids| {
+        let direct = Dictionary::new().with("S", Object::name("Sect")).with("P", root);
+        kids[0] = direct.with("K", Object::Array(vec![p.into()])).into();
+    });
+    let signed = sign(&bytes, options());
+    assert_eq!(forbidden(&signed), NONE);
+    let changed = change_object(&signed, p, |d| {
+        let content = Dictionary::new().with("Type", Object::name("MCR")).with("MCID", 0);
+        d.set("K", content.with("Pg", document.pages().unwrap()[0].id));
+    });
+    assert!(!forbidden(&changed).is_empty());
 }
 
 #[test]

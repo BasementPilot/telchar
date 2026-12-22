@@ -8,8 +8,9 @@ use crate::attachment::{FileEntry, FileId};
 use crate::builder::DocumentBuilder;
 use crate::reader::Document;
 use crate::tags::Push;
+use std::collections::BTreeMap;
 use telchar_syntax::{
-    Dictionary, Error, ErrorKind, IndirectBody, Object, PdfString, Result, decode_text_string, encode_text_string,
+    Dictionary, Error, ErrorKind, Object, ObjectId, PdfString, Result, decode_text_string, encode_text_string,
 };
 
 fn bad(m: impl Into<String>) -> Error {
@@ -159,32 +160,47 @@ impl Document<'_> {
 
     /// Checks all reference XObjects. Pages of embedded files are looked up.
     pub(crate) fn check_page_references(&self, push: &mut Push<'_>) {
+        // Many forms can stand for pages of the same file, which is read once.
+        let mut files: BTreeMap<ObjectId, Vec<(ObjectId, PageReferenceInfo)>> = BTreeMap::new();
+        let mut messages = Vec::new();
         for id in self.file().object_ids() {
-            let Ok(Some(IndirectBody::Stream(form))) = self.file().get(id) else { continue };
-            if form.dict.get_name("Subtype").is_none_or(|n| *n != "Form") {
+            let Ok(Some(dict)) = self.file().stream_dictionary(id) else { continue };
+            if dict.get_name("Subtype").is_none_or(|n| *n != "Form") {
                 continue;
             }
-            let mut report = |message: String| push("8.10.4", format!("reference XObject {id}: {message}"));
-            match self.page_reference(&form.dict) {
-                Err(e) => report(e.message),
-                Ok(Some(reference)) if reference.file.stream.is_some() => {
-                    let Ok(Some(data)) = self.file_data(&reference.file) else { continue };
-                    match Document::open(&data) {
-                        Err(e) => {
-                            report(format!("the embedded file is not a PDF file that can be read: {}", e.message))
+            match self.page_reference(&dict) {
+                Err(e) => messages.push((id, e.message)),
+                Ok(Some(reference)) => {
+                    if let Some(stream) = reference.file.stream {
+                        files.entry(stream).or_default().push((id, reference));
+                    }
+                }
+                Ok(None) => {}
+            }
+        }
+        for references in files.values() {
+            let Some(Ok(Some(data))) = references.first().map(|(_, first)| self.file_data(&first.file)) else {
+                continue;
+            };
+            let target = Document::open(&data);
+            for (id, reference) in references {
+                match &target {
+                    Err(e) => messages
+                        .push((*id, format!("the embedded file is not a PDF file that can be read: {}", e.message))),
+                    Ok(target) => {
+                        if reference.matches(target) == TargetMatch::Different {
+                            messages.push((*id, "ID is not the identifier of the embedded file".into()));
                         }
-                        Ok(target) => {
-                            if reference.matches(&target) == TargetMatch::Different {
-                                report("ID is not the identifier of the embedded file".into());
-                            }
-                            if matches!(reference.page_index(&target), Ok(None)) {
-                                report("the embedded file does not have the page".into());
-                            }
+                        if matches!(reference.page_index(target), Ok(None)) {
+                            messages.push((*id, "the embedded file does not have the page".into()));
                         }
                     }
                 }
-                Ok(_) => {}
             }
+        }
+        messages.sort_by_key(|(id, _)| *id);
+        for (id, message) in messages {
+            push("8.10.4", format!("reference XObject {id}: {message}"));
         }
     }
 }

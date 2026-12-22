@@ -131,9 +131,14 @@ fn scalar(region: &[Range], coordinates: &[f64]) -> f64 {
 /// An item variation store, with the factors for chosen coordinates.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Store {
-    /// For each set of items the factors of its regions, and the rows.
-    sets: Vec<(Vec<f64>, Vec<Vec<i32>>)>,
+    /// For each set of items the factors of its regions, and the rows with
+    /// a number for each of them, one after the other.
+    sets: Vec<(Vec<f64>, Vec<i32>)>,
 }
+
+/// The most numbers in all sets of a store. Those of damaged fonts can have
+/// thousands of sets that share their data.
+const MAX_NUMBERS: usize = 1 << 24;
 
 impl Store {
     pub(crate) fn parse(data: &[u8], at: usize, coordinates: &[f64]) -> Result<Self> {
@@ -153,27 +158,26 @@ impl Store {
                 .collect::<Result<Vec<Range>>>()?;
             scalars.push(scalar(&region, coordinates));
         }
-        let mut sets = Vec::new();
+        let (mut sets, mut left) = (Vec::new(), MAX_NUMBERS);
         for _ in 0..count {
             let at = r.u32()? as usize;
             let mut r = Reader::at(data, at);
             let (items, words, used) = (r.u16()?, r.u16()?, r.u16()?);
             let (long, words) = (words & 0x8000 != 0, words & 0x7FFF);
+            let numbers = (usize::from(items) + 1) * usize::from(used);
+            left = left.checked_sub(numbers).ok_or_else(|| font_error("the variation store is too large"))?;
             let factors = (0..used)
                 .map(|_| {
                     let region = usize::from(r.u16()?);
                     scalars.get(region).copied().ok_or_else(|| font_error("a variation names a missing region"))
                 })
                 .collect::<Result<Vec<f64>>>()?;
-            let mut rows = Vec::new();
-            for _ in 0..items {
-                let row = (0..used).map(|i| match (i < words, long) {
-                    (true, true) => r.i32(),
-                    (true, false) | (false, true) => r.i16().map(i32::from),
-                    (false, false) => Ok(i32::from(r.bytes(1)?[0] as i8)),
-                });
-                rows.push(row.collect::<Result<Vec<i32>>>()?);
-            }
+            let number = |i: u16| match (i < words, long) {
+                (true, true) => r.i32(),
+                (true, false) | (false, true) => r.i16().map(i32::from),
+                (false, false) => Ok(i32::from(r.bytes(1)?[0] as i8)),
+            };
+            let rows = (0..items).flat_map(|_| 0..used).map(number).collect::<Result<Vec<i32>>>()?;
             sets.push((factors, rows));
         }
         Ok(Self { sets })
@@ -182,7 +186,8 @@ impl Store {
     /// The difference for an item, 0 if it does not exist.
     pub(crate) fn delta(&self, (outer, inner): (u16, u16)) -> f64 {
         let Some((factors, rows)) = self.sets.get(usize::from(outer)) else { return 0.0 };
-        let row = rows.get(usize::from(inner)).map(Vec::as_slice).unwrap_or_default();
+        let start = usize::from(inner) * factors.len();
+        let row = rows.get(start..start + factors.len()).unwrap_or_default();
         row.iter().zip(factors).map(|(&d, f)| f64::from(d) * f).sum()
     }
 
@@ -692,5 +697,27 @@ mod tests {
         assert_eq!(points, [3, 5, 261, 262]);
         assert_eq!(packed_points(&mut Reader::new(&[0])).unwrap(), None);
         assert!(packed_points(&mut Reader::new(&[2, 0, 1])).is_err());
+    }
+
+    #[test]
+    fn stores_with_shared_data() {
+        /// A store with one region, and `sets` times the same set.
+        fn store(sets: u16, items: u16, used: u16) -> Vec<u8> {
+            let at = 8 + 4 * u32::from(sets);
+            let mut out = [&[0, 1], &at.to_be_bytes()[..], &sets.to_be_bytes()].concat();
+            (0..sets).for_each(|_| out.extend((at + 10).to_be_bytes()));
+            for value in [1, 1, 0, 0x4000, 0x4000, items, used, used] {
+                out.extend(u16::to_be_bytes(value));
+            }
+            (0..used).for_each(|_| out.extend([0, 0]));
+            out.extend([0, 7].repeat(usize::from(items) * usize::from(used)));
+            out
+        }
+        let small = Store::parse(&store(3, 4, 2), 0, &[0.5]).unwrap();
+        assert_eq!([(0, 0), (2, 3), (2, 4), (3, 0)].map(|item| small.delta(item)), [7.0, 7.0, 0.0, 0.0]);
+        // Rows without numbers need no memory.
+        let empty = Store::parse(&store(300, u16::MAX, 0), 0, &[0.5]).unwrap();
+        assert_eq!((empty.delta((299, 7)), empty.sets.iter().map(|set| set.1.len()).sum::<usize>()), (0.0, 0));
+        assert!(Store::parse(&store(300, u16::MAX, 1), 0, &[0.5]).is_err());
     }
 }

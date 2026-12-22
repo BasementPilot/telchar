@@ -2,7 +2,7 @@
 //! Integration tests for ISO 32000-2 7.7 and 7.8.
 
 use telchar_document::{
-    Document, DocumentBuilder, FillRule, PAGE_TREE_FANOUT, PageBuilder, Rect, ResourceKind, parse_content,
+    Document, DocumentBuilder, FillRule, PAGE_TREE_FANOUT, PageBuilder, Rect, ResourceKind, Resources, parse_content,
 };
 use telchar_file::{FileWriter, TrailerInfo, Version};
 use telchar_syntax::{Dictionary, ErrorKind, Name, Object, ObjectId, Stream};
@@ -370,4 +370,148 @@ fn builder_compression_switch() {
         let ops = parse_content(&d.page_content(&d.pages().unwrap()[0]).unwrap()).unwrap();
         assert_eq!(ops.len(), 400);
     }
+}
+
+#[test]
+fn names_of_resources_are_different() {
+    let mut resources = Resources::default();
+    resources.insert(ResourceKind::Font, Name::from_static("F2"), 5).unwrap();
+    let name = resources.add(ResourceKind::Font, 6);
+    assert_ne!(name, "F2");
+    let fonts = resources.to_dictionary();
+    assert_eq!(fonts.get("Font").and_then(Object::as_dictionary).unwrap().len(), 2);
+}
+
+/// A file with these objects, whose numbers start at 1. The first one is the
+/// catalog.
+fn file_of(objects: &[&str]) -> Vec<u8> {
+    let mut out = b"%PDF-2.0\n".to_vec();
+    let mut table = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+    for (i, object) in objects.iter().enumerate() {
+        table += &format!("{:010} 00000 n \n", out.len());
+        out.extend(format!("{} 0 obj\n{object}\nendobj\n", i + 1).bytes());
+    }
+    let (start, size) = (out.len(), objects.len() + 1);
+    let id = "[<00112233445566778899AABBCCDDEEFF> <00112233445566778899AABBCCDDEEFF>]";
+    out.extend(format!("{table}trailer\n<</Size {size}/Root 1 0 R/ID {id}>>\nstartxref\n{start}\n%%EOF\n").bytes());
+    out
+}
+
+/// Any value can be an object of its own (7.3.10).
+#[test]
+fn page_tree_with_indirect_values() {
+    let bytes = file_of(&[
+        "<</Type 7 0 R/Pages 2 0 R/AF 99 0 R>>",
+        "<</Type 8 0 R/Kids 10 0 R/Count 5 0 R/MediaBox[0 0 5 0 R 6 0 R]/Resources<<>>>>",
+        "<</Type 9 0 R/Parent 2 0 R/Rotate 11 0 R/Annots[12 0 R 99 0 R]/CropBox 99 0 R>>",
+        "null",
+        "1",
+        "200",
+        "/Catalog",
+        "/Pages",
+        "/Page",
+        "[3 0 R]",
+        "90",
+        "<</Type/Annot/Subtype 13 0 R/Rect[0 0 5 0 R 5 0 R]/F 14 0 R/Contents(x)>>",
+        "/Highlight",
+        "4",
+    ]);
+    let doc = Document::open(&bytes).unwrap();
+    let pages = doc.pages().unwrap();
+    assert_eq!((pages.len(), pages[0].rotate), (1, 90));
+    assert_eq!(pages[0].crop_box, Rect::new(0.0, 0.0, 1.0, 200.0));
+    let annotations = doc.annotations(&pages[0]).unwrap();
+    assert_eq!(annotations.len(), 1);
+    assert_eq!(annotations[0].subtype, "Highlight");
+    let messages: Vec<String> = doc.check().iter().map(ToString::to_string).collect();
+    assert!(messages.iter().all(|m| !m.contains("Kids") && !m.contains("Count") && !m.contains("AF")), "{messages:?}");
+}
+
+/// References to pages, fields and files that were deleted do not make the
+/// others unreadable, but are reported.
+#[test]
+fn references_to_deleted_objects() {
+    let bytes = file_of(&[
+        "<</Type/Catalog/Pages 2 0 R/AF[99 0 R]/AcroForm<</Fields[99 0 R 4 0 R]>>>>",
+        "<</Type/Pages/Kids[99 0 R 3 0 R]/Count 1/MediaBox[0 0 9 9]/Resources<<>>>>",
+        "<</Type/Page/Parent 2 0 R>>",
+        "<</T(a)/Kids[99 0 R 5 0 R]>>",
+        "<</T(b)/Parent 4 0 R/FT/Tx/V(x)>>",
+    ]);
+    let doc = Document::open(&bytes).unwrap();
+    assert_eq!(doc.pages().unwrap().len(), 1);
+    assert_eq!(doc.form_fields().unwrap().iter().filter(|f| f.name == "a.b").count(), 1);
+    assert_eq!(doc.associated_files(doc.catalog()).unwrap(), []);
+    let messages: Vec<String> = doc.check().iter().map(ToString::to_string).collect();
+    for part in ["pages that do not exist", "fields that do not exist"] {
+        assert!(messages.iter().any(|m| m.contains(part)), "{messages:?}");
+    }
+}
+
+/// Null in the list of layers and in an action stands for a deleted layer.
+#[test]
+fn references_to_deleted_layers() {
+    let bytes = file_of(&[
+        "<</Type/Catalog/Pages 2 0 R/OCProperties<</OCGs[4 0 R]/D<</Order[[(x) 5 0 R] 99 0 R]>>>>\
+         /OpenAction<</S/SetOCGState/State[/ON 99 0 R]>>>>",
+        "<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 9 9]/Resources<<>>>>",
+        "<</Type/Page/Parent 2 0 R>>",
+        "<</Type/OCG/Name(a)>>",
+        "[6 0 R 4 0 R]",
+        "(label)",
+    ]);
+    assert_eq!(Document::open(&bytes).unwrap().check(), []);
+}
+
+/// What shall be direct is examined as it is in the file (7.12.1).
+#[test]
+fn extensions_with_indirect_values() {
+    let bytes = file_of(&[
+        "<</Type/Catalog/Pages 2 0 R/Extensions<</ACME<</BaseVersion/2.0/ExtensionLevel 4 0 R>>>>>>",
+        "<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 9 9]/Resources<<>>>>",
+        "<</Type/Page/Parent 2 0 R>>",
+        "1",
+    ]);
+    let messages = Document::open(&bytes).unwrap().check();
+    assert!(messages.iter().any(|m| m.message.contains("direct objects")), "{messages:?}");
+}
+
+/// Names and values of user properties can be objects of their own, too
+/// (14.7.6.4).
+#[test]
+fn user_properties_with_indirect_values() {
+    let bytes = file_of(&[
+        "<</Type/Catalog/Pages 2 0 R/StructTreeRoot 4 0 R/MarkInfo<</Marked true/UserProperties true>>>>",
+        "<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 9 9]/Resources<<>>>>",
+        "<</Type/Page/Parent 2 0 R>>",
+        "<</Type/StructTreeRoot/K 5 0 R>>",
+        "<</Type/StructElem/S/Document/P 4 0 R/A<</O/UserProperties/P[<</N 6 0 R/V 7 0 R/F 7 0 R>>]>>>>",
+        "(Weight)",
+        "(5 kg)",
+    ]);
+    let doc = Document::open(&bytes).unwrap();
+    let properties = doc.structure().unwrap().unwrap().elements[0].user_properties();
+    assert_eq!(properties.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["Weight"]);
+    let messages: Vec<String> = doc.check().iter().map(ToString::to_string).collect();
+    assert!(messages.iter().all(|m| !m.contains("user propert")), "{messages:?}");
+}
+
+/// The values of a signature dictionary shall be direct (Table 255).
+#[test]
+fn signature_with_indirect_values() {
+    let messages = |filter: &str| {
+        let signature =
+            format!("<</Type/Sig/Filter{filter}/SubFilter/adbe.pkcs7.detached/ByteRange[0 1 2 3]/Contents<00>>>");
+        let bytes = file_of(&[
+            "<</Type/Catalog/Pages 2 0 R/AcroForm<</SigFlags 3/Fields[4 0 R]>>>>",
+            "<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 9 9]/Resources<<>>>>",
+            "<</Type/Page/Parent 2 0 R>>",
+            "<</T(a)/FT/Sig/V 5 0 R>>",
+            &signature,
+            "/Adobe.PPKLite",
+        ]);
+        let found = Document::open(&bytes).unwrap().check();
+        found.iter().filter(|m| m.message.contains("shall be direct objects")).count()
+    };
+    assert_eq!((messages("/Adobe.PPKLite"), messages(" 6 0 R")), (0, 1));
 }

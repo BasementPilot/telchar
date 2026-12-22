@@ -72,17 +72,24 @@ impl PredictorParams {
 
 /// Reverses the predictor applied before encoding.
 pub fn decode_predictor(data: &[u8], p: &PredictorParams) -> Result<Vec<u8>> {
-    match p.predictor {
-        1 => Ok(data.to_vec()),
-        2 => decode_tiff(data, p),
-        _ => decode_png(data, p),
-    }
+    let mut out = Vec::new();
+    predictor_into(data, p, &mut out).map(|()| out)
 }
 
-fn decode_png(data: &[u8], p: &PredictorParams) -> Result<Vec<u8>> {
+/// The rows before an error are in `out`, which is empty at first.
+pub(crate) fn predictor_into(data: &[u8], p: &PredictorParams, out: &mut Vec<u8>) -> Result<()> {
+    match p.predictor {
+        1 => out.extend_from_slice(data),
+        2 => *out = decode_tiff(data, p)?,
+        _ => decode_png(data, p, out)?,
+    }
+    Ok(())
+}
+
+fn decode_png(data: &[u8], p: &PredictorParams, out: &mut Vec<u8>) -> Result<()> {
     let row = p.row_bytes()?;
     let bpp = p.pixel_bytes();
-    let mut out = Vec::with_capacity(data.len());
+    out.reserve(data.len());
     // A row cannot be longer than the data, whatever the parameters say.
     let width = row.min(data.len());
     let mut prev = vec![0u8; width];
@@ -109,7 +116,7 @@ fn decode_png(data: &[u8], p: &PredictorParams) -> Result<Vec<u8>> {
         out.extend_from_slice(&cur[..n]);
         std::mem::swap(&mut prev, &mut cur);
     }
-    Ok(out)
+    Ok(())
 }
 
 fn paeth(a: u8, b: u8, c: u8) -> u8 {

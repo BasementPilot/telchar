@@ -6,6 +6,7 @@ use crate::names::same_name;
 use crate::pkcs12::KeyStore;
 use crate::revocation::{OcspResponse, RevocationList};
 use crate::{Certificate, Error, PrivateKey, PublicKey, Result, SignatureAlgorithm, Time, key, oid};
+use std::collections::BTreeSet;
 use telchar_crypto::{Hash, Random};
 
 /// A key that signs, with its certificate.
@@ -327,11 +328,12 @@ struct Attribute {
 
 fn parse_attributes(value: &Value<'_>) -> Result<Vec<Attribute>> {
     let mut out: Vec<Attribute> = Vec::new();
+    let mut seen = BTreeSet::new();
     for value in value.reader().values()? {
         let mut reader = value.reader();
         let name = reader.oid()?;
         let values = reader.expect(der::SET)?.reader().values()?;
-        if out.iter().any(|a| a.name == name) {
+        if !seen.insert(name.clone()) {
             return Err(Error::Malformed(format!("attribute {name} occurs twice")));
         }
         out.push(Attribute { name, values: values.iter().map(|v| v.encoded.to_vec()).collect() });
@@ -704,6 +706,17 @@ pub fn octet_string(bytes: &[u8]) -> Result<Vec<u8>> {
 pub(crate) mod tests {
     use super::*;
     use crate::x509::tests::{certificate, fixture};
+
+    /// The time is not quadratic in the number of attributes.
+    #[test]
+    fn many_attributes() {
+        let one = |i: u32| der::sequence(&[&der::oid(&format!("1.2.{i}")), &der::encode(der::SET, &[])]);
+        let list: Vec<u8> = (0..100_000).flat_map(one).collect();
+        let list = der::encode(der::SET, &[&list]);
+        let start = std::time::Instant::now();
+        assert_eq!(parse_attributes(&der::single(&list).unwrap()).unwrap().len(), 100_000);
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+    }
 
     pub(crate) fn signer(name: &str) -> KeySigner {
         let text = |suffix: &str| String::from_utf8(fixture(&format!("{name}.{suffix}"))).unwrap();

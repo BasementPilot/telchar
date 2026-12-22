@@ -12,6 +12,7 @@ mod wavelet;
 
 use codestream::{Area, Codestream, Size};
 use file::{Headers, Palette};
+use std::collections::BTreeMap;
 use telchar_syntax::{Error, ErrorKind, Result};
 
 fn bad(message: impl Into<String>) -> Error {
@@ -171,8 +172,13 @@ impl JpxImage {
             }
         }
         let count = definitions.iter().filter(|d| d.kind == 0 && (1..0xFFFF).contains(&d.association)).count();
+        // How many associations with colours each channel has.
+        let mut associations = BTreeMap::new();
+        for definition in definitions.iter().filter(|d| (1..0xFFFF).contains(&d.association)) {
+            *associations.entry(definition.channel).or_insert(0) += 1;
+        }
         for definition in &definitions {
-            let same = |d: &&file::Definition| d.channel == definition.channel && (1..0xFFFF).contains(&d.association);
+            let own = associations.get(&definition.channel).copied().unwrap_or(0);
             let channel = channels
                 .get_mut(usize::from(definition.channel))
                 .ok_or_else(|| bad("a channel that does not exist has a definition"))?;
@@ -180,7 +186,7 @@ impl JpxImage {
                 (0, 1..=0xFFFE) => JpxChannelKind::Color(definition.association - 1),
                 (1 | 2, association) => JpxChannelKind::Opacity {
                     premultiplied: definition.kind == 2,
-                    for_all: association == 0 || definitions.iter().filter(same).count() >= count,
+                    for_all: association == 0 || own >= count,
                 },
                 _ => JpxChannelKind::Other,
             };

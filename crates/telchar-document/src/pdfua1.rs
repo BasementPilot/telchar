@@ -252,6 +252,8 @@ impl Document<'_> {
             found.add(STRUCTURE, problem.clone());
         }
         let ids: Vec<Option<ObjectId>> = tree.elements.iter().map(|e| e.id).collect();
+        // Where the role map leads from a name, and whether in a circle.
+        let mut known: BTreeMap<String, (String, bool)> = BTreeMap::new();
         for element in &mut tree.elements {
             let parent = element.parent.map_or(Some(tree.root), |p| ids[p]);
             if element.stored_parent != parent {
@@ -261,12 +263,17 @@ impl Document<'_> {
             let mut seen = BTreeSet::new();
             let mut is_circular = false;
             while let Some(Object::Name(next)) = self.pdfa_entry(&map, &name) {
+                if let Some((end, circular)) = known.get(&name) {
+                    (name, is_circular) = (end.clone(), *circular);
+                    break;
+                }
                 if !seen.insert(name.clone()) {
                     is_circular = true;
                     break;
                 }
                 name = String::from_utf8_lossy(next.as_bytes()).into_owned();
             }
+            known.extend(seen.into_iter().map(|passed| (passed, (name.clone(), is_circular))));
             if is_circular {
                 found.add(STRUCTURE, format!("the role map leads from {} in a circle", element.name));
             } else if standard(&element.name).is_some() && name != element.name {

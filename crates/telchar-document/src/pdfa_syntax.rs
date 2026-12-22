@@ -69,11 +69,12 @@ fn check_token(kind: &TokenKind<'_>, raw: &[u8], place: &str, has_limits: bool, 
 pub(crate) fn check_content(data: &[u8], place: &str, has_limits: bool, found: &mut Findings) {
     let mut parser = Parser::with_options(data, ParserOptions { max_depth: 64, allow_references: false });
     let mut start = 0;
+    let mut searched = crate::inline_image::Searched::default();
     while let Ok(Some(item)) = parser.parse_item() {
         match item {
             Item::Object(_) => check_tokens(&data[start..parser.position()], place, has_limits, found),
             Item::Keyword(b"BI", at) => {
-                if crate::inline_image::read(&mut parser, at, true).is_err() {
+                if crate::inline_image::read(&mut parser, at, true, &mut searched).is_err() {
                     return;
                 }
             }

@@ -2,7 +2,7 @@
 //! 12.7.5).
 
 use crate::appearance::DefaultAppearance;
-use crate::fields::{FormField, form};
+use crate::fields::{FormField, form, is_missing};
 use crate::form::{ChoiceKind, flags};
 use crate::form_reader::{FieldType, FieldValue, inherited, on_states, text_of};
 use crate::geometry::Rect;
@@ -24,12 +24,28 @@ impl Document<'_> {
     fn form_rules(&self, push: &mut Push<'_>) -> Result<()> {
         let file = self.file();
         let Some(form) = form(file, self.catalog())? else { return Ok(()) };
-        if !matches!(form.get("Fields").map(|o| file.resolve(o)).transpose()?, Some(Object::Array(_))) {
-            push("12.7.3", "the interactive form dictionary shall have an array Fields (Table 224)".into());
+        match form.get("Fields").map(|o| file.resolve(o)).transpose()? {
+            Some(Object::Array(_)) => {}
+            _ => push("12.7.3", "the interactive form dictionary shall have an array Fields (Table 224)".into()),
         }
         let fields = self.form_fields()?;
+        let missing = |dict: &Dictionary, key: &str, push: &mut Push<'_>| -> Result<()> {
+            if let Some(Object::Array(items)) = dict.get(key).map(|o| file.resolve(o)).transpose()? {
+                let mut is_whole = true;
+                for item in &items {
+                    let id = item.as_reference();
+                    is_whole &= *item != Object::Null && id.map(|id| is_missing(file, id)).transpose()? != Some(true);
+                }
+                if !is_whole {
+                    push("12.7.4.1", format!("{key} of the form refers to fields that do not exist"));
+                }
+            }
+            Ok(())
+        };
+        missing(&form, "Fields", push)?;
         let mut names: BTreeMap<&str, &FormField> = BTreeMap::new();
         for field in &fields {
+            missing(&field.dict, "Kids", push)?;
             let name = format!("field {:?} ({})", field.name, field.id);
             match field.dict.get("T").map(|o| file.resolve(o)).transpose()? {
                 Some(Object::String(partial)) => {
@@ -228,7 +244,10 @@ impl Document<'_> {
     fn check_indices(&self, field: &FormField, name: &str, options: usize, push: &mut Push<'_>) -> Result<()> {
         let file = self.file();
         let indices = match field.dict.get("I").map(|o| file.resolve(o)).transpose()? {
-            Some(Object::Array(items)) => items.iter().map(Object::as_integer).collect::<Option<Vec<i64>>>(),
+            Some(Object::Array(items)) => {
+                let items = items.iter().map(|o| file.resolve(o)).collect::<Result<Vec<Object>>>()?;
+                items.iter().map(Object::as_integer).collect::<Option<Vec<i64>>>()
+            }
             None | Some(Object::Null) => {
                 let value = field.value.as_ref().map(|v| file.resolve(v)).transpose()?;
                 if matches!(value, Some(Object::Array(_))) {

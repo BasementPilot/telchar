@@ -21,10 +21,11 @@ use crate::bidi_data::{Class, class, mirrored};
 use crate::combining::combining_class;
 use crate::font::Font;
 use crate::joining::{Joining, composed, decomposed, joining};
-use crate::layout::{ClassDef, Coverage, class_of, coverage_index};
+use crate::layout::{Budget, ClassDef, class_of, coverage_index};
 use crate::reader::{Reader, font_error, u16_at};
 use crate::variation::Store;
 use position::{Attachment, MarkWidth};
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use syllable::{Joiner, Script, mask};
@@ -879,6 +880,8 @@ struct Rules<'a> {
     has_kerning: bool,
     right_to_left: bool,
     variations: Store,
+    /// How many subtables, rules and ligatures may still be compared.
+    steps: Cell<usize>,
 }
 
 /// The table GDEF: which glyphs are marks.
@@ -934,7 +937,7 @@ impl<'a> Definitions<'a> {
             return Ok(false);
         }
         let at = Reader::at(self.data, self.mark_sets + 4 + usize::from(set) * 4).u32()? as usize;
-        Ok(Coverage::parse(self.data, self.mark_sets + at)?.index(glyph).is_some())
+        Ok(coverage_index(self.data, self.mark_sets + at, glyph)?.is_some())
     }
 }
 
@@ -961,6 +964,10 @@ struct Buffer {
 }
 
 const MAX_DEPTH: usize = 8;
+/// How many subtables, rules and ligatures are compared for a run, and how many
+/// more for each of its glyphs.
+const MAX_STEPS: usize = 1 << 24;
+const MAX_STEPS_PER_GLYPH: usize = 1 << 19;
 
 impl<'a> Rules<'a> {
     fn new(
@@ -999,6 +1006,7 @@ impl<'a> Rules<'a> {
         let last = plan.iter().map(|f| f.stage).max().unwrap_or(0);
         let mut stages = vec![Stage::new(); last + 1];
         let mut lookups: BTreeMap<[u8; 4], Vec<u16>> = BTreeMap::new();
+        let mut budget = Budget::new();
         for (index, required) in features {
             let record = feature_list + 2 + usize::from(index) * 6;
             let tag: [u8; 4] = Reader::at(gsub, record).bytes(4)?.try_into().map_err(|_| font_error("tag"))?;
@@ -1017,7 +1025,9 @@ impl<'a> Rules<'a> {
             };
             let own = lookups.entry(tag).or_default();
             let mut r = Reader::at(gsub, at + 2);
-            for _ in 0..r.u16()? {
+            let count = r.u16()?;
+            budget.take(usize::from(count))?;
+            for _ in 0..count {
                 let index = r.u16()?;
                 own.push(index);
                 let entry = stages[feature.stage].entry(index).or_insert((0, value, feature.rule));
@@ -1036,7 +1046,17 @@ impl<'a> Rules<'a> {
             has_kerning,
             right_to_left: false,
             variations: Store::default(),
+            steps: Cell::new(MAX_STEPS),
         })
+    }
+
+    /// Counts what is compared: thousands of subtables and rules can share
+    /// their data, so that a small font would keep the program busy for
+    /// hours.
+    fn step(&self, count: usize) -> Result<()> {
+        let left = self.steps.get().checked_sub(count);
+        self.steps.set(left.ok_or_else(|| font_error("the font has too many rules"))?);
+        Ok(())
     }
 
     /// Whether the font has a feature for the script.
@@ -1052,6 +1072,7 @@ impl<'a> Rules<'a> {
         for &index in self.lookups.get(tag).into_iter().flatten() {
             let lookup = self.lookup(index, 1, Matching::default())?;
             for &sub in &lookup.subtables {
+                self.step(1)?;
                 let fits = match lookup.kind {
                     1..=3 | 8 => rest.is_empty() && self.covered(sub, sub + 2, first)?.is_some(),
                     4 => self.has_ligature(sub, first, rest)?,
@@ -1084,6 +1105,7 @@ impl<'a> Rules<'a> {
         let Some(index) = self.covered(sub, sub + 2, first)? else { return Ok(false) };
         let set = sub + usize::from(u16_at(self.table, sub + 6 + index * 2)?);
         for i in 0..usize::from(u16_at(self.table, set)?) {
+            self.step(1)?;
             let mut r = Reader::at(self.table, set + usize::from(u16_at(self.table, set + 2 + i * 2)?) + 2);
             if usize::from(r.u16()?) != rest.len() + 1 {
                 continue;
@@ -1104,6 +1126,7 @@ impl<'a> Rules<'a> {
         let mut r = Reader::at(gsub, at);
         let (mut kind, flags, count) = (r.u16()?, r.u16()?, r.u16()?);
         let is_extension = kind == if self.has_positions { 9 } else { 7 };
+        self.step(usize::from(count))?;
         let mut subtables = Vec::with_capacity(usize::from(count));
         for _ in 0..count {
             let mut sub = at + usize::from(r.u16()?);
@@ -1125,6 +1148,7 @@ impl<'a> Rules<'a> {
         mut before: impl FnMut(usize, &mut Vec<Item>) -> Result<()>,
     ) -> Result<()> {
         let limit = items.len() * 64 + 1024;
+        self.steps.set(self.steps.get().saturating_add(items.len().saturating_mul(MAX_STEPS_PER_GLYPH)));
         let mut buffer = Buffer { items: std::mem::take(items), operations: limit * 256, limit, ligatures: 0 };
         for (number, stage) in self.stages.iter().enumerate() {
             before(number, &mut buffer.items)?;
@@ -1163,7 +1187,11 @@ impl<'a> Rules<'a> {
     /// before.
     fn neighbour(&self, lookup: &Lookup, items: &[Item], at: usize, forward: bool) -> Option<usize> {
         let seen = |i: &usize| !self.ignores(lookup, items[*i].glyph);
-        if forward { (at + 1..items.len()).find(seen) } else { (0..at).rev().find(seen) }
+        let found = if forward { (at + 1..items.len()).find(seen) } else { (0..at).rev().find(seen) };
+        let passed = found.map_or(if forward { items.len() - at } else { at }, |found| found.abs_diff(at));
+        // The next step finds that none is left.
+        self.steps.set(self.steps.get().saturating_sub(passed));
+        found
     }
 
     /// The next glyph that the lookup sees, if it fits. Joiners that do not
@@ -1210,6 +1238,7 @@ impl<'a> Rules<'a> {
             return Ok(None);
         }
         for &sub in &lookup.subtables {
+            self.step(1)?;
             let next = match lookup.kind {
                 _ if self.has_positions => self.position(lookup, buffer, at, sub, depth)?,
                 1 => self.single(buffer, at, sub)?,
@@ -1248,6 +1277,7 @@ impl<'a> Rules<'a> {
         let Some(index) = self.covered(sub, sub + 2, buffer.items[at].glyph)? else { return Ok(None) };
         let mut r = Reader::at(self.table, sub + usize::from(u16_at(self.table, sub + 6 + index * 2)?));
         let count = r.u16()?;
+        self.step(usize::from(count))?;
         let glyphs = (0..count).map(|_| r.u16()).collect::<Result<Vec<u16>>>()?;
         // A letter that becomes a letter and a mark remains as it is if
         // nothing places the mark.
@@ -1292,6 +1322,7 @@ impl<'a> Rules<'a> {
         let Some(index) = self.covered(sub, sub + 2, buffer.items[at].glyph)? else { return Ok(None) };
         let set = sub + usize::from(u16_at(self.table, sub + 6 + index * 2)?);
         for i in 0..usize::from(u16_at(self.table, set)?) {
+            self.step(1)?;
             let mut r = Reader::at(self.table, set + usize::from(u16_at(self.table, set + 2 + i * 2)?));
             let glyph = r.u16()?;
             let count = r.u16()?;
@@ -1471,6 +1502,7 @@ impl<'a> Rules<'a> {
                 count = r.u16()?;
                 input = coverages(&mut r, n)?;
             }
+            self.step(before.len() + input.len() + after.len())?;
             if input.is_empty() {
                 return Ok(None);
             }
@@ -1510,6 +1542,7 @@ impl<'a> Rules<'a> {
         }
         let set = sub + set;
         for i in 0..usize::from(u16_at(table, set)?) {
+            self.step(1)?;
             let mut r = Reader::at(table, set + usize::from(u16_at(table, set + 2 + i * 2)?));
             let list = |r: &mut Reader<'_>, count: u16, which: usize| {
                 let wanted = |value| if format == 1 { Wanted::Glyph(value) } else { Wanted::Class(which, value) };
@@ -1530,6 +1563,7 @@ impl<'a> Rules<'a> {
                 count = r.u16()?;
                 input = list(&mut r, n.saturating_sub(1), 1)?;
             }
+            self.step(before.len() + input.len() + after.len())?;
             let found = act(&Context { before, input, after, records: r, count, classes })?;
             if found.is_some() {
                 return Ok(found);
@@ -1547,6 +1581,7 @@ impl<'a> Rules<'a> {
         (mut records, count): (Reader<'_>, u16),
         depth: usize,
     ) -> Result<usize> {
+        self.step(usize::from(count))?;
         let mut end = matched.last().map_or(0, |&l| l + 1);
         for _ in 0..count {
             let (sequence, index) = (usize::from(records.u16()?), records.u16()?);

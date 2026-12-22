@@ -10,8 +10,8 @@ use crate::geometry::{Matrix, Rect};
 use crate::glyph_font::{Glyph, GlyphFont};
 use crate::redact_image::{CleanImage, clean_image, plain_stream};
 use crate::redact_path::{
-    Region, Segment, Subpath, bounds, construct, crosses, cut_fill, cut_stroke, intersection, path_bounds, rects_touch,
-    values,
+    Region, Segment, Subpath, bounds, construct, crosses, cut_fill, cut_stroke, intersection, painted_areas,
+    path_bounds, rects_touch, values,
 };
 use crate::rewrite::Rewrite;
 use crate::structure::err;
@@ -21,9 +21,17 @@ use telchar_syntax::{Dictionary, Error, ErrorKind, Name, Object, ObjectId, PdfSt
 
 /// The operations of a page with everything that it uses.
 const MAX_OPERATIONS: usize = 20_000_000;
+/// What counts for each content stream besides its operations. Forms can show
+/// forms again and again, also those with hardly any operations; but maps show
+/// their symbols several hundred thousand times.
+const STREAM_COST: usize = 10;
 const MAX_DEPTH: usize = 32;
 /// More cells of a tiling pattern are not examined.
 const MAX_TILES: f64 = 64.0;
+/// Limits for finding out what is visible of cells. Beyond them, more is
+/// removed than necessary.
+const MAX_PIECES: usize = 1000;
+const MAX_COMPARISONS: usize = 4_000_000;
 
 /// Entries of property lists that repeat the content as text (14.9).
 pub(crate) const TEXT_ENTRIES: [&[u8]; 4] = [b"ActualText", b"Alt", b"E", b"Phoneme"];
@@ -61,6 +69,8 @@ pub(crate) struct Found {
     pub(crate) marks: BTreeSet<(Option<ObjectId>, i64)>,
     /// Changed form XObjects and images, with what stands for them now.
     pub(crate) replaced: BTreeMap<ObjectId, Option<ObjectId>>,
+    /// The streams of removed glyphs of Type 3 fonts.
+    pub(crate) glyphs: BTreeSet<ObjectId>,
 }
 
 /// Puts single characters together to text.
@@ -119,9 +129,29 @@ pub(crate) struct State {
     text: TextState,
     /// What can be visible, on the page.
     clip: Option<Rect>,
+    /// The convex areas of the page that clipping paths leave: the first
+    /// `None` if they are not known, the second one if there are none.
+    open: Option<Option<Rc<Vec<Region>>>>,
     /// Patterns that are selected, but not yet in the new content: for
     /// filling and for stroking.
     pending: [Option<Operation>; 2],
+    /// Whether these operations have been written.
+    selected: [bool; 2],
+    /// Whether the colours are still those that a form began with.
+    inherited: [bool; 2],
+}
+
+impl Painted {
+    fn add(&mut self, area: Option<Rect>, clip: Option<Rect>, seen: Option<&[Region]>) {
+        let Some(area) = area.map(|area| clip.map_or(area, |clip| intersection(&clip, &area))) else { return };
+        if area.llx > area.urx || area.lly > area.ury {
+            return;
+        }
+        let both = self.around.into_iter().chain([area]).flat_map(|r| [(r.llx, r.lly), (r.urx, r.ury)]);
+        self.around = bounds(both);
+        self.areas = self.areas.take().zip(seen).map(|(areas, seen)| [&areas, seen].concat());
+        self.areas = self.areas.take().filter(|areas| areas.len() <= MAX_PIECES);
+    }
 }
 
 impl State {
@@ -144,8 +174,30 @@ impl State {
             dash: (Vec::new(), 0.0),
             text,
             clip: None,
+            open: Some(None),
             pending: [None, None],
+            selected: [false; 2],
+            inherited: [false; 2],
         }
+    }
+
+    /// The parts of areas that clipping paths leave, if they are known.
+    fn visible(&self, areas: Vec<Region>) -> Option<Vec<Region>> {
+        let Some(open) = self.open.as_ref()? else { return Some(areas) };
+        if areas.len() * open.len() > MAX_PIECES * MAX_PIECES {
+            return None;
+        }
+        let parts: Vec<Region> = areas.iter().flat_map(|a| open.iter().filter_map(|b| a.common(b))).collect();
+        (parts.len() <= MAX_PIECES).then_some(parts)
+    }
+
+    fn open_only(&mut self, areas: Option<Vec<Region>>) {
+        self.open = areas.and_then(|areas| self.visible(areas)).map(|areas| Some(Rc::new(areas)));
+    }
+
+    fn new_color(&mut self, side: usize) {
+        self.pending[side] = None;
+        self.inherited[side] = false;
     }
 
     fn clip_to(&mut self, area: Rect) {
@@ -212,14 +264,32 @@ struct Run {
     clip: Option<bool>,
     changed: bool,
     names: u32,
+    /// Resources that forms and Type 3 fonts without own ones use.
+    lent: Used,
+    /// Such fonts, by their names or those of the graphics states that select
+    /// them.
+    lenders: BTreeMap<(&'static str, Name), Rc<GlyphFont>>,
 }
 
 pub(crate) struct Cleaned {
     pub(crate) data: Vec<u8>,
     /// Only what the content uses.
     pub(crate) resources: Dictionary,
+    used: Used,
     pub(crate) changed: bool,
 }
+
+/// What a form paints with a colour that was selected before it: the
+/// rectangle around it on the page, and the exact areas, if they are known.
+#[derive(Clone)]
+struct Painted {
+    around: Option<Rect>,
+    areas: Option<Vec<Region>>,
+}
+
+/// The matrix of a cell, its regions, what is visible of it, and the new cell
+/// if it has changed.
+type CleanTile = (Matrix, Vec<Region>, Option<Vec<Region>>, Option<ObjectId>);
 
 /// Removes everything within regions from content.
 pub(crate) struct Cleaner<'o, 'f, 'a> {
@@ -233,7 +303,20 @@ pub(crate) struct Cleaner<'o, 'f, 'a> {
     pub(crate) unreadable: bool,
     fonts: BTreeMap<ObjectId, std::result::Result<Rc<GlyphFont>, Error>>,
     active: BTreeSet<ObjectId>,
+    /// What an unchanged form has just used of the resources around it.
+    lent: Used,
     operations: usize,
+    /// What became of the cells of patterns.
+    /// Many paths can use the same pattern.
+    tiles: BTreeMap<ObjectId, Vec<CleanTile>>,
+    /// Steps that were necessary to find out where cells are visible.
+    comparisons: usize,
+    /// For filling and stroking, while a form is only examined.
+    painted: Option<[Painted; 2]>,
+    /// The streams of the glyphs of Type 3 fonts that are still shown.
+    pub(crate) glyphs: BTreeSet<ObjectId>,
+    /// Patterns whose text has been collected.
+    searched: BTreeSet<ObjectId>,
 }
 
 fn operation(operator: &str, operands: Vec<Object>) -> Operation {
@@ -312,8 +395,11 @@ fn used_resource(op: &Operation) -> Option<(&'static str, &Name)> {
     Some((category, name?))
 }
 
-/// The resources that content uses: pairs of category and name.
-pub(crate) fn used_resources(ops: &[Operation]) -> BTreeSet<(&'static str, Name)> {
+/// Resources in use: pairs of category and name.
+type Used = BTreeSet<(&'static str, Name)>;
+
+/// The resources that content uses.
+pub(crate) fn used_resources(ops: &[Operation]) -> Used {
     ops.iter().filter_map(used_resource).map(|(category, name)| (category, name.clone())).collect()
 }
 
@@ -328,7 +414,13 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
             unreadable: false,
             fonts: BTreeMap::new(),
             active: BTreeSet::new(),
+            lent: Used::new(),
             operations: 0,
+            tiles: BTreeMap::new(),
+            comparisons: 0,
+            painted: None,
+            glyphs: BTreeSet::new(),
+            searched: BTreeSet::new(),
         }
     }
 
@@ -348,7 +440,7 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
         owner: Option<ObjectId>,
     ) -> Result<Cleaned> {
         let ops = parse_content(data)?;
-        self.operations += ops.len();
+        self.operations += cost(ops.len(), data.len());
         if self.operations > MAX_OPERATIONS {
             return Err(Error::new(ErrorKind::LimitExceeded, "a page has too many operations"));
         }
@@ -375,6 +467,8 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
             clip: None,
             changed: false,
             names: 0,
+            lent: Used::new(),
+            lenders: BTreeMap::new(),
         };
         for op in ops {
             self.operation(&mut run, op)?;
@@ -386,7 +480,8 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
             self.operation(&mut run, operation("EMC", Vec::new()))?;
         }
         run.out.extend(run.stack.iter().map(|_| operation("Q", Vec::new())));
-        run.finish()
+        let gone = self.found.glyphs.difference(&self.glyphs).copied().collect();
+        run.finish(&gone)
     }
 
     /// Cleans a form XObject or tiling pattern. The result is a new object,
@@ -405,8 +500,10 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
             return Err(err(format!("the form XObject or pattern {id} contains itself (8.10.1)")));
         }
         if let Some(&[a, b, c, d]) = self.objects.numbers(&stream.dict, "BBox")?.as_deref() {
-            let area = mapped(&Rect::new(a, b, c, d), &state.ctm);
-            state.clip_to(area);
+            let area = Rect::new(a, b, c, d);
+            let shown = Region::from_rect(&area).and_then(|area| area.transformed(&state.ctm));
+            state.open_only(Some(shown.into_iter().collect()));
+            state.clip_to(mapped(&area, &state.ctm));
         }
         state.pending = [None, None];
         // Some programs show a page of another file in place of the content
@@ -414,14 +511,16 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
         let shows_other_page = stream.dict.contains_key("Ref")
             && self.regions.iter().any(|r| state.clip.is_none_or(|clip| rects_touch(&r.bounds(), &clip)));
         // Old files let forms use the resources of the page.
-        let own = match self.objects.entry(&stream.dict, "Resources")? {
-            Object::Dictionary(own) => own,
-            _ => resources.clone(),
-        };
+        let own = self.objects.entry(&stream.dict, "Resources")?.as_dictionary().cloned();
+        let borrows = own.is_none();
+        let own = own.unwrap_or_else(|| resources.clone());
         let data = self.objects.decode(stream)?;
         let cleaned = self.content(&data, &own, state, Some(id))?;
         self.active.remove(&id);
         if !cleaned.changed && !shows_other_page {
+            if borrows {
+                self.lent.extend(cleaned.used);
+            }
             return Ok(None);
         }
         let mut dict = stream.dict.clone();
@@ -482,13 +581,14 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
             }
             b"f" | b"F" | b"f*" | b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*" | b"n" => return self.paint(run, op),
 
-            b"g" | b"rg" | b"k" | b"cs" | b"sc" => run.state.pending[0] = None,
-            b"G" | b"RG" | b"K" | b"CS" | b"SC" => run.state.pending[1] = None,
+            b"g" | b"rg" | b"k" | b"cs" | b"sc" => run.state.new_color(0),
+            b"G" | b"RG" | b"K" | b"CS" | b"SC" => run.state.new_color(1),
             b"scn" | b"SCN" => {
                 let side = usize::from(op.operator == b"SCN");
-                run.state.pending[side] = None;
+                run.state.new_color(side);
                 if matches!(op.operands.last(), Some(Object::Name(_))) {
                     run.state.pending[side] = Some(op);
+                    run.state.selected[side] = false;
                     return Ok(());
                 }
             }
@@ -527,6 +627,7 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
                 };
                 let font = run.resource("Font", name).cloned().unwrap_or(Object::Null);
                 self.set_font(&mut run.state.text, &font, size)?;
+                run.lend_to_font("Font", name);
             }
             b"Td" | b"TD" => {
                 let [x, y] = values(&op)?;
@@ -640,12 +741,19 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
         {
             let size = self.objects.resolve(size)?.as_number().unwrap_or(0.0);
             self.set_font(&mut run.state.text, font, size)?;
+            if let Some((category, name)) = used_resource(&op) {
+                run.lend_to_font(category, name);
+            }
         }
         let mut mask = self.objects.dictionary(&dict, "SMask")?;
         if let Some((id, group)) = mask.get("G").map(|o| self.objects.stream(o)).transpose()?.flatten() {
+            // The group begins with the colours that are selected here.
+            self.inherited_colors(run, id, &group)?;
             let mut state = run.state.clone();
             state.ctm = matrix_of(self.objects.numbers(&group.dict, "Matrix")?)?.then(&state.ctm);
-            if let Some(new) = self.stream(id, &group, state, &run.all_resources)? {
+            let new = self.stream(id, &group, state, &run.all_resources)?;
+            run.lent.append(&mut self.lent);
+            if let Some(new) = new {
                 mask.set("G", new);
                 dict.set("SMask", mask);
                 let new = self.objects.add(dict);
@@ -680,8 +788,18 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
             }
             Err(error) => return Err(error),
         };
-        self.flush_colors(run, [true, true]);
+        let mut pieces = pieces;
+        if !self.show_colors(run, &pieces)? {
+            pieces.iter_mut().for_each(|piece| {
+                if let Piece::Glyph { hit, .. } = piece {
+                    *hit = true;
+                }
+            });
+        }
         let clips = run.state.text.mode >= 4;
+        if clips {
+            run.state.open = None;
+        }
         let is_hit = |p: &Piece| matches!(p, Piece::Glyph { hit: true, .. });
         // The order of reading.
         let reversed = run.marks.iter().any(|mark| mark.reversed);
@@ -690,7 +808,9 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
             reading.split_mut(|p| matches!(p, Piece::End)).for_each(<[&Piece]>::reverse);
         }
         for piece in reading {
-            if let Piece::Glyph { glyph, hit, from, to, size, .. } = piece {
+            if let Piece::Glyph { code, glyph, hit, from, to, size, .. } = piece {
+                let procedure = run.state.text.font.as_ref().and_then(|font| font.procedure(code));
+                if *hit { &mut self.found.glyphs } else { &mut self.glyphs }.extend(procedure);
                 let (from, to) = if reversed { (to, from) } else { (from, to) };
                 let text = glyph.text.as_deref();
                 if *hit {
@@ -764,10 +884,39 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
         Ok(())
     }
 
+    /// Selects the patterns for glyphs. Returns whether they can be painted.
+    fn show_colors(&mut self, run: &mut Run, pieces: &[Piece]) -> Result<bool> {
+        if run.state.pending.iter().all(Option::is_none) {
+            return Ok(true);
+        }
+        let Some(inverse) = run.state.ctm.inverse() else {
+            self.flush_colors(run, [true, true]);
+            return Ok(true);
+        };
+        let hit = pieces.iter().any(|p| matches!(p, Piece::Glyph { hit: true, .. }));
+        let around = pieces.iter().filter_map(|p| if let Piece::Glyph { around, .. } = p { *around } else { None });
+        let around = bounds(around.flat_map(|r| [(r.llx, r.lly), (r.urx, r.ury)])).map(|r| mapped(&r, &inverse));
+        let mode = run.state.text.mode;
+        // The mode does not apply to Type 3 fonts, which can use both colours.
+        let any = run.state.text.font.as_ref().is_some_and(|font| font.descriptions().is_some());
+        let used = [any || matches!(mode, 0 | 2 | 4 | 6), any || matches!(mode, 1 | 2 | 5 | 6)];
+        let mut can_paint = true;
+        for (side, used) in used.into_iter().enumerate() {
+            // What is not used stays pending.
+            if used {
+                can_paint &= self.fill_color(run, side, around, hit)?;
+            }
+        }
+        Ok(can_paint)
+    }
+
     /// Splits strings into glyphs and moves the text matrix (9.4.4).
     fn glyphs(&mut self, run: &mut Run, items: &[Object]) -> Result<Vec<Piece>> {
         let state = &run.state.text;
         let ctm = run.state.ctm;
+        let is_drawn = state.font.as_ref().is_some_and(|font| font.descriptions().is_none());
+        let is_outlined = is_drawn && matches!(state.mode, 1 | 2 | 5 | 6);
+        let reach = if is_outlined { run.state.line_width / 2.0 * scale_of(&ctm) } else { 0.0 };
         let mut out = Vec::new();
         for item in items {
             let font = state.font.as_ref();
@@ -807,7 +956,8 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
                 let end = if font.is_vertical() { (0.0, end) } else { (end, 0.0) };
                 out.push(Piece::Glyph {
                     code: code.to_vec(),
-                    hit: self.hits_glyph(&glyph, &rendering),
+                    hit: self.hits_glyph(&glyph, &rendering, reach),
+                    around: bounds(corners(&glyph.area, &rendering)),
                     from,
                     to: rendering.apply(end.0, end.1),
                     size: scale_of(&rendering),
@@ -820,7 +970,8 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
         Ok(out)
     }
 
-    fn hits_glyph(&self, glyph: &Glyph, rendering: &Matrix) -> bool {
+    /// `reach` is what the outlines of glyphs add to their size.
+    fn hits_glyph(&self, glyph: &Glyph, rendering: &Matrix, reach: f64) -> bool {
         if self.regions.is_empty() {
             return false;
         }
@@ -832,7 +983,8 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
         let corners = corners(&area, rendering);
         match (Region::new(&corners), bounds(corners)) {
             (Some(glyph), Some(around)) => {
-                self.regions.iter().any(|r| rects_touch(&r.bounds(), &around) && r.overlaps(&glyph, 0.0))
+                let is_hit = |r: &Region| rects_touch(&r.bounds(), &around) && r.overlaps(&glyph, 0.0);
+                self.regions.iter().any(|r| if reach > 0.0 { is_hit(&r.grown(reach)) } else { is_hit(r) })
             }
             // Text without any extent is invisible. If it is near a region,
             // it is removed.
@@ -844,8 +996,12 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
     /// Writes selected patterns before something uses them.
     fn flush_colors(&self, run: &mut Run, sides: [bool; 2]) {
         for (side, wanted) in sides.into_iter().enumerate() {
-            if wanted && let Some(op) = run.state.pending[side].take() {
-                run.out.push(op);
+            // It stays pending, as it can also be used in a region later.
+            if wanted
+                && let Some(op) = &run.state.pending[side]
+                && !std::mem::replace(&mut run.state.selected[side], true)
+            {
+                run.out.push(op.clone());
             }
         }
     }
@@ -880,18 +1036,33 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
             .filter(|r| grown.is_some_and(|g| rects_touch(&mapped(&g, &ctm), &r.bounds())))
             .collect();
         let inverse = ctm.inverse();
-        if let (Some(_), Some(around)) = (clip, around) {
+        // For cells of patterns, it matters what is visible of them.
+        let visible = |even_odd| {
+            let areas = painted_areas(&path, even_odd, 0.2 / scale)?;
+            Some(areas.iter().filter_map(|area| area.transformed(&ctm)).collect::<Vec<_>>())
+        };
+        if let (Some(even_odd), Some(around)) = (clip, around) {
+            if !self.regions.is_empty() || self.painted.is_some() {
+                run.state.open_only(visible(even_odd));
+            }
             run.state.clip_to(mapped(&around, &ctm));
         }
-        let mut keep = |run: &mut Run, clean: &Self| {
-            clean.flush_colors(run, [fill.is_some(), stroke]);
+        let mut keep = |run: &mut Run, clean: &mut Self| {
+            for (side, used) in [fill.is_some(), stroke].into_iter().enumerate() {
+                if used && clean.painted.is_some() && side == 0 {
+                    let seen = fill.and_then(visible).and_then(|seen| run.state.visible(seen));
+                    clean.fill_seen(run, side, around.map(|r| mapped(&r, &ctm)), false, seen.as_deref())?;
+                } else if used {
+                    clean.fill_color(run, side, grown, false)?;
+                }
+            }
             run.out.append(&mut path_ops);
             run.out.extend(clip.map(|even_odd| operation(if even_odd { "W*" } else { "W" }, Vec::new())));
             run.out.push(op.clone());
+            Ok(())
         };
         if near.is_empty() {
-            keep(run, self);
-            return Ok(());
+            return keep(run, self);
         }
         let Some(inverse) = inverse else {
             // Nothing of it can be visible.
@@ -905,20 +1076,31 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
         };
         let near: Vec<Region> = near.iter().filter_map(|r| r.transformed(&inverse)).collect();
         let tolerance = 0.02 / scale;
-        let cut = |start: &[Subpath], by: &Cut| {
-            near.iter()
-                .fold(None, |done: Option<Vec<Subpath>>, region| by(done.as_deref().unwrap_or(start), region).or(done))
+        let cut = |start: &[Subpath], reach: f64, by: &Cut| {
+            // Each cut can add parts, but looks only at those near its region.
+            let mut parts: Vec<(Option<Rect>, Subpath)> = start.iter().map(|s| (s.bounds(), s.clone())).collect();
+            let mut changed = false;
+            for region in &near {
+                let around = region.grown(reach).bounds();
+                let is_near = |area: &Option<Rect>| area.is_some_and(|area| rects_touch(&area, &around));
+                let close: Vec<Subpath> = parts.iter().filter(|p| is_near(&p.0)).map(|p| p.1.clone()).collect();
+                if let Some(rest) = by(&close, region) {
+                    parts.retain(|part| !is_near(&part.0));
+                    parts.extend(rest.into_iter().map(|s| (s.bounds(), s)));
+                    changed = true;
+                }
+            }
+            changed.then(|| parts.into_iter().map(|part| part.1).collect::<Vec<_>>())
         };
         let dashed = !run.state.dash.0.is_empty();
-        let filled = fill.and_then(|even_odd| cut(&path, &|p, r| cut_fill(p, r, even_odd, tolerance)));
-        let stroked = stroke.then(|| cut(&path, &|p, r| cut_stroke(p, r, reach, dashed, tolerance))).flatten();
+        let filled = fill.and_then(|even_odd| cut(&path, 0.0, &|p, r| cut_fill(p, r, even_odd, tolerance)));
+        let stroked = stroke.then(|| cut(&path, reach, &|p, r| cut_stroke(p, r, reach, dashed, tolerance))).flatten();
         // Around a region, a clipping path tells nothing about what was there.
         let clipped = clip.and_then(|even_odd| {
-            cut(&path, &|p, r| crosses(p, r, tolerance).then(|| cut_fill(p, r, even_odd, tolerance)).flatten())
+            cut(&path, 0.0, &|p, r| crosses(p, r, tolerance).then(|| cut_fill(p, r, even_odd, tolerance)).flatten())
         });
         if filled.is_none() && stroked.is_none() && clipped.is_none() {
-            keep(run, self);
-            return Ok(());
+            return keep(run, self);
         }
         run.changed = true;
         if filled.is_some() || stroked.is_some() {
@@ -928,7 +1110,9 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
         if let Some(even_odd) = fill {
             let hit = filled.is_some();
             let part = filled.unwrap_or_else(|| path.clone());
-            if !part.is_empty() && self.fill_color(run, 0, around, hit)? {
+            let seen = if hit && run.state.pending[0].is_some() { visible(even_odd) } else { None };
+            let seen = seen.and_then(|seen| run.state.visible(seen));
+            if !part.is_empty() && self.fill_seen(run, 0, around.map(|r| mapped(&r, &ctm)), hit, seen.as_deref())? {
                 run.out.extend(path_operations(&part));
                 run.out.push(operation(if even_odd { "f*" } else { "f" }, Vec::new()));
             }
@@ -953,24 +1137,61 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
         Ok(())
     }
 
-    /// Selects a pattern for a path with the extent `area`. If the path lay
-    /// in a region, the pattern may have to change. Returns whether the path
-    /// can be painted.
+    /// Selects a pattern for something with the extent `area` in the
+    /// coordinates of the content. If it lay in a region, the pattern may
+    /// have to change. Outside of the regions, it changes if that cannot be
+    /// seen there, so that nothing hidden stays. Returns whether it can be
+    /// painted.
     fn fill_color(&mut self, run: &mut Run, side: usize, area: Option<Rect>, hit: bool) -> Result<bool> {
+        self.fill_seen(run, side, area.map(|area| mapped(&area, &run.state.ctm)), hit, None)
+    }
+
+    /// The same with the extent on the page, and the exact areas there, if
+    /// they are known.
+    fn fill_seen(
+        &mut self,
+        run: &mut Run,
+        side: usize,
+        area: Option<Rect>,
+        hit: bool,
+        seen: Option<&[Region]>,
+    ) -> Result<bool> {
+        if let Some(painted) = &mut self.painted
+            && run.state.inherited[side]
+        {
+            painted[side].add(area, run.state.clip, seen);
+        }
         let Some(op) = run.state.pending[side].clone() else { return Ok(true) };
-        if hit && let (Some(area), Some((category, name))) = (area, used_resource(&op)) {
+        self.search_pattern(run, &op)?;
+        if !self.regions.is_empty()
+            && let (Some(area), Some((category, name))) = (area, used_resource(&op))
+        {
             let pattern = run.resource(category, name).cloned().unwrap_or(Object::Null);
             if let Some((id, tile)) = self.objects.stream(&pattern)? {
-                let area = mapped(&area, &run.state.ctm);
-                if let Some(new) = self.tile(run, id, &tile, &area)? {
+                // Behind a clipping path, a cell can be completely hidden
+                // outside of the regions.
+                let area = run.state.clip.map_or(area, |clip| intersection(&clip, &area));
+                let is_empty = area.llx > area.urx || area.lly > area.ury;
+                if hit && is_empty {
+                    return Ok(false);
+                }
+                if !is_empty && let Some(new) = self.tile(run, id, &tile, &area, hit, seen)? {
+                    run.changed = true;
                     let mut op = op;
                     op.operands.pop();
-                    op.operands.push(Object::Name(run.define("Pattern", new.into())?));
+                    let known = run.resources.get("Pattern".as_bytes()).and_then(|patterns| {
+                        let same = patterns.iter().find(|(_, pattern)| pattern.as_reference() == Some(new));
+                        same.map(|(name, _)| name.clone())
+                    });
+                    let name = known.map_or_else(|| run.define("Pattern", new.into()), Ok)?;
+                    op.operands.push(Object::Name(name));
                     // The next path decides again.
+                    run.state.selected[side] = false;
                     run.out.push(op);
                     return Ok(true);
                 }
-            } else if let Object::Dictionary(dict) = self.objects.resolve(&pattern)?
+            } else if hit
+                && let Object::Dictionary(dict) = self.objects.resolve(&pattern)?
                 && self.shading_type(dict.get("Shading").unwrap_or(&Object::Null))?.0 >= 4
             {
                 // A mesh can contain anything, like an image.
@@ -981,9 +1202,19 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
         Ok(true)
     }
 
-    /// Cleans the cell of a tiling pattern (8.7.3), unless it is also
-    /// completely visible outside of the regions.
-    fn tile(&mut self, run: &Run, id: ObjectId, tile: &Stream, area: &Rect) -> Result<Option<ObjectId>> {
+    /// Cleans the cell of a tiling pattern (8.7.3), unless it is probably also
+    /// completely visible outside of the regions. Without `hit`, nothing may
+    /// change in the area. If the areas are known in which it is `seen`,
+    /// everything stays that is visible outside of the regions.
+    fn tile(
+        &mut self,
+        run: &Run,
+        id: ObjectId,
+        tile: &Stream,
+        area: &Rect,
+        hit: bool,
+        seen: Option<&[Region]>,
+    ) -> Result<Option<ObjectId>> {
         let dict = &tile.dict;
         let to_page = matrix_of(self.objects.numbers(dict, "Matrix")?)?.then(&run.base);
         let step = |key| Ok::<_, Error>(self.objects.entry(dict, key)?.as_number().unwrap_or(0.0).abs());
@@ -1006,6 +1237,8 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
             return Ok(None);
         }
         let mut regions = Vec::new();
+        // For each cell the way to the first one, and its regions there.
+        let mut places: Vec<(Matrix, Region, std::ops::Range<usize>)> = Vec::new();
         for i in left as i64..=right as i64 {
             for j in bottom as i64..=top as i64 {
                 let (x, y) = (i as f64 * dx, j as f64 * dy);
@@ -1016,11 +1249,12 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
                 let back = inverse.then(&Matrix::translate(-x, -y)).then(&to_page);
                 let hit = self.regions.iter().filter(|r| r.overlaps(&shown, 0.0));
                 regions.extend(hit.filter_map(|r| r.transformed(&back)));
+                places.push((back, shown, before..regions.len()));
                 let is_inside = place.llx >= inner.llx
                     && place.lly >= inner.lly
                     && place.urx <= inner.urx
                     && place.ury <= inner.ury;
-                if regions.len() == before && is_inside {
+                if seen.is_none() && regions.len() == before && is_inside {
                     return Ok(None);
                 }
             }
@@ -1028,10 +1262,81 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
         if regions.is_empty() {
             return Ok(None);
         }
-        let outside = std::mem::replace(&mut self.regions, regions);
-        let new = self.stream(id, tile, State::new(to_page), &Dictionary::new());
+        if let Some(seen) = seen {
+            regions = self.unseen(&regions, &places, seen);
+            if regions.is_empty() {
+                return Ok(None);
+            }
+        }
+        if !hit {
+            let area = Region::from_rect(area);
+            for i in left as i64..=right as i64 {
+                for j in bottom as i64..=top as i64 {
+                    let moved = Matrix::translate(-(i as f64) * dx, -(j as f64) * dy);
+                    let back = inverse.then(&moved).then(&to_page);
+                    let seen = area.as_ref().and_then(|area| area.transformed(&back));
+                    if seen.is_none_or(|seen| regions.iter().any(|r| r.overlaps(&seen, 0.0))) {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+        // Patterns within the cell are only visible where it is.
+        let open = seen.map(|seen| {
+            let shown = places.iter().flat_map(|(back, shown, _)| {
+                let near = seen.iter().filter(|area| area.overlaps(shown, 0.0));
+                near.filter_map(|area| area.transformed(back))
+            });
+            shown.take(MAX_PIECES + 1).collect::<Vec<_>>()
+        });
+        let open = open.filter(|open| open.len() <= MAX_PIECES);
+        let known = self.tiles.entry(id).or_default().iter();
+        if let Some((_, _, _, new)) = known.into_iter().find(|t| t.0 == to_page && t.1 == regions && t.2 == open) {
+            return Ok(*new);
+        }
+        let outside = std::mem::replace(&mut self.regions, regions.clone());
+        let state = State { open: Some(open.clone().map(Rc::new)), ..State::new(to_page) };
+        let new = self.stream(id, tile, state, &Dictionary::new());
         self.regions = outside;
-        new
+        let new = new?;
+        self.tiles.entry(id).or_default().push((to_page, regions, open, new));
+        Ok(new)
+    }
+
+    /// The parts of the regions in a cell that no other cell shows.
+    fn unseen(
+        &mut self,
+        regions: &[Region],
+        places: &[(Matrix, Region, std::ops::Range<usize>)],
+        seen: &[Region],
+    ) -> Vec<Region> {
+        self.comparisons += regions.len() * regions.len();
+        if self.comparisons > MAX_COMPARISONS {
+            return regions.to_vec();
+        }
+        let mut left = Region::disjoint(regions);
+        for (back, shown, own) in places {
+            let own = Region::disjoint(&regions[own.clone()]);
+            for area in seen.iter().filter(|area| area.overlaps(shown, 0.0)) {
+                let Some(area) = area.transformed(back) else { continue };
+                self.comparisons += left.len() * (1 + own.len());
+                if left.len() > MAX_PIECES || self.comparisons > MAX_COMPARISONS {
+                    return left;
+                }
+                let mut next = Vec::new();
+                for piece in left {
+                    match piece.common(&area) {
+                        Some(both) => {
+                            next.extend(own.iter().filter_map(|region| both.common(region)));
+                            next.extend(piece.without(&area));
+                        }
+                        None => next.push(piece),
+                    }
+                }
+                left = next;
+            }
+        }
+        left
     }
 
     /// The type of a shading, and its area in its own coordinates: `BBox`,
@@ -1095,17 +1400,34 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
         Ok(())
     }
 
+    /// Selects the pattern that a stencil mask is painted with; `hit` if its
+    /// samples have changed. Returns whether that is possible.
+    fn mask_color(&mut self, run: &mut Run, image: &Stream, hit: bool) -> Result<bool> {
+        // Images with colours of their own use none.
+        if self.objects.entry(&image.dict, "ImageMask")? != Object::Boolean(true) {
+            return Ok(true);
+        }
+        self.fill_color(run, 0, Some(Rect { llx: 0.0, lly: 0.0, urx: 1.0, ury: 1.0 }), hit)
+    }
+
     fn xobject(&mut self, run: &mut Run, mut op: Operation) -> Result<()> {
-        self.flush_colors(run, [true, true]);
         let object = used_resource(&op).and_then(|(category, name)| run.resource(category, name)).cloned();
         let Some((id, stream)) = self.objects.stream(&object.unwrap_or(Object::Null))? else {
             return Err(err("Do needs an external object (Table 86)"));
         };
-        let new = match stream.dict.get_name("Subtype").map(Name::as_bytes) {
+        let subtype = stream.dict.get_name("Subtype").map(Name::as_bytes);
+        match subtype {
+            Some(b"Image") => {}
+            Some(b"Form") => self.inherited_colors(run, id, &stream)?,
+            _ => self.flush_colors(run, [true, true]),
+        }
+        let new = match subtype {
             Some(b"Form") => {
                 let mut state = run.state.clone();
                 state.ctm = matrix_of(self.objects.numbers(&stream.dict, "Matrix")?)?.then(&state.ctm);
-                match self.stream(id, &stream, state, &run.all_resources)? {
+                let new = self.stream(id, &stream, state, &run.all_resources)?;
+                run.lent.append(&mut self.lent);
+                match new {
                     Some(new) => Some(new),
                     None => {
                         run.out.push(op);
@@ -1115,11 +1437,12 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
             }
             Some(b"Image") => match self.image(&stream, &run.state.ctm)? {
                 CleanImage::Unchanged => {
+                    self.mask_color(run, &stream, false)?;
                     run.out.push(op);
                     return Ok(());
                 }
-                CleanImage::Removed { .. } => None,
-                CleanImage::Changed(stream) => Some(self.objects.add(*stream)),
+                CleanImage::Changed(image) if self.mask_color(run, &image, true)? => Some(self.objects.add(*image)),
+                CleanImage::Changed(_) | CleanImage::Removed { .. } => None,
             },
             // PostScript XObjects are obsolete. What they show is unknown.
             _ if self.regions.is_empty() => Some(id),
@@ -1130,6 +1453,83 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
         if let Some(new) = new {
             op.operands = vec![Object::Name(run.define("XObject", new.into())?)];
             run.out.push(op);
+        }
+        Ok(())
+    }
+
+    /// Cleans the patterns that a form begins with (8.10.1), according to
+    /// what it paints with them.
+    fn inherited_colors(&mut self, run: &mut Run, id: ObjectId, form: &Stream) -> Result<()> {
+        if self.painted.is_some() || run.state.pending.iter().all(Option::is_none) {
+            return Ok(());
+        }
+        if self.regions.is_empty() {
+            self.flush_colors(run, [true, true]);
+            return run.state.pending.clone().iter().flatten().try_for_each(|op| self.search_pattern(run, op));
+        }
+        let painted = self.painted_by(run, id, form)?;
+        for (side, Painted { around, areas }) in painted.into_iter().enumerate() {
+            let Some(around) = around else { continue };
+            let hit = self.regions.iter().any(|r| rects_touch(&r.bounds(), &around));
+            if !self.fill_seen(run, side, Some(around), hit, areas.as_deref())? {
+                self.empty_pattern(run, side)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Examines what a form paints with the colours selected before it.
+    fn painted_by(&mut self, run: &Run, id: ObjectId, form: &Stream) -> Result<[Painted; 2]> {
+        let mut state = run.state.clone();
+        state.ctm = matrix_of(self.objects.numbers(&form.dict, "Matrix")?)?.then(&state.ctm);
+        state.inherited = [true, true];
+        let nothing = Painted { around: None, areas: Some(Vec::new()) };
+        self.painted = Some([nothing.clone(), nothing.clone()]);
+        // Nothing changes without regions.
+        let regions = std::mem::take(&mut self.regions);
+        let (found, removed) = (std::mem::take(&mut self.found), std::mem::take(&mut self.removed));
+        let (lent, glyphs) = (std::mem::take(&mut self.lent), self.glyphs.clone());
+        let result = self.stream(id, form, state, &run.all_resources);
+        self.regions = regions;
+        (self.found, self.removed, self.lent, self.glyphs) = (found, removed, lent, glyphs);
+        let painted = self.painted.take();
+        result?;
+        Ok(painted.unwrap_or([nothing.clone(), nothing]))
+    }
+
+    /// Selects a pattern that shows nothing, for a form that cannot be painted
+    /// with the one that it would inherit.
+    fn empty_pattern(&mut self, run: &mut Run, side: usize) -> Result<()> {
+        let cell = Dictionary::new()
+            .with("Type", Object::name("Pattern"))
+            .with("PatternType", 1)
+            .with("PaintType", 1)
+            .with("TilingType", 1)
+            .with("BBox", Rect { llx: 0.0, lly: 0.0, urx: 1.0, ury: 1.0 }.to_object())
+            .with("XStep", 1)
+            .with("YStep", 1)
+            .with("Resources", Dictionary::new());
+        let cell = self.objects.add(Stream::new(cell, Vec::new()));
+        let name = run.define("Pattern", cell.into())?;
+        run.out.push(operation(["scn", "SCN"][side], vec![Object::Name(name)]));
+        run.state.selected[side] = false;
+        run.touch();
+        Ok(())
+    }
+
+    /// Collects the text in the cell of a pattern, if text is wanted.
+    fn search_pattern(&mut self, run: &Run, op: &Operation) -> Result<()> {
+        if self.all_text.is_none() {
+            return Ok(());
+        }
+        let pattern = used_resource(op).and_then(|(category, name)| run.resource(category, name));
+        if let Some((id, tile)) = self.objects.stream(pattern.unwrap_or(&Object::Null))?
+            && self.searched.insert(id)
+        {
+            let to_page = matrix_of(self.objects.numbers(&tile.dict, "Matrix")?)?.then(&run.base);
+            self.all_text.iter_mut().for_each(Fragments::flush);
+            self.stream(id, &tile, State::new(to_page), &Dictionary::new())?;
+            self.all_text.iter_mut().for_each(Fragments::flush);
         }
         Ok(())
     }
@@ -1153,15 +1553,16 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
     }
 
     fn inline_image(&mut self, run: &mut Run, op: Operation) -> Result<()> {
-        self.flush_colors(run, [true, true]);
         let Some(mut image) = op.inline_image() else { return Ok(()) };
         if let Some(space) = image.dict.get_name("ColorSpace").and_then(|name| run.resource("ColorSpace", name)) {
             image.dict.set("ColorSpace", space.clone());
         }
         match self.image(&image, &run.state.ctm)? {
-            CleanImage::Unchanged => run.out.push(op),
-            CleanImage::Removed { .. } => run.touch(),
-            CleanImage::Changed(mut stream) => {
+            CleanImage::Unchanged => {
+                self.mask_color(run, &image, false)?;
+                run.out.push(op);
+            }
+            CleanImage::Changed(mut stream) if self.mask_color(run, &stream, true)? => {
                 // It may be too large now for an inline image.
                 stream.dict.set("Type", Object::name("XObject"));
                 stream.dict.set("Subtype", Object::name("Image"));
@@ -1170,6 +1571,7 @@ impl<'o, 'f, 'a> Cleaner<'o, 'f, 'a> {
                 run.out.push(operation("Do", vec![Object::Name(name)]));
                 run.touch();
             }
+            CleanImage::Changed(_) | CleanImage::Removed { .. } => run.touch(),
         }
         Ok(())
     }
@@ -1181,6 +1583,8 @@ enum Piece {
         code: Vec<u8>,
         glyph: Box<Glyph>,
         hit: bool,
+        /// Its box on the page.
+        around: Option<Rect>,
         /// The text matrix before it.
         matrix: Matrix,
         /// Start, end and font size on the page.
@@ -1209,6 +1613,16 @@ impl Run {
                 dict.insert(name.clone(), object);
                 return Ok(name);
             }
+        }
+    }
+
+    /// The glyphs of a Type 3 font without resources use those of the page
+    /// (Table 110).
+    fn lend_to_font(&mut self, category: &'static str, name: &Name) {
+        if let Some(font) = &self.state.text.font
+            && font.descriptions().is_some_and(|glyphs| glyphs.resources().is_none())
+        {
+            self.lenders.entry((category, name.clone())).or_insert_with(|| font.clone());
         }
     }
 
@@ -1251,8 +1665,12 @@ impl Run {
         Ok(())
     }
 
-    fn finish(self) -> Result<Cleaned> {
-        let used = used_resources(&self.out);
+    /// `gone` are glyphs of Type 3 fonts that are not shown any more.
+    fn finish(self, gone: &BTreeSet<ObjectId>) -> Result<Cleaned> {
+        let mut used = used_resources(&self.out);
+        used.extend(self.lent);
+        let glyphs = self.lenders.values().flat_map(|font| font.borrowing(gone));
+        used.extend(glyphs.filter_map(|content| parse_content(content).ok()).flat_map(|ops| used_resources(&ops)));
         let mut resources = Dictionary::new();
         if let Some(sets) = self.all_resources.get("ProcSet") {
             resources.set("ProcSet", sets.clone());
@@ -1271,8 +1689,13 @@ impl Run {
                 resources.insert(Name::new(category.clone())?, kept);
             }
         }
-        Ok(Cleaned { data: write_operations(&self.out)?, resources, changed: self.changed })
+        Ok(Cleaned { data: write_operations(&self.out)?, resources, used, changed: self.changed })
     }
+}
+
+/// What content counts of [`MAX_OPERATIONS`]. Reading it takes time, too.
+fn cost(operations: usize, bytes: usize) -> usize {
+    operations + bytes / 16 + STREAM_COST
 }
 
 /// Content from operations.
@@ -1291,4 +1714,18 @@ pub(crate) fn write_operations(ops: &[Operation]) -> Result<Vec<u8>> {
         content.raw(b"\n");
     }
     content.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_with_many_symbols() {
+        // `q 1 0 0 1 100 100 cm /X Do Q` for a small form with six operations.
+        let symbols = 600_000;
+        assert!(cost(4 * symbols, 30 * symbols) + symbols * cost(6, 40) < MAX_OPERATIONS);
+        // A form that shows another one twice, 24 times in each other.
+        assert!((1 << 24) * cost(2, 3000) > MAX_OPERATIONS);
+    }
 }

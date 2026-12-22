@@ -5,7 +5,7 @@ use super::values::{Step, rectangle};
 use crate::builder::Resources;
 use crate::color_glyph::transformed;
 use crate::content::{ContentBuilder, FillRule, LineCap, LineJoin};
-use crate::coverage::path::Path;
+use crate::coverage::path::{Path, scale_of};
 use crate::geometry::{Matrix, Rect};
 use crate::text::TextRenderingMode;
 use std::rc::Rc;
@@ -51,6 +51,8 @@ pub(super) struct Canvas {
     base: Matrix,
     /// The same in pixels, inside of filters.
     pub(super) raster: Option<Raster>,
+    has_lines: bool,
+    has_text: bool,
 }
 
 impl Canvas {
@@ -72,14 +74,38 @@ impl Canvas {
             matrix: Matrix::IDENTITY,
             area,
         };
-        Self {
+        let mut out = Self {
             content: ContentBuilder::new(),
             resources: Resources::default(),
             state,
             saved: Vec::new(),
             base,
             raster: None,
+            has_lines: false,
+            has_text: false,
+        };
+        out.set_decimals();
+        out
+    }
+
+    /// Images with small coordinates are enlarged, and so would be what
+    /// rounding changes.
+    fn set_decimals(&mut self) {
+        let larger = scale_of(&self.total()).log10().ceil() - 2.0;
+        self.content.more_decimals = larger.clamp(0.0, 30.0) as usize;
+    }
+
+    /// The content of a form or pattern. These begin with the parameters that
+    /// hold where they are drawn (8.10.1), not with the usual ones.
+    pub(super) fn take_content(&mut self) -> ContentBuilder {
+        let mut content = std::mem::take(&mut self.content);
+        if self.has_text {
+            content.prepend(b"0 Tc\n0 Tw\n100 Tz\n0 Ts\n0 Tr\n");
         }
+        if self.has_lines {
+            content.prepend(b"1 w\n0 J\n0 j\n10 M\n[] 0 d\n");
+        }
+        content
     }
 
     /// For a group that is drawn here and now.
@@ -116,6 +142,7 @@ impl Canvas {
         self.content.restore();
         if let Some(state) = self.saved.pop() {
             self.state = state;
+            self.set_decimals();
         }
         if let Some(raster) = &mut self.raster {
             raster.restore();
@@ -130,6 +157,7 @@ impl Canvas {
             self.content.raw(format!("{} cm\n", numbers.join(" ")).as_bytes());
             self.state.matrix = matrix.then(&self.state.matrix);
             self.state.area = transformed(self.state.area, inverse);
+            self.set_decimals();
         }
         true
     }
@@ -241,6 +269,14 @@ impl Canvas {
     }
 
     pub(super) fn set_line(&mut self, line: &Line) {
+        // Content streams have few decimals, and not all dashes may be 0.
+        let least = 0.5 * 10f64.powi(-6 - self.content.more_decimals as i32);
+        let mut line = line.clone();
+        if line.dashes.iter().all(|dash| *dash < least) {
+            line.dashes.clear();
+            line.phase = 0.0;
+        }
+        self.has_lines = true;
         let known = &mut self.state.line;
         if known.width != line.width {
             self.content.line_width(line.width);
@@ -257,10 +293,11 @@ impl Canvas {
         if (&known.dashes, known.phase) != (&line.dashes, line.phase) {
             self.content.dash(&line.dashes, line.phase);
         }
-        *known = line.clone();
+        *known = line;
     }
 
     pub(super) fn set_mode(&mut self, mode: TextRenderingMode) {
+        self.has_text = true;
         if self.state.mode != mode {
             self.content.rendering_mode(mode);
             self.state.mode = mode;

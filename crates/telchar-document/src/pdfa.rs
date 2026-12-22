@@ -595,7 +595,10 @@ impl Document<'_> {
     fn collect_groups(&self, order: &Object, depth: usize, out: &mut BTreeSet<ObjectId>) {
         let Some(depth) = depth.checked_sub(1) else { return };
         for item in order.as_array().unwrap_or_default() {
-            out.extend(item.as_reference());
+            // Each list once, however often others name it.
+            if item.as_reference().is_some_and(|id| !out.insert(id)) {
+                continue;
+            }
             if let Ok(nested @ Object::Array(_)) = self.file().resolve(item) {
                 self.collect_groups(&nested, depth, out);
             }
@@ -640,9 +643,10 @@ impl Document<'_> {
                 }
             }
         }
+        let mut examined = BTreeMap::new();
         for (id, dict) in &files {
             let is_associated = id.is_some_and(|id| associated.contains(&id));
-            self.pdfa_file(*id, dict, level, is_associated, depth, found);
+            self.pdfa_file(*id, dict, level, is_associated, depth, &mut examined, found);
         }
         let names = self.pdfa_dictionary(self.catalog(), "Names");
         if level == PdfaLevel::A4f && self.pdfa_entry(&names, "EmbeddedFiles").is_none() {
@@ -709,7 +713,9 @@ impl Document<'_> {
         }
     }
 
-    /// Checks a file specification.
+    /// Checks a file specification. `examined` has the results for the
+    /// embedded files, which several specifications can share.
+    #[expect(clippy::too_many_arguments, reason = "all are different things")]
     fn pdfa_file(
         &self,
         id: Option<ObjectId>,
@@ -717,6 +723,7 @@ impl Document<'_> {
         level: PdfaLevel,
         is_associated: bool,
         depth: usize,
+        examined: &mut BTreeMap<ObjectId, std::result::Result<(), String>>,
         found: &mut Findings,
     ) {
         let name = match self.pdfa_entry(dict, "UF").or_else(|| self.pdfa_entry(dict, "F")) {
@@ -746,7 +753,7 @@ impl Document<'_> {
                 found.at(FILES, &place, "the embedded file shall have a media type (Subtype)");
             }
             if matches!(level, PdfaLevel::A2b | PdfaLevel::A2u | PdfaLevel::A4)
-                && let Err(what) = self.embedded_pdfa(stream, level, depth)
+                && let Err(what) = examined.entry(stream).or_insert_with(|| self.embedded_pdfa(stream, level, depth))
             {
                 found.at(FILES, &place, what);
             }

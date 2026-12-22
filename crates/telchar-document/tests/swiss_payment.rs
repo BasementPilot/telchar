@@ -97,3 +97,11 @@ fn what_does_not_fit() {
     payment.alternatives = vec!["Name/".to_owned() + &"W".repeat(95)];
     assert!(draw(&payment, |_| {}, false).unwrap().1.contains("WW..."));
 }
+
+#[test]
+fn long_names_of_alternative_procedures_end() {
+    let mut payment = payment();
+    payment.alternatives = vec![format!("{}: more", "W".repeat(80))];
+    let (_, text) = draw(&payment, |_| {}, false).unwrap();
+    assert!(text.contains("WWW...") && !text.contains("more"), "{text}");
+}

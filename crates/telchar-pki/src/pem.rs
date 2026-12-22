@@ -6,7 +6,7 @@ use crate::{Error, Result};
 pub fn decode(text: &str) -> Result<Vec<(String, Vec<u8>)>> {
     let bad = |m: &str| Error::Malformed(format!("PEM: {m}"));
     let mut out = Vec::new();
-    let mut lines = text.lines().map(str::trim);
+    let mut lines = text.trim_start_matches('\u{FEFF}').lines().map(str::trim);
     while let Some(line) = lines.next() {
         let Some(label) = line.strip_prefix("-----BEGIN ").and_then(|l| l.strip_suffix("-----")) else { continue };
         let end = format!("-----END {label}-----");
@@ -81,6 +81,8 @@ mod tests {
             assert_eq!(decode(&text).unwrap(), [("TEST".to_owned(), bytes)]);
         }
         assert!(decode("no block").unwrap().is_empty());
+        // Editors on Windows write a byte order mark.
+        assert_eq!(decode(&format!("\u{FEFF}{}", encode("TEST", b"foo"))).unwrap()[0].1, b"foo");
     }
 
     #[test]

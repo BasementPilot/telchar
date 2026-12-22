@@ -165,6 +165,7 @@ impl Rules<'_> {
     /// in a Coverage table.
     fn letter_before(&self, buffer: &Buffer, at: usize, letters: usize) -> Result<Option<(usize, Option<usize>)>> {
         for i in (at.saturating_sub(MAX_DISTANCE)..at).rev() {
+            self.step(1)?;
             let item = &buffer.items[i];
             if self.definitions.is_mark(item.glyph) {
                 continue;

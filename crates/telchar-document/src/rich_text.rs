@@ -21,6 +21,8 @@ use telchar_syntax::Result;
 
 /// Upper bound on the names in [`RichText::ignored`].
 const MAX_IGNORED: usize = 100;
+/// Upper bound on the number of tab stops, of which each paragraph gets a copy.
+const MAX_TAB_STOPS: usize = 100;
 
 /// How the lines of a paragraph are aligned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -824,9 +826,16 @@ fn weight(value: &str) -> Option<bool> {
     }
 }
 
+/// The names of fonts. Each element inherits a copy, so what no font can have
+/// as a name is left out, and so are names after the first ones.
 fn families(value: &str) -> Vec<String> {
     let unquoted = |name: &str| name.trim_matches(['\'', '"']).trim().to_owned();
-    split_quoted(value, |c| c == ',').into_iter().map(unquoted).filter(|name| !name.is_empty()).collect()
+    split_quoted(value, |c| c == ',')
+        .into_iter()
+        .map(unquoted)
+        .filter(|name| (1..=256).contains(&name.len()))
+        .take(32)
+        .collect()
 }
 
 fn color(value: &str) -> Option<[u8; 3]> {
@@ -932,7 +941,7 @@ fn apply_property(key: &str, value: &str, scope: &mut Scope) -> Option<()> {
         "tab-stops" => {
             let words: Vec<&str> = lower.split_whitespace().collect();
             let (pairs, rest) = words.as_chunks::<2>();
-            if pairs.is_empty() || !rest.is_empty() {
+            if pairs.is_empty() || pairs.len() > MAX_TAB_STOPS || !rest.is_empty() {
                 return None;
             }
             let stop = |[align, position]: &[&str; 2]| {

@@ -1,8 +1,24 @@
 //! What the OpenType layout tables GPOS and GSUB have in common.
 
-use crate::reader::{Reader, u16_at};
-use std::collections::BTreeMap;
+use crate::reader::{Reader, font_error, u16_at};
+use std::collections::{BTreeMap, BTreeSet};
 use telchar_syntax::Result;
+
+/// How much is still read of a feature. Damaged fonts can have thousands of
+/// subtables that share their data, each of which would be read in full.
+pub(crate) struct Budget(usize);
+
+impl Budget {
+    /// Fonts for Chinese have several hundred thousand entries.
+    pub(crate) fn new() -> Self {
+        Self(1 << 22)
+    }
+
+    pub(crate) fn take(&mut self, entries: usize) -> Result<()> {
+        self.0 = self.0.checked_sub(entries).ok_or_else(|| font_error("a feature has too many entries"))?;
+        Ok(())
+    }
+}
 
 /// The glyphs to which a subtable applies.
 #[derive(Debug, Clone)]
@@ -30,6 +46,14 @@ impl Coverage {
             Self::Ranges(r) => {
                 range_of(r, glyph).map(|(s, _, start_index)| usize::from(start_index) + usize::from(glyph - s))
             }
+        }
+    }
+
+    /// How many glyphs or ranges the table has.
+    pub(crate) fn size(&self) -> usize {
+        match self {
+            Self::Glyphs(g) => g.len(),
+            Self::Ranges(r) => r.len(),
         }
     }
 
@@ -65,6 +89,14 @@ impl ClassDef {
         }
     }
 
+    /// How many glyphs or ranges the table has.
+    pub(crate) fn size(&self) -> usize {
+        match self {
+            Self::Array { classes, .. } => classes.len(),
+            Self::Ranges(r) => r.len(),
+        }
+    }
+
     pub(crate) fn class(&self, glyph: u16) -> u16 {
         match self {
             Self::Array { start, classes } => {
@@ -76,13 +108,24 @@ impl ClassDef {
 }
 
 /// Reads ranges: the first glyph, the last one and a value. They should be in
-/// order, but not all fonts follow that.
+/// order, but not all fonts follow that. A range ends before the next one.
 fn ranges(r: &mut Reader<'_>) -> Result<Vec<(u16, u16, u16)>> {
     let n = r.u16()?;
     let mut ranges = (0..n).map(|_| Ok((r.u16()?, r.u16()?, r.u16()?))).collect::<Result<Vec<_>>>()?;
     ranges.retain(|(first, last, _)| first <= last);
     ranges.sort_by_key(|(first, _, _)| *first);
-    Ok(ranges)
+    let mut out: Vec<(u16, u16, u16)> = Vec::with_capacity(ranges.len());
+    for range in ranges {
+        if let Some(before) = out.last_mut().filter(|before| before.1 >= range.0) {
+            if before.0 == range.0 {
+                out.pop();
+            } else {
+                before.1 = range.0 - 1;
+            }
+        }
+        out.push(range);
+    }
+    Ok(out)
 }
 
 /// The range that contains a glyph. This is asked for every pair of glyphs
@@ -140,10 +183,15 @@ pub(crate) fn class_of(data: &[u8], at: usize, glyph: u16) -> Result<u16> {
 /// The subtables of every lookup that a feature named `tag` refers to, in
 /// lookup order, with their types. `extension` is the lookup type for
 /// subtables that are elsewhere.
-pub(crate) fn feature_subtables(table: &[u8], tag: &[u8; 4], extension: u16) -> Result<Vec<(u16, usize)>> {
+pub(crate) fn feature_subtables(
+    table: &[u8],
+    tag: &[u8; 4],
+    extension: u16,
+    budget: &mut Budget,
+) -> Result<Vec<(u16, usize)>> {
     let feature_list = usize::from(u16_at(table, 6)?);
     let lookup_list = usize::from(u16_at(table, 8)?);
-    let mut lookups: Vec<u16> = Vec::new();
+    let mut lookups: BTreeSet<u16> = BTreeSet::new();
     let count = u16_at(table, feature_list)?;
     for i in 0..usize::from(count) {
         let rec = feature_list + 2 + i * 6;
@@ -152,19 +200,19 @@ pub(crate) fn feature_subtables(table: &[u8], tag: &[u8; 4], extension: u16) -> 
         }
         let feature = feature_list + usize::from(u16_at(table, rec + 4)?);
         let n = u16_at(table, feature + 2)?;
+        budget.take(usize::from(n))?;
         for j in 0..usize::from(n) {
-            let l = u16_at(table, feature + 4 + j * 2)?;
-            if !lookups.contains(&l) {
-                lookups.push(l);
-            }
+            lookups.insert(u16_at(table, feature + 4 + j * 2)?);
         }
     }
-    lookups.sort_unstable();
     let mut subtables = Vec::new();
+    // The same subtable again changes nothing.
+    let mut known = BTreeSet::new();
     for l in lookups {
         let lookup = lookup_list + usize::from(u16_at(table, lookup_list + 2 + usize::from(l) * 2)?);
         let kind = u16_at(table, lookup)?;
         let sub_count = u16_at(table, lookup + 4)?;
+        budget.take(usize::from(sub_count))?;
         for s in 0..usize::from(sub_count) {
             let mut sub = lookup + usize::from(u16_at(table, lookup + 6 + s * 2)?);
             let mut sub_kind = kind;
@@ -172,7 +220,9 @@ pub(crate) fn feature_subtables(table: &[u8], tag: &[u8; 4], extension: u16) -> 
                 sub_kind = u16_at(table, sub + 2)?;
                 sub += Reader::at(table, sub + 4).u32()? as usize;
             }
-            subtables.push((sub_kind, sub));
+            if known.insert((sub_kind, sub)) {
+                subtables.push((sub_kind, sub));
+            }
         }
     }
     Ok(subtables)
@@ -181,13 +231,16 @@ pub(crate) fn feature_subtables(table: &[u8], tag: &[u8; 4], extension: u16) -> 
 /// The single substitutions of a feature (GSUB lookup type 1), such as the
 /// vertical forms of glyphs.
 pub(crate) fn single_substitutions(gsub: &[u8], tag: &[u8; 4]) -> Result<BTreeMap<u16, u16>> {
-    let mut map = BTreeMap::new();
-    for (kind, sub) in feature_subtables(gsub, tag, 7)? {
+    let (mut map, mut budget) = (BTreeMap::new(), Budget::new());
+    for (kind, sub) in feature_subtables(gsub, tag, 7, &mut budget)? {
         if kind != 1 {
             continue;
         }
         let format = u16_at(gsub, sub)?;
-        for (glyph, index) in Coverage::parse(gsub, sub + usize::from(u16_at(gsub, sub + 2)?))?.glyphs() {
+        let coverage = Coverage::parse(gsub, sub + usize::from(u16_at(gsub, sub + 2)?))?;
+        let glyphs = coverage.glyphs();
+        budget.take(coverage.size().max(glyphs.len()))?;
+        for (glyph, index) in glyphs {
             let to = match format {
                 1 => glyph.wrapping_add(u16_at(gsub, sub + 4)?),
                 2 => u16_at(gsub, sub + 6 + index * 2)?,
@@ -243,5 +296,15 @@ mod tests {
         }
         assert!(coverage_index(&coverage[..8], 0, 80).is_err(), "truncated");
         assert_eq!((coverage_index(&[0, 9, 0, 0], 0, 1).unwrap(), class_of(&[0, 9], 0, 1).unwrap()), (None, 0));
+    }
+
+    #[test]
+    fn overlapping_ranges_name_each_glyph_once() {
+        for ranges in [&[[0, 65_535, 0]; 300][..], &[[3, 9, 0], [5, 6, 20], [6, 6, 30]], &[[3, 9, 0], [3, 4, 20]]] {
+            let coverage = Coverage::parse(&table(ranges), 0).unwrap();
+            let expected: Vec<(u16, usize)> =
+                (0..=u16::MAX).filter_map(|glyph| Some((glyph, coverage.index(glyph)?))).collect();
+            assert_eq!(coverage.glyphs(), expected);
+        }
     }
 }

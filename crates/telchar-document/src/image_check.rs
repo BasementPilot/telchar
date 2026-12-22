@@ -1,7 +1,7 @@
 //! Diagnostics for image XObjects in existing files (ISO 32000-2 8.9.5,
 //! 8.9.6, 11.6.5.2), and for stream entries about their data (7.3.8.2).
 
-use crate::decode::resolved_pipeline;
+use crate::decode::{limits_of, resolved_pipeline};
 use crate::reader::Document;
 use crate::tags::Push;
 use telchar_filters::{CcittParams, DecodeLimits, Jbig2Image, decode_ccitt, decode_data, decode_jpeg};
@@ -142,8 +142,8 @@ impl Document<'_> {
         push: &mut Push<'_>,
     ) -> Result<()> {
         let mut pipeline = resolved_pipeline(self, &stream.dict, ["Filter", "DecodeParms"])?;
+        let limits = limits_of(self, &stream.dict, &pipeline);
         let Some(last) = pipeline.pop() else { return Ok(()) };
-        let limits = DecodeLimits::default();
         let data = decode_data(&stream.data, &pipeline, &limits)?;
         let (stated, pixels) = if clause == "7.4.7" {
             match Jbig2Image::from_segments(data.clone(), last.globals.clone()) {

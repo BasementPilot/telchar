@@ -228,3 +228,40 @@ fn damaged_data() {
         }
     }
 }
+
+/// 65,535 definitions of the same channel.
+#[test]
+fn many_definitions_of_channels() {
+    let file = jp2_from_codestream(&example()).unwrap();
+    let mut definitions = u16::MAX.to_be_bytes().to_vec();
+    definitions.extend([0, 0, 0, 1, 0, 1].repeat(usize::from(u16::MAX)));
+    let header = top_boxes(&file).into_iter().find(|(kind, _)| kind == b"jp2h").unwrap().1;
+    let mut contents = file[header.start + 8..header.end].to_vec();
+    contents.extend((definitions.len() as u32 + 8).to_be_bytes());
+    contents.extend(b"cdef");
+    contents.extend(definitions);
+    let head = [&(contents.len() as u32 + 8).to_be_bytes()[..], b"jp2h"].concat();
+    let data = [&file[..header.start], &head, &contents, &file[header.end..]].concat();
+    let start = std::time::Instant::now();
+    let image = JpxImage::read(&data).unwrap();
+    assert!(start.elapsed() < std::time::Duration::from_secs(3), "{:?}", start.elapsed());
+    assert_eq!(image.channels[0].kind, JpxChannelKind::Opacity { premultiplied: false, for_all: true });
+}
+
+/// Changes of the progression that select nothing among a million precincts.
+#[test]
+fn many_changes_of_the_progression() {
+    let number = |value: u32| value.to_be_bytes();
+    let mut data = vec![0xFF, 0x4F, 0xFF, 0x51, 0, 41, 0, 0];
+    data.extend([1000, 1000, 0, 0, 1000, 1000, 0, 0].into_iter().flat_map(number));
+    data.extend([0, 1, 7, 1, 1]);
+    // Precincts of one pixel.
+    data.extend([0xFF, 0x52, 0, 13, 1, 0, 0, 1, 0, 0, 4, 4, 0, 1, 0, 0xFF, 0x5C, 0, 4, 0x40, 0x48]);
+    let changes = [5, 0, 0, 1, 6, 1, 0].repeat(9000);
+    data.extend([0xFF, 0x5F]);
+    data.extend((changes.len() as u16 + 2).to_be_bytes());
+    data.extend(changes);
+    data.extend([0xFF, 0x90, 0, 10, 0, 0, 0, 0, 0, 15, 0, 1, 0xFF, 0x93, 0x80, 0xFF, 0xD9]);
+    let error = decode(&data).unwrap_err();
+    assert!(error.message.contains("progression"), "{error:?}");
+}

@@ -1,7 +1,7 @@
 //! Hybrid-reference files (7.5.8.4): which objects a program that knows no
 //! cross-reference streams will not see.
 
-use crate::linearize::{Objects, PageTree, Planner, references};
+use crate::linearize::{Objects, PageTree, Planner, object, references};
 use crate::writer::is_compressible;
 use std::collections::BTreeSet;
 use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, Result};
@@ -16,8 +16,7 @@ const HIDDEN: [&str; 5] = ["StructTreeRoot", "OCProperties", "Collection", "Requ
 pub(crate) fn hidden_objects(objects: &Objects, root: ObjectId, info: Option<ObjectId>) -> Result<BTreeSet<u32>> {
     let empty = Dictionary::new();
     let catalog = objects.get(&root.number).and_then(IndirectBody::dictionary).unwrap_or(&empty);
-    let get = |id: ObjectId| objects.get(&id.number)?.dictionary().cloned();
-    let tree = PageTree::read(catalog.get_reference("Pages"), &get)?;
+    let tree = PageTree::read(catalog.get_reference("Pages"), &|id| object(objects, id))?;
     let planner = Planner::new(objects, root, info, &tree);
 
     let values = |hidden: bool| {

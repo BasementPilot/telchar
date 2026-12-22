@@ -19,6 +19,12 @@ use telchar_syntax::{Dictionary, Error, ErrorKind, Object, ObjectId, Result, Str
 
 /// The largest image that is decoded, in bytes.
 const MAX_IMAGE: usize = 1 << 29;
+/// The most columns or rows. Each row is converted as a whole.
+const MAX_SIDE: u32 = 1 << 24;
+/// Of larger images, one byte in so many has to be there, so that a few bytes
+/// do not cost much time and memory.
+const SMALL_IMAGE: usize = 1 << 24;
+const MAX_MISSING: usize = 256;
 
 /// A font of a file, for drawing text.
 #[derive(Debug)]
@@ -316,12 +322,14 @@ fn samples(objects: &Rewrite<'_, '_>, stream: &Stream, components: usize, bits: 
     );
     let depth = depth?.and_then(|b| u8::try_from(b).ok()).unwrap_or(16);
     let length = row_bytes(width, components, depth).checked_mul(height as usize);
-    if length.is_none_or(|length| length > MAX_IMAGE) {
-        return Err(Error::new(ErrorKind::LimitExceeded, "an image is too large to be decoded"));
-    }
+    let length = length.filter(|&length| length <= MAX_IMAGE && width.max(height) <= MAX_SIDE);
+    let length = length.ok_or_else(|| Error::new(ErrorKind::LimitExceeded, "an image is too large to be decoded"))?;
     let (data, fault) = decode_damaged_with(objects, stream);
     if let Some(error) = fault.as_ref().filter(|_| data.is_empty()) {
         return Err(error.clone());
+    }
+    if length > SMALL_IMAGE && data.len() < length / MAX_MISSING {
+        return Err(err("nearly all data of a large image are missing"));
     }
     let samples = Samples::of_data(objects, stream, components, bits, data)?;
     let Samples { data, width, height, components, bits } = samples;

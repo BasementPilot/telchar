@@ -3,6 +3,7 @@
 use crate::der::{self, Reader, Value};
 use crate::names::{GeneralName, NameConstraints, Point, named_bits, relative_names, same_name};
 use crate::{Error, PublicKey, Result, SignatureAlgorithm, Time, oid, pem};
+use std::collections::BTreeSet;
 use telchar_crypto::Hash;
 
 /// The permitted uses of a key (RFC 5280 4.2.1.3) that matter here.
@@ -123,13 +124,12 @@ pub(crate) fn uris(names: Reader<'_>) -> Result<Vec<String>> {
 impl Extensions {
     fn parse(list: Reader<'_>) -> Result<Self> {
         let mut out = Self::default();
-        let mut seen = Vec::new();
+        let mut seen = BTreeSet::new();
         for value in list.values()? {
             let (name, critical, content) = extension(&value)?;
-            if seen.contains(&name) {
+            if !seen.insert(name.clone()) {
                 return Err(Error::Malformed(format!("extension {name} occurs twice")));
             }
-            seen.push(name.clone());
             let inner = der::single(content)?;
             match name.as_str() {
                 oid::BASIC_CONSTRAINTS => {
@@ -394,12 +394,15 @@ impl Certificate {
     /// All names that name constraints apply to (RFC 5280 4.2.1.10).
     pub(crate) fn names(&self) -> Vec<GeneralName> {
         let mut out = self.extensions.alternative.clone();
-        let attributes = self.subject_attributes();
+        let attributes = name_attributes(&self.subject);
+        // An empty address is outside of all constraints.
+        let unreadable = attributes.is_err().then(|| GeneralName::Email(String::new()));
+        let attributes = attributes.unwrap_or_default();
         if !out.iter().any(|name| matches!(name, GeneralName::Email(_))) {
             let old = attributes.iter().filter(|(name, _)| name == "1.2.840.113549.1.9.1");
-            out.extend(old.map(|(_, address)| GeneralName::Email(address.clone())));
+            out.extend(old.map(|(_, address)| GeneralName::Email(address.clone())).chain(unreadable));
         }
-        if !attributes.is_empty() {
+        if !der::open(&self.subject).is_ok_and(|names| names.is_empty()) {
             out.push(GeneralName::Directory(self.subject.clone()));
         }
         out
@@ -527,6 +530,34 @@ pub(crate) mod tests {
         let changed = Certificate::from_der(&bytes).unwrap();
         assert!(changed.may_be_issued_by(&root), "names ignore case");
         assert!(!changed.is_signed_by(&root));
+    }
+
+    /// The time is not quadratic in the number of extensions.
+    #[test]
+    fn many_extensions() {
+        let one = |i: u32| der::sequence(&[&der::oid(&format!("1.2.{i}")), &der::octets(&der::NULL)]);
+        let mut list: Vec<u8> = (0..100_000).flat_map(one).collect();
+        let start = std::time::Instant::now();
+        assert!(Extensions::parse(Reader::new(&list)).is_ok());
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+        list.extend(one(7));
+        assert!(Extensions::parse(Reader::new(&list)).is_err());
+    }
+
+    /// Constraints hold for a name that cannot be read, which other programs
+    /// may read nevertheless.
+    #[test]
+    fn unreadable_names_are_constrained() {
+        let limits = certificate("names-ca").extensions.name_constraints.unwrap();
+        let mut cert = certificate("names-subject");
+        cert.extensions.alternative.clear();
+        assert!(!limits.allow(&cert.names()));
+        // Another attribute without a value.
+        let empty = der::encode(der::SET, &[&der::sequence(&[&der::oid("2.5.4.3")])]);
+        cert.subject = der::sequence(&[der::single(&cert.subject).unwrap().content, &empty]);
+        assert!(!limits.allow(&cert.names()));
+        cert.subject = der::sequence(&[]);
+        assert!(limits.allow(&cert.names()));
     }
 
     #[test]

@@ -55,6 +55,16 @@ fn lines(text: &PageText) -> Vec<String> {
     text.lines().into_iter().map(|line| line.text).collect()
 }
 
+/// Each piece of text can have a replacement.
+#[test]
+fn many_replacements_in_one_item() {
+    let content = format!("BT /F 1 Tf {} ET", "/Span<</ActualText(b)/MCID 0>>BDC (x)Tj EMC ".repeat(40_000));
+    let text = text_of(&content);
+    let start = std::time::Instant::now();
+    assert_eq!(text.text_of_item(0, None).matches('b').count(), 40_000);
+    assert!(start.elapsed().as_millis() < 1000, "{:?}", start.elapsed());
+}
+
 fn near(a: f64, b: f64) -> bool {
     (a - b).abs() < 0.01
 }
@@ -292,4 +302,53 @@ fn damaged_content_gives_what_is_left() {
     assert!(!text.faults.is_empty());
     let text = text_of("BT (no font) Tj ET");
     assert!(text.glyphs.is_empty() && text.faults[0].contains("without a font"));
+}
+
+#[test]
+fn damaged_objects_do_not_hide_the_text_around_them() {
+    let around = |operators: &str| {
+        format!("BT /F 10 Tf 0 50 Td (before) Tj ET {operators} BT /F 10 Tf (after) Tj ET", operators = operators)
+    };
+    let damaged = "<</Type/Oops";
+    let odd = form("/Matrix 9 0 R/Resources 9 0 R", "BT /F 10 Tf 0 30 Td (inside) Tj ET");
+    for (operators, resources, more, expected) in [
+        ("/X Do", "/XObject<</X 9 0 R>>", ["[]", damaged, "0"], &["before", "after"][..]),
+        ("/X gs", "/ExtGState<</X 9 0 R>>", ["[]", damaged, "0"], &["before", "after"]),
+        ("/X gs", "/ExtGState 9 0 R", ["[]", damaged, "0"], &["before", "after"]),
+        ("/Span /X BDC EMC", "/Properties<</X 9 0 R>>", ["[]", damaged, "0"], &["before", "after"]),
+        // An unpaired surrogate.
+        ("/Span <</ActualText<FEFFD800>>> BDC EMC", "", ["[]", damaged, "0"], &["before", "after"]),
+        ("/X Do", "/XObject<</X 10 0 R>>", ["[]", damaged, &odd], &["before", "inside", "after"]),
+        ("", "", [damaged, "0", "0"], &["before", "after"]),
+    ] {
+        let options = TextOptions { annotations: true, layers: None };
+        let text = read(&pdf(&around(operators), resources, &more), &options);
+        assert_eq!(lines(&text), expected, "{operators} {resources}");
+        assert_eq!(text.faults.len(), 1, "{operators} {resources}: {:?}", text.faults);
+    }
+}
+
+#[test]
+fn states_in_text_objects_have_the_text_matrices_9_4_1() {
+    let text = text_of("BT /F 10 Tf 10 100 Td q 1 0 0 1 100 50 Tm (A) Tj Q (B) Tj ET");
+    let from: Vec<(f64, f64)> = text.glyphs.iter().map(|g| g.from).collect();
+    assert_eq!(from, [(100.0, 50.0), (10.0, 100.0)]);
+}
+
+#[test]
+fn texts_that_are_used_very_often_are_limited() {
+    // A small file, whose replacement text has 200 kB and is used by 6000
+    // sequences.
+    let more = format!("<</ActualText({})>>", "x".repeat(200_000));
+    let content = format!("BT /F 10 Tf {} ET", "/Span /X BDC (a) Tj EMC ".repeat(6000));
+    let bytes = pdf(&content, "/Properties<</X 9 0 R>>", &["[]", &more]);
+    let doc = Document::open(&bytes).unwrap();
+    let error = doc.page_text(&doc.pages().unwrap()[0]).unwrap_err();
+    assert_eq!(error.kind, telchar_syntax::ErrorKind::LimitExceeded);
+
+    // Each of these states would be kept.
+    let bytes = pdf(&"q ".repeat(1_000_000), "", &[]);
+    let doc = Document::open(&bytes).unwrap();
+    let error = doc.page_text(&doc.pages().unwrap()[0]).unwrap_err();
+    assert_eq!(error.kind, telchar_syntax::ErrorKind::LimitExceeded);
 }

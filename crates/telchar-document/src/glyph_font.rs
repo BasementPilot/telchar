@@ -4,13 +4,13 @@
 use crate::cmap::{CMap, to_unicode};
 use crate::content::parse_content;
 use crate::decode::decode_with;
-use crate::field_font::{FontReader, glyph_character};
+use crate::field_font::{FontReader, MAX_RANGES, glyph_character};
 use crate::geometry::{Matrix, Rect};
 use crate::structure::err;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use telchar_file::PdfFile;
-use telchar_syntax::{Dictionary, Error, IndirectBody, Name, Object, Result};
+use telchar_syntax::{Dictionary, Error, IndirectBody, Name, Object, ObjectId, Result};
 
 /// Displacement and position vector of CIDs in vertical writing (`W2`), and
 /// the defaults (`DW2`).
@@ -45,6 +45,8 @@ pub(crate) struct GlyphFont {
     boxes: BTreeMap<u8, Rect>,
     /// What the glyphs of Type 3 fonts consist of.
     descriptions: Option<Arc<GlyphDescriptions>>,
+    /// The streams with these, for each code.
+    procedures: BTreeMap<u8, ObjectId>,
     unicode: BTreeMap<Vec<u8>, String>,
 }
 
@@ -107,7 +109,6 @@ impl GlyphFont {
     pub(crate) fn with_reader(reader: &FontReader<'_, '_>) -> Result<Self> {
         let FontReader { file, dict, .. } = reader;
         let mut unicode = to_unicode(file, dict).unwrap_or_default();
-        let per_thousand = Matrix::scale(0.001, 0.001);
         match dict.get_name("Subtype").map(Name::as_bytes) {
             Some(b"Type1" | b"MMType1" | b"TrueType") => {
                 let (widths, heights) = reader.code_widths()?;
@@ -115,7 +116,7 @@ impl GlyphFont {
                     unicode.entry(vec![code]).or_insert(text);
                 }
                 let kind = Kind::Simple(widths);
-                Ok(Self { kind, matrix: per_thousand, heights, boxes: BTreeMap::new(), descriptions: None, unicode })
+                Ok(Self::plain(kind, heights, unicode))
             }
             Some(b"Type3") => Self::type3(reader, unicode),
             Some(b"Type0") => {
@@ -127,10 +128,15 @@ impl GlyphFont {
                 let vertical = is_vertical.then(|| vertical_metrics(reader, &cid_font)).transpose()?;
                 let texts = map.texts(reader, &cid_font)?;
                 let kind = Kind::Composite { map, texts, widths: reader.cid_widths(&cid_font)?, default, vertical };
-                Ok(Self { kind, matrix: per_thousand, heights, boxes: BTreeMap::new(), descriptions: None, unicode })
+                Ok(Self::plain(kind, heights, unicode))
             }
             _ => Err(err("a font has no valid Subtype (Table 108)")),
         }
+    }
+
+    fn plain(kind: Kind, heights: (f64, f64), unicode: BTreeMap<Vec<u8>, String>) -> Self {
+        let (boxes, procedures) = (BTreeMap::new(), BTreeMap::new());
+        Self { kind, matrix: Matrix::scale(0.001, 0.001), heights, boxes, descriptions: None, procedures, unicode }
     }
 
     fn type3(reader: &FontReader<'_, '_>, mut unicode: BTreeMap<Vec<u8>, String>) -> Result<Self> {
@@ -147,9 +153,14 @@ impl GlyphFont {
             Some(&[a, b, c, d]) if a != c && b != d => Some(Rect::new(a, b, c, d)),
             _ => None,
         };
+        let resources = match reader.get(reader.dict, "Resources")? {
+            Object::Dictionary(resources) => Some(resources),
+            _ => None,
+        };
         let procedures = reader.dictionary(reader.dict, "CharProcs")?;
         let mut boxes = BTreeMap::new();
         let mut contents = BTreeMap::new();
+        let mut streams = BTreeMap::new();
         // Codes without a description show nothing.
         let mut shown = BTreeSet::new();
         let mut code = 0i64;
@@ -165,6 +176,7 @@ impl GlyphFont {
                         unicode.entry(vec![index]).or_insert(text);
                     }
                     let procedure = procedures.get_bytes(name.as_bytes()).and_then(Object::as_reference);
+                    streams.extend(procedure.map(|id| (index, id)));
                     let procedure = procedure.map(|id| reader.file.get(id)).transpose()?.flatten();
                     if let Some(stream) = procedure.as_ref() {
                         shown.insert(index);
@@ -172,7 +184,9 @@ impl GlyphFont {
                         let content = stream.as_stream().and_then(|stream| decode_with(reader.file, stream).ok());
                         contents.insert(index, content.unwrap_or_default());
                     }
-                    if let Some(area) = procedure.as_ref().and_then(|p| stated_box(reader.file, p)).or(default) {
+                    let stated = procedure.as_ref().and_then(|p| stated_box(reader.file, p)).or(default);
+                    let painted = || painted_box(reader, &resources, contents.get(&index)?);
+                    if let Some(area) = stated.or_else(painted) {
                         boxes.insert(index, area);
                     }
                 }
@@ -180,12 +194,9 @@ impl GlyphFont {
             }
         }
         unicode.retain(|code, _| matches!(code[..], [code] if shown.contains(&code)));
-        let resources = match reader.get(reader.dict, "Resources")? {
-            Object::Dictionary(resources) => Some(resources),
-            _ => None,
-        };
         let descriptions = Some(Arc::new(GlyphDescriptions { matrix, resources, contents }));
-        Ok(Self { kind: Kind::Simple(widths), matrix, heights: (1.0, 0.3), boxes, descriptions, unicode })
+        let (kind, heights) = (Kind::Simple(widths), (1.0, 0.3));
+        Ok(Self { kind, matrix, heights, boxes, descriptions, procedures: streams, unicode })
     }
 
     /// The characters of a simple font with code and width in thousandths of
@@ -217,6 +228,20 @@ impl GlyphFont {
 
     pub(crate) fn descriptions(&self) -> Option<&GlyphDescriptions> {
         self.descriptions.as_deref()
+    }
+
+    /// What the glyphs of a Type 3 font consist of that has no resources of its
+    /// own, without some of the streams.
+    pub(crate) fn borrowing(&self, gone: &BTreeSet<ObjectId>) -> impl Iterator<Item = &[u8]> {
+        let glyphs = self.descriptions().filter(|glyphs| glyphs.resources().is_none());
+        let is_there = |code: &u8| self.procedures.get(code).is_none_or(|id| !gone.contains(id));
+        let contents = glyphs.into_iter().flat_map(|glyphs| &glyphs.contents);
+        contents.filter(move |(code, _)| is_there(code)).map(|(_, content)| content.as_slice())
+    }
+
+    /// The stream that paints a glyph of a Type 3 font.
+    pub(crate) fn procedure(&self, code: &[u8]) -> Option<ObjectId> {
+        self.procedures.get(code.first()?).copied()
     }
 
     pub(crate) fn is_vertical(&self) -> bool {
@@ -315,6 +340,90 @@ fn stated_box(file: &PdfFile<'_>, procedure: &IndirectBody) -> Option<Rect> {
     (area.width() > 0.0 && area.height() > 0.0).then_some(area)
 }
 
+/// About what a glyph description paints, for fonts that do not state any box:
+/// the current point of glyphs can be far away from what they show.
+fn painted_box(reader: &FontReader<'_, '_>, resources: &Option<Dictionary>, content: &[u8]) -> Option<Rect> {
+    let corners = |r: &Rect| [(r.llx, r.lly), (r.urx, r.lly), (r.urx, r.ury), (r.llx, r.ury)];
+    let unit = Rect { llx: 0.0, lly: 0.0, urx: 1.0, ury: 1.0 };
+    let mut points: Vec<(f64, f64)> = Vec::new();
+    let mut paint = |matrix: &Matrix, area: &Rect| points.extend(corners(area).map(|(x, y)| matrix.apply(x, y)));
+    let mut ctm = Matrix::IDENTITY;
+    let mut saved = Vec::new();
+    let (mut line, mut size, mut width) = (1.0f64, 1.0f64, 1.0f64);
+    let mut leading = 0.0;
+    let mut text = Matrix::IDENTITY;
+    for op in parse_content(content).ok()? {
+        let v: Vec<f64> = op.operands.iter().filter_map(Object::as_number).collect();
+        match (op.operator.as_slice(), &v[..]) {
+            (b"q", _) => saved.push((ctm, line, size, width, leading)),
+            (b"Q", _) => (ctm, line, size, width, leading) = saved.pop().unwrap_or((ctm, line, size, width, leading)),
+            (b"cm", &[a, b, c, d, e, f]) => ctm = Matrix { a, b, c, d, e, f }.then(&ctm),
+            (b"w", &[w]) => line = w.abs(),
+            (b"m" | b"l" | b"c" | b"v" | b"y", v) => {
+                for &[x, y] in v.as_chunks::<2>().0 {
+                    let half = line / 2.0;
+                    paint(&ctm, &Rect { llx: x - half, lly: y - half, urx: x + half, ury: y + half });
+                }
+            }
+            (b"re", &[x, y, w, h]) => paint(&ctm, &Rect::new(x, y, x + w, y + h)),
+            (b"BI", _) => paint(&ctm, &unit),
+            (b"Do", _) => {
+                let Some(Object::Name(name)) = op.operands.last() else { continue };
+                let objects = resources.as_ref().and_then(|r| reader.dictionary(r, "XObject").ok());
+                let id = objects.as_ref().and_then(|o| o.get_bytes(name.as_bytes())).and_then(Object::as_reference);
+                let Some(Ok(Some(IndirectBody::Stream(object)))) = id.map(|id| reader.file.get(id)) else { continue };
+                let numbers = |key: &str| -> Option<Vec<f64>> {
+                    let Object::Array(items) = reader.get(&object.dict, key).ok()? else { return None };
+                    items.iter().map(|o| reader.file.resolve(o).ok()?.as_number()).collect()
+                };
+                match (numbers("BBox").as_deref(), numbers("Matrix").as_deref()) {
+                    (Some(&[x, y, z, w]), Some(&[a, b, c, d, e, f])) => {
+                        paint(&Matrix { a, b, c, d, e, f }.then(&ctm), &Rect::new(x, y, z, w));
+                    }
+                    (Some(&[x, y, z, w]), _) => paint(&ctm, &Rect::new(x, y, z, w)),
+                    _ => paint(&ctm, &unit),
+                }
+            }
+            (b"BT", _) => text = Matrix::IDENTITY,
+            (b"Tf", &[s]) => size = s,
+            (b"Tz", &[w]) => width = w / 100.0,
+            (b"TL", &[l]) => leading = l,
+            (b"Tm", &[a, b, c, d, e, f]) => text = Matrix { a, b, c, d, e, f },
+            (b"Td" | b"TD", &[x, y]) => {
+                text = Matrix::translate(x, y).then(&text);
+                if op.operator == b"TD" {
+                    leading = -y;
+                }
+            }
+            (b"T*", _) => text = Matrix::translate(0.0, -leading).then(&text),
+            (b"Tj" | b"TJ" | b"'" | b"\"", _) => {
+                if matches!(op.operator.as_slice(), b"'" | b"\"") {
+                    text = Matrix::translate(0.0, -leading).then(&text);
+                }
+                // Each character as wide as the font size.
+                let mut at = 0.0f64;
+                let (mut left, mut right) = (0.0f64, 0.0f64);
+                let items = match op.operands.last() {
+                    Some(Object::Array(items)) => items.as_slice(),
+                    _ => op.operands.as_slice(),
+                };
+                for item in items {
+                    match item {
+                        Object::String(s) => at += s.as_bytes().len() as f64,
+                        other => at -= other.as_number().unwrap_or(0.0) / 1000.0,
+                    }
+                    (left, right) = (left.min(at), right.max(at));
+                }
+                let area = Rect { llx: left, lly: -0.3, urx: right, ury: 1.0 };
+                paint(&Matrix::scale(size * width, size).then(&text).then(&ctm), &area);
+            }
+            _ => {}
+        }
+    }
+    let area = crate::redact_path::bounds(points)?;
+    (area.width() > 0.0 && area.height() > 0.0).then_some(area)
+}
+
 /// `W2` and `DW2` (9.7.4.3).
 fn vertical_metrics(reader: &FontReader<'_, '_>, cid_font: &Dictionary) -> Result<Vertical> {
     let bad = || err("W2 and DW2 shall contain CIDs and metrics (9.7.4.3)");
@@ -324,20 +433,25 @@ fn vertical_metrics(reader: &FontReader<'_, '_>, cid_font: &Dictionary) -> Resul
         _ => [880.0, -1000.0],
     };
     let mut out = BTreeMap::new();
+    let mut room = MAX_RANGES;
     let items = reader.get(cid_font, "W2")?;
     let mut items = items.as_array().unwrap_or_default().iter();
     while let Some(first) = items.next() {
         let first = reader.file.resolve(first)?.as_integer().ok_or_else(bad)?;
         match reader.file.resolve(items.next().ok_or_else(bad)?)? {
             Object::Array(list) => {
-                for (cid, [w, x, y]) in (first..).zip(list.as_chunks::<3>().0) {
-                    out.insert(cid, [number(w)?, number(x)?, number(y)?]);
+                for (i, [w, x, y]) in (0..).zip(list.as_chunks::<3>().0) {
+                    out.insert(first.checked_add(i).ok_or_else(bad)?, [number(w)?, number(x)?, number(y)?]);
                 }
             }
             Object::Integer(last) if (0..=0xFFFF).contains(&first) && last <= 0xFFFF => {
                 let mut metrics = [0.0; 3];
                 for value in &mut metrics {
                     *value = number(items.next().ok_or_else(bad)?)?;
+                }
+                room -= last.saturating_sub(first).max(0);
+                if room < 0 {
+                    return Err(bad());
                 }
                 out.extend((first..=last).map(|cid| (cid, metrics)));
             }

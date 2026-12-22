@@ -2,8 +2,9 @@
 
 use super::tree::Node;
 use super::unsupported;
-use super::values::{Length, Scanner, color, function, length, lengths, opacity, split_list};
+use super::values::{Length, Scanner, Unit, color, function, length, lengths, opacity, split_list, transform};
 use crate::content::{FillRule, LineCap, LineJoin};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use telchar_fonts::color::GlyphColor;
@@ -11,6 +12,8 @@ use telchar_syntax::{Error, ErrorKind, Result};
 
 /// The longest value after `var()` was replaced.
 const MAX_VALUE: usize = 1 << 20;
+/// Bytes in which `var()` is replaced, for a whole image.
+const MAX_REPLACED: usize = 1 << 28;
 
 /// What an area or a line is painted with.
 #[derive(Debug, Clone, PartialEq)]
@@ -66,7 +69,11 @@ pub(super) struct Style {
     pub(super) right_to_left: bool,
     pub(super) keeps_spaces: bool,
     pub(super) visible: bool,
+    /// Values of `text-decoration`, each with the style that its lines have.
+    pub(super) decorations: Rc<[(Rc<str>, Rc<Style>)]>,
     custom: Rc<BTreeMap<String, String>>,
+    /// See `MAX_REPLACED`; all styles of an image count together.
+    replaced: Rc<Cell<usize>>,
 }
 
 impl Style {
@@ -101,7 +108,9 @@ impl Style {
             right_to_left: false,
             keeps_spaces: false,
             visible: true,
+            decorations: Rc::new([]),
             custom: Rc::new(palette),
+            replaced: Rc::default(),
         }
     }
 
@@ -113,7 +122,9 @@ impl Style {
 
     fn replaced(&self, value: &str, depth: usize) -> Result<Option<String>> {
         let Some(at) = value.find("var(") else { return Ok(Some(value.trim().to_owned())) };
-        if depth > 30 || value.len() > MAX_VALUE {
+        // Variables can multiply each other.
+        self.replaced.set(self.replaced.get().saturating_add(value.len()));
+        if depth > 30 || value.len() > MAX_VALUE || self.replaced.get() > MAX_REPLACED {
             return Err(Error::new(ErrorKind::LimitExceeded, "SVG image: the variables of a property are too long"));
         }
         let inside = &value[at + 4..];
@@ -143,6 +154,8 @@ impl Style {
             },
             (None, None) => return Ok(None),
         };
+        // Many elements can use the same long value.
+        self.replaced.set(self.replaced.get().saturating_add(found.len()));
         self.replaced(&format!("{}{found}{}", &value[..at], &inside[end + 1..]), depth + 1)
     }
 
@@ -179,10 +192,21 @@ impl Style {
                 _ => out.set(name, &value)?,
             }
         }
+        for one in [&mut out.stroke_width, &mut out.dash_offset, &mut out.letter_spacing, &mut out.word_spacing] {
+            *one = one.inherited(out.font_size);
+        }
+        if out.dashes.iter().any(|dash| matches!(dash.unit, Unit::Em(_))) {
+            out.dashes = out.dashes.iter().map(|dash| dash.inherited(out.font_size)).collect();
+        }
         match node.attribute("xml:space") {
             Some("preserve") => out.keeps_spaces = true,
             Some("default") => out.keeps_spaces = false,
             _ => {}
+        }
+        // Elements within this one cannot remove its lines.
+        if let Some(value) = out.property(node, "text-decoration")? {
+            let one = (Rc::from(value), Rc::new(out.clone()));
+            out.decorations = self.decorations.iter().cloned().chain([one]).collect();
         }
         Ok(out)
     }
@@ -359,6 +383,40 @@ impl Style {
     }
 }
 
+/// Whether a declaration of a style sheet counts: wrong ones are left out, so
+/// that one before them has an effect (CSS 2.2, 4.2). An error if it may be
+/// right. Only values that `Style` reads are examined.
+pub(super) fn is_right(name: &str, value: &str) -> Result<bool> {
+    let lower = value.to_ascii_lowercase();
+    if value.contains("var(") || matches!(lower.as_str(), "inherit" | "initial" | "unset" | "revert" | "revert-layer") {
+        return Ok(true);
+    }
+    Ok(match name {
+        "fill" | "stroke" => paint(value)?.is_some(),
+        "color" | "stop-color" | "flood-color" | "lighting-color" => lower == "currentcolor" || color(value)?.is_some(),
+        "opacity" | "fill-opacity" | "stroke-opacity" | "stop-opacity" | "flood-opacity" => opacity(value).is_some(),
+        "fill-rule" | "clip-rule" => rule(&lower).is_some(),
+        "stroke-width" => length(value)?.is_some_and(|width| width.value >= 0.0),
+        "stroke-dashoffset" => length(value)?.is_some(),
+        "stroke-dasharray" => {
+            lower == "none" || lengths(value)?.is_some_and(|dashes| dashes.iter().all(|dash| dash.value >= 0.0))
+        }
+        "stroke-linecap" => matches!(lower.as_str(), "butt" | "round" | "square"),
+        "stroke-linejoin" => matches!(lower.as_str(), "miter" | "round" | "bevel" | "arcs" | "miter-clip"),
+        "stroke-miterlimit" => value.parse::<f64>().is_ok_and(|limit| limit >= 0.0),
+        "letter-spacing" | "word-spacing" => lower == "normal" || length(value)?.is_some(),
+        "font-size" => font_size(value, 16.0)?.is_some(),
+        "font-weight" => weight(&lower, 400).is_some(),
+        "font-style" => ["normal", "italic", "oblique"].iter().any(|style| lower.starts_with(style)),
+        "text-anchor" => matches!(lower.as_str(), "start" | "middle" | "end"),
+        "direction" => matches!(lower.as_str(), "ltr" | "rtl"),
+        "visibility" => matches!(lower.as_str(), "visible" | "hidden" | "collapse"),
+        "transform" => transform(value, 16.0, (1.0, 1.0))?.is_some(),
+        "marker-start" | "marker-mid" | "marker-end" => lower == "none" || function(value, "url").is_some(),
+        _ => true,
+    })
+}
+
 fn rule(value: &str) -> Option<FillRule> {
     match value {
         "nonzero" => Some(FillRule::NonZero),
@@ -412,7 +470,12 @@ fn paint(value: &str) -> Result<Option<Paint>> {
             return Err(unsupported("paints in other files"));
         };
         let other = value[end + 1..].trim();
-        let other = if other.is_empty() { None } else { paint(other)? };
+        let other = match other.get(..4) {
+            // A second one is an error (SVG 2, 13.2).
+            Some(start) if start.eq_ignore_ascii_case("url(") => return Ok(None),
+            _ if other.is_empty() => None,
+            _ => paint(other)?,
+        };
         return Ok(Some(Paint::Server(id, other.map(Box::new))));
     }
     Ok(match value.to_ascii_lowercase().as_str() {

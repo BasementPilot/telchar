@@ -4,14 +4,35 @@
 //! one of them. The texts are in `help.rs`.
 #![forbid(unsafe_code)]
 
+/// Like that of the standard library, but the reader of a pipe may have seen
+/// enough, and texts from documents cannot control the terminal.
+macro_rules! print {
+    ($($text:tt)*) => { $crate::write_text(&mut std::io::stdout(), format_args!($($text)*)) };
+}
+
+macro_rules! println {
+    () => { print!("\n") };
+    ($($text:tt)*) => { print!("{}\n", format_args!($($text)*)) };
+}
+
+macro_rules! eprint {
+    ($($text:tt)*) => { $crate::write_text(&mut std::io::stderr(), format_args!($($text)*)) };
+}
+
+macro_rules! eprintln {
+    ($($text:tt)*) => { eprint!("{}\n", format_args!($($text)*)) };
+}
+
 mod help;
 mod http;
 mod sign;
 mod stamp;
 
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use telchar::document::{AllowedChanges, SignatureKind, SignatureReport, TimeSource, VerificationOptions};
 use telchar::document::{
     AnnotationInfo, ChoiceKind, CollectionFile, CollectionValue, Document, Fdf, FdfScripts, FieldInfo, FieldSelection,
@@ -30,8 +51,199 @@ use telchar::render::{
 };
 use telchar::syntax::{IndirectBody, Object, decode_text_string, read_text_string, to_vec};
 
+/// Whether something could not be written to the standard output.
+static OUTPUT_FAILED: AtomicBool = AtomicBool::new(false);
+
+/// Writes a text for people.
+fn write_text(to: &mut dyn Write, text: std::fmt::Arguments<'_>) {
+    let text = text.to_string();
+    let clean: String = text.chars().map(|c| if c.is_control() && c != '\n' { '\u{FFFD}' } else { c }).collect();
+    note_failure(to.write_all(clean.as_bytes()));
+}
+
+fn note_failure(result: std::io::Result<()>) {
+    if result.is_err_and(|e| e.kind() != std::io::ErrorKind::BrokenPipe) {
+        OUTPUT_FAILED.store(true, Ordering::Relaxed);
+    }
+}
+
 fn main() -> ExitCode {
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let code = start();
+    note_failure(std::io::stdout().flush());
+    if OUTPUT_FAILED.load(Ordering::Relaxed) {
+        eprintln!("error: the output could not be written completely");
+        return ExitCode::from(2);
+    }
+    code
+}
+
+/// Options without a value.
+const SWITCHES: [&str; 14] = [
+    "--annotations",
+    "--decrypt",
+    "--discard-private-data",
+    "--guidelines",
+    "--keep-fonts",
+    "--no-annotations",
+    "--only-text",
+    "--positions",
+    "--print",
+    "--proof",
+    "--remove-signatures",
+    "--remove-undecodable-images",
+    "--transparent",
+    "--help",
+];
+/// Options with a value.
+const VALUES: [&str; 16] = [
+    "--box",
+    "--cmyk",
+    "--dpi",
+    "--extract",
+    "--fit",
+    "--font",
+    "--key",
+    "--level",
+    "--max-dpi",
+    "--output",
+    "--page",
+    "--part",
+    "--password",
+    "--plates",
+    "--quality",
+    "--trust",
+];
+
+/// The options of a command, besides those that all commands have.
+fn options_of(command: &str) -> &'static [&'static str] {
+    match command {
+        "text" => &["--page", "--annotations", "--positions"],
+        "render" => &[
+            "--output",
+            "--page",
+            "--dpi",
+            "--fit",
+            "--box",
+            "--transparent",
+            "--no-annotations",
+            "--print",
+            "--proof",
+            "--guidelines",
+            "--font",
+            "--cmyk",
+            "--plates",
+        ],
+        // --page is explained there.
+        "compare" => &[
+            "--output",
+            "--page",
+            "--only-text",
+            "--dpi",
+            "--fit",
+            "--box",
+            "--transparent",
+            "--no-annotations",
+            "--print",
+            "--proof",
+            "--guidelines",
+            "--font",
+            "--cmyk",
+        ],
+        "files" => &["--extract"],
+        "pdfa" => &["--level"],
+        "pdfua" => &["--part"],
+        "signatures" => &["--trust"],
+        "invoice" | "export" | "repair" => &["--output"],
+        "fill" | "import" => &["--output", "--font"],
+        "assemble" => &["--output", "--remove-signatures", "--decrypt"],
+        "to-pdfa" => &["--output", "--level", "--cmyk", "--font", "--remove-signatures", "--decrypt"],
+        "optimize" => &[
+            "--output",
+            "--max-dpi",
+            "--quality",
+            "--keep-fonts",
+            "--discard-private-data",
+            "--remove-signatures",
+            "--decrypt",
+        ],
+        "redact" => &["--output", "--remove-undecodable-images", "--remove-signatures", "--decrypt"],
+        _ => &[],
+    }
+}
+
+/// The command line in parts.
+#[derive(Debug, Default)]
+struct Arguments {
+    /// The command and its files.
+    words: Vec<String>,
+    /// Options in their order, with their values.
+    options: Vec<(&'static str, String)>,
+}
+
+impl Arguments {
+    fn read(args: Vec<String>) -> Result<Self, String> {
+        let mut out = Self::default();
+        let mut args = args.into_iter();
+        while let Some(arg) = args.next() {
+            let arg = if arg == "-h" { "--help".to_owned() } else { arg };
+            if let Some(name) = SWITCHES.into_iter().find(|name| *name == arg) {
+                out.options.push((name, String::new()));
+            } else if let Some(name) = VALUES.into_iter().find(|name| *name == arg) {
+                let value = args.next().ok_or_else(|| format!("{name} needs a value"))?;
+                out.options.push((name, value));
+            } else {
+                out.words.push(arg);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Finds options that would be ignored, which nobody would notice.
+    fn check(&self, command: &str) -> Result<(), String> {
+        let help = format!("see `telchar help {command}`");
+        // The names of fields can begin with everything.
+        let is_value = |word: &str| command == "fill" && word.contains('=');
+        if let Some(word) = self.words[1..].iter().find(|word| word.starts_with("--") && !is_value(word)) {
+            return Err(format!("there is no option {word}; {help}"));
+        }
+        let most = match command {
+            "assemble" | "fill" => usize::MAX,
+            "compare" | "import" => 3,
+            _ => 2,
+        };
+        if let Some(word) = self.words.get(most) {
+            return Err(format!("{word} is too much; {help}"));
+        }
+        for (at, (name, _)) in self.options.iter().enumerate() {
+            if !["--password", "--key"].contains(name) && !options_of(command).contains(name) {
+                return Err(format!("`telchar {command}` has no option {name}; {help}"));
+            }
+            let is_repeated = VALUES.contains(name) && self.options[..at].iter().any(|(other, _)| other == name);
+            if is_repeated && (command, *name) != ("to-pdfa", "--font") {
+                return Err(format!("{name} is there twice"));
+            }
+        }
+        Ok(())
+    }
+
+    fn has(&self, name: &str) -> bool {
+        self.options.iter().any(|(other, _)| *other == name)
+    }
+
+    fn value(&self, name: &str) -> Option<String> {
+        self.options.iter().find(|(other, _)| *other == name).map(|(_, value)| value.clone())
+    }
+}
+
+fn start() -> ExitCode {
+    let args: Result<Vec<String>, _> = std::env::args_os().skip(1).map(std::ffi::OsString::into_string).collect();
+    let args = match args {
+        Ok(args) => args,
+        Err(arg) => {
+            eprintln!("error: {} is not valid Unicode", arg.to_string_lossy());
+            return ExitCode::from(2);
+        }
+    };
     match args.first().map(String::as_str) {
         Some("--version" | "-V") => return show(help::VERSION),
         Some("--help" | "-h" | "help") => return show_help(args.get(1)),
@@ -47,11 +259,14 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         });
     }
-    let mut flag = |name: &str| {
-        let before = args.len();
-        args.retain(|a| a != name);
-        args.len() != before
+    let arguments = match Arguments::read(args) {
+        Ok(arguments) => arguments,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
     };
+    let (flag, value) = (|name: &str| arguments.has(name), |name: &str| arguments.value(name));
     let mut redaction = RedactionOptions::new();
     let mut assembly = AssemblyOptions::new();
     let mut optimization = OptimizeOptions::new();
@@ -77,69 +292,23 @@ fn main() -> ExitCode {
         optimization = optimization.decrypt();
         conversion = conversion.decrypt();
     }
-    let switches = ["--transparent", "--print", "--proof", "--guidelines", "--no-annotations"].map(&mut flag);
-    let [annotations, positions, only_text] = ["--annotations", "--positions", "--only-text"].map(&mut flag);
-    // Several fonts can be given for this command.
-    let mut fonts = Vec::new();
-    while args.first().is_some_and(|command| command == "to-pdfa")
-        && let Some(at) = args.iter().position(|a| a == "--font").filter(|at| at + 1 < args.len())
-    {
-        fonts.push(args.remove(at + 1));
-        args.remove(at);
-    }
-    let mut options = [const { None }; 16];
-    let names = [
-        "--password",
-        "--key",
-        "--trust",
-        "--extract",
-        "--output",
-        "--font",
-        "--page",
-        "--dpi",
-        "--fit",
-        "--box",
-        "--cmyk",
-        "--plates",
-        "--level",
-        "--max-dpi",
-        "--quality",
-        "--part",
-    ];
-    for (name, value) in names.into_iter().zip(&mut options) {
-        if let Some(at) = args.iter().position(|a| a == name) {
-            if at + 1 >= args.len() {
-                eprintln!("error: {name} needs a value");
-                return ExitCode::from(2);
-            }
-            *value = Some(args.remove(at + 1));
-            args.remove(at);
-        }
-    }
-    let [
-        password,
-        key,
-        trust,
-        folder,
-        output,
-        font,
-        page,
-        dpi,
-        fit,
-        page_box,
-        cmyk,
-        plates,
-        level,
-        max_dpi,
-        quality,
-        part,
-    ] = options;
+    let switches = ["--transparent", "--print", "--proof", "--guidelines", "--no-annotations"].map(flag);
+    let [annotations, positions, only_text] = ["--annotations", "--positions", "--only-text"].map(flag);
+    let [password, key, trust, folder, output, font] =
+        ["--password", "--key", "--trust", "--extract", "--output", "--font"].map(value);
+    let [page, dpi, fit, page_box, cmyk, plates] =
+        ["--page", "--dpi", "--fit", "--box", "--cmyk", "--plates"].map(value);
+    let [level, max_dpi, quality, part] = ["--level", "--max-dpi", "--quality", "--part"].map(value);
+    // Several fonts can be given for `to-pdfa`.
+    let fonts: Vec<String> =
+        arguments.options.iter().filter(|(name, _)| *name == "--font").map(|(_, value)| value.clone()).collect();
+    let args = &arguments.words;
     let password = password.or_else(|| std::env::var("TELCHAR_PASSWORD").ok()).unwrap_or_default();
     let Some(command) = args.first() else {
         eprint!("{}", help::overview());
         return ExitCode::from(2);
     };
-    if args.iter().any(|a| a == "--help" || a == "-h") {
+    if flag("--help") {
         return show_help(Some(command));
     }
     let Some(known) = help::find(command) else { return unknown(command) };
@@ -147,6 +316,19 @@ fn main() -> ExitCode {
         eprint!("error: `telchar {command}` needs a file\n{}", known.usage());
         return ExitCode::from(2);
     };
+    if let Err(e) = arguments.check(command) {
+        eprintln!("error: {e}");
+        return ExitCode::from(2);
+    }
+    // The other commands that write a file never overwrite one.
+    if ["render", "invoice"].contains(&command.as_str())
+        && let Some(output) = &output
+        && std::fs::canonicalize(output)
+            .is_ok_and(|output| std::fs::canonicalize(path).is_ok_and(|path| path == output))
+    {
+        eprintln!("error: {output} would be overwritten; name another file with --output");
+        return ExitCode::from(2);
+    }
     if command == "assemble" {
         let result = assemble(&args[1..], &password, key.as_deref(), output.as_deref(), assembly);
         return result.unwrap_or_else(|e| {
@@ -391,7 +573,7 @@ fn invoice(bytes: &[u8], access: &Access, output: Option<&str>) -> telchar::Resu
     };
     let profile = invoice.profile.map_or("unknown profile", |p| p.name());
     let version = invoice.version.as_deref().unwrap_or("without version");
-    println!("{profile} {version}: {}, {} bytes", invoice.file.name, invoice.xml.len());
+    println!("{profile} {}: {}, {} bytes", printable(version), printable(&invoice.file.name), invoice.xml.len());
     if let Some(output) = output {
         if let Err(e) = std::fs::write(output, &invoice.xml) {
             eprintln!("error: cannot write {output}: {e}");
@@ -441,9 +623,10 @@ fn text(
             shown.push('\u{C}');
             shown.push('\n');
         }
-        if out.write_all(shown.as_bytes()).is_err() {
+        if let Err(e) = out.write_all(shown.as_bytes()) {
             // The reader of a pipe has seen enough.
-            return Ok(ExitCode::SUCCESS);
+            let is_enough = e.kind() == std::io::ErrorKind::BrokenPipe;
+            return if is_enough { Ok(ExitCode::SUCCESS) } else { Err(e.into()) };
         }
         for fault in &text.faults {
             has_faults = true;
@@ -459,6 +642,9 @@ fn page_list(list: &str, count: usize) -> Option<Vec<usize>> {
         "" => Some(default),
         _ => text.parse::<usize>().ok().filter(|n| (1..=count).contains(n)),
     };
+    if count == 0 {
+        return None;
+    }
     let mut out = Vec::new();
     for part in list.split(',') {
         match part.split_once('-') {
@@ -497,7 +683,13 @@ fn assemble(
             None => PageSelection::all(),
             Some(list) => {
                 let pages = page_list(list, count);
-                PageSelection::pages(pages.ok_or_else(|| format!("{path} has {count} pages, not {list:?}"))?)
+                let pages = pages.ok_or_else(|| format!("{path} has {count} pages, not {list:?}"))?;
+                let mut seen = BTreeSet::new();
+                if let Some(page) = pages.iter().find(|page| !seen.insert(**page)) {
+                    let page = page + 1;
+                    return Err(format!("{name} has page {page} twice; name the file again for a copy").into());
+                }
+                PageSelection::pages(pages)
             }
         };
         assembly.append(&doc, &selection).map_err(|e| format!("{path}: {e}"))?;
@@ -718,14 +910,14 @@ fn print_report(report: &SignatureReport, with_trust: bool) {
         (_, Some(AllowedChanges::Annotate)) => "certification, allows forms, signing and annotations",
         _ => "approval signature",
     };
-    println!("{} ({kind}, {})", info.field, info.format);
+    println!("{} ({kind}, {})", printable(&info.field), printable(&info.format.to_string()));
     println!("  valid: {}", if report.is_valid() { "yes" } else { "NO" });
     for problem in &report.problems {
         println!("    {problem}");
     }
     let algorithm = report.algorithm.map(|a| format!(", {a}")).unwrap_or_default();
     if let Some(certificate) = &report.certificate {
-        println!("  signer: {}{algorithm}", certificate.subject_name());
+        println!("  signer: {}{algorithm}", printable(&certificate.subject_name()));
     }
     println!("  covers: {}", if report.covers_file { "the whole file" } else { "an earlier version of the file" });
     for (label, text) in [("reason", &info.reason), ("location", &info.location), ("contact", &info.contact)] {
@@ -763,7 +955,7 @@ fn print_report(report: &SignatureReport, with_trust: bool) {
             println!("    {problem}");
         }
         for name in &validation.unknown_revocation {
-            println!("    revocation status unknown: {name}");
+            println!("    revocation status unknown: {}", printable(name));
         }
     }
 }
@@ -1102,7 +1294,7 @@ fn redact(
         println!("  annotations removed: {}", page.annotations);
     }
     for trace in &report.traces {
-        println!("removed text still occurs: {} ({})", trace.text, trace.place);
+        println!("removed text still occurs: {} ({})", printable(&trace.text), printable(&trace.place));
     }
     for place in &report.still_used {
         println!("the original of something that was changed is still used: {place}");
@@ -1248,7 +1440,7 @@ fn run(
             println!("objects:   {}", doc.file().object_ids().count());
             println!("pages:     {}", doc.pages()?.len());
             for (key, value) in doc.info()? {
-                println!("{:<10} {value}", format!("{key}:"));
+                println!("{:<10} {}", format!("{}:", printable(&key.to_string())), printable(&value.to_string()));
             }
             println!("tagged:    {}", if doc.is_tagged()? { "yes" } else { "no" });
             match doc.file().encryption() {
@@ -1366,7 +1558,7 @@ fn run(
         "objects" => {
             let mut code = ExitCode::SUCCESS;
             for id in doc.file().object_ids() {
-                let body = match doc.file().get(id) {
+                let body = match doc.file().get_stored(id) {
                     Ok(body) => body,
                     Err(error) => {
                         println!("{} {} obj", id.number, id.generation);
@@ -1462,17 +1654,40 @@ fn run(
             if files.is_empty() {
                 println!("no attached files");
             }
+            let mut code = ExitCode::SUCCESS;
             if let Some(folder) = folder {
+                std::fs::create_dir_all(folder)?;
+                let mut names = BTreeSet::new();
                 for (index, (_, file)) in files.iter().enumerate() {
-                    let Some(data) = doc.file_data(file)? else { continue };
-                    let path = std::path::Path::new(folder).join(safe_name(&file.name, index));
+                    // One damaged file is no reason to leave out the others.
+                    let data = match doc.file_data(file) {
+                        Ok(Some(data)) => data,
+                        Ok(None) => continue,
+                        Err(error) => {
+                            eprintln!("error: {}: {error}", printable(&file.name));
+                            code = ExitCode::from(2);
+                            continue;
+                        }
+                    };
+                    let mut name = safe_name(&file.name, index);
+                    // File systems can ignore the case.
+                    if !names.insert(name.to_lowercase()) {
+                        name = format!("{}-{name}", index + 1);
+                        names.insert(name.to_lowercase());
+                    }
+                    let path = std::path::Path::new(folder).join(name);
                     // Never overwrites a file.
-                    let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
-                    out.write_all(&data)?;
-                    println!("wrote {}", path.display());
+                    let out = std::fs::OpenOptions::new().write(true).create_new(true).open(&path);
+                    match out.and_then(|mut out| out.write_all(&data)) {
+                        Ok(()) => println!("wrote {}", path.display()),
+                        Err(error) => {
+                            eprintln!("error: cannot write {}: {error}", path.display());
+                            code = ExitCode::from(2);
+                        }
+                    }
                 }
             }
-            Ok(ExitCode::SUCCESS)
+            Ok(code)
         }
         "collection" => {
             if let Some(payload) = doc.encrypted_payload()? {
@@ -1505,10 +1720,10 @@ fn run(
                 return Ok(ExitCode::SUCCESS);
             };
             for group in layers.groups() {
-                println!("{:<4} {}", if layers.is_on(group.id) { "on" } else { "off" }, group.name);
+                println!("{:<4} {}", if layers.is_on(group.id) { "on" } else { "off" }, printable(&group.name));
             }
             for (index, name) in layers.configurations(&doc)?.iter().enumerate() {
-                println!("configuration {}: {}", index + 1, name.as_deref().unwrap_or("(no name)"));
+                println!("configuration {}: {}", index + 1, printable(name.as_deref().unwrap_or("(no name)")));
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -1727,6 +1942,22 @@ fn value_text(value: &Object) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn options_are_those_of_the_help() {
+        let commands = help::GROUPS.iter().flat_map(|(_, commands)| *commands);
+        for command in commands.filter(|c| !["sign", "stamp"].contains(&c.name)) {
+            // Not those of other commands in examples.
+            let help = command.help().split('`').step_by(2).collect::<String>();
+            let words = help.split(|c: char| !c.is_ascii_lowercase() && c != '-').filter(|w| w.starts_with("--"));
+            let documented: BTreeSet<&str> = words.filter(|w| !["--password", "--key"].contains(w)).collect();
+            let known: BTreeSet<&str> = options_of(command.name).iter().copied().collect();
+            assert!(documented.is_subset(&known), "{}: {documented:?}", command.name);
+            assert!(known.iter().all(|name| VALUES.contains(name) || SWITCHES.contains(name)), "{}", command.name);
+            // It also accepts those of `render` for everything that is drawn.
+            assert!(command.name == "compare" || documented == known, "{}: {known:?}", command.name);
+        }
+    }
 
     #[test]
     fn values_of_fields() {

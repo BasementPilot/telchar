@@ -29,6 +29,10 @@ const MAX_DEPTH: usize = 28;
 const MAX_STATES: usize = 10_000;
 const MAX_OPERATIONS: usize = 5_000_000;
 const MAX_ITEMS: usize = 2_000_000;
+/// The content of the page and of all forms, each time it is carried out.
+const MAX_BYTES: usize = 1_000_000_000;
+/// A soft mask needs as much memory as this many operations.
+const OPERATIONS_OF_MASK: usize = 100;
 /// The decoded images of a page together, in bytes.
 const MAX_IMAGES: usize = 1 << 30;
 const MAX_WARNINGS: usize = 100;
@@ -258,6 +262,10 @@ pub(crate) struct Interpreter<'d, 'a, 'c> {
     /// How deep the glyphs of Type 3 fonts are nested.
     glyph_depth: usize,
     operations: usize,
+    /// The items of the page, also of its groups and soft masks.
+    items: usize,
+    /// How much content was read.
+    bytes: usize,
     /// Where colours are mixed at the moment.
     blending: Blending,
     /// The same for the groups around, from the outside.
@@ -314,6 +322,8 @@ impl<'d, 'a, 'c> Interpreter<'d, 'a, 'c> {
             active: BTreeSet::new(),
             glyph_depth: 0,
             operations: 0,
+            items: 0,
+            bytes: 0,
             blending: Blending::srgb(),
             around: Vec::new(),
             in_knockout: false,
@@ -373,7 +383,8 @@ impl<'d, 'a, 'c> Interpreter<'d, 'a, 'c> {
                 None => srgb.clone(),
             };
             self.picture = Picture::new(blending.clone());
-            (self.blending, self.is_transparent, self.operations) = (blending.clone(), false, 0);
+            (self.blending, self.is_transparent) = (blending.clone(), false);
+            (self.operations, self.items, self.bytes) = (0, 0, 0);
             self.inks.clear();
             let look = LIKE_PAGES;
             self.picture.converter = self.cache.converters.between(&blending, &srgb, look);
@@ -450,6 +461,7 @@ impl<'d, 'a, 'c> Interpreter<'d, 'a, 'c> {
     }
 
     fn content(&mut self, data: &[u8], resources: &Dictionary, state: State, allowed: Allowed) {
+        self.bytes += data.len();
         let (operations, error) = parse_damaged_content(data);
         if let Some(error) = error {
             self.damaged(&error);
@@ -466,7 +478,7 @@ impl<'d, 'a, 'c> Interpreter<'d, 'a, 'c> {
         let mut run = self.run(resources, state, allowed);
         for (i, operation) in operations.iter().enumerate() {
             self.operations += 1;
-            if self.operations > MAX_OPERATIONS || self.picture.items.len() > MAX_ITEMS {
+            if self.operations > MAX_OPERATIONS || self.items > MAX_ITEMS {
                 return self.warn("7.8.2", "the page has too many operations to be drawn completely");
             }
             let is_visible = visible.as_ref().is_none_or(|v| v.get(i).copied().unwrap_or(true));
@@ -752,6 +764,7 @@ impl<'d, 'a, 'c> Interpreter<'d, 'a, 'c> {
             effect = Some(Rc::new(Effect { keeps, ..effect.as_deref().cloned().unwrap_or_default() }));
         }
         self.is_transparent |= opacity < 1.0;
+        self.items += 1;
         self.picture.items.push(Item { shape, matrix, paint, opacity, clip: state.clip, effect });
     }
 

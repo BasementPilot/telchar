@@ -67,7 +67,7 @@ pub(crate) fn stops(line: &ColorLine, paint: &Paint, area: Rect) -> Result<Stops
     }
     let first = first as i64;
     let mut all = Stops::new();
-    for number in first..(last as i64).max(first + 1) {
+    for number in first..(last as i64).max(first.saturating_add(1)) {
         let shift = number as f64 * period;
         if line.extend == Extend::Reflect && number % 2 != 0 {
             all.extend(out.iter().rev().map(|&(at, color)| (start + end - at + shift, color)));
@@ -296,5 +296,11 @@ mod tests {
         // Both angles the same: a sudden change.
         assert_eq!(at(Extend::Pad, [90.0, 90.0], 1.0, 0.1), [100.0, 0.0, 0.0]);
         assert_eq!(at(Extend::Pad, [90.0, 90.0], -1.0, 0.0), [0.0, 0.0, 100.0]);
+    }
+
+    #[test]
+    fn gradients_far_away() {
+        let far = Paint::Linear { line: line(Extend::Repeat), from: [0.0, 0.0], to: [1.0, 0.0] };
+        assert_eq!(stops(&line(Extend::Repeat), &far, Rect::new(1e30, 0.0, 1e30, 1.0)).unwrap().len(), 0);
     }
 }

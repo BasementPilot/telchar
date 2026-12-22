@@ -78,6 +78,7 @@ fn parse_into(data: &[u8], ops: &mut Vec<Operation>, fault: &mut dyn FnMut(Error
     let mut parser = Parser::with_options(data, ParserOptions { max_depth: 64, allow_references: false });
     let mut operands = Vec::new();
     let mut compat_depth = 0usize;
+    let mut searched = crate::inline_image::Searched::default();
     while let Some(item) = parser.parse_item()? {
         match item {
             Item::Object(o) => operands.push(o),
@@ -110,7 +111,7 @@ fn parse_into(data: &[u8], ops: &mut Vec<Operation>, fault: &mut dyn FnMut(Error
                 }
                 match kw {
                     b"BI" => {
-                        ops.push(crate::inline_image::read(&mut parser, pos, compat_depth > 0)?);
+                        ops.push(crate::inline_image::read(&mut parser, pos, compat_depth > 0, &mut searched)?);
                         continue;
                     }
                     b"ID" | b"EI" => {
@@ -125,9 +126,11 @@ fn parse_into(data: &[u8], ops: &mut Vec<Operation>, fault: &mut dyn FnMut(Error
                     }
                     b"BX" => compat_depth += 1,
                     b"EX" => {
-                        compat_depth = compat_depth.checked_sub(1).ok_or_else(|| {
-                            Error::at(ErrorKind::InvalidContent, pos, "EX without matching BX (Table 33)")
-                        })?;
+                        let Some(outer) = compat_depth.checked_sub(1) else {
+                            fault(Error::at(ErrorKind::InvalidContent, pos, "EX without matching BX (Table 33)"))?;
+                            continue;
+                        };
+                        compat_depth = outer;
                     }
                     _ => {}
                 }
@@ -144,28 +147,32 @@ fn parse_into(data: &[u8], ops: &mut Vec<Operation>, fault: &mut dyn FnMut(Error
     Ok(())
 }
 
-/// Checks that `q`/`Q` are balanced (8.4.2), `BT`/`ET` are paired and not
-/// nested (9.4.1), and marked-content sequences are balanced and properly
+/// Checks that `q`/`Q` are balanced (8.4.2), `BT`/`ET` are paired, not nested
+/// and properly nested with `q`/`Q` (9.4.1), and marked-content sequences are balanced and properly
 /// nested with text objects (14.6.1).
 pub fn check_nesting(ops: &[Operation]) -> Result<()> {
     let mut q = 0usize;
     let mut in_text = false;
+    let mut q_outside = 0;
+    let crossed = || Error::new(ErrorKind::InvalidContent, "q/Q and BT/ET shall be properly nested (9.4.1)");
     // For each open marked-content sequence: was it opened inside a text object?
     let mut marks: Vec<bool> = Vec::new();
     for op in ops {
         match op.operator.as_slice() {
             b"q" => q += 1,
+            b"Q" if in_text && q == q_outside && q > 0 => return Err(crossed()),
             b"Q" => {
                 q = q
                     .checked_sub(1)
                     .ok_or_else(|| Error::new(ErrorKind::InvalidContent, "Q without matching q (8.4.2)"))?;
             }
             b"BT" if in_text => return Err(Error::new(ErrorKind::InvalidContent, "BT inside a text object (9.4.1)")),
-            b"BT" => in_text = true,
+            b"BT" => (in_text, q_outside) = (true, q),
             b"ET" if !in_text => return Err(Error::new(ErrorKind::InvalidContent, "ET without BT (9.4.1)")),
             b"ET" if marks.last() == Some(&true) => {
                 return Err(Error::new(ErrorKind::InvalidContent, "ET inside a marked-content sequence (14.6.1)"));
             }
+            b"ET" if q != q_outside => return Err(crossed()),
             b"ET" => in_text = false,
             b"BMC" | b"BDC" => marks.push(in_text),
             b"EMC" => match marks.pop() {
@@ -291,6 +298,8 @@ pub struct ContentBuilder {
     q_depth: usize,
     in_path: bool,
     pub(crate) in_text: bool,
+    /// Number of `q` without `Q` where the text object began.
+    pub(crate) text_depth: usize,
     pub(crate) marks: Vec<Mark>,
     pub(crate) spaces: PaintSpaces,
     /// Whether character and word spacing are not 0.
@@ -302,6 +311,9 @@ pub struct ContentBuilder {
     pub(crate) color_names: Option<ColorNames>,
     space_stack: Vec<(PaintSpaces, TextState)>,
     uncolored: bool,
+    /// How many decimals numbers have beyond the usual ones, for content
+    /// that is enlarged very much.
+    pub(crate) more_decimals: usize,
 }
 
 impl ContentBuilder {
@@ -323,13 +335,23 @@ impl ContentBuilder {
         }
     }
 
+    fn number(&self, v: f64) -> String {
+        let mut s = if self.more_decimals == 0 { format_number(v) } else { with_decimals(v, 6 + self.more_decimals) };
+        // Without a point it would be an integer that is out of range (7.3.3).
+        if v.abs() >= i64::MAX as f64 {
+            s.push_str(".0");
+        }
+        s
+    }
+
     pub(crate) fn num(&mut self, v: f64) {
         if !v.is_finite() {
             self.fail(format!("non-finite number {v}"));
             self.buf.push(b'0');
             return;
         }
-        self.buf.extend_from_slice(format_number(v).as_bytes());
+        let number = self.number(v);
+        self.buf.extend_from_slice(number.as_bytes());
     }
 
     pub(crate) fn op(&mut self, operands: &[f64], operator: &str) {
@@ -339,6 +361,11 @@ impl ContentBuilder {
         }
         self.buf.extend_from_slice(operator.as_bytes());
         self.buf.push(b'\n');
+    }
+
+    /// Puts operators before all others.
+    pub(crate) fn prepend(&mut self, bytes: &[u8]) {
+        self.buf.splice(0..0, bytes.iter().copied());
     }
 
     pub(crate) fn raw(&mut self, bytes: &[u8]) {
@@ -370,6 +397,23 @@ impl ContentBuilder {
             return false;
         }
         true
+    }
+
+    /// For operators that are not allowed in text objects either.
+    pub(crate) fn page_op(&mut self, what: &str) -> bool {
+        if self.in_text {
+            self.fail(format!("{what} is not allowed inside a text object (8.2, Figure 9)"));
+            return false;
+        }
+        self.graphics_state_op(what)
+    }
+
+    /// Begins or continues a path object.
+    fn begin_path(&mut self) {
+        if self.in_text {
+            self.fail("a path is not allowed inside a text object (8.2, Figure 9)");
+        }
+        self.in_path = true;
     }
 
     pub(crate) fn is_uncolored(&self) -> bool {
@@ -412,6 +456,8 @@ impl ContentBuilder {
         }
         if self.q_depth == 0 {
             self.fail("Q without matching q (8.4.2)");
+        } else if self.in_text && self.q_depth == self.text_depth {
+            self.fail("q/Q and BT/ET shall be properly nested (9.4.1)");
         } else if self.marks.last().is_some_and(|m| m.depth == self.q_depth) {
             self.fail("marked-content sequences and q/Q shall be properly nested (14.6.1, with errata)");
         } else {
@@ -424,7 +470,7 @@ impl ContentBuilder {
 
     /// `cm`: concatenates `m` to the current transformation matrix (8.4.4).
     pub fn transform(&mut self, m: Matrix) -> &mut Self {
-        if self.graphics_state_op("cm") {
+        if self.page_op("cm") {
             self.op(&m.to_array(), "cm");
         }
         self
@@ -435,19 +481,25 @@ impl ContentBuilder {
         if width < 0.0 {
             self.fail("line width shall not be negative");
         }
-        self.op(&[width], "w");
+        if self.graphics_state_op("w") {
+            self.op(&[width], "w");
+        }
         self
     }
 
     /// `J`: line cap style.
     pub fn line_cap(&mut self, cap: LineCap) -> &mut Self {
-        self.op(&[f64::from(cap as u8)], "J");
+        if self.graphics_state_op("J") {
+            self.op(&[f64::from(cap as u8)], "J");
+        }
         self
     }
 
     /// `j`: line join style.
     pub fn line_join(&mut self, join: LineJoin) -> &mut Self {
-        self.op(&[f64::from(join as u8)], "j");
+        if self.graphics_state_op("j") {
+            self.op(&[f64::from(join as u8)], "j");
+        }
         self
     }
 
@@ -456,7 +508,9 @@ impl ContentBuilder {
         if limit < 1.0 {
             self.fail("miter limit shall be at least 1");
         }
-        self.op(&[limit], "M");
+        if self.graphics_state_op("M") {
+            self.op(&[limit], "M");
+        }
         self
     }
 
@@ -483,8 +537,11 @@ impl ContentBuilder {
 
     /// `d`: dash pattern (8.4.3.6). An empty array means a solid line.
     pub fn dash(&mut self, array: &[f64], phase: f64) -> &mut Self {
-        if array.iter().any(|&v| v < 0.0) || (!array.is_empty() && array.iter().all(|&v| v == 0.0)) {
+        if array.iter().any(|&v| v < 0.0) || (!array.is_empty() && array.iter().all(|&v| self.number(v) == "0")) {
             self.fail("dash array elements shall be non-negative and not all zero (8.4.3.6)");
+        }
+        if !self.graphics_state_op("d") {
+            return self;
         }
         self.raw(b"[");
         for (i, &v) in array.iter().enumerate() {
@@ -500,7 +557,7 @@ impl ContentBuilder {
 
     /// `m`: begins a new subpath (8.5.2).
     pub fn move_to(&mut self, x: f64, y: f64) -> &mut Self {
-        self.in_path = true;
+        self.begin_path();
         self.op(&[x, y], "m");
         self
     }
@@ -550,7 +607,7 @@ impl ContentBuilder {
 
     /// `re`: appends a rectangle as a complete subpath.
     pub fn rect(&mut self, x: f64, y: f64, width: f64, height: f64) -> &mut Self {
-        self.in_path = true;
+        self.begin_path();
         self.op(&[x, y, width, height], "re");
         self
     }
@@ -659,7 +716,7 @@ impl ContentBuilder {
 
     /// `Do`: paints a named XObject (8.8).
     pub fn draw_xobject(&mut self, name: &Name) -> &mut Self {
-        if self.graphics_state_op("Do") {
+        if self.page_op("Do") {
             self.name(name);
             self.raw(b" Do\n");
         }
@@ -762,10 +819,19 @@ impl ContentBuilder {
 #[must_use]
 pub fn format_number(v: f64) -> String {
     let rounded = (v * 1e6).round() / 1e6;
+    // The largest numbers have no decimals.
+    let rounded = if rounded.is_finite() { rounded } else { v };
     if rounded == 0.0 {
         return "0".into();
     }
-    let mut s = format!("{rounded:.6}");
+    with_decimals(rounded, 6)
+}
+
+fn with_decimals(v: f64, decimals: usize) -> String {
+    let mut s = format!("{v:.decimals$}");
+    if s.trim_matches(['-', '0', '.']).is_empty() {
+        return "0".into();
+    }
     while s.ends_with('0') {
         s.pop();
     }
@@ -790,6 +856,9 @@ mod tests {
         let (found, error) = names(b"q 5 bogus 1 2 w EI 1 w Q 7");
         assert_eq!(found, "q w Q");
         assert!(error.unwrap().contains("bogus"));
+        let (found, error) = names(b"q EX 1 w Q");
+        assert_eq!(found, "q w Q");
+        assert!(error.unwrap().contains("EX without"));
         let (found, error) = names(b"q 1 w (no end");
         assert_eq!((found.as_str(), error.is_some()), ("q w", true));
         assert!(parse_content(b"q 5 bogus Q").is_err());
@@ -802,6 +871,12 @@ mod tests {
         assert_eq!(format_number(-0.0000001), "0");
         assert_eq!(format_number(1.0 / 3.0), "0.333333");
         assert_eq!(format_number(1e20), "100000000000000000000");
+        let mut huge = ContentBuilder::new();
+        huge.move_to(1e20, -1e30).line_to(9e18, 1.5).stroke();
+        let huge = parse_content(&huge.finish().unwrap()).unwrap();
+        assert_eq!(huge[0].operands, [Object::Real(1e20), Object::Real(-1e30)]);
+        assert_eq!(huge[1].operands[0], Object::Integer(9_000_000_000_000_000_000));
+        assert_eq!(format_number(-1.7e308).parse::<f64>().unwrap(), -1.7e308);
     }
 
     #[test]
@@ -898,6 +973,21 @@ mod tests {
             assert!(check_nesting(&ops).is_ok(), "{content}");
             assert_eq!(check_mark_nesting(&ops).is_ok(), proper, "{content}");
         }
+        for (content, proper) in
+            [("q BT q Q ET Q", true), ("BT q q Q Q ET", true), ("q BT Q ET", false), ("BT q ET Q", false)]
+        {
+            assert_eq!(check_nesting(&parse_content(content.as_bytes()).unwrap()).is_ok(), proper, "{content}");
+            let mut c = ContentBuilder::new();
+            for operator in content.split(' ') {
+                match operator {
+                    "q" => c.save(),
+                    "Q" => c.restore(),
+                    "BT" => c.begin_text(),
+                    _ => c.end_text(),
+                };
+            }
+            assert_eq!(c.finish().is_ok(), proper, "{content}");
+        }
         assert!(check_nesting(&parse_content(b"BT BT ET ET").unwrap()).is_err());
         assert!(check_nesting(&parse_content(b"ET").unwrap()).is_err());
         assert!(check_nesting(&parse_content(b"BT").unwrap()).is_err());
@@ -919,5 +1009,44 @@ mod tests {
         for unknown in [&b"xyz"[..], b"", b"t*", b"bdc", b"BTT", b"re "] {
             assert_eq!(operator_arity(unknown), None);
         }
+    }
+
+    #[test]
+    fn operators_stay_in_their_objects_8_2() {
+        let fails = |change: &dyn Fn(&mut ContentBuilder)| {
+            let mut in_path = ContentBuilder::new();
+            in_path.move_to(0.0, 0.0).line_to(1.0, 1.0);
+            change(&mut in_path);
+            in_path.stroke();
+            in_path.finish().is_err()
+        };
+        assert!(!fails(&|c| _ = c.clip(FillRule::NonZero).close_path()));
+        assert!(fails(&|c| _ = c.line_width(1.0)));
+        assert!(fails(&|c| _ = c.line_cap(LineCap::Round)));
+        assert!(fails(&|c| _ = c.line_join(LineJoin::Round)));
+        assert!(fails(&|c| _ = c.miter_limit(2.0)));
+        assert!(fails(&|c| _ = c.dash(&[1.0], 0.0)));
+        assert!(fails(&|c| _ = c.word_spacing(1.0)));
+        assert!(fails(&|c| _ = c.font(&Name::from_static("F1"), 1.0)));
+        let in_text = |change: &dyn Fn(&mut ContentBuilder)| {
+            let mut c = ContentBuilder::new();
+            c.begin_text();
+            change(&mut c);
+            c.end_text();
+            c.finish()
+        };
+        assert!(in_text(&|c| _ = c.line_width(1.0).fill_gray(0.5)).is_ok());
+        assert!(in_text(&|c| _ = c.transform(Matrix::IDENTITY)).is_err());
+        assert!(in_text(&|c| _ = c.rect(0.0, 0.0, 1.0, 1.0).end_path()).is_err());
+        assert!(in_text(&|c| _ = c.move_to(0.0, 0.0).end_path()).is_err());
+        assert!(in_text(&|c| _ = c.draw_xobject(&Name::from_static("X1"))).is_err());
+        assert!(in_text(&|c| _ = c.shade(&Name::from_static("Sh1"))).is_err());
+    }
+
+    #[test]
+    fn dashes_are_not_rounded_to_nothing() {
+        let mut c = ContentBuilder::new();
+        c.dash(&[1e-7, 1e-7], 0.0);
+        assert!(c.finish().is_err());
     }
 }

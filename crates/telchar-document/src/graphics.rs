@@ -171,8 +171,10 @@ impl ExtGState {
             d.set("ML", number(v));
         }
         if let Some((array, phase)) = &self.dash {
-            if array.iter().any(|&x| x < 0.0) {
-                return Err(bad("dash lengths shall be non-negative"));
+            // As for the operator d (8.4.3.6).
+            let sum: f64 = array.iter().sum();
+            if array.iter().any(|&x| x < 0.0) || !sum.is_finite() || !array.is_empty() && sum == 0.0 {
+                return Err(bad("dash lengths shall be non-negative, and not all zero"));
             }
             d.set("D", Object::Array(vec![numbers(array), number(*phase)]));
         }
@@ -433,5 +435,11 @@ mod tests {
         assert!(
             ExtGState { overprint_mode: Some(2), ..ExtGState::default() }.write(&mut DocumentBuilder::new()).is_err()
         );
+        for (dash, is_right) in
+            [(vec![], true), (vec![0.0, 3.0], true), (vec![0.0, 0.0], false), (vec![f64::NAN], false)]
+        {
+            let state = ExtGState { dash: Some((dash, 0.0)), ..ExtGState::default() };
+            assert_eq!(state.write(&mut DocumentBuilder::new()).is_ok(), is_right);
+        }
     }
 }

@@ -4,6 +4,10 @@
 use crate::der::{self, Reader, Value};
 use crate::{Error, Result};
 
+/// Pairs of names that are compared at most; hostile certificates could have
+/// lists for which this takes hours.
+pub(crate) const MAX_COMPARISONS: usize = 1 << 20;
+
 /// The content of a BIT STRING with at most 16 named bits, the first one at
 /// the left.
 pub(crate) fn named_bits(content: &[u8]) -> Result<u16> {
@@ -87,15 +91,22 @@ fn host(uri: &str) -> Option<&str> {
     (!host.is_empty() && !host.starts_with('[') && !number).then_some(host)
 }
 
+/// A host name in lower case. A period at its end changes nothing about which
+/// host that is.
+fn absolute(host: &str) -> String {
+    host.strip_suffix('.').unwrap_or(host).to_lowercase()
+}
+
 /// Whether `host` is `limit`, or below it if `limit` begins with a period.
 fn host_matches(limit: &str, host: &str) -> bool {
-    let (limit, host) = (limit.to_lowercase(), host.to_lowercase());
+    let (limit, host) = (absolute(limit), absolute(host));
     if limit.starts_with('.') { host.ends_with(&limit) } else { host == limit }
 }
 
 impl GeneralName {
     pub(crate) fn parse(value: &Value<'_>) -> Self {
-        let text = || String::from_utf8_lossy(value.content).into_owned();
+        // These are ASCII (IA5String). Any other bytes stay different.
+        let text = || value.content.iter().map(|&b| char::from(b)).collect();
         match value.tag {
             0x81 => Self::Email(text()),
             0x82 => Self::Dns(text()),
@@ -133,12 +144,12 @@ impl GeneralName {
             (Self::Email(limit), Self::Email(name)) => {
                 let (local, host) = name.rsplit_once('@')?;
                 match limit.rsplit_once('@') {
-                    Some((mailbox, domain)) => mailbox == local && domain.eq_ignore_ascii_case(host),
+                    Some((mailbox, domain)) => mailbox == local && absolute(domain) == absolute(host),
                     None => host_matches(limit, host),
                 }
             }
             (Self::Dns(limit), Self::Dns(name)) => {
-                let (limit, name) = (limit.trim_start_matches('.').to_lowercase(), name.to_lowercase());
+                let (limit, name) = (absolute(limit.trim_start_matches('.')), absolute(name));
                 limit.is_empty() || name.strip_suffix(&limit).is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
             }
             (Self::Directory(limit), Self::Directory(name)) => prepared(name)?.starts_with(&prepared(limit)?),
@@ -187,6 +198,9 @@ impl NameConstraints {
 
     /// Whether all `names` are permitted.
     pub(crate) fn allow(&self, names: &[GeneralName]) -> bool {
+        if names.len().saturating_mul(self.permitted.len() + self.excluded.len()) > MAX_COMPARISONS {
+            return false;
+        }
         names.iter().all(|name| {
             let of_kind = |list: &'_ [GeneralName]| -> Vec<Option<bool>> {
                 list.iter().filter(|limit| limit.same_kind(name)).map(|limit| limit.contains(name)).collect()
@@ -214,6 +228,11 @@ pub(crate) struct Point {
 }
 
 impl Point {
+    #[cfg(test)]
+    pub(crate) fn of(name: GeneralName) -> Self {
+        Self { full: vec![name], ..Self::default() }
+    }
+
     /// Reads a DistributionPoint.
     pub(crate) fn parse(value: &Value<'_>) -> Result<Self> {
         let mut out = Self::default();
@@ -292,6 +311,12 @@ mod tests {
         assert!(!allows(&dns("host.example.com"), &dns("myhost.example.com")));
         assert!(allows(&uri("host.example.com"), &uri("https://user@host.example.com:8080/x?y")));
         assert!(!allows(&uri(".example.com"), &uri("https://example.com/")));
+        // The same hosts, as absolute names.
+        assert!(allows(&dns("example.com"), &dns("www.example.com.")));
+        assert!(allows(&dns("example.com."), &dns("www.example.com")));
+        assert!(allows(&uri("host.example.com"), &uri("https://host.example.com./")));
+        assert!(allows(&email("example.com"), &email("a@example.com.")));
+        assert!(!allows(&dns("example.com"), &dns("www.example.com..")));
         assert!(allows(&uri(".example.com"), &uri("ftp://a.b.example.com")));
         let address = |b: &[u8]| GeneralName::Address(b.to_vec());
         let network = address(&[192, 0, 2, 0, 255, 255, 255, 0]);
@@ -313,6 +338,18 @@ mod tests {
             );
             assert!(!NameConstraints { permitted: vec![], excluded: vec![limit] }.allow(&[name]));
         }
+    }
+
+    /// Comparing all pairs would take minutes.
+    #[test]
+    fn many_names() {
+        let names = |start: usize| -> Vec<GeneralName> {
+            (start..start + 20_000).map(|i| GeneralName::Dns(format!("host{i}.example.org"))).collect()
+        };
+        let start = std::time::Instant::now();
+        assert!(!NameConstraints { permitted: names(0), excluded: names(50_000) }.allow(&names(0)));
+        assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+        assert!(NameConstraints { permitted: names(0), excluded: names(50_000) }.allow(&names(0)[..20]));
     }
 
     #[test]

@@ -12,6 +12,7 @@ use crate::form::Highlight;
 use crate::geometry::{Rect, number, numbers};
 use crate::graphics::FormBuilder;
 use crate::optional::OptionalContent;
+use crate::reader::MAX_OUTLINE_DEPTH;
 use crate::structure::{ElementId, Resolved};
 use std::collections::BTreeSet;
 use telchar_file::PdfFile;
@@ -409,7 +410,7 @@ pub(crate) fn write_outline(
     let root = reserve();
     let mut root_dict = Dictionary::new().with("Type", Object::name("Outlines"));
     if !items.is_empty() {
-        let ids = write_level(items, root, targets, reserve, set)?;
+        let ids = write_level(items, root, 0, targets, reserve, set)?;
         root_dict.set("First", ids[0]);
         root_dict.set("Last", ids[ids.len() - 1]);
         // Top-level items are always visible; open items add their descendants.
@@ -423,10 +424,14 @@ pub(crate) fn write_outline(
 fn write_level(
     items: &[OutlineItem],
     parent: ObjectId,
+    depth: usize,
     targets: Targets<'_>,
     reserve: &mut dyn FnMut() -> ObjectId,
     set: &mut dyn FnMut(ObjectId, Dictionary) -> Result<()>,
 ) -> Result<Vec<ObjectId>> {
+    if depth >= MAX_OUTLINE_DEPTH {
+        return Err(Error::new(ErrorKind::LimitExceeded, "the outline is nested too deeply"));
+    }
     let ids: Vec<ObjectId> = items.iter().map(|_| reserve()).collect();
     for (i, item) in items.iter().enumerate() {
         let mut d = Dictionary::new().with("Title", encode_text_string(&item.title)).with("Parent", parent);
@@ -437,7 +442,7 @@ fn write_level(
             d.set("Next", ids[i + 1]);
         }
         if !item.children.is_empty() {
-            let kids = write_level(&item.children, ids[i], targets, reserve, set)?;
+            let kids = write_level(&item.children, ids[i], depth + 1, targets, reserve, set)?;
             d.set("First", kids[0]);
             d.set("Last", kids[kids.len() - 1]);
             let visible = item.visible_descendants();
@@ -542,6 +547,8 @@ impl LabelStyle {
     #[must_use]
     pub fn format(self, n: u32) -> String {
         match self {
+            // There are no letters for zero, as in Roman numerals.
+            Self::UpperLetters | Self::LowerLetters if n == 0 => String::new(),
             Self::Decimal => n.to_string(),
             Self::UpperRoman => roman(n),
             Self::LowerRoman => roman(n).to_lowercase(),
@@ -592,6 +599,9 @@ pub struct PageLabel {
     pub start: u32,
 }
 
+/// Upper bound on the length of all page labels of a document together.
+const MAX_LABELS: usize = 1 << 26;
+
 impl PageLabel {
     /// The label dictionary.
     pub(crate) fn to_dictionary(&self) -> Result<Dictionary> {
@@ -618,9 +628,22 @@ impl PageLabel {
     pub fn label(&self, offset: u32) -> String {
         let mut s = self.prefix.clone().unwrap_or_default();
         if let Some(style) = self.style {
-            s.push_str(&style.format(self.start + offset));
+            s.push_str(&style.format(self.start.saturating_add(offset)));
         }
         s
+    }
+
+    /// About how many bytes the label of a page has: letters and Roman
+    /// numerals of large numbers are very long.
+    fn length(&self, offset: u32) -> usize {
+        let number = self.start.saturating_add(offset) as usize;
+        let digits = match self.style {
+            None => 0,
+            Some(LabelStyle::Decimal) => 10,
+            Some(LabelStyle::UpperRoman | LabelStyle::LowerRoman) => number / 1000 + 12,
+            Some(LabelStyle::UpperLetters | LabelStyle::LowerLetters) => number / 26 + 1,
+        };
+        digits + self.prefix.as_ref().map_or(0, String::len)
     }
 
     pub(crate) fn from_dictionary(file: &PdfFile<'_>, d: &Dictionary) -> Result<Self> {
@@ -790,12 +813,20 @@ pub fn page_labels(file: &PdfFile<'_>, tree: &Object, page_count: usize) -> Resu
             Ok((start, PageLabel::from_dictionary(file, &d)?))
         })
         .collect::<Result<_>>()?;
-    Ok((0..page_count)
+    let mut length = 0;
+    (0..page_count)
         .map(|i| {
-            let (start, label) = ranges.iter().rev().find(|(s, _)| *s <= i).map_or((0, None), |(s, l)| (*s, Some(l)));
-            label.map_or_else(String::new, |l| l.label((i - start) as u32))
+            // The ranges are sorted.
+            let range = ranges.partition_point(|(start, _)| *start <= i).checked_sub(1).and_then(|r| ranges.get(r));
+            let Some((start, label)) = range else { return Ok(String::new()) };
+            let offset = u32::try_from(i - start).unwrap_or(u32::MAX);
+            length += label.length(offset);
+            if length > MAX_LABELS {
+                return Err(Error::new(ErrorKind::LimitExceeded, "the page labels are too long"));
+            }
+            Ok(label.label(offset))
         })
-        .collect())
+        .collect()
 }
 
 #[cfg(test)]

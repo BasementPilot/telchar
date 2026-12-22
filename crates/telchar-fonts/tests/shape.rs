@@ -188,3 +188,76 @@ fn damaged_rules_do_not_crash() {
         }
     }
 }
+
+/// A GSUB table for all scripts, whose features have the tag `liga`. Each of
+/// them is `times` times the lookup 0, and this has `times` times the same
+/// subtable.
+fn repeated(features: u16, times: u16, kind: u16, subtable: &[u16]) -> Vec<u8> {
+    let mut words = vec![1, 0, 10, 0, 0];
+    words.extend([1, 0x4446, 0x4C54, 8, 4, 0, 0, 0xFFFF, features]);
+    words.extend(std::iter::repeat_n(0, usize::from(features)));
+    words[3] = words.len() as u16 * 2;
+    words.extend([1, 0x6C69, 0x6761, 8, 0, times]);
+    words.extend(std::iter::repeat_n(0, usize::from(times)));
+    words[4] = words.len() as u16 * 2;
+    words.extend([1, 4, kind, 0, times]);
+    words.extend(std::iter::repeat_n(6 + 2 * times, usize::from(times)));
+    words.extend(subtable);
+    words.iter().flat_map(|w| w.to_be_bytes()).collect()
+}
+
+#[test]
+fn rules_that_share_their_data_do_not_take_long() {
+    let started = std::time::Instant::now();
+    let a = layout().glyph_index('a').unwrap();
+    // Contexts with thousands of times the same rule, which does not fit.
+    let mut context = vec![1, 8, 1, 14, 1, 1, a, 10_000];
+    context.extend(std::iter::repeat_n(2 + 2 * 10_000, 10_000));
+    context.extend([2, 0, 0xFFFE]);
+    // The same as ligatures.
+    let mut ligatures = context.clone();
+    let end = ligatures.len();
+    ligatures[end - 3..].copy_from_slice(&[1, 2, 0xFFFE]);
+    for (features, times, kind, subtable) in
+        [(1, 1, 5, &context), (1, 15_000, 5, &context), (1, 15_000, 4, &ligatures), (15_000, 12_000, 5, &context)]
+    {
+        let font = Font::parse(with_gsub(repeated(features, times, kind, subtable))).unwrap();
+        assert_eq!(font.shape("aaaaaaaa", &Shaping::default()).is_ok(), times == 1);
+        if kind == 4 || times == 1 {
+            assert_eq!(font.reachable_glyphs(&['a'].into()).is_ok(), times == 1);
+        }
+    }
+    assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+}
+
+/// Each ligature consists of two of the ligatures before: their texts would
+/// double 16 times.
+#[test]
+fn ligatures_of_ligatures() {
+    let font = layout();
+    let table = |levels: u16| {
+        let mut words = vec![1, 0, 10, 30, 44, 1, 0x4446, 0x4C54, 8, 4, 0, 0, 0xFFFF, 1, 0];
+        words.extend([1, 0x6C69, 0x6761, 8, 0, 1, 0]);
+        words.extend([1, 4, 4, 0, levels]);
+        words.extend((0..levels).map(|i| 6 + 2 * levels + 24 * i));
+        let first = font.glyph_index('a').unwrap();
+        words.extend((0..levels).flat_map(|i| [1, 18, 1, 8, 1, 4, first + i + 1, 2, first + i, 1, 1, first + i]));
+        words.iter().flat_map(|w| w.to_be_bytes()).collect::<Vec<u8>>()
+    };
+    let with = |levels| {
+        let bytes = with_gsub(table(levels));
+        Font::parse(bytes).unwrap().reachable_glyphs(&['a'].into())
+    };
+    assert_eq!(with(3).unwrap().values().map(String::len).collect::<Vec<_>>(), [1, 2, 4, 8]);
+    assert!(with(16).is_err());
+}
+
+/// The test font with another GSUB table.
+fn with_gsub(gsub: Vec<u8>) -> Vec<u8> {
+    let mut bytes = data("TelcharTestLayout.ttf");
+    let record = (0..).map(|i| 12 + 16 * i).find(|&at| &bytes[at..at + 4] == b"GSUB").unwrap();
+    let numbers = [bytes.len() as u32, gsub.len() as u32].map(u32::to_be_bytes).concat();
+    bytes[record + 8..record + 16].copy_from_slice(&numbers);
+    bytes.extend(gsub);
+    bytes
+}

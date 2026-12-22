@@ -86,23 +86,25 @@ pub(crate) fn items(elements: &[(&str, &str)]) -> Result<(Vec<Item>, String)> {
 }
 
 /// Identification keys that can begin a GS1 Digital Link, each with the
-/// qualifiers that may follow it in the path, in their order.
-const KEYS: [(&str, &[&str]); 15] = [
-    ("01", &["22", "10", "21"]),
-    ("8006", &["22", "10", "21"]),
-    ("8013", &[]),
-    ("8010", &["8011"]),
-    ("414", &["254"]),
-    ("417", &[]),
-    ("8017", &["8019"]),
-    ("8018", &["8019"]),
-    ("00", &[]),
-    ("253", &[]),
-    ("255", &[]),
-    ("401", &[]),
-    ("402", &[]),
-    ("8003", &[]),
-    ("8004", &[]),
+/// qualifiers that may follow it in the path, in their order, and with those
+/// that may follow instead of them.
+const KEYS: [(&str, &[&str], &[&str]); 16] = [
+    ("01", &["22", "10", "21"], &["235"]),
+    ("8006", &["22", "10", "21"], &[]),
+    ("8013", &[], &[]),
+    ("8010", &["8011"], &[]),
+    ("414", &["254"], &["7040"]),
+    ("415", &["8020"], &[]),
+    ("417", &["7040"], &[]),
+    ("8017", &["8019"], &[]),
+    ("8018", &["8019"], &[]),
+    ("00", &[], &[]),
+    ("253", &[], &[]),
+    ("255", &[], &[]),
+    ("401", &[], &[]),
+    ("402", &[], &[]),
+    ("8003", &[], &[]),
+    ("8004", &["7040"], &[]),
 ];
 
 /// A GS1 Digital Link: an address on the web with GS1 element strings, for
@@ -129,9 +131,11 @@ pub fn gs1_digital_link(domain: &str, elements: &[(&str, &str)]) -> Result<Strin
         return Err(invalid("the domain of a GS1 Digital Link shall be an address with http:// or https://"));
     }
     let (key, value) = elements[0];
-    let Some(&(_, qualifiers)) = KEYS.iter().find(|(k, _)| *k == key) else {
+    let Some(&(_, usual, others)) = KEYS.iter().find(|(k, ..)| *k == key) else {
         return Err(invalid(format!("({key}) is no identification key that can begin a GS1 Digital Link")));
     };
+    let has_usual = elements.iter().any(|(identifier, _)| usual.contains(identifier));
+    let qualifiers = if has_usual { usual } else { others };
     let mut path = format!("{start}/{key}/{}", escaped(value));
     let mut query = Vec::new();
     let mut last = None;
@@ -139,7 +143,7 @@ pub fn gs1_digital_link(domain: &str, elements: &[(&str, &str)]) -> Result<Strin
         if elements.iter().filter(|(other, _)| *other == identifier).count() > 1 {
             return Err(invalid(format!("({identifier}) is given twice")));
         }
-        if KEYS.iter().any(|(k, _)| *k == identifier) {
+        if KEYS.iter().any(|(k, ..)| *k == identifier) {
             return Err(invalid(format!("a GS1 Digital Link has one identification key, not also ({identifier})")));
         }
         match qualifiers.iter().position(|q| *q == identifier) {
@@ -211,6 +215,17 @@ mod tests {
             "https://id.gs1.org/414/9520123456788/254/32a%25b"
         );
         assert_eq!(link(&[("00", "106141412345678908")]).unwrap(), "https://id.gs1.org/00/106141412345678908");
+        // Qualifiers that take the place of others, and those of other keys.
+        for (elements, path) in [
+            (&[gtin, ("235", "A1")][..], "01/09506000134352/235/A1"),
+            (&[gtin, ("235", "A1"), ("10", "B")], "01/09506000134352/10/B?235=A1"),
+            (&[("414", "9520123456788"), ("7040", "1ABC")], "414/9520123456788/7040/1ABC"),
+            (&[("417", "9520123456788"), ("7040", "1ABC")], "417/9520123456788/7040/1ABC"),
+            (&[("8004", "9520614141234567"), ("7040", "1ABC")], "8004/9520614141234567/7040/1ABC"),
+            (&[("415", "9520123456788"), ("8020", "AB123")], "415/9520123456788/8020/AB123"),
+        ] {
+            assert_eq!(link(elements).unwrap(), format!("https://id.gs1.org/{path}"));
+        }
         for (wrong, message) in [
             (link(&[("10", "ABC"), gtin]), "identification key"),
             (link(&[gtin, ("00", "106141412345678908")]), "one identification key"),

@@ -980,7 +980,7 @@ impl ContentBuilder {
         } else if self.in_path() {
             self.fail("BT inside a path object (8.2)");
         } else {
-            self.in_text = true;
+            (self.in_text, self.text_depth) = (true, self.state_depth());
             self.op(&[], "BT");
         }
         self
@@ -990,6 +990,8 @@ impl ContentBuilder {
     pub fn end_text(&mut self) -> &mut Self {
         if self.in_text && self.marks.last().is_some_and(|m| m.in_text) {
             self.fail("ET inside a marked-content sequence opened after BT (14.6.1)");
+        } else if self.in_text && self.state_depth() != self.text_depth {
+            self.fail("q/Q and BT/ET shall be properly nested (9.4.1)");
         } else if self.in_text {
             self.in_text = false;
             self.op(&[], "ET");
@@ -1001,17 +1003,21 @@ impl ContentBuilder {
 
     /// `Tf`: selects a font resource and size (9.3.1).
     pub fn font(&mut self, font: &Name, size: f64) -> &mut Self {
-        self.name(font);
-        self.raw(b" ");
-        self.op(&[size], "Tf");
-        self.font_size = Some(size);
+        if self.graphics_state_op("Tf") {
+            self.name(font);
+            self.raw(b" ");
+            self.op(&[size], "Tf");
+            self.font_size = Some(size);
+        }
         self
     }
 
     /// `Tc`: character spacing (9.3.2).
     pub fn character_spacing(&mut self, spacing: f64) -> &mut Self {
         self.spacing[0] = spacing != 0.0;
-        self.op(&[spacing], "Tc");
+        if self.graphics_state_op("Tc") {
+            self.op(&[spacing], "Tc");
+        }
         self
     }
 
@@ -1022,31 +1028,41 @@ impl ContentBuilder {
     /// [`ContentBuilder::show_adjusted`] instead.
     pub fn word_spacing(&mut self, spacing: f64) -> &mut Self {
         self.spacing[1] = spacing != 0.0;
-        self.op(&[spacing], "Tw");
+        if self.graphics_state_op("Tw") {
+            self.op(&[spacing], "Tw");
+        }
         self
     }
 
     /// `Tz`: horizontal scaling in percent (9.3.4).
     pub fn horizontal_scaling(&mut self, percent: f64) -> &mut Self {
-        self.op(&[percent], "Tz");
+        if self.graphics_state_op("Tz") {
+            self.op(&[percent], "Tz");
+        }
         self
     }
 
     /// `TL`: leading (9.3.5).
     pub fn leading(&mut self, leading: f64) -> &mut Self {
-        self.op(&[leading], "TL");
+        if self.graphics_state_op("TL") {
+            self.op(&[leading], "TL");
+        }
         self
     }
 
     /// `Tr`: text rendering mode (9.3.6).
     pub fn rendering_mode(&mut self, mode: TextRenderingMode) -> &mut Self {
-        self.op(&[f64::from(mode as u8)], "Tr");
+        if self.graphics_state_op("Tr") {
+            self.op(&[f64::from(mode as u8)], "Tr");
+        }
         self
     }
 
     /// `Ts`: text rise (9.3.7).
     pub fn text_rise(&mut self, rise: f64) -> &mut Self {
-        self.op(&[rise], "Ts");
+        if self.graphics_state_op("Ts") {
+            self.op(&[rise], "Ts");
+        }
         self.rise = rise;
         self
     }

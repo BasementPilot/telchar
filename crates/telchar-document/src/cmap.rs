@@ -47,6 +47,9 @@ pub(crate) fn collection_of(name: &[u8]) -> Option<(&'static str, i64)> {
 /// CMaps that are based on others (`UseCMap`), one after the other.
 const MAX_DEPTH: usize = 8;
 
+/// The most code space ranges of an embedded CMap.
+const MAX_SPACES: usize = 1000;
+
 pub(crate) fn value(bytes: &[u8]) -> u32 {
     bytes.iter().fold(0u32, |v, &b| v << 8 | u32::from(b))
 }
@@ -324,8 +327,13 @@ impl CMap {
                     for [low, high] in operands.as_chunks::<2>().0 {
                         if let (Some((n, low)), Some((m, high))) = (code(low), code(high))
                             && n == m
+                            && !map.spaces.contains(&(n, low, high))
                         {
                             map.spaces.push((n, low, high));
+                        }
+                        // Every code is compared with all of them.
+                        if map.spaces.len() > MAX_SPACES {
+                            return Err(Error::new(ErrorKind::LimitExceeded, "a CMap has too many code spaces"));
                         }
                     }
                 }
@@ -427,6 +435,9 @@ pub(crate) fn to_unicode(file: &PdfFile<'_>, font: &telchar_syntax::Dictionary) 
 /// Reads a ToUnicode CMap. Its entries replace those that are there.
 pub(crate) fn read_unicode(data: &[u8], out: &mut BTreeMap<Vec<u8>, String>) -> Result<()> {
     const LIMIT: usize = 0x2_0000;
+    /// Units of text, also of entries that replace others.
+    const MAX_WORK: usize = 1 << 24;
+    let mut work = 0usize;
     let string = |o: &Object| if let Object::String(s) = o { Some(s.as_bytes().to_vec()) } else { None };
     let units = |bytes: &[u8]| bytes.as_chunks().0.iter().map(|&b| u16::from_be_bytes(b)).collect::<Vec<u16>>();
     for_operators(data, |keyword, operands| {
@@ -442,7 +453,17 @@ pub(crate) fn read_unicode(data: &[u8], out: &mut BTreeMap<Vec<u8>, String>) -> 
                 if first.is_empty() || first.len() != last.len() || first.len() > 4 || value(&last) < value(&first) {
                     continue;
                 }
-                for offset in 0..=(value(&last) - value(&first)).min(0xFFFF) {
+                let most = (value(&last) - value(&first)).min(0xFFFF);
+                let (count, length) = match target {
+                    Object::Array(list) => ((most as usize + 1).min(list.len()) as u32, 1),
+                    Object::String(text) => (most + 1, text.as_bytes().len() / 2 + 1),
+                    _ => continue,
+                };
+                work = work.saturating_add((count as usize).saturating_mul(length));
+                if work > MAX_WORK {
+                    return Err(Error::new(ErrorKind::LimitExceeded, "a ToUnicode CMap has too many entries"));
+                }
+                for offset in 0..count {
                     let code = (value(&first) + offset).to_be_bytes()[4 - first.len()..].to_vec();
                     let text = match target {
                         Object::Array(list) => list.get(offset as usize).and_then(string).map(|t| units(&t)),
@@ -569,5 +590,23 @@ mod tests {
         let endless =
             b"2 beginbfrange <000000> <00FFFF> <0041> <010000> <01FFFF> <0041> <020000> <020001> <0041> endbfrange";
         assert!(read_unicode(endless, &mut map).is_err());
+    }
+
+    #[test]
+    fn repeated_entries_have_a_limit() {
+        // Every entry replaces the one before, so that the map stays small.
+        let repeated = |entry: &str| format!("1 beginbfrange {} endbfrange", entry.repeat(300)).into_bytes();
+        let mut map = BTreeMap::new();
+        assert!(read_unicode(&repeated("<0000> <FFFF> <0000> "), &mut map).is_err());
+        // Without texts there is nothing to do.
+        map.clear();
+        read_unicode(&repeated("<0000> <FFFF> 5 <0000> <FFFF> [] "), &mut map).unwrap();
+        assert!(map.is_empty());
+        let spaces = |count: u32| {
+            let all: String = (0..count).map(|i| format!("<{i:08X}> <{i:08X}> ")).collect();
+            CMap::parse(format!("begincodespacerange {all} endcodespacerange").as_bytes(), None)
+        };
+        assert!(spaces(500).is_ok());
+        assert_eq!(spaces(5000).unwrap_err().kind, ErrorKind::LimitExceeded);
     }
 }

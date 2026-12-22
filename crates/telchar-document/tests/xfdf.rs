@@ -449,3 +449,90 @@ fn parts_that_are_not_read() {
     assert!(["text/new", "text/thing"].iter().all(|what| ignored.iter().any(|i| i == what)), "{ignored:?}");
     assert!(ignored.iter().any(|i| i.starts_with("stamp/appearance (")), "{ignored:?}");
 }
+
+#[test]
+fn colors_and_pages_that_are_no_numbers() {
+    let rect = "rect='0,0,9,9'";
+    assert!(error(&format!("<annots><square page='0' {rect} color='#12  34'/></annots>")).contains("the color of a"));
+    for page in ["18446744073709551615", "9223372036854775808"] {
+        assert!(error(&format!("<annots><square page='{page}' {rect}/></annots>")).contains("the page of a"), "{page}");
+    }
+}
+
+/// Short files that describe very large drawings.
+#[test]
+fn appearances_have_limits() {
+    let empty = form(false);
+    let doc = Document::open(&empty).unwrap();
+    let corners: Vec<String> = (0..2000).map(|i| format!("{},{i}", (i % 2) * 900_000_000)).collect();
+    let quads = vec!["0,1,900000000,1,0,0,900000000,0"; 500].join(",");
+    let common = "page='0' rect='0,0,900000000,900000000' color='#FF0000'";
+    for annotation in [
+        format!("<circle {common} style='cloudy' intensity='1'/>"),
+        format!("<polygon {common} style='cloudy' intensity='1'><vertices>{}</vertices></polygon>", corners.join(";")),
+        format!("<squiggly {common} coords='{quads}'/>"),
+    ] {
+        let mut annotator = doc.annotate().unwrap();
+        assert!(annotator.import(&parse(&format!("<annots>{annotation}</annots>"))).unwrap().undrawn.is_empty());
+        let length = annotator.finish().unwrap().len() - empty.len();
+        assert!((1000..5_000_000).contains(&length), "{length}: {}", &annotation[..20]);
+    }
+}
+
+/// Appearances in which references lead to references.
+#[test]
+fn long_chains_of_references() {
+    let mut file =
+        "%FDF-1.2\n1 0 obj<</FDF<</Annots[<</Subtype/Stamp/Rect[0 0 9 9]/Page 0/AP<</N 2 0 R>>>>]>>>>endobj\n"
+            .to_owned();
+    for i in 2..50_000 {
+        file += &format!("{i} 0 obj {} 0 R endobj\n", i + 1);
+    }
+    file += "50000 0 obj 1 endobj trailer<</Root 1 0 R>>";
+    let written = Fdf::parse(file.as_bytes()).unwrap().write_xfdf().unwrap();
+    assert!(written.left_out[0].contains("AP"), "{:?}", written.left_out);
+}
+
+/// Files with very many different attributes or unknown elements.
+#[test]
+fn many_names() {
+    let names = |form: fn(usize) -> String| (0..40_000).map(form).collect::<String>();
+    assert_eq!(parse(&names(|i| format!("<q{i}/>"))).ignored.len(), 1000);
+    let started = std::time::Instant::now();
+    let attributes = names(|i| format!(" a{i}=''"));
+    assert!(RichText::parse(&format!("<body{attributes}/>")).is_ok());
+    assert!(started.elapsed().as_secs() < 30);
+    assert!(RichText::parse("<body a='1' b='2' a='3'/>").is_err());
+}
+
+/// Annotations of damaged files, as they are in documents. What the format
+/// cannot have is reported, and the rest can be read again.
+#[test]
+fn damaged_annotations_are_left_out() {
+    let fdf = |annotations: &str| {
+        format!("%FDF-1.2\n1 0 obj<</FDF<</Annots[{annotations}]>>>>endobj\ntrailer<</Root 1 0 R>>").into_bytes()
+    };
+    for (entries, left_out) in [
+        ("/Subtype/Line", "L"),
+        ("/Subtype/Line/L[1 2 3]", "L"),
+        ("/Subtype/FileAttachment", "FS"),
+        ("/Subtype/Highlight/QuadPoints[1 2 3]", "QuadPoints"),
+        ("/Subtype/Square/CA 7", "CA"),
+        ("/Subtype/Square/RD[1 2 3]", "RD"),
+        ("/Subtype/PolyLine/Vertices[1 2 3]", "Vertices"),
+        ("/Subtype/Ink/InkList[[1 2 3]]", "InkList"),
+        ("/Subtype/Square/BS<</W -1>>", ""),
+        ("/Subtype/Square/BS<</W 1/S/D/D[-1 2]>>", ""),
+        ("/Subtype/Square/Border[0 0 1[-1 2]]", ""),
+    ] {
+        let data = Fdf::parse(&fdf(&format!("<<{entries}/Rect[0 0 9 9]/Page 0>>"))).unwrap();
+        let written = data.write_xfdf().unwrap();
+        assert!(Fdf::parse_xfdf(&written.bytes).is_ok(), "{entries}: {}", String::from_utf8_lossy(&written.bytes));
+        assert!(written.left_out.iter().any(|w| w.contains(left_out)) || left_out.is_empty(), "{:?}", written.left_out);
+    }
+    // One half of a surrogate pair, and a page that no document has.
+    let text = Fdf::parse(&fdf("<</Subtype/Text/Rect[0 0 9 9]/Page 0/T<FEFF0041D800>>>")).unwrap();
+    assert!(text.annotations()[0].author.as_deref().unwrap().starts_with('A'));
+    let page = Fdf::parse(&fdf("<</Subtype/Text/Rect[0 0 9 9]/Page 9223372036854775807>>"));
+    assert!(page.is_err_and(|e| e.to_string().contains("Page")));
+}

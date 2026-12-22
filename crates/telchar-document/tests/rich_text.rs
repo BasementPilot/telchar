@@ -675,3 +675,19 @@ fn rich_text_in_fdf() {
     other.fields[0].rich = Some(RichText::from("other"));
     assert_eq!(import(&empty, &other), (ignored, new(), Some(RichText::from("new"))));
 }
+
+/// Every element inherits the fonts and tab stops, so their number is limited.
+#[test]
+fn long_lists_of_fonts() {
+    let body = format!("<p>{}</p>", "<b>x</b>y".repeat(1000));
+    let text = RichText::parse(&format!("<body style=\"font-family:{}b\">{body}</body>", "a,".repeat(50_000))).unwrap();
+    assert!(text.paragraphs[0].runs.iter().all(|run| run.format.families.len() == 32));
+    let name = "n".repeat(100_000);
+    let text = RichText::parse(&format!("<body style=\"font-family:{name},Arial\">{body}</body>")).unwrap();
+    assert!(text.paragraphs[0].runs.iter().all(|run| run.format.families == ["Arial"]));
+    let stops = "left 1pt ".repeat(1000);
+    assert_eq!(
+        RichText::parse(&format!("<body><p style=\"tab-stops:{stops}\">x</p></body>")).unwrap().ignored.len(),
+        1
+    );
+}

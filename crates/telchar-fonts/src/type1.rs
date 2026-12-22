@@ -6,7 +6,7 @@
 //! same. The hints for low resolutions are not converted.
 
 use crate::cff::{FontPart, Program, Strings, standard_name, write_entry};
-use crate::charstring::Glyph;
+use crate::charstring::{Glyph, add_to};
 use crate::outline::Segment;
 use crate::reader::font_error;
 use std::collections::BTreeMap;
@@ -15,6 +15,12 @@ use telchar_syntax::Result;
 const MAX_DEPTH: usize = 32;
 const MAX_STACK: usize = 256;
 const MAX_STEPS: usize = 1_000_000;
+/// How often a key without a usable value is looked for again. Fonts have a
+/// key once or a few times.
+const MAX_TRIES: usize = 100;
+
+/// The charstring of a glyph that is damaged: an operator that does not exist.
+const DAMAGED: &[u8] = &[2];
 
 /// Whether data look like a Type 1 font program.
 pub(crate) fn is_type1(data: &[u8]) -> bool {
@@ -47,8 +53,8 @@ pub(crate) fn convert(data: &[u8]) -> Result<Converted> {
         None if name == ".notdef" => Ok(Glyph { width: Some(0.0), ..Glyph::default() }),
         None => Err(font_error(format!("the glyph {name}, a part of an accented character, is missing"))),
     };
-    let mut char_strings = Vec::with_capacity(names.len());
-    for name in &names {
+    // A glyph with its parts.
+    let complete = |name: &str| {
         let mut result = glyph(name)?;
         if let Some((dx, dy, base, accent)) = result.parts {
             for (code, dx, dy) in [(base, 0.0, 0.0), (accent, dx, dy)] {
@@ -60,7 +66,21 @@ pub(crate) fn convert(data: &[u8]) -> Result<Converted> {
                 result.add(&part, dx, dy);
             }
         }
-        char_strings.push(result.to_charstring());
+        Ok(result.to_charstring())
+    };
+    let (mut char_strings, mut total) = (Vec::with_capacity(names.len()), 0);
+    let (mut is_readable, mut damage) = (false, None);
+    for name in &names {
+        let program = complete(name).unwrap_or_else(|error| {
+            damage.get_or_insert(error);
+            DAMAGED.to_vec()
+        });
+        is_readable |= *name != ".notdef" && program != DAMAGED;
+        add_to(&mut char_strings, &mut total, program)?;
+    }
+    // The other glyphs can be used if some are damaged.
+    if let Some(error) = damage.filter(|_| !is_readable) {
+        return Err(error);
     }
 
     let mut strings = Strings::default();
@@ -249,12 +269,14 @@ impl<'a> Tokens<'a> {
 
 /// The first value after a key that `read` accepts.
 fn value<'a, T>(data: &'a [u8], key: &[u8], read: impl Fn(&mut Tokens<'a>) -> Option<T>) -> Option<T> {
-    let mut from = 0;
-    while let Some(at) = data.get(from..).and_then(|d| find(d, key)) {
+    let (mut from, mut tries) = (0, 0);
+    while let Some(at) = data.get(from..).and_then(|d| find(d, key)).filter(|_| tries < MAX_TRIES) {
         from += at + key.len();
-        let ends = data.get(from).is_some_and(|&b| is_blank(b) || is_delimiter(b));
-        if let Some(value) = ends.then(|| read(&mut Tokens::new(data, from))).flatten() {
-            return Some(value);
+        if data.get(from).is_some_and(|&b| is_blank(b) || is_delimiter(b)) {
+            if let Some(value) = read(&mut Tokens::new(data, from)) {
+                return Some(value);
+            }
+            tries += 1;
         }
     }
     None
@@ -719,5 +741,85 @@ mod tests {
             assert!(convert(data).is_err(), "{data:?}");
         }
         assert!(is_type1(b"%!PS-AdobeFont") && is_type1(&[0x80, 1, 2]) && !is_type1(b"OTTO"));
+    }
+
+    #[test]
+    fn keys_without_values_do_not_take_long() {
+        let started = std::time::Instant::now();
+        for (key, more) in [("/FullName (", ""), ("/Encoding x ", ""), ("/CharStrings /", " 1 x ")] {
+            let text = format!("%!PS-AdobeFont-1.0: X\n{}{more} eexec 0123456789ABCDEF", key.repeat(100_000));
+            assert!(convert(text.as_bytes()).is_err());
+        }
+        let private = "/CharStrings x ".repeat(100_000);
+        assert!(PrivatePart::read(private.as_bytes()).is_err());
+        assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+    }
+
+    fn font_of(private: Vec<u8>) -> Vec<u8> {
+        let mut key = 55665u16;
+        let secret = [vec![200; 4], private].concat().into_iter().map(|b| {
+            let c = b ^ (key >> 8) as u8;
+            key = u16::from(c).wrapping_add(key).wrapping_mul(52845).wrapping_add(22719);
+            c
+        });
+        let mut font = b"%!PS-AdobeFont-1.0: X\n/FontName /X def currentfile eexec\n".to_vec();
+        font.extend(secret);
+        font
+    }
+
+    #[test]
+    fn one_damaged_glyph() {
+        // The width 100 and a line; 15 is no operator.
+        let good = [139, 239, 13, 139, 22, 144, 6, 144, 7, 9, 14];
+        let font = |glyphs: &[(&str, &[u8])]| {
+            let mut private = b"/lenIV -1 def /CharStrings 9 dict dup begin ".to_vec();
+            for (name, program) in glyphs {
+                private.extend(format!("/{name} {} RD ", program.len()).as_bytes());
+                private.extend(*program);
+                private.extend(b" ND ");
+            }
+            private.extend(b"end");
+            font_of(private)
+        };
+        let data = font(&[(".notdef", &good), ("A", &good), ("B", &[139, 239, 13, 15]), ("C", &good)]);
+        let [a, b, c] = [1, 2, 3];
+        for data in [data.clone(), convert(&data).unwrap().cff] {
+            let font = crate::Font::parse(data.clone()).unwrap();
+            assert_eq!([a, b, c].map(|g| font.advance(g)), [100, 0, 100]);
+            assert!(font.outline(b).is_err() && font.outline(c).is_ok());
+            let cff = crate::Cff::parse(font.table(b"CFF ").unwrap()).unwrap();
+            assert!(cff.subset("X", 1000, &BTreeMap::from([(1, b)])).is_err());
+            assert!(cff.subset("X", 1000, &BTreeMap::from([(1, c)])).is_ok());
+            let outlines = crate::EmbeddedOutlines::parse(&data).unwrap().get(&[a, b, c]);
+            assert_eq!(outlines.iter().map(Option::is_some).collect::<Vec<_>>(), [true, false, true]);
+            let program = crate::EmbeddedProgram::parse(&data).unwrap();
+            assert_eq!([a, b, c].map(|g| program.width(g).map(f64::round)), [Some(100.0), None, Some(100.0)]);
+        }
+        assert!(convert(&font(&[("A", &[15])])).is_err());
+    }
+
+    /// Each glyph is a small program that calls subroutines again and again.
+    #[test]
+    fn small_fonts_with_large_outlines() {
+        let started = std::time::Instant::now();
+        let call = |n: u8| [[139 + n, 10].repeat(30), vec![11]].concat();
+        let lines = [[255, 0, 0, 0x7F, 0xFF, 255, 0xFF, 0xFF, 0x80, 1, 5].repeat(60), vec![11]].concat();
+        let subrs = [lines, call(0), call(1)];
+        let mut private = b"/lenIV -1 def /Subrs 3 array ".to_vec();
+        for (i, subr) in subrs.iter().enumerate() {
+            private.extend(format!("dup {i} {} RD ", subr.len()).as_bytes());
+            private.extend(subr);
+            private.extend(b" NP ");
+        }
+        private.extend(b"ND /CharStrings 300 dict dup begin ");
+        for i in 0..300 {
+            private.extend(format!("/g{i} 16 RD ").as_bytes());
+            private.extend([139, 239, 13, 139, 22, 141, 10, 141, 10, 141, 10, 141, 10, 141, 10, 14]);
+            private.extend(b" ND ");
+        }
+        private.extend(b"end");
+        let Err(error) = convert(&font_of(private)) else { panic!("{:?}", started.elapsed()) };
+        assert!(error.to_string().contains("too large"), "{error}");
+        assert!(started.elapsed().as_secs() < 40, "{:?}", started.elapsed());
     }
 }

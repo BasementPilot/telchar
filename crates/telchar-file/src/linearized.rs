@@ -647,11 +647,12 @@ impl<P: FnMut(&'static str, String)> Checker<'_, '_, '_, P> {
         // The end is that of the last object: its `endobj`, and possibly
         // white space or the length of a stream after it.
         let next = u64::from(first) + u64::from(count);
+        let after = location.saturating_add(length);
         let inside = |n: u64| {
             let offset = u32::try_from(n).ok().and_then(|n| self.offset(n));
-            offset.is_some_and(|o| o >= location && o < location + length)
+            offset.is_some_and(|o| o >= location && o < after)
         };
-        let Some(end) = self.input.get(..(location + length) as usize) else { return false };
+        let Some(end) = self.input.get(..usize::try_from(after).unwrap_or(usize::MAX)) else { return false };
         let trimmed = end.len() - end.iter().rev().take_while(|b| is_whitespace(**b)).count();
         count > 0
             && self.offset(first) == Some(location)
@@ -672,7 +673,7 @@ impl<P: FnMut(&'static str, String)> Checker<'_, '_, '_, P> {
         let actual = |location: u64| if location >= hint_at { location + (hint_end - hint_at) } else { location };
 
         let root = file.root()?;
-        let get = |id: ObjectId| file.get_dictionary(id).ok();
+        let get = |id: ObjectId| file.resolve(&id.into()).ok();
         let tree = PageTree::read(file.get_dictionary(root)?.get_reference("Pages"), &get)?;
         if parameters.pages != tree.pages.len() as u64 {
             self.report("F.3.3", format!("N is {}, but there are {} pages", parameters.pages, tree.pages.len()));
@@ -698,13 +699,14 @@ impl<P: FnMut(&'static str, String)> Checker<'_, '_, '_, P> {
                 self.report("F.4.2", format!("the hint table has a wrong location for page {page}"));
                 return Ok(());
             }
-            let end = location + u64::from(hint.length);
+            let end = location.saturating_add(u64::from(hint.length));
             if index == 0 && parameters.first_page_end != end && !self.blank(parameters.first_page_end, end) {
                 self.report("F.3.3", "E is not the end of the first page".into());
             }
-            own.push((number..number + hint.objects).collect());
+            // The last object can have the greatest number.
+            own.push((number..=number + (hint.objects - 1)).collect());
             location = if index == 0 { self.offset(1).unwrap_or(0) } else { end };
-            number = if index == 0 { 1 } else { number + hint.objects };
+            number = if index == 0 { 1 } else { number.saturating_add(hint.objects) };
         }
 
         // Tables F.5 and F.6: the shared objects, by identifier.
@@ -722,9 +724,9 @@ impl<P: FnMut(&'static str, String)> Checker<'_, '_, '_, P> {
                     self.report("F.4.3", message);
                     return Ok(());
                 }
-                groups.push((number..number + count).collect());
-                number += count;
-                location += u64::from(length);
+                groups.push((number..=number + (count - 1)).collect());
+                number = number.saturating_add(count);
+                location = location.saturating_add(u64::from(length));
             }
         }
 
@@ -738,7 +740,7 @@ impl<P: FnMut(&'static str, String)> Checker<'_, '_, '_, P> {
         for id in file.object_ids() {
             let body = match file.stream_dictionary(id)? {
                 Some(dict) => IndirectBody::Stream(Stream::new(dict, Vec::new())),
-                None => match file.get(id)? {
+                None => match file.get_stored(id)? {
                     Some(body) => body,
                     None => continue,
                 },
@@ -758,7 +760,7 @@ impl<P: FnMut(&'static str, String)> Checker<'_, '_, '_, P> {
             // Adobe's programs do not fill in the offsets; 0 is the place of
             // the page object itself.
             if let Some(first) = first.filter(|_| states_contents) {
-                let location = self.offset(number).unwrap_or(0) + u64::from(hint.content_offset);
+                let location = self.offset(number).unwrap_or(0).saturating_add(u64::from(hint.content_offset));
                 if !self.range(first, 1, location, u64::from(hint.content_length)) {
                     self.report(
                         "F.4.2",
@@ -889,4 +891,20 @@ impl<P: FnMut(&'static str, String)> Checker<'_, '_, '_, P> {
 fn parse_number(input: &[u8]) -> Option<u32> {
     let digits = input.iter().take_while(|b| b.is_ascii_digit()).count();
     std::str::from_utf8(&input[..digits]).ok()?.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Cross-reference streams can have offsets up to 2^64.
+    #[test]
+    fn locations_outside_of_the_file() {
+        let bytes = b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\nxref\n0 2\n0000000000 65535 f \n0000000009 00000 n \n\
+            trailer\n<</Size 2 /Root 1 0 R>>\nstartxref\n29\n%%EOF\n";
+        let file = PdfFile::parse(bytes).unwrap();
+        let checker = Checker { file: &file, input: bytes, push: &mut |_, _| {} };
+        assert!(checker.range(1, 1, 9, 19));
+        assert!(!checker.range(1, 1, u64::MAX, 19));
+    }
 }

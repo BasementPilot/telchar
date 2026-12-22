@@ -197,10 +197,12 @@ fn explicit(resolved: &mut [Class], classes: &[Class], base: u8) -> Vec<u8> {
             }
             Class::Rli | Class::Lri | Class::Fsi => {
                 own(level, overridden);
+                // Without space for another level, the direction does not matter.
+                let has_space = too_many_isolates == 0 && too_many_embeddings == 0;
                 let inner = classes.get(i + 1..ends[i].unwrap_or(classes.len())).unwrap_or_default();
-                let right = class == Class::Rli || class == Class::Fsi && first_strong(inner) == Some(1);
+                let right = class == Class::Rli || class == Class::Fsi && has_space && first_strong(inner) == Some(1);
                 let next = next(right);
-                if next <= MAX_DEPTH && too_many_isolates == 0 && too_many_embeddings == 0 {
+                if next <= MAX_DEPTH && has_space {
                     valid_isolates += 1;
                     stack.push(Status { level: next, overridden: None, is_isolate: true });
                 } else {
@@ -559,5 +561,13 @@ mod tests {
         // A danda belongs to many scripts.
         assert_eq!(parts("वह। 5"), expected(&[("वह। 5", 0)]));
         assert_eq!(parts(""), expected(&[]));
+    }
+
+    #[test]
+    fn isolates_without_an_end_do_not_take_long() {
+        let started = std::time::Instant::now();
+        let levels = levels(&("א".to_owned() + &"\u{2068}".repeat(200_000)));
+        assert_eq!((levels[1], levels.len()), (1, 200_001));
+        assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
     }
 }

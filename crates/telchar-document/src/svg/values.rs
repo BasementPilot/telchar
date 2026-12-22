@@ -112,6 +112,14 @@ impl Length {
         Self { value, unit: Unit::Px(1.0) }
     }
 
+    /// Without a relation to the size of the font, as others inherit it.
+    pub(super) fn inherited(self, font_size: f64) -> Self {
+        match self.unit {
+            Unit::Em(factor) => Self::px(self.value * factor * font_size),
+            _ => self,
+        }
+    }
+
     /// In user units; a percentage is a part of `whole`.
     pub(super) fn resolve(self, font_size: f64, whole: f64) -> f64 {
         self.value
@@ -330,7 +338,12 @@ const BLACK: GlyphColor = GlyphColor { rgb: Some([0; 3]), alpha: 1.0 };
 
 /// A colour of CSS. `None` if it is wrong, which CSS ignores.
 pub(super) fn color(text: &str) -> Result<Option<GlyphColor>> {
-    let text = text.trim().to_ascii_lowercase();
+    let mut text = text.trim().to_ascii_lowercase();
+    // The first colour is the one for light backgrounds.
+    for _ in 0..8 {
+        let Some(arguments) = function(&text, "light-dark") else { break };
+        text = split_list(arguments).first().copied().unwrap_or_default().to_owned();
+    }
     if let Some(digits) = text.strip_prefix('#') {
         return Ok(hex_color(digits));
     }
@@ -340,9 +353,6 @@ pub(super) fn color(text: &str) -> Result<Option<GlyphColor>> {
     if let Ok(found) = NAMES.binary_search_by(|(name, _)| (*name).cmp(text.as_str())) {
         let [_, r, g, b] = NAMES[found].1.to_be_bytes();
         return Ok(Some(GlyphColor { rgb: Some([r, g, b]), alpha: 1.0 }));
-    }
-    if let Some(arguments) = function(&text, "light-dark") {
-        return color(split_list(arguments).first().copied().unwrap_or_default());
     }
     if let Some(arguments) = function(&text, "rgb").or_else(|| function(&text, "rgba")) {
         return Ok(rgb_color(arguments));
@@ -442,6 +452,34 @@ pub(super) fn split_outside(text: &str, separator: char) -> Vec<&str> {
     }
     out.push(&text[start..]);
     out
+}
+
+/// The words and functions of a value, with their arguments. White space
+/// between them can be missing after a parenthesis.
+pub(super) fn split_words(text: &str) -> Vec<&str> {
+    let (mut out, mut start, mut depth, mut quote) = (Vec::new(), 0, 0i32, None);
+    for (at, c) in text.char_indices() {
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '(') => depth += 1,
+            (None, ')') => {
+                depth -= 1;
+                if depth <= 0 {
+                    out.push(&text[start..=at]);
+                    start = at + 1;
+                }
+            }
+            _ if c.is_whitespace() && depth <= 0 => {
+                out.push(&text[start..at]);
+                start = at + c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    out.push(&text[start..]);
+    out.into_iter().map(str::trim).filter(|word| !word.is_empty()).collect()
 }
 
 /// An angle in degrees.
@@ -597,9 +635,6 @@ fn read_path(s: &mut Scanner<'_>, out: &mut Vec<Step>) -> Option<()> {
             'M' => {
                 at = (base.0 + value()?, base.1 + value()?);
                 start = at;
-                if let Some(Step::Move(_)) = out.last() {
-                    out.pop();
-                }
                 out.push(Step::Move(at));
             }
             'L' => {
@@ -670,9 +705,13 @@ fn arc(from: Point, to: Point, (mut rx, mut ry): Point, turn: f64, large: bool, 
     let (sin, cos) = turn.sin_cos();
     let (dx, dy) = ((from.0 - to.0) / 2.0, (from.1 - to.1) / 2.0);
     let (x, y) = (cos * dx + sin * dy, cos * dy - sin * dx);
-    let size = (x / rx).powi(2) + (y / ry).powi(2);
+    let size = (x / rx).hypot(y / ry);
     if size > 1.0 {
-        (rx, ry) = (rx * size.sqrt(), ry * size.sqrt());
+        (rx, ry) = (rx * size, ry * size);
+    }
+    if !(rx.is_finite() && ry.is_finite() && rx > 0.0 && ry > 0.0) {
+        out.push(Step::Line(to));
+        return;
     }
     let (a, b) = ((rx * y).powi(2), (ry * x).powi(2));
     let factor = (((rx * ry).powi(2) - a - b).max(0.0) / (a + b)).sqrt() * if large == sweep { -1.0 } else { 1.0 };
@@ -748,8 +787,10 @@ pub(super) fn bounds(steps: &[Step]) -> Option<Rect> {
         }));
     };
     let mut at = (0.0, 0.0);
-    for step in steps {
+    for (i, step) in steps.iter().enumerate() {
         match *step {
+            // Nothing is there, but perhaps a marker.
+            Step::Move(_) if matches!(steps.get(i + 1), None | Some(Step::Move(_))) => {}
             Step::Move(p) | Step::Line(p) => {
                 add(p);
                 at = p;
@@ -870,6 +911,7 @@ mod tests {
             ("rgb(10%, 20%, 300%)", [26, 51, 255], 100.0),
             ("rgb(1 2 3 / 40%)", [1, 2, 3], 40.0),
             ("rgba(1,2,3,.5)", [1, 2, 3], 50.0),
+            ("light-dark(light-dark(red, blue), blue)", [255, 0, 0], 100.0),
             ("hsl(120, 100%, 25%)", [0, 128, 0], 100.0),
             ("hsl(-0.5turn 100% 50%)", [0, 255, 255], 100.0),
             ("light-dark(#ffffff, rgb(0, 0, 0))", [255, 255, 255], 100.0),
@@ -949,5 +991,18 @@ mod tests {
         let circle = bounds(&ellipse(10.0, 20.0, 3.0, 4.0)).unwrap();
         assert!((circle.width() - 6.0).abs() < 1e-3 && (circle.height() - 8.0).abs() < 3e-3);
         assert!(bounds(&[]).is_none());
+    }
+
+    #[test]
+    fn arcs_with_tiny_radii() {
+        // Radii that are too small become as large as necessary (SVG 1.1, F.6.6).
+        let area = |radius: &str| bounds(&path(&format!("M0 0A{radius} {radius} 0 0 1 10 0"))).unwrap();
+        let (tiny, small) = (area("1e-200"), area("1"));
+        assert!((tiny.lly - small.lly).abs() < 1e-9 && (small.lly + 5.0).abs() < 1e-9, "{tiny:?} {small:?}");
+    }
+
+    #[test]
+    fn words_and_functions() {
+        assert_eq!(split_words(" a(1 (2)\n3)b('x)') \t c"), ["a(1 (2)\n3)", "b('x)')", "c"]);
     }
 }

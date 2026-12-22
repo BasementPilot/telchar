@@ -236,6 +236,9 @@ pub(crate) struct Part<'d, 'a> {
     pub(crate) parents: Option<BTreeMap<i64, Object>>,
     pub(crate) new_parents: Vec<Object>,
     pub(crate) first_parent: i64,
+    /// How many actions of lists and after dead actions were followed. Lists
+    /// can name the same ones again and again.
+    followed: usize,
     pub(crate) notes: Vec<String>,
 }
 
@@ -326,6 +329,14 @@ impl Part<'_, '_> {
         *self.threads.get(usize::try_from(number).ok()?)?
     }
 
+    fn follow(&mut self, actions: usize) -> Result<()> {
+        self.followed += actions;
+        if self.followed > MAX_ITEMS {
+            return Err(Error::new(ErrorKind::LimitExceeded, "there are too many lists of actions"));
+        }
+        Ok(())
+    }
+
     /// What is left of an action or a list of actions: without those that are
     /// dead, but with those that follow them (12.6.1). They are read from the
     /// file, because they can be changed already.
@@ -335,16 +346,20 @@ impl Part<'_, '_> {
         }
         Ok(match self.doc.file().resolve(value)? {
             Object::Array(items) => {
+                self.follow(items.len())?;
                 let mut out = Vec::new();
                 for item in &items {
                     out.extend(self.actions(item, depth + 1)?);
                 }
                 out
             }
-            Object::Dictionary(action) if self.is_dead(&action)? => match action.get("Next") {
-                Some(next) => self.actions(next, depth + 1)?,
-                None => Vec::new(),
-            },
+            Object::Dictionary(action) if self.is_dead(&action)? => {
+                self.follow(1)?;
+                match action.get("Next") {
+                    Some(next) => self.actions(next, depth + 1)?,
+                    None => Vec::new(),
+                }
+            }
             Object::Dictionary(action) if value.as_reference().is_none() => {
                 vec![self.adjusted_entries(action, depth + 1)?.into()]
             }
@@ -652,6 +667,7 @@ impl DocumentAssembly {
             threads: Vec::new(),
             parents: None,
             new_parents: Vec::new(),
+            followed: 0,
             first_parent: self.structure.next_parent(),
             notes: Vec::new(),
         };
@@ -792,7 +808,7 @@ impl DocumentAssembly {
             };
             let Object::Array(mut kids) = part.objects.entry(&dict, "Kids")? else { continue };
             let before = kids.len();
-            kids.retain(|o| !o.as_reference().is_some_and(|id| part.objects.deleted.contains(&id)));
+            kids.retain(|o| o.as_reference().is_some_and(|id| !part.objects.deleted.contains(&id)));
             if kids.len() == before {
                 continue;
             }
@@ -1067,9 +1083,9 @@ impl DocumentAssembly {
     fn adopt(&mut self, part: &mut Part<'_, '_>, holder: ObjectId) -> Result<Dictionary> {
         // Pages that are in no page tree, such as templates, and other trees.
         let reach = loop {
-            let reach = part.objects.reachable(&[("", holder)])?;
+            let reach = part.objects.reachable_ids(&[("", holder)])?;
             let mut strays = Vec::new();
-            for (id, _) in &reach {
+            for id in &reach {
                 let body = part.objects.get(*id)?;
                 let dict = body.as_ref().and_then(IndirectBody::dictionary);
                 let is_outside =
@@ -1083,7 +1099,7 @@ impl DocumentAssembly {
             }
             part.objects.deleted.extend(strays);
         };
-        for (id, _) in reach.iter().filter(|(id, _)| *id != holder) {
+        for id in reach.iter().filter(|id| **id != holder) {
             match part.objects.get(*id)? {
                 Some(IndirectBody::Stream(mut stream)) => {
                     let dict = std::mem::take(&mut stream.dict);
@@ -1100,7 +1116,7 @@ impl DocumentAssembly {
         let mut holding = part.objects.get(holder)?.and_then(|b| b.dictionary().cloned()).unwrap_or_default();
         holding.set("Parents", Object::Array(std::mem::take(&mut part.new_parents)));
         let mut groups = Vec::new();
-        for (id, _) in &reach {
+        for id in &reach {
             let body = part.objects.get(*id)?;
             if body.as_ref().and_then(IndirectBody::dictionary).is_some_and(|d| d.has_type("OCG")) {
                 groups.push(*id);
@@ -1111,7 +1127,7 @@ impl DocumentAssembly {
 
         // After the changes, less can be reached, or a layer more.
         let reach: Vec<ObjectId> =
-            part.objects.reachable(&[("", holder)])?.into_iter().map(|(id, _)| id).filter(|id| *id != holder).collect();
+            part.objects.reachable_ids(&[("", holder)])?.into_iter().filter(|id| *id != holder).collect();
         let mut numbers: BTreeMap<ObjectId, ObjectId> = BTreeMap::new();
         let next = &mut self.next;
         numbers.extend(self.structure.numbers(&mut || take_number(next)));
@@ -1257,14 +1273,14 @@ impl DocumentAssembly {
         for key in ["ON", "OFF", "Locked", "Order", "RBGroups"] {
             if configuration.contains_key(key) {
                 let list = part.list(configuration, key)?;
-                configuration.set(key, Object::Array(only(part, groups, &list, 0)?));
+                configuration.set(key, Object::Array(only(part, groups, &list, 0, &mut 0)?));
             }
         }
         if configuration.contains_key("AS") {
             let mut applications = Vec::new();
             for application in part.list(configuration, "AS")? {
                 if let Object::Dictionary(mut application) = part.objects.resolve(&application)? {
-                    let list = only(part, groups, &part.list(&application, "OCGs")?, 0)?;
+                    let list = only(part, groups, &part.list(&application, "OCGs")?, 0, &mut 0)?;
                     if !list.is_empty() {
                         application.set("OCGs", Object::Array(list));
                         applications.push(application.into());
@@ -1710,10 +1726,20 @@ fn with_fonts(appearance: &[u8], renamed: &BTreeMap<Name, Name>) -> Result<Optio
 }
 
 /// The lists of a layer configuration with the given layers only. Lists that
-/// become empty are left out.
-fn only(part: &Part<'_, '_>, groups: &[ObjectId], items: &[Object], depth: usize) -> Result<Vec<Object>> {
+/// become empty are left out. `count` is the number of items so far.
+fn only(
+    part: &Part<'_, '_>,
+    groups: &[ObjectId],
+    items: &[Object],
+    depth: usize,
+    count: &mut usize,
+) -> Result<Vec<Object>> {
     let mut out = Vec::new();
     for item in items {
+        *count += 1;
+        if *count > MAX_ITEMS {
+            return Err(Error::new(ErrorKind::LimitExceeded, "a list of layers is too long"));
+        }
         if let Some(id) = item.as_reference()
             && groups.contains(&id)
         {
@@ -1722,7 +1748,7 @@ fn only(part: &Part<'_, '_>, groups: &[ObjectId], items: &[Object], depth: usize
         }
         match part.objects.resolve(item)? {
             Object::Array(inner) if depth < MAX_DEPTH => {
-                let inner = only(part, groups, &inner, depth + 1)?;
+                let inner = only(part, groups, &inner, depth + 1, count)?;
                 if inner.iter().any(|o| !matches!(o, Object::String(_))) {
                     out.push(Object::Array(inner));
                 }
@@ -1862,7 +1888,7 @@ fn pages(part: &mut Part<'_, '_>, annotations: Vec<Vec<Object>>, holder: &mut Di
 /// Links the beads of each article on the chosen pages (12.4.3).
 fn threads(part: &mut Part<'_, '_>, catalog: &Dictionary, holder: &mut Dictionary) -> Result<()> {
     let all: Vec<Object> = part.list(catalog, "Threads")?;
-    let mut beads_of: BTreeMap<ObjectId, Vec<ObjectId>> = BTreeMap::new();
+    let mut beads_of: BTreeMap<ObjectId, BTreeSet<ObjectId>> = BTreeMap::new();
     let mut kept = Vec::new();
     let is_readable = part.doc.articles();
     if let Err(error) = &is_readable {
@@ -1889,7 +1915,7 @@ fn threads(part: &mut Part<'_, '_>, catalog: &Dictionary, holder: &mut Dictionar
         }
         let ids: Vec<ObjectId> = alive.iter().map(|(bead, _)| *bead).collect();
         for (i, (bead, mut dict)) in alive.into_iter().enumerate() {
-            beads_of.entry(dict.get_reference("P").unwrap_or(bead)).or_default().push(bead);
+            beads_of.entry(dict.get_reference("P").unwrap_or(bead)).or_default().insert(bead);
             dict.set("N", ids[(i + 1) % ids.len()]);
             dict.set("V", ids[(i + ids.len() - 1) % ids.len()]);
             dict.set("T", id);
@@ -1902,9 +1928,16 @@ fn threads(part: &mut Part<'_, '_>, catalog: &Dictionary, holder: &mut Dictionar
     for page in part.chosen.clone() {
         if page.dict.contains_key("B") {
             let mut dict = page.dict.clone();
-            match beads_of.remove(&page.id) {
-                Some(beads) => dict.set("B", Object::Array(beads.into_iter().map(Object::from).collect())),
-                None => drop(dict.remove(b"B")),
+            // They stay in the order in which they are read (Table 31), which
+            // is not that of the articles.
+            let mut left = beads_of.remove(&page.id).unwrap_or_default();
+            let mut beads = part.list(&page.dict, "B")?;
+            beads.retain(|bead| bead.as_reference().is_some_and(|bead| left.remove(&bead)));
+            beads.extend(left.into_iter().map(Object::from));
+            if beads.is_empty() {
+                dict.remove(b"B");
+            } else {
+                dict.set("B", Object::Array(beads));
             }
             part.objects.set(page.id, dict);
         }

@@ -12,7 +12,7 @@ use telchar_syntax::{
 const MAX_REFERENCE_CHAIN: usize = 32;
 
 /// The objects of an FDF file.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FdfFile {
     objects: BTreeMap<u32, IndirectBody>,
     trailer: Dictionary,
@@ -24,11 +24,18 @@ fn bad(message: impl Into<String>) -> Error {
     Error::new(ErrorKind::InvalidDocument, message)
 }
 
+impl Default for FdfFile {
+    fn default() -> Self {
+        // The object number 0 is not permitted (7.3.10).
+        Self { objects: BTreeMap::new(), trailer: Dictionary::new(), version: None, next: 1 }
+    }
+}
+
 impl FdfFile {
     /// A file without objects.
     #[must_use]
     pub fn new() -> Self {
-        Self { next: 1, ..Self::default() }
+        Self::default()
     }
 
     /// Reads all objects. Cross-reference tables are optional in FDF files
@@ -230,5 +237,14 @@ mod tests {
         let cyclic =
             FdfFile::parse(b"%FDF-1.2\n1 0 obj 2 0 R endobj 2 0 obj 1 0 R endobj trailer<</Root 1 0 R>>").unwrap();
         assert!(cyclic.resolve(&ObjectId { number: 1, generation: 0 }.into()).is_err());
+    }
+
+    #[test]
+    fn default_is_an_empty_file() {
+        let mut file = FdfFile::default();
+        assert_eq!(file, FdfFile::new());
+        let root = file.add(Dictionary::new().with("FDF", Dictionary::new())).unwrap();
+        assert_eq!(root.number, 1);
+        assert!(FdfFile::parse(&file.write(root).unwrap()).is_ok());
     }
 }

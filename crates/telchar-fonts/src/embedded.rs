@@ -18,9 +18,8 @@ pub struct EmbeddedProgram {
     /// The widths of the glyphs in thousandths of the font size; `None` if
     /// the glyph is damaged.
     widths: OnceLock<Vec<Option<f64>>>,
-    /// The CFF program, which the widths and outlines are read from, and the
-    /// scale of its widths.
-    cff: Option<(Arc<[u8]>, f64)>,
+    /// The CFF program, which the widths and outlines are read from.
+    cff: Option<Arc<[u8]>>,
     /// `cmap` subtables by platform and encoding.
     subtables: BTreeMap<(u16, u16), BTreeMap<u32, u16>>,
     names: HashMap<String, u16>,
@@ -36,12 +35,15 @@ pub struct EmbeddedProgram {
 
 /// Fonts have a few `cmap` subtables. Damaged ones can have thousands, each
 /// with all characters.
-const MAX_SUBTABLES: u16 = 64;
+pub(crate) const MAX_SUBTABLES: u16 = 64;
 
 impl EmbeddedProgram {
     /// Reads a TrueType, OpenType, CFF or Type 1 font program.
     pub fn parse(data: &[u8]) -> Result<Self> {
-        if crate::type1::is_type1(data) || data.starts_with(&[1, 0]) {
+        if data.starts_with(&[1, 0]) {
+            return Self::of_cff(data);
+        }
+        if crate::type1::is_type1(data) {
             // Type 1 programs become CFF programs.
             let font = Font::parse(data)?;
             let mut out = Self::of_cff(font.table(b"CFF ").unwrap_or_default())?;
@@ -56,10 +58,11 @@ impl EmbeddedProgram {
         };
         out.vertical = vertical_metrics(&table, out.num_glyphs).unwrap_or_default();
         if let Some(cmap) = table(b"cmap") {
+            // Damaged tables have only the subtables before the damage.
             let mut r = Reader::at(cmap, 2);
-            for _ in 0..r.u16()?.min(MAX_SUBTABLES) {
-                let key = (r.u16()?, r.u16()?);
-                let at = r.u32()? as usize;
+            for _ in 0..r.u16().unwrap_or(0).min(MAX_SUBTABLES) {
+                let (Ok(platform), Ok(encoding), Ok(at)) = (r.u16(), r.u16(), r.u32()) else { break };
+                let (key, at) = ((platform, encoding), at as usize);
                 let num_glyphs = out.num_glyphs;
                 // Subtables in other formats are for other systems.
                 if let Some(Ok(map)) = cmap.get(at..).map(|sub| parse_cmap_subtable(sub, &mut |g| g < num_glyphs)) {
@@ -72,9 +75,8 @@ impl EmbeddedProgram {
 
     fn of_cff(data: &[u8]) -> Result<Self> {
         let cff = Cff::parse(data)?;
-        let scale = cff.facts()?.matrix.map_or(1.0, |m| m[0] * 1000.0);
         let num_glyphs = cff.num_glyphs();
-        let mut out = Self { num_glyphs, cff: Some((data.into(), scale)), is_cff: true, ..Self::default() };
+        let mut out = Self { num_glyphs, cff: Some(data.into()), is_cff: true, ..Self::default() };
         if cff.is_cid_keyed() {
             out.cids = Some(cff.charset()?.into_iter().zip(0..).collect());
         } else {
@@ -124,8 +126,8 @@ impl EmbeddedProgram {
         // CFF has no table of widths: every glyph has to be interpreted. Most
         // programs that show text use the widths of the PDF file.
         let widths = self.widths.get_or_init(|| {
-            let cff = self.cff.as_ref().and_then(|(data, scale)| Some((Cff::parse(data).ok()?, scale)));
-            let width = |(cff, scale): &(Cff<'_>, &f64), g| cff.width(g).ok().map(|w| w * **scale);
+            let cff = self.cff.as_ref().and_then(|data| Cff::parse(data).ok());
+            let width = |cff: &Cff<'_>, g| cff.width(g).ok().map(|w| w * cff.matrix(g)[0] * 1000.0);
             cff.iter().flat_map(|cff| (0..self.num_glyphs).map(move |g| width(cff, g))).collect()
         });
         *widths.get(usize::from(glyph))?
@@ -136,7 +138,7 @@ impl EmbeddedProgram {
     /// again.
     pub fn outlines(&self, data: &[u8]) -> Result<EmbeddedOutlines> {
         match &self.cff {
-            Some((cff, _)) => Ok(EmbeddedOutlines { source: Source::Cff(Arc::clone(cff)) }),
+            Some(cff) => Ok(EmbeddedOutlines { source: Source::Cff(Arc::clone(cff)) }),
             None => EmbeddedOutlines::parse(data),
         }
     }
@@ -218,7 +220,10 @@ enum Source {
 impl EmbeddedOutlines {
     /// Reads a TrueType, OpenType, CFF or Type 1 font program.
     pub fn parse(data: &[u8]) -> Result<Self> {
-        if crate::type1::is_type1(data) || data.starts_with(&[1, 0]) {
+        if data.starts_with(&[1, 0]) {
+            return Self::of_cff(data);
+        }
+        if crate::type1::is_type1(data) {
             let font = Font::parse(data)?;
             return Self::of_cff(font.table(b"CFF ").unwrap_or_default());
         }
@@ -348,4 +353,54 @@ pub(crate) fn post_names(post: &[u8]) -> Result<HashMap<String, u16>> {
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cff::{FontPart, Program, Strings, registry, write_entry};
+
+    /// A CID-keyed font whose two glyphs have the width 500 and a matrix each.
+    fn cid_keyed(top: Option<f64>, parts: [f64; 2]) -> Vec<u8> {
+        let matrix = |out: &mut Vec<u8>, scale: f64| write_entry(out, 1207, &[scale, 0.0, 0.0, scale, 0.0, 0.0]);
+        let (mut strings, mut entries) = (Strings::default(), Vec::new());
+        registry(&mut entries, &mut strings).unwrap();
+        top.into_iter().for_each(|scale| matrix(&mut entries, scale));
+        let part = |scale| {
+            let (mut dict, mut private) = (Vec::new(), Vec::new());
+            matrix(&mut dict, scale);
+            write_entry(&mut private, 20, &[500.0]);
+            FontPart { dict, private, subrs: Vec::new() }
+        };
+        let program = Program {
+            name: "Test",
+            top: entries,
+            strings,
+            global: Vec::new(),
+            char_strings: vec![vec![14]; 2],
+            charset: vec![0, 1],
+            fonts: parts.map(part).into(),
+            select: Some(vec![0, 1]),
+        };
+        program.write().unwrap()
+    }
+
+    #[test]
+    fn matrices_of_the_parts_of_a_font() {
+        for (top, parts, widths) in [
+            (None, [0.001, 0.0005], [500.0, 250.0]),
+            (Some(1.0), [0.001, 0.0005], [500.0, 250.0]),
+            (Some(0.001), [1.0, 1.0], [500.0, 500.0]),
+            (Some(0.5), [0.002, 0.001], [500.0, 250.0]),
+        ] {
+            let program = EmbeddedProgram::parse(&cid_keyed(top, parts)).unwrap();
+            for (glyph, expected) in (0..).zip(widths) {
+                let width = program.width(glyph).unwrap();
+                assert!((width - expected).abs() < 1e-6, "{top:?} {parts:?}: {width}");
+            }
+            let units = (500.0 / widths[0] / 0.001_f64).round();
+            let font = Font::parse(cid_keyed(top, parts)).unwrap();
+            assert_eq!(f64::from(font.metrics().units_per_em), units, "{top:?} {parts:?}");
+        }
+    }
 }

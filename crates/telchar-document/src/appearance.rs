@@ -46,6 +46,17 @@ impl DeviceColor {
         }
     }
 
+    /// Moves the components into their range, as viewers do for the operators
+    /// that set colours (8.6.4).
+    pub(crate) fn clamped(self) -> Self {
+        let in_range = |v: f64| v.clamp(0.0, 1.0);
+        match self {
+            Self::Gray(g) => Self::Gray(in_range(g)),
+            Self::Rgb(r, g, b) => Self::Rgb(in_range(r), in_range(g), in_range(b)),
+            Self::Cmyk(c, m, y, k) => Self::Cmyk(in_range(c), in_range(m), in_range(y), in_range(k)),
+        }
+    }
+
     pub(crate) fn check(self) -> Result<()> {
         if self.components().iter().all(|v| (0.0..=1.0).contains(v)) {
             Ok(())
@@ -133,10 +144,14 @@ impl BorderStyle {
         Ok(d)
     }
 
-    /// The style with this name. Unknown styles are solid lines (Table 168).
+    /// The style with this name. Unknown styles are solid lines (Table 168),
+    /// and dashes that cannot be drawn are replaced by the default.
     pub(crate) fn from_entries(name: Option<&[u8]>, dashes: Option<Vec<f64>>) -> Self {
         match name {
-            Some(b"D") => Self::Dashed(dashes.filter(|d| !d.is_empty()).unwrap_or_else(|| vec![3.0])),
+            Some(b"D") => {
+                let given = dashes.map(Self::Dashed).filter(|style| style.check().is_ok());
+                given.unwrap_or_else(|| Self::Dashed(vec![3.0]))
+            }
             Some(b"B") => Self::Beveled,
             Some(b"I") => Self::Inset,
             Some(b"U") => Self::Underline,
@@ -374,7 +389,7 @@ impl DefaultAppearance {
         let is_color = |op: &&Operation| matches!(op.operator.as_slice(), b"g" | b"rg" | b"k");
         let values = self.operations.iter().rev().find(is_color).map(|op| &op.operands);
         let values: Option<Vec<f64>> = values.and_then(|v| v.iter().map(Object::as_number).collect());
-        values.and_then(|v| DeviceColor::from_components(&v)).unwrap_or(DeviceColor::BLACK)
+        values.and_then(|v| DeviceColor::from_components(&v)).map_or(DeviceColor::BLACK, DeviceColor::clamped)
     }
 
     /// Writes the string with the font that is used, its size, and the
@@ -772,13 +787,15 @@ pub(crate) fn read_frame(
     };
     let mk = get(widget, "MK")?.as_dictionary().cloned().unwrap_or_default();
     let bs = get(widget, "BS")?.as_dictionary().cloned().unwrap_or_default();
-    let color = |key| Ok::<_, Error>(values(&mk, key)?.and_then(|v| DeviceColor::from_components(&v)));
+    let color = |key| {
+        Ok::<_, Error>(values(&mk, key)?.and_then(|v| DeviceColor::from_components(&v)).map(DeviceColor::clamped))
+    };
     let mut width = get(&bs, "W")?.as_number();
     if width.is_none() && bs.is_empty() {
         width = values(widget, "Border").ok().flatten().and_then(|b| b.get(2).copied());
     }
     let style = BorderStyle::from_entries(get(&bs, "S")?.as_name().map(Name::as_bytes), values(&bs, "D")?);
-    let width = width.unwrap_or(1.0);
+    let width = width.unwrap_or(1.0).max(0.0);
     let frame =
         Frame { area, background: color("BG")?, border: color("BC")?, width, style, round: false, corners: (0.0, 0.0) };
     Ok((frame, get(&mk, "R")?.as_integer().unwrap_or(0)))

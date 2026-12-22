@@ -20,6 +20,54 @@ What users of Telchar notice. The format is that of
   streams gain less.
 - Flate compression is faster with the same bytes, and `optimize` no longer
   unpacks some fonts once for every other font.
+- The command line program rejects unknown, repeated and surplus options, and
+  settings of `stamp` after the last `--text` or `--picture`, which it ignored
+  until now. No command overwrites its input.
+- `ContentBuilder` reports operators that are used in the wrong place, such as
+  path operators within a text object, and `q` and `Q` that cross its limits;
+  `check` reports the latter, too.
+- Errors when writing: copies of a page with annotations, pages with annotations
+  that were never added, and outlines with more than 256 levels.
+- `PdfFile::get` puts names, numbers and other small values that are objects of
+  their own in place of the references to them, and leaves out entries that are
+  null. `PdfFile::get_stored` returns the object as it is in the file.
+- `Function::eval_near` and `ColorFunction::eval_near` give values where a
+  Type 4 function is undefined, and shadings with such functions are drawn.
+- More limits against files that are made to need much time or memory; see
+  `docs/security.md`.
+
+### Fixed
+
+A search for errors in all parts of Telchar found about 250. The most
+important ones:
+
+- Signatures: several changes after signing were not noticed, such as pages or
+  annotations that lead to objects with another generation number, and
+  structure elements. Name constraints of certificates could be avoided with
+  a period at the end of a host name or a name that cannot be read.
+- Redaction: text, pictures and paths could stay in the file if they were in
+  patterns, soft masks, Type 3 glyphs, wide outlines, tables or values of fields
+  on other pages. Less of what is visible outside of the marks is lost.
+- Files with references to objects that do not exist, with numbers and names as
+  objects of their own, or with a few damaged fields, fonts or glyphs can be read,
+  filled in and signed. Text and pictures of damaged pages are shown as far as
+  possible.
+- Putting files together keeps identifiers, roles, articles and the
+  resources of forms apart, and form data as FDF and XFDF can always be read again.
+- SVG images: places of text with `dx`, anchors, `textPath` and from right to left,
+  kerning, `font`, wrong declarations in style sheets, percentages, repeated
+  gradients, markers, dashes, very small view boxes, filters, and clipping
+  paths and masks of `use`.
+- Writing: links to named destinations with letters beyond ASCII work, later
+  metadata replace the earlier ones completely, and a document can still be finished
+  after an error that the application has handled.
+- Keys and recipients: PKCS #12 files with SHA-3, RSA-OAEP with an empty label, and
+  PEM files that begin with a byte order mark.
+- Fonts: kerning classes, glyph 0 of composite fonts, CFF fonts with several
+  matrices, and fonts with old or short tables.
+- PDF/A: metadata in several languages, inline images, extensions of PDF 2.0
+  in files of PDF 1.7, and false alarms about long documents.
+- Many panics, endless loops and very long times with damaged or hostile files.
 
 ## [0.5.0] - 2026-12-20
 

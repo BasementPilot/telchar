@@ -16,11 +16,12 @@ use crate::signature::AllowedChanges;
 use crate::structure::err;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use telchar_file::{Access, IncrementalUpdate, PdfFile};
 use telchar_filters::flate_stream;
 use telchar_syntax::{
-    Dictionary, Error, IndirectBody, Name, Object, ObjectId, PdfString, Result, Stream, decode_text_string,
-    encode_text_string,
+    Dictionary, Error, IndirectBody, Name, Object, ObjectId, PdfString, Result, Stream, encode_text_string,
+    read_text_string,
 };
 
 /// Upper bound on the depth of the field tree, against malicious files.
@@ -204,16 +205,19 @@ impl Document<'_> {
         let mut data = Fdf { version: fdf.version, objects: fdf.objects.clone(), ..Fdf::new() };
         for ((page, _), names) in complete.iter().zip(&inserted.fields) {
             for (template, names) in page.templates.iter().zip(names) {
+                let names: BTreeMap<&String, &String> = names.iter().rev().map(|(old, new)| (old, new)).collect();
                 for field in &template.fields {
                     // A field that the template does not have is in the
                     // report of the import.
-                    let name = names.iter().find(|(old, _)| *old == field.name).map_or(&field.name, |(_, new)| new);
-                    // Later data for the same field count.
-                    data.fields.retain(|known| known.name != *name);
+                    let name = names.get(&field.name).copied().unwrap_or(&field.name);
                     data.fields.push(FdfField { name: name.clone(), ..field.clone() });
                 }
             }
         }
+        // Later data for the same field count.
+        let mut known = BTreeSet::new();
+        let mut is_last: Vec<bool> = data.fields.iter().rev().map(|field| known.insert(&field.name)).collect();
+        data.fields.retain(|_| is_last.pop() == Some(true));
         Ok(ImportedPages { bytes: inserted.bytes, data, missing })
     }
 }
@@ -238,20 +242,21 @@ pub(crate) fn widget_field(
     id: Option<ObjectId>,
     widget: &Dictionary,
 ) -> Result<Option<WidgetField>> {
-    let (mut id, mut dict) = (id, widget.clone());
+    let (mut id, mut dict) = (id, Rc::new(widget.clone()));
     let mut field: Option<(ObjectId, Dictionary)> = None;
     let mut parts = Vec::new();
-    for _ in 0..MAX_DEPTH {
+    for depth in 0..MAX_DEPTH {
         if let Some(Object::String(partial)) = dict.get("T").map(|o| file.resolve(o)).transpose()? {
-            parts.push(decode_text_string(partial.as_bytes())?.text);
+            parts.push(read_text_string(partial.as_bytes()));
             if field.is_none() {
                 let id = id.ok_or_else(|| err("a form field shall be an indirect object (12.7.4)"))?;
-                field = Some((id, dict.clone()));
+                // Nodes above the widget are without `Kids` here.
+                field = Some((id, if depth == 0 { widget.clone() } else { file.get_dictionary(id)? }));
             }
         }
         match dict.get_reference("Parent") {
             Some(parent) => {
-                dict = file.get_dictionary(parent)?;
+                dict = file.get_node(parent)?;
                 id = Some(parent);
             }
             None => {
@@ -1247,7 +1252,7 @@ fn shown(
     let info = form_field(field, &field.dict);
     let bits = info.flags;
     let text = |object: &Object| match object {
-        Object::String(s) => Ok(decode_text_string(s.as_bytes())?.text),
+        Object::String(s) => Ok(read_text_string(s.as_bytes())),
         _ => Ok(String::new()),
     };
     Ok(match info.field_type.as_ref().map(Name::as_bytes) {

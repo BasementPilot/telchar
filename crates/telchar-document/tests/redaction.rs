@@ -978,3 +978,307 @@ fn proxies_of_other_pages() {
     assert_eq!(twice.matches("/Ref ").count(), 0);
     assert_eq!(twice.matches("0 0 9 9 re").count(), 2, "the content stays, once for each use");
 }
+
+/// A form without resources uses those of the page (7.8.3), which therefore
+/// have to stay.
+#[test]
+fn resources_that_only_a_form_uses() {
+    let mut source = Source::new("50 90 20 20 re f /X Do", "/XObject<</X 7 0 R>>", "45 85 100 110");
+    source.stream(7, "<</Type/XObject/Subtype/Form/BBox[0 0 400 400]>>", b"BT /F 10 Tf 200 200 Td (other) Tj ET");
+    let result = source.apply();
+    let pdf = Document::open(&result.pdf).unwrap();
+    let page = pdf.pages().unwrap().remove(0);
+    let resources = pdf.file().resolve(page.dict.get("Resources").unwrap()).unwrap();
+    let resources = resources.as_dictionary().unwrap();
+    assert!(resources.get_dictionary("Font").is_some_and(|fonts| fonts.contains_key("F")), "{resources:?}");
+}
+
+/// Patterns contain the same data at all places, so they go if they were
+/// visible under a mark, whatever painted them.
+#[test]
+fn patterns_under_a_mark() {
+    let cell = "<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 400 400]/XStep 400/YStep 400\
+        /Resources<</Font<</F 6 0 R>>>>>>";
+    let mask = "<</Type/XObject/Subtype/Image/ImageMask true/Width 2/Height 1/BitsPerComponent 1>>";
+    for (what, painting) in [
+        ("a clipped area", "q 50 100 40 20 re W n /Pattern cs /P scn 0 0 400 400 re f Q"),
+        ("a glyph", "/Pattern cs /P scn BT /F 100 Tf 50 100 Td (M) Tj ET"),
+        ("one of two glyphs", "/Pattern cs /P scn BT /F 100 Tf 50 100 Td (M) Tj 200 200 Td (M) Tj ET"),
+        ("one of two areas", "/Pattern cs /P scn 50 100 40 20 re f 210 200 90 90 re f"),
+        ("a later area", "/Pattern cs /P scn 210 200 90 90 re f 50 100 40 20 re f"),
+        ("a colour that is not used", "/Pattern cs /P scn 50 100 40 20 re f /Pattern CS /P SCN BT /F 9 Tf (x) Tj ET"),
+        ("a stencil mask", "/Pattern cs /P scn q 100 0 0 100 50 100 cm /I Do Q"),
+    ] {
+        let resources = "/Pattern<</P 7 0 R>>/XObject<</I 8 0 R>>";
+        let mut source = Source::new(painting, resources, "45 95 200 230");
+        source.stream(7, cell, b"BT /F 10 Tf 52 105 Td (secret) Tj ET").stream(8, mask, &[0]);
+        assert!(!all_streams(&source.apply().pdf).contains("secret"), "{what}");
+    }
+}
+
+/// What another cell shows outside of the marks stays, and nothing else, even
+/// if a cell is within the limits of the path.
+#[test]
+fn cells_that_are_partly_visible() {
+    let cell =
+        "<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 50 50]/XStep 50/YStep 50/Resources<<>>>>";
+    for (painting, stays) in [
+        ("20 0 60 50 re f", true),
+        ("20 0 m 50 20 l 80 0 l 80 50 l 20 50 l f", true),
+        ("20 0 m 80 0 l 80 50 l 20 50 l 50 25 l f", false),
+        ("10 0 80 50 re W n 20 0 60 50 re f", true),
+        ("20 0 60 50 re 0 60 9 40 re f", true),
+        ("78 0 20 50 re 0 60 9 40 re f", false),
+        ("0 0 9 50 re 0 0 200 200 re W n 78 0 20 50 re f", false),
+        ("20 0 9 50 re 78 0 20 50 re W n 0 0 100 100 re f", false),
+    ] {
+        let mut source = Source::new(&format!("/Pattern cs /P scn {painting}"), "/Pattern<</P 7 0 R>>", "75 0 130 50");
+        source.stream(7, cell, b"32 27 10 11 re f");
+        assert_eq!(all_streams(&source.apply().pdf).contains("32 27 10 11 re"), stays, "{painting}");
+    }
+}
+
+/// Viewers show an appearance in the rectangle, also if `QuadPoints` are
+/// somewhere else.
+#[test]
+fn annotations_with_areas_elsewhere() {
+    for (quads, left) in [("300 310 310 310 300 300 310 300", false), ("10 60 60 60 10 40 60 40", true)] {
+        let mut source = Source::new("", "", "10 10 30 30");
+        let page = "/Type/Page/Parent 2 0 R/MediaBox[0 0 400 400]/Contents 4 0 R/Annots[5 0 R 7 0 R]";
+        source.object(3, &format!("<<{page}/Resources<<>>>>"));
+        let kind = "/Type/Annot/Subtype/Highlight/Contents(secret)";
+        source.object(7, &format!("<<{kind}/Rect[10 10 60 60]/QuadPoints[{quads}]>>"));
+        assert_eq!(all_streams(&source.apply().pdf).contains("secret"), left, "{quads}");
+    }
+}
+
+/// Wide outlines of glyphs can reach into a mark.
+#[test]
+fn text_with_wide_outlines() {
+    for (width, left) in [("0.3", 1), ("16", 0)] {
+        let content = format!("{width} w 1 Tr BT /F 20 Tf 50 100 Td (a) Tj ET");
+        let source = Source::new(&content, "", "45 120 100 130");
+        assert_eq!(shown(&source.apply().pdf, 0).len(), left, "{width}");
+    }
+}
+
+/// Soft masks and fonts of graphics states depend on what is around them.
+#[test]
+fn graphics_states_that_inherit() {
+    let resources = "/ExtGState<</S <</SMask<</S/Luminosity/G 8 0 R>>>>/T <</Font[9 0 R 10]>>>>/Pattern<</P 7 0 R>>\
+        /XObject<</X 11 0 R>>";
+    let mut source = Source::new("/Pattern cs /P scn /S gs /T gs BT 200 200 Td (a) Tj ET", resources, "0 0 10 10");
+    source.stream(7, "<</PatternType 1/PaintType 1/TilingType 1/BBox[0 0 5 5]/XStep 5/YStep 5>>", b"1 1 2 2 re f");
+    source.stream(8, "<</Subtype/Form/BBox[0 0 400 400]>>", b"100 100 200 200 re f");
+    let font = "/Type/Font/Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/FirstChar 97/LastChar 97/Widths[1]";
+    source.object(9, &format!("<<{font}/Encoding<</Differences[97/a]>>/CharProcs<</a 10 0 R>>>>"));
+    source.stream(10, "<<>>", b"1 0 d0 /X Do");
+    source.stream(11, "<</Subtype/Form/BBox[0 0 1 1]>>", b"0 0 0.123 1 re f");
+    let result = source.apply().pdf;
+    let content = content(&result, 0);
+    assert!(content.find("scn").unwrap() < content.find("/S gs").unwrap(), "{content}");
+    assert!(all_streams(&result).contains("0.123"), "{content}");
+}
+
+/// The value of a field that is also on another page stays, which the report
+/// has to say.
+#[test]
+fn values_of_fields_on_two_pages() {
+    let mut source = Source::new("", "", "0 0 100 100");
+    source.object(1, "<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[10 0 R]/DA(/F 10 Tf)>>>>");
+    source.object(2, "<</Type/Pages/Kids[3 0 R 8 0 R]/Count 2>>");
+    source.object(3, "<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 400]/Annots[5 0 R 11 0 R]>>");
+    source.object(8, "<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 400]/Annots[12 0 R]>>");
+    source.object(10, "<</FT/Tx/T(name)/V(topsecret)/Kids[11 0 R 12 0 R]>>");
+    source.object(11, "<</Type/Annot/Subtype/Widget/Parent 10 0 R/Rect[10 10 50 20]/P 3 0 R>>");
+    source.object(12, "<</Type/Annot/Subtype/Widget/Parent 10 0 R/Rect[10 10 50 20]/P 8 0 R>>");
+    let result = source.apply();
+    assert!(all_streams(&result.pdf).contains("topsecret"));
+    let traces = &result.report.traces;
+    assert!(traces.iter().any(|t| format!("{t:?}").contains("AcroForm.Fields.V")), "{traces:?}");
+}
+
+/// Attributes that repeat the text of a cell (Table 384).
+#[test]
+fn attributes_with_text() {
+    let mut source = Source::new("/TH <</MCID 0>> BDC BT /F 10 Tf 50 100 Td (secret) Tj ET EMC", "", "45 95 100 110");
+    source.object(1, "<</Type/Catalog/Pages 2 0 R/MarkInfo<</Marked true>>/StructTreeRoot 7 0 R>>");
+    let page = "/Type/Page/Parent 2 0 R/MediaBox[0 0 400 400]/Contents 4 0 R/Annots[5 0 R]/StructParents 0";
+    source.object(3, &format!("<<{page}/Resources<</Font<</F 6 0 R>>>>>>"));
+    source.object(7, "<</Type/StructTreeRoot/K 8 0 R/ParentTree<</Nums[0[8 0 R]]>>>>");
+    source.object(8, "<</Type/StructElem/S/TH/P 7 0 R/Pg 3 0 R/K 0/A[9 0 R<</O/Table/Summary(secr)>>]>>");
+    source.object(9, "<</O/Table/Short(secr)/Scope/Row>>");
+    let all = all_streams(&source.apply().pdf);
+    assert!(!all.contains("(secr") && all.contains("/Scope /Row"), "{all}");
+}
+
+/// Numbers at the end of their range, and small files that take much work.
+#[test]
+fn hostile_files() {
+    let font = |simple: &str, descendant: &str| {
+        let mut source = Source::new("BT /F 10 Tf 50 100 Td <0001> Tj ET", "", "45 95 100 110");
+        source.object(6, simple);
+        source.object(7, descendant);
+        source.object(8, "<</Type/FontDescriptor/FontName/X/Flags 4/FontBBox[0 0 1 1]/Ascent 900/Descent -200>>");
+        source
+    };
+    let cid = |encoding: &str, widths: &str| {
+        let info = "/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor 8 0 R";
+        font(
+            &format!("<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/{encoding}/DescendantFonts[7 0 R]>>"),
+            &format!("<</Type/Font/Subtype/CIDFontType2/BaseFont/X{info}{widths}>>"),
+        )
+    };
+    let options = RedactionOptions::new();
+    let last = "9223372036854775807[1 2 3 1 2 3]";
+    for source in [
+        cid("Identity-V", &format!("/W2[{last}]")),
+        cid("Identity-H", &format!("/W[{last}]")),
+        cid("Identity-V", "/W2[0 -9223372036854775808 1 2 3]"),
+        cid("Identity-H", "/W[5 -9223372036854775808 500]"),
+        font("<</Type/Font/Subtype/TrueType/BaseFont/X/FirstChar -9223372036854775808/Widths[500]>>", "null"),
+    ] {
+        let _ = source.apply_with(&options);
+    }
+    assert!(cid("Identity-H", &format!("/W[{}]", "0 65535 5 ".repeat(20_000))).apply_with(&options).is_err());
+
+    // Each form shows the next one twice.
+    let mut source = Source::new("/X Do", "/XObject<</X 10 0 R>>", "45 95 100 110");
+    for i in 10..34 {
+        let next = i + 1;
+        let dict = format!("<</Subtype/Form/BBox[0 0 400 400]/Resources<</XObject<</X {next} 0 R>>>>>>");
+        source.stream(i, &dict, format!("{} /X Do /X Do", " ".repeat(3000)).as_bytes());
+    }
+    source.stream(34, "<</Subtype/Form/BBox[0 0 400 400]>>", b" ");
+    assert_eq!(source.apply_with(&options).unwrap_err().kind, ErrorKind::LimitExceeded);
+}
+
+/// Without any stated box, what a Type 3 glyph paints can be far away from
+/// its current point (Table 110: a FontBBox of zeros says nothing).
+#[test]
+fn type_3_glyphs_without_boxes() {
+    for glyph in [
+        "500 0 d0 1000 1000 500 500 re f",
+        "500 0 d0 q 500 0 0 500 1000 1000 cm BI /W 1 /H 1 /IM true ID 0 EI Q",
+        "500 0 d0 BT /F 500 Tf 1000 1000 Td (secret) Tj ET",
+    ] {
+        let mut source = Source::new("BT /F 10 Tf 50 50 Td (a) Tj 0 100 Td (a) Tj ET", "", "58 58 64 64");
+        let font =
+            "/Type/Font/Subtype/Type3/FontMatrix[0.001 0 0 0.001 0 0]/FontBBox[0 0 0 0]/FirstChar 97/LastChar 97";
+        let rest = "/Widths[500]/Encoding<</Differences[97/a]>>/CharProcs<</a 7 0 R>>/Resources<</Font<</F 8 0 R>>>>";
+        source.object(6, &format!("<<{font}{rest}>>")).stream(7, "<<>>", glyph.as_bytes());
+        source.object(8, "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>");
+        assert_eq!(shown(&source.apply().pdf, 0), ["a"], "{glyph}");
+    }
+}
+
+/// A form begins with the colours of the content that shows it (8.10.1).
+#[test]
+fn forms_that_inherit_patterns() {
+    let cell = "<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 400 400]/XStep 400/YStep 400\
+        /Resources<</Font<</F 6 0 R>>>>>>";
+    for form in ["50 100 40 20 re f", "BT /F 100 Tf 50 100 Td (M) Tj ET", "/Y Do"] {
+        let resources = "/Pattern<</P 7 0 R>>/XObject<</X 8 0 R>>";
+        let mut source = Source::new("/Pattern cs /P scn /X Do", resources, "45 95 200 230");
+        source.stream(7, cell, b"BT /F 10 Tf 52 105 Td (secret) Tj ET");
+        let own = "/Resources<</Font<</F 6 0 R>>/XObject<</Y 9 0 R>>>>";
+        source.stream(8, &format!("<</Subtype/Form/BBox[0 0 400 400]{own}>>"), form.as_bytes());
+        source.stream(9, "<</Subtype/Form/BBox[0 0 400 400]>>", b"50 100 40 20 re f");
+        assert!(!all_streams(&source.apply().pdf).contains("secret"), "{form}");
+    }
+}
+
+/// It counts what a form paints with a pattern, not how large the form is.
+#[test]
+fn forms_that_paint_a_small_part() {
+    let resources = "/Pattern<</P 7 0 R>>/XObject<</X 8 0 R>>";
+    let form = "<</Subtype/Form/BBox[0 0 900 900]/Resources<<>>>>";
+    let cell = "<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 400 400]/XStep 400/YStep 400\
+        /Resources<</Font<</F 6 0 R>>>>>>";
+    let text = b"BT /F 10 Tf 52 105 Td (secret) Tj 200 200 Td (public) Tj ET";
+    for content in ["50 100 40 20 re f", "50 100 40 20 re f 240 300 90 40 re f"] {
+        let mut source = Source::new("/Pattern cs /P scn /X Do", resources, "45 95 200 230");
+        source.stream(7, cell, text).stream(8, form, content.as_bytes());
+        let found = all_streams(&source.apply().pdf);
+        assert!(!found.contains("secret") && found.contains("public"), "{content}");
+        // The form is not marked at all.
+        source.object(5, "<</Type/Annot/Subtype/Redact/Rect[0 0 9 9]>>");
+        assert!(all_streams(&source.apply().pdf).contains("secret"));
+    }
+
+    // A mesh can contain anything, and goes as a whole.
+    let mut source = Source::new("/Pattern cs /P scn /X Do", resources, "45 95 200 230");
+    source.object(7, "<</PatternType 2/Shading 9 0 R>>");
+    let mesh = "<</ShadingType 4/ColorSpace/DeviceGray/BitsPerCoordinate 8/BitsPerComponent 8/BitsPerFlag 8\
+        /Decode[0 400 0 400 0 1]>>";
+    source.stream(8, form, b"50 100 40 20 re f 240 300 90 40 re f").stream(9, mesh, b"a secret mesh");
+    let result = source.apply();
+    assert!(!all_streams(&result.pdf).contains("secret") && content(&result.pdf, 0).contains(" Do"));
+}
+
+/// The glyphs of Type 3 fonts can be whole words or pictures.
+#[test]
+fn removed_glyphs_of_type_3_fonts() {
+    let font = |resources: &str| {
+        format!(
+            "<</Type/Font/Subtype/Type3/FontBBox[0 0 10 10]/FontMatrix[0.1 0 0 0.1 0 0]/FirstChar 97/LastChar 98\
+             /Widths[10 10]/Encoding<</Differences[97/a/b]>>/CharProcs<</a 7 0 R/b 8 0 R>>{resources}>>"
+        )
+    };
+    let lists = "/Font<</F 10 0 R>>/XObject<</I 9 0 R>>";
+    for (own, page) in [(format!("/Resources<<{lists}>>"), "/XObject<<>>"), (String::new(), "/XObject<</I 9 0 R>>")] {
+        let mut source = Source::new("BT /F 10 Tf 50 100 Td (ab) Tj ET", page, "61 101 69 105");
+        source.object(6, &font(&own));
+        source.object(10, "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>");
+        source.stream(7, "<<>>", b"10 0 d0 0 0 8 8 re f % public");
+        source.stream(8, "<<>>", b"10 0 d0 /I Do BT /F 1 Tf (secret) Tj ET");
+        let image = "<</Subtype/Image/Width 4/Height 2/BitsPerComponent 8/ColorSpace/DeviceGray>>";
+        source.stream(9, image, b"a secret");
+        let found = all_streams(&source.apply().pdf);
+        assert!(!found.contains("secret") && found.contains("public"), "{own}");
+
+        // Another page still shows it.
+        source.object(2, "<</Type/Pages/Kids[3 0 R 11 0 R]/Count 2>>");
+        let other = format!("/MediaBox[0 0 400 400]/Contents 12 0 R/Resources<</Font<</F 6 0 R>>{page}>>");
+        source.object(11, &format!("<</Type/Page/Parent 2 0 R{other}>>"));
+        source.stream(12, "<<>>", b"BT /F 10 Tf 50 100 Td (b) Tj ET");
+        let found = all_streams(&source.apply().pdf);
+        assert!(found.contains("(secret)") && found.contains("a secret"), "{own}");
+    }
+}
+
+/// Removed text can also be in a pattern of another page.
+#[test]
+fn traces_in_patterns() {
+    let mut source = Source::new("BT /F 10 Tf 50 100 Td (secret) Tj ET", "", "45 95 200 130");
+    source.object(2, "<</Type/Pages/Kids[3 0 R 7 0 R]/Count 2>>");
+    let resources = "/Resources<</Pattern<</P 9 0 R>>/XObject<</X 10 0 R>>>>";
+    source.object(7, &format!("<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 400]/Contents 8 0 R{resources}>>"));
+    source.stream(
+        9,
+        "<</PatternType 1/PaintType 1/TilingType 1/BBox[0 0 50 50]/XStep 50/YStep 50/Resources<</Font<</F 6 0 R>>>>>>",
+        b"BT /F 10 Tf (secret) Tj ET",
+    );
+    source.stream(10, "<</Subtype/Form/BBox[0 0 99 99]/Resources<<>>>>", b"0 0 9 9 re f");
+    for content in ["/Pattern cs /P scn 0 0 90 90 re f", "/Pattern cs /P scn /X Do"] {
+        source.stream(8, "<<>>", content.as_bytes());
+        let traces = source.apply().report.traces;
+        assert_eq!(traces.iter().map(|t| t.place.as_str()).collect::<Vec<_>>(), ["page 2"], "{content}");
+    }
+}
+
+/// A pattern in a cell is only visible where the cell is.
+#[test]
+fn patterns_in_cells_that_are_partly_visible() {
+    let resources = "/Pattern<</P 7 0 R>>";
+    let mut source = Source::new("/Pattern cs /P scn 50 110 200 100 re f", resources, "0 80 145 160");
+    let pattern = "/PatternType 1/PaintType 1/TilingType 1";
+    let outer = format!("<<{pattern}/BBox[0 0 300 300]/XStep 300/YStep 300/Resources<</Pattern<</Q 8 0 R>>>>>>");
+    let inner = format!("<<{pattern}/BBox[0 0 30 30]/XStep 30/YStep 30/Resources<</Font<</F 6 0 R>>>>>>");
+    source.stream(8, &inner, b"BT /F 6 Tf 4 10 Td (secret) Tj ET");
+    // Below 110 the outer pattern is not painted, but above 160 it is.
+    for (area, stays) in [("60 30 60 120", false), ("60 30 60 170", true)] {
+        source.stream(7, &outer, format!("/Pattern cs /Q scn {area} re f").as_bytes());
+        assert_eq!(all_streams(&source.apply().pdf).contains("secret"), stays, "{area}");
+    }
+}

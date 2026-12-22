@@ -64,6 +64,15 @@ impl Annotator<'_, '_> {
         }
     }
 
+    /// The structure that removed annotations with a key of the parent tree
+    /// belong to. Without a structure, such a key means nothing.
+    pub(crate) fn structure_of_removed(&self) -> Result<Option<StructureTree>> {
+        if !self.document.catalog().contains_key("StructTreeRoot") {
+            return Ok(None);
+        }
+        self.structure_to_change().map(Some)
+    }
+
     /// Gives the new annotations that belong to elements their keys of the
     /// parent tree (14.7.5.4).
     pub(crate) fn number_tagged(&mut self) -> Result<Option<StructureChange>> {
@@ -77,7 +86,12 @@ impl Annotator<'_, '_> {
             return Ok(None);
         }
         let file = self.document.file();
-        let tree = self.structure_to_change()?;
+        let tree = if self.tagged.is_empty() {
+            let Some(tree) = self.structure_of_removed()? else { return Ok(None) };
+            tree
+        } else {
+            self.structure_to_change()?
+        };
         let entries = match tree.dict.get("ParentTree") {
             Some(t) => read_tree(file, t, true)?,
             None => Vec::new(),
@@ -162,7 +176,7 @@ impl Annotator<'_, '_> {
             .filter(|e| e.namespace.as_deref() == Some(NAMESPACE_PDF_2_0))
             .find_map(|e| e.stored_namespace);
         let mut parents: Vec<(Object, Object)> = Vec::new();
-        for (key, &(page, annotation, element)) in (next..).zip(&self.tagged) {
+        for (&(page, annotation, element), key) in self.tagged.iter().zip(next..) {
             let page = self.page(page)?.id;
             let annotation = *numbers.get(&annotation).ok_or_else(|| err("a new annotation is missing"))?;
             let objr = Dictionary::new().with("Type", Object::name("OBJR")).with("Pg", page).with("Obj", annotation);

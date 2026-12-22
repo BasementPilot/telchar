@@ -271,3 +271,20 @@ fn fonts_for_typing_get_all_characters() {
     // The widths of other codes are not stated, and stay as they are.
     assert!((58..100).contains(&count), "{count}");
 }
+
+#[test]
+fn long_documents_keep_all_glyphs() {
+    let inter = font("Inter-Regular.ttf");
+    let options = PdfaOptions::new().font(inter.clone());
+    // More different strings than are kept, and only then another letter.
+    let letters = |n: usize| -> String { format!("{n:06}").bytes().map(|b| char::from(b - b'0' + b'a')).collect() };
+    let strings: String = (0..100_010).map(|n| format!("({}) Tj ", letters(n))).collect();
+    let bytes = page(
+        &(strings + "(Z)"),
+        "5 0 R",
+        &[simple(&inter, "TrueType", "InterVariable", "/Encoding/WinAnsiEncoding")],
+        "",
+    );
+    let pdf = convert(&bytes, PdfaLevel::A3b, &options).pdf.unwrap();
+    assert_eq!(program(&pdf, "FontFile2").subtable(3, 1).unwrap().len(), 11);
+}

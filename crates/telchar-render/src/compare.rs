@@ -565,8 +565,11 @@ fn tint(picture: &mut Rendering, [left, top, right, bottom]: [i64; 4], color: [u
     for y in top.max(0)..bottom.min(height) {
         for x in left.max(0)..right.min(width) {
             let at = (y * width + x) as usize * 4;
+            let alpha = u16::from(picture.pixels[at + 3]);
             for (value, color) in picture.pixels[at..at + 3].iter_mut().zip(color) {
-                *value = (u16::from(*value) * u16::from(color) / 255) as u8;
+                // Pages without paper get white below the colour.
+                let on_white = (u16::from(*value) * alpha + 255 * (255 - alpha)) / 255;
+                *value = (on_white * u16::from(color) / 255) as u8;
             }
             picture.pixels[at + 3] = 255;
         }

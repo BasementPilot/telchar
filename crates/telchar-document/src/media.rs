@@ -1016,7 +1016,11 @@ impl DocumentBuilder {
         set(&mut d, "N", rendition.name.as_deref().map(utf16));
         let id = self.reserve();
         if let Some(name) = &rendition.name {
-            self.names.add_rendition(name, id)?;
+            let added = self.names.add_rendition(name, id);
+            if added.is_err() {
+                self.set_object(id, Object::Null)?;
+            }
+            added?;
         }
         self.set_object(id, d)?;
         self.media.renditions.insert(RenditionId(id));

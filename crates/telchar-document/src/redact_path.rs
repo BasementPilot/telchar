@@ -91,7 +91,7 @@ impl Region {
     }
 
     /// With every edge moved outwards.
-    fn grown(&self, by: f64) -> Self {
+    pub(crate) fn grown(&self, by: f64) -> Self {
         if by == 0.0 {
             return self.clone();
         }
@@ -124,6 +124,50 @@ impl Region {
             })
         };
         !apart(self, other) && !apart(other, self)
+    }
+
+    /// What both have in common, unless that is only a thin line.
+    pub(crate) fn common(&self, other: &Self) -> Option<Self> {
+        let mut rest = self.0.clone();
+        for edge in edges(&other.0) {
+            rest = half(&rest, edge, true);
+        }
+        Self::unless_thin(&rest)
+    }
+
+    /// What is outside of another region, in convex parts.
+    pub(crate) fn without(&self, other: &Self) -> Vec<Self> {
+        if !self.overlaps(other, 0.0) {
+            return vec![self.clone()];
+        }
+        let mut rest = self.0.clone();
+        let mut out = Vec::new();
+        for edge in edges(&other.0) {
+            out.extend(Self::unless_thin(&half(&rest, edge, false)));
+            rest = half(&rest, edge, true);
+        }
+        out
+    }
+
+    /// The same areas without overlaps.
+    pub(crate) fn disjoint(regions: &[Self]) -> Vec<Self> {
+        let mut out: Vec<Self> = Vec::new();
+        for region in regions {
+            let mut rest = vec![region.clone()];
+            for known in &out {
+                rest = rest.iter().flat_map(|part| part.without(known)).collect();
+            }
+            out.extend(rest);
+        }
+        out
+    }
+
+    /// Without what rounding leaves between neighbours.
+    fn unless_thin(points: &[Point]) -> Option<Self> {
+        let region = Self::new(points)?;
+        let area: f64 = edges(&region.0).map(|(a, b)| cross(region.0[0], a, b)).sum();
+        let around = region.bounds();
+        (area > 0.01 * around.width().hypot(around.height())).then_some(region)
     }
 
     /// The part of a line inside of the region, as fractions of its length.
@@ -325,6 +369,69 @@ fn half(polygon: &[Point], (p, q): (Point, Point), left: bool) -> Vec<Point> {
     }
     out.dedup();
     if out.len() < 3 { Vec::new() } else { out }
+}
+
+/// Divides what a filled path paints into convex areas. `None` if it is too
+/// complicated for that.
+pub(crate) fn painted_areas(path: &[Subpath], even_odd: bool, tolerance: f64) -> Option<Vec<Region>> {
+    const MAX_LINES: usize = 200;
+    let mut lines: Vec<(Point, Point)> = Vec::new();
+    for subpath in path {
+        lines.extend(edges(&subpath.flattened(tolerance)).filter(|(a, b)| a.1 != b.1));
+        if lines.len() > MAX_LINES {
+            return None;
+        }
+    }
+    // Between these heights, no line begins, ends or crosses another one.
+    let mut heights: Vec<f64> = lines.iter().flat_map(|(a, b)| [a.1, b.1]).collect();
+    for (i, &(a, b)) in lines.iter().enumerate() {
+        for &(c, d) in &lines[i + 1..] {
+            let (from, to) = (cross(c, d, a), cross(c, d, b));
+            if (from < 0.0) != (to < 0.0) {
+                heights.push(between(a, b, from / (from - to)).1);
+            }
+        }
+    }
+    heights.sort_by(f64::total_cmp);
+    heights.dedup();
+    if heights.len() > 2 * MAX_LINES {
+        return None;
+    }
+    let at = |line: usize, y: f64| {
+        let (a, b) = lines[line];
+        a.0 + (b.0 - a.0) * (y - a.1) / (b.1 - a.1)
+    };
+    let mut out = Vec::new();
+    // Areas that go on: their lines left and right, and where they began.
+    let mut open: Vec<(usize, usize, f64)> = Vec::new();
+    for (i, &low) in heights.iter().enumerate() {
+        let mut next = Vec::new();
+        if let Some(high) = heights.get(i + 1) {
+            let middle = f64::midpoint(low, *high);
+            let is_there = |line: &usize| {
+                let (a, b) = lines[*line];
+                a.1.min(b.1) < middle && middle < a.1.max(b.1)
+            };
+            let mut row: Vec<usize> = (0..lines.len()).filter(is_there).collect();
+            row.sort_by(|a, b| at(*a, middle).total_cmp(&at(*b, middle)));
+            let (mut turns, mut left) = (0i64, None);
+            for line in row {
+                turns += if lines[line].1.1 > lines[line].0.1 { 1 } else { -1 };
+                if if even_odd { turns % 2 != 0 } else { turns != 0 } {
+                    left = left.or(Some(line));
+                } else if let Some(left) = left.take() {
+                    let before = open.iter().position(|area| (area.0, area.1) == (left, line));
+                    next.push(before.map_or((left, line, low), |i| open.swap_remove(i)));
+                }
+            }
+        }
+        for (left, right, from) in std::mem::replace(&mut open, next) {
+            let corners =
+                [(at(left, from), from), (at(right, from), from), (at(right, low), low), (at(left, low), low)];
+            out.extend(Region::new(&corners));
+        }
+    }
+    (out.len() <= MAX_LINES).then_some(out)
 }
 
 /// Whether an edge of a filled path lies within a region.

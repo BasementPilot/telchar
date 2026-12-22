@@ -86,7 +86,9 @@ pub(crate) fn acceptable(chain: &[&Certificate], accepted: &[String]) -> bool {
     let valid = level.is_some_and(|level| {
         accepted.is_empty()
             || level.values().any(|node| {
-                node.roots.contains(oid::ANY_POLICY) || node.roots.iter().any(|policy| accepted.contains(policy))
+                accepted.iter().any(|policy| policy == oid::ANY_POLICY)
+                    || node.roots.contains(oid::ANY_POLICY)
+                    || node.roots.iter().any(|policy| accepted.contains(policy))
             })
     });
     limits.explicit > 0 || valid
@@ -169,6 +171,9 @@ mod tests {
         assert!(check("policy-ca", "policy-any", &["1.2.3.2"]));
         assert!(!check("policy-ca", "policy-any", &["1.2.3.9"]));
         assert!(check("no-any-ca", "no-any-good", &["1.2.3.1"]));
+        // "Any policy" stands for all of them (RFC 5280 6.1.1 (c)).
+        assert!(check("policy-ca", "policy-good", &["2.5.29.32.0"]));
+        assert!(!check("ca", "p256", &["2.5.29.32.0"]));
         // Without policies and without demands everything is acceptable.
         assert!(check("ca", "p256", &[]));
         assert!(!check("ca", "p256", &["1.2.3.1"]));

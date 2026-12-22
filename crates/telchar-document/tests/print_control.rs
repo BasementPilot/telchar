@@ -10,7 +10,7 @@ use telchar_document::{
     TilingPattern, TransferFunction, TransferFunctions,
 };
 use telchar_file::{FileWriter, TrailerInfo, Version};
-use telchar_syntax::{Dictionary, IndirectBody, Name, Object, ObjectId, Stream, parse_object};
+use telchar_syntax::{Dictionary, ErrorKind, IndirectBody, Name, Object, ObjectId, Stream, parse_object};
 
 const INTER: &[u8] = include_bytes!("../../../tests/fixtures/fonts/Inter-Regular.ttf");
 
@@ -573,4 +573,30 @@ fn a_changed_target_is_noticed() {
     assert_eq!(found.matches(&doc), TargetMatch::Changed);
     found.id = None;
     assert_eq!(found.matches(&doc), TargetMatch::Unknown);
+}
+
+/// Tables that many functions share are read once, and all together have a
+/// limit.
+#[test]
+fn large_tables_of_functions() {
+    let table = "/FunctionType 0/Domain[0 1]/Range[0 1]/BitsPerSample 1";
+    let halves = "<</FunctionType 3/Domain[0 1]/Functions[11 0 R 12 0 R]/Bounds[0.5]/Encode[0 1 0 1]>>";
+    let pdf = file(
+        "",
+        &[
+            (halves, b""),
+            (&format!("<<{table}/Size[8]>>"), b"\x01"),
+            (&format!("<<{table}/Size[{}]>>", 1 << 26), b"\x01"),
+        ],
+    );
+    let doc = Document::open(&pdf).unwrap();
+    assert_eq!(doc.function(&id(10).into()).unwrap_err().kind, ErrorKind::LimitExceeded);
+    // 40,000 times 2,000 samples.
+    let count = 40_000;
+    let bounds: String = (1..count).map(|i| format!("{} ", f64::from(i) / f64::from(count))).collect();
+    let (functions, encode) = ("11 0 R ".repeat(40_000), "0 1 ".repeat(40_000));
+    let many = format!("<</FunctionType 3/Domain[0 1]/Functions[{functions}]/Bounds[{bounds}]/Encode[{encode}]>>");
+    let pdf = file("", &[(&many, b""), (&format!("<<{table}/Size[2000]>>"), &[0xFF; 250])]);
+    let doc = Document::open(&pdf).unwrap();
+    assert_eq!(doc.function(&id(10).into()).unwrap().eval(&[0.3]).unwrap(), [1.0]);
 }

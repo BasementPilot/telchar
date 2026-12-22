@@ -21,7 +21,8 @@ survive that, so signed files need `remove_signatures`. Encrypted files need new
   removed. Images that Telchar cannot decode (damaged data, unsupported features; until ADR 0022 all with image filters) are an error, or go as a whole with
   `remove_undecodable_images`.
 - Shadings: types 1 to 3 are clipped, meshes are data like images and go as a whole.
-- Forms, patterns and Type 3 glyphs are copied if one use is marked and another one is not.
+- Forms and patterns are copied if one use is marked and another one is not. Type 3 glyphs that were removed and are not
+  shown anywhere else go with their resources, as they can be pictures of whole words.
 
 **What else goes.** `ActualText`, `Alt`, `E` and `Phoneme` of marked content and structure elements that
 lose content; annotations under the marks, and fields that have no widget left; XFA; thumbnails of changed pages;
@@ -39,7 +40,7 @@ searched.
 ToUnicode CMap still list the characters of the removed text. The positions of neighbours show their
 sizes. Whoever needs more has to make the marks larger.
 
-**Not supported:** the standard fonts Symbol and ZapfDingbats without widths (other CMaps: ADR 0031). Pattern cells that are also completely visible outside of a mark stay. Miter joins that
+**Not supported:** the standard fonts Symbol and ZapfDingbats without widths (other CMaps: ADR 0031). What other cells of a pattern show outside of a mark stays; if the painted area is not known exactly (lines, glyphs), only cells that seem to be completely visible there. Miter joins that
 reach into a mark from outside are not considered. Paths that are filled and stroked are drawn in two steps after a cut, which is visible
 with transparency. Empty `Link` and `Form` elements may remain.
 

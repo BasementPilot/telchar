@@ -83,6 +83,9 @@ pub fn decode_jbig2(data: &[u8], globals: Option<&[u8]>, max_output: usize) -> R
         decoder.read(part)?;
     }
     let Page { bitmap, .. } = decoder.finish()?;
+    if bitmap.width == 0 {
+        return Ok(Vec::new());
+    }
     let mut out = Vec::with_capacity(bitmap.width.div_ceil(8) * bitmap.height);
     for y in 0..bitmap.height {
         // The filter inverts the image, as it has black as 1.

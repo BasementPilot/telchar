@@ -26,7 +26,8 @@ pub(crate) struct PageTree {
 }
 
 impl PageTree {
-    pub(crate) fn read(root: Option<ObjectId>, get: &dyn Fn(ObjectId) -> Option<Dictionary>) -> Result<Self> {
+    /// `get` finds the objects, except streams.
+    pub(crate) fn read(root: Option<ObjectId>, get: &dyn Fn(ObjectId) -> Option<Object>) -> Result<Self> {
         let root = root.ok_or_else(|| bad("catalog Pages shall be an indirect reference"))?;
         let mut tree = Self { pages: Vec::new(), nodes: Vec::new(), inherited: Vec::new() };
         let mut seen = BTreeSet::new();
@@ -35,14 +36,21 @@ impl PageTree {
             if !seen.insert(id) {
                 return Err(bad(format!("page tree node {id} is referenced more than once (7.7.3.2)")));
             }
-            let d = get(id).ok_or_else(|| bad(format!("page tree node {id} is not a dictionary")))?;
+            let Some(Object::Dictionary(d)) = get(id) else {
+                return Err(bad(format!("page tree node {id} is not a dictionary")));
+            };
+            // The values can be indirect objects (7.3.10).
+            let value = |key: &str| match d.get(key) {
+                Some(Object::Reference(id)) => get(*id),
+                other => other.cloned(),
+            };
             let mut attributes = Dictionary::new();
             for key in ["Resources", "MediaBox", "CropBox", "Rotate"] {
                 if let Some(value) = d.get(key).or_else(|| above.get(key)) {
                     attributes.set(key, value.clone());
                 }
             }
-            if d.has_type("Page") {
+            if value("Type").is_some_and(|t| t.as_name().is_some_and(|t| *t == "Page")) {
                 for (key, _) in d.iter() {
                     attributes.remove(key.as_bytes());
                 }
@@ -51,9 +59,8 @@ impl PageTree {
                 continue;
             }
             tree.nodes.push(id);
-            let kids = match d.get("Kids") {
-                Some(Object::Array(kids)) => kids,
-                _ => return Err(bad(format!("page tree node {id} has no direct Kids array"))),
+            let Some(Object::Array(kids)) = value("Kids") else {
+                return Err(bad(format!("page tree node {id} has no Kids array")));
             };
             for kid in kids.iter().rev() {
                 let kid = kid.as_reference().ok_or_else(|| bad("Kids shall contain indirect references"))?;
@@ -447,7 +454,6 @@ impl<'o> Planner<'o> {
                 ranks.extend(files.map(|f| (f.number, 6)));
             }
         }
-        ranks.insert(page, 0);
         ranks.extend(d.get_reference("Annots").map(|a| (a.number, 1)));
         if let Object::Array(annotations) = self.entry(d, "Annots") {
             ranks.extend(refs(annotations).into_iter().map(|a| (a, 1)));
@@ -455,6 +461,8 @@ impl<'o> Planner<'o> {
         ranks.extend(d.get_reference("Resources").map(|r| (r.number, 2)));
         ranks.extend(d.get_reference("Contents").map(|c| (c.number, 2)));
         ranks.extend(self.contents(page).into_iter().map(|c| (c, 3)));
+        // A damaged page can refer to itself.
+        ranks.insert(page, 0);
         objects.sort_by_key(|n| ranks.get(n).copied().unwrap_or(4));
         objects
     }
@@ -585,10 +593,15 @@ fn find_name_token(content: &[u8], name: &Name) -> Option<usize> {
     })
 }
 
+/// An object that is no stream. All of them have the generation 0.
+pub(crate) fn object(objects: &Objects, id: ObjectId) -> Option<Object> {
+    objects.get(&id.number).filter(|_| id.generation == 0)?.as_object().cloned()
+}
+
 /// Copies inherited attributes into the pages (F.3.7, F.3.10).
 pub(crate) fn push_down_attributes(objects: &mut Objects, root: ObjectId) -> Result<PageTree> {
-    let get = |id: ObjectId| objects.get(&id.number).filter(|_| id.generation == 0)?.dictionary().cloned();
-    let tree = PageTree::read(get(root).and_then(|c| c.get_reference("Pages")), &get)?;
+    let catalog = objects.get(&root.number).and_then(IndirectBody::dictionary);
+    let tree = PageTree::read(catalog.and_then(|c| c.get_reference("Pages")), &|id| object(objects, id))?;
     for (page, inherited) in tree.pages.iter().zip(&tree.inherited) {
         if let Some(IndirectBody::Object(Object::Dictionary(d))) = objects.get_mut(&page.number) {
             for (key, value) in inherited.iter() {
@@ -658,7 +671,7 @@ fn add_object(objects: &mut Objects, body: IndirectBody) -> u32 {
 fn separate_thumbnails(objects: &mut Objects, tree: &PageTree) {
     let thumbnail = |objects: &Objects, page: &ObjectId| {
         let id = objects.get(&page.number)?.dictionary()?.get_reference("Thumb")?;
-        objects.contains_key(&id.number).then_some((page.number, id.number))
+        (id.generation == 0 && objects.contains_key(&id.number)).then_some((page.number, id.number))
     };
     let used: Vec<(u32, u32)> = tree.pages.iter().filter_map(|p| thumbnail(objects, p)).collect();
     if used.is_empty() {
@@ -692,12 +705,20 @@ impl Plan {
             Object::Dictionary(names) => names,
             _ => &empty,
         };
-        let document = planner.document(root, catalog);
-        let structure = planner.structure(catalog);
+        // Every object has one place, even if a damaged document uses it in
+        // two ways, such as a page as a structure element.
+        let mut taken: BTreeSet<u32> = tree.pages.iter().map(|id| id.number).collect();
+        let nodes: Vec<u32> = tree.nodes.iter().map(|id| id.number).filter(|&n| taken.insert(n)).collect();
+        let mut document = planner.document(root, catalog);
+        document.retain(|&n| taken.insert(n));
+        let mut structure = planner.structure(catalog);
+        structure.retain(|&n| taken.insert(n));
+        let info = info.filter(|i| taken.insert(i.number));
         let embedded: Vec<u32> = objects
             .iter()
             .filter(|(_, b)| matches!(b, IndirectBody::Stream(s) if s.dict.has_type("EmbeddedFile")))
             .map(|(&n, _)| n)
+            .filter(|&n| taken.insert(n))
             .collect();
 
         // The objects that each page needs.
@@ -763,7 +784,7 @@ impl Plan {
         let (thumbnails, images, common) = planner.thumbnails(&tree.pages, &assigned);
         assigned.extend(images.iter().chain(&common));
         let mut other = vec![
-            (Category::PageTree, tree.nodes.iter().map(|id| id.number).collect::<Vec<_>>()),
+            (Category::PageTree, nodes),
             (Category::Thumbnails, images),
             (Category::SharedThumbnails, common),
             (Category::Outline, outline_objects),

@@ -5,6 +5,9 @@ use telchar_file::PdfFile;
 use telchar_filters::{DecodeLimits, FilterSpec, filter_pipeline};
 use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Object, ObjectId, Result, Stream};
 
+/// The limit for JBIG2 data of small images, in bytes.
+const LEAST_JBIG2: usize = 1 << 24;
+
 /// Returns the decoded data of `stream` using the default [`DecodeLimits`].
 ///
 /// The stream stands alone here: filters that are indirect objects, and JBIG2
@@ -100,6 +103,23 @@ fn direct_filters(objects: &dyn Objects, stream: &Stream) -> Result<Stream> {
     Ok(direct)
 }
 
+/// The limits for a stream. JBIG2 data say by themselves how large their page
+/// is, and need much memory for it: it is not much larger than the image.
+pub(crate) fn limits_of(objects: &dyn Objects, dict: &Dictionary, pipeline: &[FilterSpec]) -> DecodeLimits {
+    let mut limits = DecodeLimits::default();
+    let size = |key: &str| {
+        let value = dict.get(key).and_then(|o| objects.follow(o).ok()?.as_integer());
+        value.and_then(|v| usize::try_from(v).ok())
+    };
+    if pipeline.iter().any(|spec| spec.name == "JBIG2Decode")
+        && let (Some(width), Some(height)) = (size("Width"), size("Height"))
+    {
+        let expected = width.div_ceil(8).saturating_mul(height).saturating_mul(4);
+        limits.max_output = limits.max_output.min(expected.max(LEAST_JBIG2));
+    }
+    limits
+}
+
 /// The decoded data of a stream in a file.
 pub(crate) fn decode_with(objects: &dyn Objects, stream: &Stream) -> Result<Vec<u8>> {
     if stream.is_external() {
@@ -107,7 +127,7 @@ pub(crate) fn decode_with(objects: &dyn Objects, stream: &Stream) -> Result<Vec<
         return decode_stream(stream);
     }
     let pipeline = resolved_pipeline(objects, &stream.dict, ["Filter", "DecodeParms"])?;
-    telchar_filters::decode_data(&stream.data, &pipeline, &DecodeLimits::default())
+    telchar_filters::decode_data(&stream.data, &pipeline, &limits_of(objects, &stream.dict, &pipeline))
 }
 
 /// [`decode_with`] as far as possible, and what is wrong.
@@ -116,7 +136,10 @@ pub(crate) fn decode_damaged_with(objects: &dyn Objects, stream: &Stream) -> (Ve
         return (Vec::new(), decode_stream(stream).err());
     }
     match resolved_pipeline(objects, &stream.dict, ["Filter", "DecodeParms"]) {
-        Ok(pipeline) => telchar_filters::decode_damaged_data(&stream.data, &pipeline, &DecodeLimits::default()),
+        Ok(pipeline) => {
+            let limits = limits_of(objects, &stream.dict, &pipeline);
+            telchar_filters::decode_damaged_data(&stream.data, &pipeline, &limits)
+        }
         Err(error) => (Vec::new(), Some(error)),
     }
 }

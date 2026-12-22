@@ -10,7 +10,7 @@ use telchar::document::{
 use telchar::file::Random;
 use telchar::pki::cms::{KeySigner, Signer};
 use telchar::pki::revocation::{OcspResponse, RevocationList, ocsp_request};
-use telchar::pki::{Certificate, Time, chain::Store, envelope::KeyRecipient, pkcs12::KeyStore};
+use telchar::pki::{Certificate, PrivateKey, Time, chain::Store, envelope::KeyRecipient, pkcs12::KeyStore};
 use telchar::syntax::{Object, ObjectId};
 
 const OPTIONS: [&str; 17] = [
@@ -84,14 +84,8 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, Failure> {
             store.trusted.extend(Certificate::from_pem(&String::from_utf8_lossy(&read(path)?))?);
         }
     }
-    let doc = match Document::open_with_password(&bytes, &password) {
-        Ok(doc) => doc,
-        // Perhaps it is encrypted for the same key.
-        Err(error) => KeyRecipient::new(key.clone(), certificate.clone(), Random::from_system()?)
-            .ok()
-            .and_then(|mut recipient| Document::open_with_recipient(&bytes, &mut recipient).ok())
-            .ok_or(error)?,
-    };
+    let opener = Opener { password, key: key.clone(), certificate: certificate.clone() };
+    let doc = opener.open(&bytes)?;
     let now = Time::now();
     let (from, to) = certificate.validity();
     if now < from || now > to {
@@ -153,9 +147,9 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, Failure> {
     }
     let mut signed = doc.sign(&mut signer, options)?;
     if long_term {
-        signed = long_term_data(&signed, &password, store, now)?;
+        signed = long_term_data(&signed, &opener, store, now)?;
         if archive {
-            let doc = Document::open_with_password(&signed, &password)?;
+            let doc = opener.open(&signed)?;
             signed = doc.add_document_time_stamp(&mut authority, Some(Random::from_system()?))?;
             println!("added a document time-stamp");
         }
@@ -163,9 +157,8 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, Failure> {
     let code = write_new(output, &signed)?;
 
     // Says what those who check the signature will object to.
-    let checked = Document::open_with_password(&signed, &password)
-        .and_then(|doc| doc.verify_signatures(&Store::default(), &VerificationOptions::default()));
-    let reports = checked.ok().unwrap_or_default();
+    let check = |doc: Document<'_>| doc.verify_signatures(&Store::default(), &VerificationOptions::default());
+    let reports = opener.open(&signed).ok().and_then(|doc| check(doc).ok()).unwrap_or_default();
     let signature = reports.iter().rev().find(|report| report.signature.kind != SignatureKind::DocumentTimeStamp);
     if let Some(report) = signature {
         let subject = signer.certificate().subject_name();
@@ -175,6 +168,35 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, Failure> {
         }
     }
     Ok(code)
+}
+
+/// What opens the file and its signed version.
+struct Opener {
+    password: String,
+    key: PrivateKey,
+    certificate: Certificate,
+}
+
+impl Opener {
+    fn open<'a>(&self, bytes: &'a [u8]) -> Result<Document<'a>, Failure> {
+        match Document::open_with_password(bytes, &self.password) {
+            Ok(doc) => Ok(doc),
+            // Perhaps it is encrypted for the same key.
+            Err(error) => KeyRecipient::new(self.key.clone(), self.certificate.clone(), Random::from_system()?)
+                .ok()
+                .and_then(|mut recipient| Document::open_with_recipient(bytes, &mut recipient).ok())
+                .ok_or_else(|| error.into()),
+        }
+    }
+}
+
+/// Reads an answer about the status of a certificate.
+fn response(bytes: &[u8], certificate: &Certificate, issuer: &Certificate) -> Result<OcspResponse, String> {
+    let response = OcspResponse::from_der(bytes).map_err(|e| e.to_string())?;
+    if response.check(certificate, issuer).is_none() {
+        return Err("the answer does not tell the status of the certificate".into());
+    }
+    Ok(response)
 }
 
 /// Data that shows that a certificate was not revoked.
@@ -188,7 +210,7 @@ fn evidence(certificate: &Certificate, issuer: &Certificate) -> Result<(Evidence
     let mut failed = Vec::new();
     for address in certificate.ocsp_urls() {
         let answer = http::ocsp(address, &ocsp_request(certificate, issuer));
-        match answer.and_then(|bytes| OcspResponse::from_der(&bytes).map_err(|e| e.to_string())) {
+        match answer.and_then(|bytes| response(&bytes, certificate, issuer)) {
             Ok(response) => return Ok((Evidence::Response(response), address.clone())),
             Err(e) => failed.push(format!("{address}: {e}")),
         }
@@ -210,15 +232,15 @@ fn evidence(certificate: &Certificate, issuer: &Certificate) -> Result<(Evidence
 /// Fetches what shows that the certificates of the new signature, and of
 /// its time-stamp, were not revoked, and stores it in the file, together
 /// with the certificates (12.8.4.3).
-fn long_term_data(signed: &[u8], password: &str, mut store: Store, now: Time) -> Result<Vec<u8>, Failure> {
+fn long_term_data(signed: &[u8], opener: &Opener, mut store: Store, now: Time) -> Result<Vec<u8>, Failure> {
     let options = VerificationOptions { time: Some(now) };
-    let doc = Document::open_with_password(signed, password)?;
+    let doc = opener.open(signed)?;
     let report = doc.verify_signatures(&store, &options)?.pop().ok_or("the new signature is missing")?;
     let validation = report.validation.as_ref().ok_or("the certificate of the new signature cannot be checked")?;
     if !validation.is_trusted() {
         let problems: Vec<String> = validation.problems.iter().map(ToString::to_string).collect();
         return Err(format!(
-            "the certificate does not lead to a root certificate that was given; give it with --certificates or              --trust ({})",
+            "the certificate does not lead to a root certificate that was given; give it with --certificates or --trust ({})",
             problems.join("; ")
         )
         .into());
@@ -260,7 +282,7 @@ fn read(path: &str) -> Result<Vec<u8>, Failure> {
     std::fs::read(path).map_err(|e| format!("cannot read {path}: {e}").into())
 }
 
-type Identity = (telchar::pki::PrivateKey, Certificate, Vec<Certificate>);
+type Identity = (PrivateKey, Certificate, Vec<Certificate>);
 
 /// The key, its certificate, and other ones to embed.
 fn identity(key: &str, password: &str, certificates: Option<&str>) -> Result<Identity, Failure> {
@@ -384,4 +406,29 @@ fn appearance(
     }
     let form = doc.add_form(form)?;
     Ok((doc, form))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// Without a usable answer, the next address is asked.
+    #[test]
+    fn answers_for_other_certificates() {
+        let read = |name: &str| {
+            std::fs::read(format!("{}/../../tests/fixtures/pki/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+        };
+        let certificate =
+            |name: &str| Certificate::from_pem(&String::from_utf8(read(name)).unwrap()).unwrap().remove(0);
+        let ca = certificate("ca.pem");
+        for (file, name, usable) in [
+            ("good.ocsp", "p256.pem", true),
+            ("revoked.ocsp", "revoked.pem", true),
+            ("good.ocsp", "p384.pem", false),
+            ("unauthorized.ocsp", "p256.pem", false),
+        ] {
+            assert_eq!(response(&read(file), &certificate(name), &ca).is_ok(), usable, "{file} {name}");
+        }
+    }
 }

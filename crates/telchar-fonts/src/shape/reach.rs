@@ -9,10 +9,16 @@ use crate::bidi_data::mirrored;
 use crate::font::Font;
 use crate::joining::{compositions, decomposed};
 use crate::layout::{Coverage, coverage_index};
-use crate::reader::{Reader, u16_at};
+use crate::reader::{Reader, font_error, u16_at};
 use crate::syllabic::divided;
 use std::collections::{BTreeMap, BTreeSet};
 use telchar_syntax::Result;
+
+/// How many subtables, rules and ligatures are compared with all glyphs.
+const MAX_STEPS: usize = 1 << 27;
+/// The longest text of a ligature in bytes. Ligatures of ligatures of
+/// ligatures could stand for any length.
+const MAX_TEXT: usize = 1024;
 
 /// The glyphs with the text that each one stands for.
 type Glyphs = BTreeMap<u16, String>;
@@ -134,15 +140,18 @@ impl Font {
 impl Rules<'_> {
     /// Adds what the lookups make of the glyphs, until nothing is new.
     fn reach(&self, glyphs: &mut Glyphs, count: u16) -> Result<()> {
+        self.steps.set(MAX_STEPS);
         let mut lookups: BTreeSet<u16> = self.stages.iter().flat_map(|stage| stage.keys().copied()).collect();
         loop {
             let before = (glyphs.len(), lookups.len());
             for index in lookups.clone() {
                 let lookup = self.lookup(index, 1, Matching::default())?;
                 for &sub in &lookup.subtables {
+                    self.step(1 + glyphs.len())?;
                     if matches!(lookup.kind, 5 | 6) {
                         for &glyph in glyphs.keys() {
                             self.each_context(&lookup, sub, glyph, |context| {
+                                self.step(usize::from(context.count))?;
                                 let mut records = context.records;
                                 for _ in 0..context.count {
                                     records.skip(2)?;
@@ -152,12 +161,8 @@ impl Rules<'_> {
                             })?;
                         }
                     } else {
-                        self.replaced(lookup.kind, sub, glyphs)?
-                            .into_iter()
-                            .filter(|(glyph, _)| *glyph < count)
-                            .for_each(|(glyph, text)| {
-                                glyphs.entry(glyph).or_insert(text);
-                            });
+                        let new = self.replaced(lookup.kind, sub, glyphs, count)?;
+                        glyphs.extend(new);
                     }
                 }
             }
@@ -167,10 +172,16 @@ impl Rules<'_> {
         }
     }
 
-    /// What a subtable makes of the glyphs.
-    fn replaced(&self, kind: u16, sub: usize, glyphs: &Glyphs) -> Result<Vec<(u16, String)>> {
+    /// The new glyphs that a subtable makes of the known ones. The font has
+    /// `num_glyphs` glyphs.
+    fn replaced(&self, kind: u16, sub: usize, glyphs: &Glyphs, num_glyphs: u16) -> Result<Glyphs> {
         let table = self.table;
-        let mut out = Vec::new();
+        let mut out = Glyphs::new();
+        let mut add = |glyph: u16, text: &str| {
+            if glyph < num_glyphs && !glyphs.contains_key(&glyph) && !out.contains_key(&glyph) {
+                out.insert(glyph, text.to_owned());
+            }
+        };
         let format = u16_at(table, sub)?;
         let coverage = sub + usize::from(u16_at(table, sub + 2)?);
         // Coverage tables are often much shorter than the list of glyphs.
@@ -185,29 +196,39 @@ impl Rules<'_> {
             let table_of =
                 |index: usize| Ok::<_, telchar_syntax::Error>(sub + usize::from(u16_at(table, sub + 6 + index * 2)?));
             match kind {
-                1 if format == 1 => out.push((glyph.wrapping_add(u16_at(table, sub + 4)?), text.clone())),
-                1 if format == 2 => out.push((u16_at(table, sub + 6 + index * 2)?, text.clone())),
+                1 if format == 1 => add(glyph.wrapping_add(u16_at(table, sub + 4)?), text),
+                1 if format == 2 => add(u16_at(table, sub + 6 + index * 2)?, text),
                 2 => {
                     let mut r = Reader::at(table, table_of(index)?);
-                    for i in 0..r.u16()? {
+                    let count = r.u16()?;
+                    self.step(usize::from(count))?;
+                    for i in 0..count {
                         // Only the first one stands for the text.
-                        out.push((r.u16()?, if i == 0 { text.clone() } else { '\u{2060}'.into() }));
+                        add(r.u16()?, if i == 0 { text } else { "\u{2060}" });
                     }
                 }
                 3 => {
                     let set = table_of(index)?;
                     if u16_at(table, set)? > 0 {
-                        out.push((u16_at(table, set + 2)?, text.clone()));
+                        add(u16_at(table, set + 2)?, text);
                     }
                 }
                 4 => {
                     let set = table_of(index)?;
                     for i in 0..usize::from(u16_at(table, set)?) {
+                        self.step(1)?;
                         let mut r = Reader::at(table, set + usize::from(u16_at(table, set + 2 + i * 2)?));
                         let (new, count) = (r.u16()?, r.u16()?);
+                        if glyphs.contains_key(&new) {
+                            continue;
+                        }
                         let mut whole = text.clone();
                         let mut is_possible = true;
                         for _ in 1..count {
+                            self.step(1)?;
+                            if whole.len() > MAX_TEXT {
+                                return Err(font_error("a ligature stands for too much text"));
+                            }
                             match glyphs.get(&r.u16()?) {
                                 Some(text) => whole.push_str(text),
                                 None => {
@@ -217,7 +238,7 @@ impl Rules<'_> {
                             }
                         }
                         if is_possible {
-                            out.push((new, whole));
+                            add(new, &whole);
                         }
                     }
                 }
@@ -229,7 +250,7 @@ impl Rules<'_> {
                     }
                     if index < usize::from(r.u16()?) {
                         r.skip(index * 2)?;
-                        out.push((r.u16()?, text.clone()));
+                        add(r.u16()?, text);
                     }
                 }
                 _ => {}

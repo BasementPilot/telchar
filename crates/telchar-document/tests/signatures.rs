@@ -674,3 +674,212 @@ fn files_of_another_program() {
         assert_eq!(reports[0].problems, [SignatureProblem::Invalid(Invalid::Digest)], "{name}");
     }
 }
+
+/// A document whose objects have two roles was prepared for a later change:
+/// what is painted is not subject to the rules for annotations, fields and
+/// pages.
+#[test]
+fn objects_with_two_roles() {
+    let paint = |bytes: &[u8], id: ObjectId, content: &str| {
+        let form = Dictionary::new()
+            .with("Type", Object::name("XObject"))
+            .with("Subtype", Object::name("Form"))
+            .with("BBox", Rect::from_size(9.0, 9.0).to_object());
+        update(bytes, |_, update| update.set(id, Stream::new(form, content.as_bytes().to_vec())).unwrap())
+    };
+    let prepared = with_form(None);
+    let first = Document::open(&prepared).unwrap().pages().unwrap()[0].clone();
+    let page = |change: &dyn Fn(&mut Dictionary)| change_object(&prepared, first.id, change);
+    let signed = |bytes: &[u8]| sign(bytes, "p256", options().field("author"));
+
+    // A form XObject that is also in the list of annotations.
+    let mut xobject = first.id;
+    let with_id = update(&prepared, |_, update| xobject = update.add(Dictionary::new()));
+    let bytes = change_object(&paint(&with_id, xobject, "n"), first.id, |d| {
+        let mut annotations = d.get_array("Annots").unwrap().to_vec();
+        annotations.push(xobject.into());
+        d.set("Annots", Object::Array(annotations));
+        d.set("Resources", Dictionary::new().with("XObject", Dictionary::new().with("X", xobject)));
+    });
+    let bytes = signed(&bytes);
+    assert_eq!(forbidden(&bytes), [] as [String; 0]);
+    assert!(!forbidden(&paint(&bytes, xobject, "0 0 9 9 re f")).is_empty(), "annotation");
+
+    // A field as the dictionary of the XObjects: `/V Do`.
+    let id = field(&prepared, "a");
+    let bytes = signed(&page(&|d| d.set("Resources", Dictionary::new().with("XObject", id))));
+    let filled = change_object(&bytes, id, |d| d.set("V", xobject));
+    assert!(!forbidden(&filled).is_empty(), "field");
+    let bytes = signed(&page(&|d| d.set("Rotate", 0)));
+    let filled = change_object(&bytes, id, |d| d.set("V", PdfString::literal("x")));
+    assert_eq!(forbidden(&filled), [] as [String; 0]);
+
+    // A field as the dictionary with the icons of another one.
+    let bytes = signed(&change_object(&prepared, field(&prepared, "b"), |d| d.set("MK", id)));
+    let changed = change_object(&bytes, id, |d| d.set("I", xobject));
+    assert!(!forbidden(&changed).is_empty(), "icon");
+
+    // A page as the dictionary of the graphics states: `/Annots gs`.
+    let plain = plain(XrefMode::Table);
+    let last = Document::open(&plain).unwrap().pages().unwrap()[1].id;
+    let bytes = change_object(&plain, last, |d| d.set("Resources", Dictionary::new().with("ExtGState", last)));
+    let bytes = sign(&bytes, "p256", options().certify(AllowedChanges::None));
+    assert_eq!(forbidden(&bytes), [] as [String; 0]);
+    let changed = change_object(&bytes, last, |d| d.set("Annots", Dictionary::new().with("ca", 0)));
+    assert!(!forbidden(&changed).is_empty(), "page");
+}
+
+/// Some viewers ignore the generation numbers of references, and show an
+/// object that does not exist according to the standard.
+#[test]
+fn changes_behind_missing_objects() {
+    let plain = plain(XrefMode::Table);
+    let page = Document::open(&plain).unwrap().pages().unwrap()[0].id;
+    let mut hidden = page;
+    let bytes = update(&plain, |_, update| {
+        hidden = update.add(Stream::new(Dictionary::new(), b"n".to_vec()));
+    });
+    let contents = ObjectId::new(hidden.number, 5).unwrap();
+    let bytes = sign(&change_object(&bytes, page, |d| d.set("Contents", contents)), "p256", options());
+    assert_eq!(forbidden(&bytes), [] as [String; 0]);
+    let changed = update(&bytes, |_, update| {
+        update.set(hidden, Stream::new(Dictionary::new(), b"0 0 9 9 re f".to_vec())).unwrap();
+    });
+    assert!(!forbidden(&changed).is_empty());
+}
+
+/// The same for entries that the signed revision does not have, or whose
+/// object is missing there.
+#[test]
+fn entries_with_missing_objects() {
+    let plain = plain(XrefMode::Table);
+    let last = |bytes: &[u8]| Document::open(bytes).unwrap().pages().unwrap()[1].id;
+    let missing = ObjectId::new(20, 3).unwrap();
+    let without = change_object(&plain, last(&plain), |d| drop(d.remove(b"Contents")));
+    let dangling = change_object(&plain, last(&plain), |d| d.set("Annots", missing));
+    for (bytes, key) in [(&plain, "Annots"), (&without, "Contents"), (&dangling, "Annots")] {
+        let signed = sign(bytes, "p256", options().certify(AllowedChanges::FillForms));
+        let link = |bytes: &[u8]| change_object(bytes, last(bytes), |d| d.set(key, missing));
+        assert_eq!(forbidden(&link(&signed)), [] as [String; 0], "{key}: no object");
+        let changed = update(&signed, |_, update| while update.add(Dictionary::new()).number < missing.number {});
+        assert!(!forbidden(&link(&changed)).is_empty(), "{key}");
+    }
+}
+
+/// References to missing objects are like null (7.3.10), so an entry with one is
+/// like none (7.3.7).
+#[test]
+fn entries_that_lead_nowhere() {
+    let plain = plain(XrefMode::Table);
+    let missing = ObjectId::new(99, 0).unwrap();
+    let document = Document::open(&plain).unwrap();
+    let page = document.pages().unwrap()[0].id;
+    let with = |id: ObjectId, key: &'static str, value: Object| change_object(&plain, id, |d| d.set(key, value));
+    let files = [
+        with(page, "Annots", missing.into()),
+        with(document.catalog_id(), "AcroForm", missing.into()),
+        with(document.catalog_id(), "AcroForm", Dictionary::new().with("Fields", missing).into()),
+    ];
+    for bytes in &files {
+        assert!(verify(&sign(bytes, "p256", options()))[0].is_trusted());
+        let document = Document::open(bytes).unwrap();
+        let mut annotator = document.annotate().unwrap();
+        annotator.add(0, Annotation::note(10.0, 10.0, NoteIcon::Note)).unwrap();
+        let bytes = annotator.finish().unwrap();
+        let document = Document::open(&bytes).unwrap();
+        assert_eq!(document.annotations(&document.pages().unwrap()[0]).unwrap().len(), 1);
+    }
+    for key in ["CropBox", "Rotate", "Resources"] {
+        let bytes = with(page, key, missing.into());
+        let pages = Document::open(&bytes).unwrap().pages().unwrap();
+        assert_eq!((pages[0].crop_box, pages[0].rotate), (pages[1].crop_box, 0), "{key}");
+        assert!(verify(&sign(&bytes, "p256", options()))[0].is_trusted());
+        // An object that only some viewers find.
+        let signed = sign(&plain, "p256", options());
+        let mut hidden = missing;
+        let changed = update(&signed, |_, update| hidden = update.add(Object::Integer(90)));
+        let changed = change_object(&changed, page, |d| d.set(key, ObjectId::new(hidden.number, 7).unwrap()));
+        assert!(!forbidden(&changed).is_empty(), "{key}");
+    }
+}
+
+/// The arrays of the document security store can name a stream many times.
+#[test]
+fn validation_data_that_is_repeated() {
+    let signed = sign(&with_form(None), "p256", options().field("author"));
+    let repeated = update(&signed, |document, update| {
+        let list = update.add(Stream::new(Dictionary::new(), fixture("ca.crl")));
+        let lists = Object::Array(vec![list.into(); 100_000]);
+        let mut catalog = document.catalog().clone();
+        catalog.set("DSS", Dictionary::new().with("CRLs", lists));
+        update.set(document.catalog_id(), catalog).unwrap();
+    });
+    let start = std::time::Instant::now();
+    let reports = verify(&repeated);
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+    let unknown = &reports[0].validation.as_ref().unwrap().unknown_revocation;
+    assert_eq!(unknown[..], ["Telchar Test CA"]);
+}
+
+/// Names of nested fields can be longer than the file by far, and copies of
+/// inherited values as well.
+#[test]
+fn long_names_and_values_of_fields() {
+    let nested = |count: usize, name: &'static str| {
+        update(&with_form(None), |document, update| {
+            let ids: Vec<ObjectId> = (0..count).map(|_| update.add(Dictionary::new())).collect();
+            for (i, id) in ids.iter().enumerate() {
+                let mut field = Dictionary::new().with("T", PdfString::literal(name));
+                if i > 0 {
+                    field.set("Parent", ids[i - 1]);
+                }
+                if let Some(next) = ids.get(i + 1) {
+                    field.set("Kids", Object::Array(vec![(*next).into()]));
+                }
+                update.set(*id, field).unwrap();
+            }
+            let form_id = document.catalog().get_reference("AcroForm").unwrap();
+            let mut form = document.file().get_dictionary(form_id).unwrap();
+            form.set("Fields", Object::Array(vec![ids[0].into()]));
+            update.set(form_id, form).unwrap();
+        })
+    };
+    let fields = |bytes: &[u8]| Document::open(bytes).unwrap().form_fields().map(|fields| fields.len());
+    assert_eq!(fields(&nested(1000, "name")).unwrap(), 1000);
+    let error = fields(&nested(5000, "a name with twenty-four")).unwrap_err();
+    assert_eq!(error.kind, telchar_syntax::ErrorKind::LimitExceeded);
+}
+
+/// An empty value is like none, for example after a signature was cleared.
+#[test]
+fn signing_a_field_with_an_empty_value() {
+    let bytes = with_form(None);
+    let cleared = change_object(&bytes, field(&bytes, "author"), |d| d.set("V", ObjectId::new(9999, 0).unwrap()));
+    let signed = sign(&cleared, "p256", options().field("author"));
+    assert!(verify(&signed)[0].is_trusted());
+}
+
+/// Many fields with the same signature are checked in the time for one.
+#[test]
+fn fields_that_share_a_signature() {
+    let signed = sign(&with_form(None), "p256", options().field("author"));
+    let shared = update(&signed, |document, update| {
+        let value = document.file().get_dictionary(field(&signed, "author")).unwrap().get_reference("V").unwrap();
+        let form_id = document.catalog().get_reference("AcroForm").unwrap();
+        let mut form = document.file().get_dictionary(form_id).unwrap();
+        let mut fields = form.get_array("Fields").unwrap().to_vec();
+        for i in 0..3000 {
+            let name = PdfString::literal(format!("s{i}").into_bytes());
+            let field = Dictionary::new().with("FT", Object::name("Sig")).with("T", name).with("V", value);
+            fields.push(update.add(field).into());
+        }
+        form.set("Fields", Object::Array(fields));
+        update.set(form_id, form).unwrap();
+    });
+    let start = std::time::Instant::now();
+    let reports = verify(&shared);
+    // It took nearly a minute.
+    assert!(start.elapsed().as_secs() < 15, "{:?}", start.elapsed());
+    let valid: Vec<&str> = reports.iter().filter(|r| r.is_valid()).map(|r| r.signature.field.as_str()).collect();
+    assert_eq!((reports.len(), valid), (3001, vec!["author"]));
+}

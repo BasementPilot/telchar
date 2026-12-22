@@ -245,6 +245,14 @@ impl Dictionary {
         }
     }
 
+    /// Like [`Dictionary::insert`], for a key that is known to be new. It does
+    /// not search the other entries, of which there can be many.
+    pub(crate) fn append(&mut self, key: Name, value: Object) {
+        if value != Object::Null {
+            self.entries.push((key, value));
+        }
+    }
+
     /// Builder-style [`Dictionary::insert`] with a static key.
     #[must_use]
     pub fn with(mut self, key: &'static str, value: impl Into<Object>) -> Self {
@@ -273,6 +281,12 @@ impl Dictionary {
     pub fn remove(&mut self, key: &[u8]) -> Option<Object> {
         let pos = self.entries.iter().position(|(k, _)| k.as_bytes() == key)?;
         Some(self.entries.remove(pos).1)
+    }
+
+    /// Removes all entries whose value is null, which are the same as missing
+    /// ones (7.3.7).
+    pub fn remove_null(&mut self) {
+        self.entries.retain(|(_, value)| *value != Object::Null);
     }
 
     /// Whether `key` is present.

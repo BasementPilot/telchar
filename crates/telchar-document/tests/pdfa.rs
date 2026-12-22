@@ -1033,3 +1033,62 @@ fn numbers_and_colourants() {
     let many = inks(33);
     assert!(many.iter().any(|m| m.contains("more than 32 colourants")), "{many:?}");
 }
+
+#[test]
+fn inline_images_use_the_resources_around_them() {
+    // C is an RGB space on the page, and a CMYK space in the form.
+    let form = "/BBox[0 0 9 9]/Resources<<>>>>\nstream\n0 0 9 9 re f";
+    let image = "/BBox[0 0 9 9]/Resources<</ColorSpace<</C/DeviceCMYK>>>>>>\nstream\nBI /W 1 /H 1 /BPC 8 /CS /C /F /AHx ID 00000000> EI";
+    for number in [3, 4] {
+        uses(number, "/X Do", &[(form, image)], "DeviceCMYK");
+    }
+}
+
+#[test]
+fn collections_with_known_characters() {
+    for (ordering, is_known) in [("Japan1", true), ("Korea1", true), ("KR", true), ("Identity", false)] {
+        let messages = composite(PdfaLevel::A3u, |_, _, font, cid_font| {
+            font.remove(b"ToUnicode");
+            let info = format!("<</Registry(Adobe)/Ordering({ordering})/Supplement 0>>");
+            cid_font.set("CIDSystemInfo", parse_object(info.as_bytes()).unwrap());
+        });
+        assert_eq!(messages.iter().any(|m| m.contains("ToUnicode")), !is_known, "{ordering}: {messages:?}");
+    }
+}
+
+/// A name other than `Identity` does not say which glyphs the CIDs stand for.
+#[test]
+fn unknown_glyph_maps() {
+    for level in [PdfaLevel::A3b, PdfaLevel::A4] {
+        let messages = composite(level, |_, _, _, font| font.set("CIDToGIDMap", Object::name("Other")));
+        assert!(messages.iter().any(|m| m.contains("CIDToGIDMap")), "{messages:?}");
+    }
+}
+
+/// Type 3 fonts need a procedure for every code that is shown.
+#[test]
+fn type3_fonts_without_a_procedure() {
+    let resources = "/Font<</F<</Type/Font/Subtype/Type3/FontBBox[0 0 9 9]/FontMatrix[.1 0 0 .1 0 0]/Resources<<>>\
+                     /Encoding<</Differences[65/A/B]>>/CharProcs<</A 15 0 R>>/FirstChar 65/LastChar 66/Widths[9 9]>>>>\
+                     /XObject<<";
+    for level in [PdfaLevel::A3b, PdfaLevel::A4f] {
+        let shown = |text: &str| {
+            let data = format!("<<>>\nstream\nBT /F 12 Tf ({text}) Tj ET");
+            let procedure = "<<>>\nstream\n9 0 d0 0 0 5 5 re f";
+            let contents = ("/Contents 6 0 R", "/Contents 14 0 R");
+            check(level, &[contents, ("/XObject<<", resources), ("", &data), ("", procedure)])
+        };
+        assert_eq!(shown("A"), Vec::<String>::new());
+        for text in ["AB", "AC"] {
+            let messages = shown(text);
+            assert!(messages.len() == 1 && messages[0].contains("1 codes shown"), "{messages:?}");
+        }
+    }
+}
+
+#[test]
+fn first_and_last_codes_at_the_limits() {
+    let limits = format!("/FirstChar -1/LastChar {}", i64::MAX);
+    let messages = text(PdfaLevel::A3b, "(A) Tj", "/FirstChar 65/LastChar 65", &limits);
+    assert!(messages.iter().any(|m| m.contains("FirstChar, LastChar")), "{messages:?}");
+}

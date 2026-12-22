@@ -2,11 +2,11 @@
 //! numbers on the pages of an existing file.
 
 use crate::{Access, Failure, page_list, write_new};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::process::ExitCode;
 use telchar::document::{
     Artifact, ArtifactSubtype, ArtifactType, DocumentEditor, Edge, ExtGState, FontId, FormBuilder, ImageSource, Matrix,
-    Rect, ResourceKind, StampOptions, SvgImage,
+    Rect, ResourceKind, StampOptions, SvgImage, TransparencyGroup,
 };
 use telchar::syntax::ObjectId;
 
@@ -139,6 +139,8 @@ fn items(args: &[String]) -> Result<Call, Failure> {
     let mut once = BTreeMap::new();
     let mut items = Vec::new();
     let mut current = Item::new();
+    // The last setting that nothing has used yet.
+    let mut unused = None;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let arg = arg.as_str();
@@ -146,6 +148,11 @@ fn items(args: &[String]) -> Result<Call, Failure> {
             files.push(arg.to_owned());
             continue;
         }
+        unused = match arg {
+            "--text" | "--picture" => None,
+            "--output" | "--password" | "--key" => unused,
+            _ => Some(arg),
+        };
         if arg == "--below" {
             current.below = true;
             continue;
@@ -195,6 +202,9 @@ fn items(args: &[String]) -> Result<Call, Failure> {
         }
     }
     let [path] = &files[..] else { return Err("name one file to stamp".into()) };
+    if let Some(setting) = unused.filter(|_| !items.is_empty()) {
+        return Err(format!("{setting} has no effect here; settings come before the --text or --picture").into());
+    }
     for item in &items {
         if item.size <= 0.0 || item.width.is_some_and(|w| w <= 0.0) || item.margin < 0.0 {
             return Err("--size and --width need positive numbers, --margin one that is not negative".into());
@@ -213,10 +223,19 @@ fn items(args: &[String]) -> Result<Call, Failure> {
 fn text_on(item: &Item, text: &str, page: usize, pages: usize, labels: Option<&[String]>, count: u64) -> String {
     let number = format!("{:0width$}", item.start.saturating_add(count), width = item.digits);
     let label = labels.and_then(|l| l.get(page)).cloned().unwrap_or_else(|| (page + 1).to_string());
-    text.replace("{page}", &(page + 1).to_string())
-        .replace("{pages}", &pages.to_string())
-        .replace("{label}", &label)
-        .replace("{number}", &number)
+    let values =
+        [("{page}", (page + 1).to_string()), ("{pages}", pages.to_string()), ("{label}", label), ("{number}", number)];
+    // Labels come from the file, and can look like placeholders.
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some(at) = rest.find('{') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let (value, length) =
+            values.iter().find(|(name, _)| rest.starts_with(name)).map_or(("{", 1), |(n, v)| (v.as_str(), n.len()));
+        out.push_str(value);
+        rest = &rest[length..];
+    }
+    out + rest
 }
 
 /// Fonts and pictures, each read once.
@@ -230,6 +249,11 @@ struct Loaded {
 
 fn read(path: &str) -> Result<Vec<u8>, Failure> {
     std::fs::read(path).map_err(|e| format!("cannot read {path}: {e}").into())
+}
+
+fn is_svg(path: &str) -> bool {
+    let extension = std::path::Path::new(path).extension();
+    extension.is_some_and(|e| e.eq_ignore_ascii_case("svg") || e.eq_ignore_ascii_case("svgz"))
 }
 
 impl Loaded {
@@ -247,10 +271,7 @@ impl Loaded {
             return Ok(*picture);
         }
         let data = read(path)?;
-        let is_svg = std::path::Path::new(path)
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("svg") || e.eq_ignore_ascii_case("svgz"));
-        let picture = if is_svg {
+        let picture = if is_svg(path) {
             let image = SvgImage::parse(&data)?;
             if image.has_text() {
                 return Err(format!("{path} has text; give it as a text or convert the text to paths").into());
@@ -331,7 +352,15 @@ fn form(
             form.draw_shaped_text(editor.builder(), font, item.size, corner.0, corner.1, &shaped)?;
         }
         None => {
-            let (picture, _, _) = loaded.picture(editor, item.picture.as_deref().unwrap_or_default())?;
+            let path = item.picture.as_deref().unwrap_or_default();
+            let (mut picture, _, _) = loaded.picture(editor, path)?;
+            if item.opacity < 1.0 && is_svg(path) {
+                // The opacity is for all shapes together, which can overlap
+                // and have their own (11.6.6).
+                let mut group = FormBuilder::new(Rect::from_size(1.0, 1.0));
+                group.set_group(TransparencyGroup::default()).draw_image(picture, 0.0, 0.0, 1.0, 1.0);
+                picture = editor.builder().add_form(group)?;
+            }
             form.draw_image(picture, corner.0, corner.1, size.0, size.1);
         }
     }
@@ -367,6 +396,12 @@ pub(crate) fn run(args: &[String]) -> Result<ExitCode, Failure> {
         }
         // Forms that are the same on pages of the same size.
         let mut same: BTreeMap<(u64, u64), ObjectId> = BTreeMap::new();
+        // A page that is there twice, as in 1-5,3, gets one stamp.
+        let mut seen = BTreeSet::new();
+        let pages: Vec<usize> = pages.iter().copied().filter(|page| seen.insert(*page)).collect();
+        if item.start.checked_add(pages.len() as u64).is_none() {
+            return Err("--start is too large".into());
+        }
         for (counted, &page) in pages.iter().enumerate() {
             let size = editor.page_size(page)?;
             let id = match &item.text {
@@ -419,6 +454,9 @@ mod tests {
         let shown = text_on(&item, "{label} ({page}/{pages}) ABC{number}", 1, 3, Some(&labels), 1);
         assert_eq!(shown, "ii (2/3) ABC000042");
         assert_eq!(text_on(&item, "{label}", 1, 3, None, 0), "2");
+        // Only the text of the command line has placeholders.
+        let labels = ["{number}{".to_owned()];
+        assert_eq!(text_on(&item, "{{label}} {x}{", 0, 1, Some(&labels), 0), "{{number}{} {x}{");
     }
 
     #[test]

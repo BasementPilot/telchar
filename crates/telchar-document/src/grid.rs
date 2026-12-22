@@ -73,7 +73,7 @@ impl Frame {
         let smaller;
         let (columns, rows) = (picture.width as f64, picture.height as f64);
         let picture = if step > 1 {
-            smaller = picture.averaged([0, 0, picture.width, picture.height], step);
+            smaller = picture.averaged([0, 0, picture.width, picture.height], step, false);
             &smaller
         } else {
             picture
@@ -207,13 +207,15 @@ impl Grid {
         let columns = |at: &usize| self.pixels.iter().skip(*at).step_by(self.width).any(seen);
         let left = (0..self.width).find(columns)?;
         let right = (0..self.width).rev().find(columns)? + 1;
-        let step = ((self.softness / 5.0).floor() as usize).max(1);
+        // A flood is as soft as can be, but it has edges.
+        let is_flood = self.softness > self.width.max(self.height) as f64;
+        let step = if is_flood { 1 } else { ((self.softness / 5.0).floor() as usize).max(1) };
         // An edge of one pixel, so that programs that smooth pictures do not
         // repeat the last one.
         let (left, top) = (left.saturating_sub(step), top.saturating_sub(step));
         let (right, bottom) = ((right + step).min(self.width), (bottom + step).min(self.height));
         let (width, height) = ((right - left).div_ceil(step), (bottom - top).div_ceil(step));
-        let grid = self.averaged([left, top, right, bottom], step);
+        let grid = self.averaged([left, top, right, bottom], step, true);
         let place = Frame {
             left: frame.left + left as f64 / frame.scale,
             top: frame.top + top as f64 / frame.scale,
@@ -225,20 +227,24 @@ impl Grid {
     }
 
     /// Squares of pixels of a part as one. At the right and at the bottom,
-    /// they can have fewer pixels, and what is missing is transparent.
-    fn averaged(&self, [left, top, right, bottom]: [usize; 4], step: usize) -> Self {
+    /// they can have fewer pixels; what is missing is transparent if
+    /// `is_wide`, and does not count otherwise.
+    fn averaged(&self, [left, top, right, bottom]: [usize; 4], step: usize, is_wide: bool) -> Self {
         let (width, height) = ((right - left).div_ceil(step), (bottom - top).div_ceil(step));
         let mut pixels = Vec::with_capacity(width * height);
         for row in 0..height {
             for column in 0..width {
                 let mut sum = [0.0; 4];
+                let mut count = 0;
                 for y in (top + row * step)..(top + (row + 1) * step).min(self.height) {
                     for x in (left + column * step)..(left + (column + 1) * step).min(self.width) {
+                        count += 1;
                         let pixel = self.pixels[y * self.width + x];
                         sum.iter_mut().zip(pixel).for_each(|(sum, value)| *sum += value);
                     }
                 }
-                pixels.push(sum.map(|value| value / (step * step) as f32));
+                let count = if is_wide { step * step } else { count };
+                pixels.push(sum.map(|value| value / count as f32));
             }
         }
         Self { width, height, pixels, softness: 0.0 }
@@ -327,7 +333,10 @@ struct Pass {
 impl Pass {
     fn new(deviation: f64, length: usize) -> Self {
         let mut out = Self { weights: Vec::new(), averages: [(0, 0); 3], copy: vec![[0.0; 4]; length] };
-        if deviation < 4.0 {
+        if deviation < 0.01 {
+            // Nothing that can be seen, and its square can be 0.
+            out.weights = vec![1.0];
+        } else if deviation < 4.0 {
             let count = (deviation * 3.5).ceil() as usize + 1;
             let weight = |i: usize| (-((i * i) as f64) / (2.0 * deviation * deviation)).exp();
             let sum: f64 = (0..count).map(|i| if i == 0 { 1.0 } else { 2.0 * weight(i) }).sum();
@@ -365,7 +374,7 @@ impl Pass {
                     sum.iter_mut().zip(pixel).for_each(|(sum, value)| *sum += sign * f64::from(*value));
                 }
             };
-            for at in 0..after {
+            for at in 0..after.min(self.copy.len()) {
                 change(&mut sum, self.copy.get(at), 1.0);
             }
             for (i, pixel) in row.iter_mut().enumerate() {
@@ -442,5 +451,32 @@ mod tests {
         let (reduced, place) = soft.reduced(frame).unwrap();
         assert_eq!((place.scale, reduced.width < 52), (0.5, true));
         assert!(frame.empty().write(frame, None, true, &mut doc).unwrap().is_none());
+    }
+
+    #[test]
+    fn tiny_blurs_change_nothing() {
+        for deviation in [1e-200, 1e-170, 1e-5] {
+            let mut grid = point(9);
+            grid.blur(deviation, deviation);
+            assert_eq!(grid.pixels, point(9).pixels, "{deviation}");
+        }
+    }
+
+    #[test]
+    fn enormous_blurs_end() {
+        // The time is that of the picture, not of the blur.
+        let mut grid = point(1000);
+        grid.blur(1e12, 1e12);
+        assert!(grid.pixels.iter().all(|pixel| pixel[3] < 1e-6));
+    }
+
+    #[test]
+    fn small_pictures_keep_their_edges() {
+        // Two pixels become one, but the last row and column have only one.
+        let picture = Grid { width: 101, height: 101, pixels: vec![[1.0; 4]; 101 * 101], softness: 0.0 };
+        let frame = Frame::new(Rect::from_size(50.0, 50.0), 1.0);
+        frame.draw(&picture, &Matrix::scale(50.0, 50.0), &mut |at, pixel| {
+            assert!(pixel[3] > 0.99, "{at}: {pixel:?}");
+        });
     }
 }

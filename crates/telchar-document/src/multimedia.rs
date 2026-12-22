@@ -10,12 +10,17 @@ use crate::names::NameTree;
 use crate::navigation::read_tree;
 use crate::reader::{Document, PageInfo};
 use crate::structure::err;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, Result, Stream, read_text_string};
 
 /// How many renditions and clips are followed, so that damaged files do not
 /// take forever.
 pub(crate) const MAX_RENDITIONS: usize = 10_000;
+
+/// How many views, files and media the annotations of a page can list
+/// together: many annotations can share the same long lists.
+const MAX_LISTED: usize = 100_000;
 
 /// One of the media that a rendition can play.
 #[derive(Debug, Clone, PartialEq)]
@@ -109,6 +114,21 @@ pub struct MultimediaInfo {
 /// which are deprecated.
 pub(crate) const SUBTYPES: [&str; 3] = ["Screen", "3D", "RichMedia"];
 
+fn too_many() -> telchar_syntax::Error {
+    err("the annotations of the page have too many views, files and media")
+}
+
+/// A 3D stream that annotations can share.
+pub(crate) struct SharedArtwork {
+    pub(crate) dict: Dictionary,
+    pub(crate) views: Vec<ViewInfo>,
+    /// Why the views cannot be read.
+    problem: Option<String>,
+}
+
+/// The 3D streams that were read already.
+pub(crate) type KnownArtworks = BTreeMap<ObjectId, Rc<SharedArtwork>>;
+
 impl Document<'_> {
     /// The annotations of a page that play media or show 3D artwork: screen,
     /// 3D and rich media annotations. Sound and movie annotations are
@@ -116,6 +136,8 @@ impl Document<'_> {
     pub fn multimedia(&self, page: &PageInfo) -> Result<Vec<MultimediaInfo>> {
         let file = self.file();
         let mut actions = None;
+        let mut artworks = KnownArtworks::new();
+        let mut listed = 0;
         let mut out = Vec::new();
         for object in annotation_list(file, page)? {
             let Object::Dictionary(dict) = file.resolve(&object)? else { continue };
@@ -123,17 +145,18 @@ impl Document<'_> {
             let id = object.as_reference();
             let kind = if *subtype == "Screen" {
                 if actions.is_none() {
-                    actions = Some(self.actions()?);
+                    let mut by_annotation: BTreeMap<_, Vec<_>> = BTreeMap::new();
+                    for action in self.actions()?.into_iter().filter(|a| a.kind == "Rendition") {
+                        by_annotation.entry(action.dict.get_reference("AN")).or_default().push(action);
+                    }
+                    actions = Some(by_annotation);
                 }
                 let mut media = Vec::new();
                 // Many actions can play the same rendition.
                 let mut played = BTreeSet::new();
-                for action in actions.iter().flatten().filter(|a| a.kind == "Rendition") {
-                    let rendition = action.dict.get_reference("R");
-                    if id.is_some()
-                        && action.dict.get_reference("AN") == id
-                        && rendition.is_none_or(|rendition| played.insert(rendition))
-                    {
+                let own = id.and_then(|_| actions.as_ref()?.get(&id));
+                for action in own.into_iter().flatten() {
+                    if action.dict.get_reference("R").is_none_or(|rendition| played.insert(rendition)) {
                         for new in self.media_of(action.dict.get("R").unwrap_or(&Object::Null))? {
                             if !media.contains(&new) {
                                 media.push(new);
@@ -141,15 +164,28 @@ impl Document<'_> {
                         }
                     }
                 }
+                listed += media.len();
                 MultimediaKind::Screen(media)
             } else if *subtype == "3D" {
-                let Some(artwork) = self.artwork_info(&dict)? else { continue };
+                let Some((id, artwork)) = self.shared_artwork(&dict, &mut artworks)? else { continue };
+                listed += artwork.views.len();
+                if listed > MAX_LISTED {
+                    return Err(too_many());
+                }
+                let artwork = self.artwork_info(&dict, id, &artwork)?;
                 MultimediaKind::Artwork(artwork)
             } else if *subtype == "RichMedia" {
-                self.rich_media_info(&dict)?
+                let kind = self.rich_media_info(&dict)?;
+                if let MultimediaKind::RichMedia { assets, views, .. } = &kind {
+                    listed += assets.len() + views.len();
+                }
+                kind
             } else {
                 continue;
             };
+            if listed > MAX_LISTED {
+                return Err(too_many());
+            }
             out.push(MultimediaInfo {
                 annotation: id.map(|object| AnnotationId { object, existing: true }),
                 rect: Rect::from_object(&file.resolve(dict.get("Rect").unwrap_or(&Object::Null))?)?,
@@ -236,19 +272,43 @@ impl Document<'_> {
     /// The stream of the artwork of a 3D annotation (`3DD`, Table 309), also
     /// if it is shared.
     pub(crate) fn artwork_stream(&self, annotation: &Dictionary) -> Result<Option<(ObjectId, Stream)>> {
-        let Some(mut id) = annotation.get_reference("3DD") else {
+        match self.artwork_id(annotation, &KnownArtworks::new())? {
+            Some(id) => self.stream_object(id),
+            None => Ok(None),
+        }
+    }
+
+    fn artwork_id(&self, annotation: &Dictionary, known: &KnownArtworks) -> Result<Option<ObjectId>> {
+        let Some(id) = annotation.get_reference("3DD") else {
             // A 3D reference dictionary can be direct.
             let reference = self.resolved_dictionary(annotation, "3DD")?;
-            return match reference.and_then(|d| d.get_reference("3DD")) {
-                Some(id) => self.stream_object(id),
-                None => Ok(None),
-            };
+            return Ok(reference.and_then(|d| d.get_reference("3DD")));
         };
-        if let Some(IndirectBody::Object(Object::Dictionary(reference))) = self.file().get(id)? {
-            let Some(inner) = reference.get_reference("3DD") else { return Ok(None) };
-            id = inner;
+        if known.contains_key(&id) || self.file().stream_dictionary(id)?.is_some() {
+            return Ok(Some(id));
         }
-        self.stream_object(id)
+        Ok(self.resolved_dictionary(annotation, "3DD")?.and_then(|d| d.get_reference("3DD")))
+    }
+
+    /// The 3D stream of an annotation without its data. Each stream is read
+    /// once, because many annotations can show it.
+    pub(crate) fn shared_artwork(
+        &self,
+        annotation: &Dictionary,
+        known: &mut KnownArtworks,
+    ) -> Result<Option<(ObjectId, Rc<SharedArtwork>)>> {
+        let Some(id) = self.artwork_id(annotation, known)? else { return Ok(None) };
+        if let Some(artwork) = known.get(&id) {
+            return Ok(Some((id, Rc::clone(artwork))));
+        }
+        let Some(dict) = self.file().stream_dictionary(id)? else { return Ok(None) };
+        let (views, problem) = match self.view_list(&dict, "VA") {
+            Ok(views) => (views, None),
+            Err(e) => (Vec::new(), Some(e.message)),
+        };
+        let artwork = Rc::new(SharedArtwork { dict, views, problem });
+        known.insert(id, Rc::clone(&artwork));
+        Ok(Some((id, artwork)))
     }
 
     fn stream_object(&self, id: ObjectId) -> Result<Option<(ObjectId, Stream)>> {
@@ -258,16 +318,18 @@ impl Document<'_> {
         })
     }
 
-    fn artwork_info(&self, annotation: &Dictionary) -> Result<Option<ArtworkInfo>> {
-        let Some((id, stream)) = self.artwork_stream(annotation)? else { return Ok(None) };
-        let views = self.view_list(&stream.dict, "VA")?;
-        let own = annotation.get("3DV").map(|v| self.view_index(v, &views)).transpose()?.flatten();
+    fn artwork_info(&self, annotation: &Dictionary, id: ObjectId, artwork: &SharedArtwork) -> Result<ArtworkInfo> {
+        let SharedArtwork { dict, views, problem } = artwork;
+        if let Some(problem) = problem {
+            return Err(err(problem.clone()));
+        }
+        let own = annotation.get("3DV").map(|v| self.view_index(v, views)).transpose()?.flatten();
         let first_view = match own {
             Some(index) => Some(index),
-            None => stream.dict.get("DV").map(|v| self.view_index(v, &views)).transpose()?.flatten(),
+            None => dict.get("DV").map(|v| self.view_index(v, views)).transpose()?.flatten(),
         };
-        let format = stream.dict.get_name("Subtype").map(|n| String::from_utf8_lossy(n.as_bytes()).into_owned());
-        Ok(Some(ArtworkInfo { stream: id, format: format.unwrap_or_default(), views, first_view }))
+        let format = dict.get_name("Subtype").map(|n| String::from_utf8_lossy(n.as_bytes()).into_owned());
+        Ok(ArtworkInfo { stream: id, format: format.unwrap_or_default(), views: views.clone(), first_view })
     }
 
     /// The file with 3D artwork, as it is in the document.

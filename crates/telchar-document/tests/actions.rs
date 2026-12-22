@@ -708,3 +708,39 @@ fn diagnostics_of_presentation() {
         assert!(found.len() == 1 && found[0].starts_with("12.4.3"), "{wrong}: {found:?}");
     }
 }
+
+/// Many annotations that share one long sequence of actions.
+#[test]
+fn shared_sequences_have_a_limit() {
+    let bytes = raw(|file, _, _, page| {
+        let mut next = None;
+        for _ in 0..3000 {
+            let mut action = Dictionary::new().with("S", Object::name("URI")).with("URI", PdfString::literal(*b"a"));
+            if let Some(next) = next {
+                action.set("Next", Object::Reference(next));
+            }
+            next = Some(file.add(action));
+        }
+        let link = Dictionary::new()
+            .with("Subtype", Object::name("Link"))
+            .with("Rect", object("[0 0 1 1]"))
+            .with("A", Object::Reference(next.unwrap()));
+        page.set("Annots", Object::Array(vec![link.into(); 200]));
+    });
+    let doc = Document::open(&bytes).unwrap();
+    assert_eq!(doc.actions().unwrap_err().kind, telchar_syntax::ErrorKind::LimitExceeded);
+    assert_eq!(problems(&bytes).iter().filter(|p| p.contains("too many actions")).count(), 1);
+}
+
+/// Catalogues can have more actions than any fixed limit.
+#[test]
+fn documents_with_many_actions() {
+    let bytes = raw(|file, _, _, page| {
+        let action = "<</S/Named/N/Print/Next[<</S/Named/N/Print>><</S/Named/N/Print>><</S/Named/N/Print>>]>>";
+        let link = format!("<</Subtype/Link/Rect[0 0 1 1]/A{action}>>");
+        let link = object(&link);
+        page.set("Annots", Object::Array((0..51_000).map(|_| file.add(link.clone()).into()).collect()));
+    });
+    let doc = Document::open(&bytes).unwrap();
+    assert_eq!(doc.actions().unwrap().len(), 204_000);
+}

@@ -260,6 +260,7 @@ fn decode_text(
             let (x, y) = if params.transposed { (t, s) } else { (s, t) };
             let x = if params.right { x - width + 1 } else { x };
             let y = if params.bottom { y - height + 1 } else { y };
+            budget.draws(&symbol)?;
             out.draw(&symbol, x, y, params.operator);
             if !before {
                 s += advance;

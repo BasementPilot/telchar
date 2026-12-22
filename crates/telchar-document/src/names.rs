@@ -130,7 +130,12 @@ impl DocumentBuilder {
         page.check_template()?;
         let index = self.template_count();
         insert(&mut self.names.templates, name, index)?;
-        self.finish_template(page)
+        let finished = self.finish_template(page);
+        if finished.is_err() {
+            // Otherwise the next template would have this name, too.
+            self.names.templates.retain(|_, template| *template != index);
+        }
+        finished
     }
 
     /// Gives an appearance stream a name (`AP`, 7.7.4), for example for a

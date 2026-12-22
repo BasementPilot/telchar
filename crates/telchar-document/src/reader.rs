@@ -59,7 +59,7 @@ pub struct LinkEntry {
 /// Upper bound on outline items, guarding against malicious files.
 const MAX_OUTLINE_ITEMS: usize = 1_000_000;
 /// Maximum outline nesting depth (the reader recurses per level).
-const MAX_OUTLINE_DEPTH: usize = 256;
+pub(crate) const MAX_OUTLINE_DEPTH: usize = 256;
 
 /// A PDF document opened for reading. It keeps fonts that were read for
 /// drawing, so programs should open a file once for all of its pages.
@@ -123,6 +123,13 @@ struct Inherited {
     crop_box: Option<Object>,
     rotate: Option<Object>,
     resources: Option<Object>,
+}
+
+/// The object that the value of an entry refers to. If it is missing, the entry
+/// is like none (7.3.7, 7.3.10).
+pub(crate) fn existing(file: &PdfFile<'_>, value: Option<&Object>) -> Option<ObjectId> {
+    let id = value?.as_reference()?;
+    (!matches!(file.get(id), Ok(None))).then_some(id)
 }
 
 impl<'a> Document<'a> {
@@ -206,6 +213,13 @@ impl<'a> Document<'a> {
         self.file.resolve(o)
     }
 
+    fn is_null(&self, value: &Object) -> bool {
+        match value {
+            Object::Reference(_) => matches!(self.resolve(value), Ok(Object::Null)),
+            _ => *value == Object::Null,
+        }
+    }
+
     /// All pages in document order.
     ///
     /// The traversal is iterative and detects page tree cycles and nodes that
@@ -228,6 +242,7 @@ impl<'a> Document<'a> {
                 ));
             }
             let dict = self.file.get_dictionary(id)?;
+            let is_page = dict.has_type("Page");
             let mut inherited = inherited;
             for (key, slot) in [
                 ("MediaBox", &mut inherited.media_box),
@@ -235,8 +250,12 @@ impl<'a> Document<'a> {
                 ("Rotate", &mut inherited.rotate),
                 ("Resources", &mut inherited.resources),
             ] {
-                if let Some(v) = dict.get(key) {
-                    *slot = Some(v.clone());
+                let Some(value) = dict.get(key) else { continue };
+                // Reading an object twice for each page takes time.
+                match self.resolve(value) {
+                    Ok(Object::Null) => {}
+                    Ok(value) if is_page => *slot = Some(value),
+                    _ => *slot = Some(value.clone()),
                 }
             }
             let actual_parent = dict.get_reference("Parent");
@@ -254,7 +273,8 @@ impl<'a> Document<'a> {
                             return Err(Error::new(ErrorKind::InvalidDocument, format!("node {id} has no Kids array")));
                         }
                     };
-                    for kid in kids.iter().rev() {
+                    // Some programs delete a page, but not the reference to it.
+                    for kid in kids.iter().rev().filter(|kid| **kid != Object::Null) {
                         let Object::Reference(kid_id) = kid else {
                             return Err(Error::new(
                                 ErrorKind::InvalidDocument,
@@ -305,7 +325,7 @@ impl<'a> Document<'a> {
     /// A page that is not in the page tree, so that it inherits nothing.
     pub(crate) fn standalone_page(&self, id: ObjectId) -> Result<PageInfo> {
         let dict = self.file.get_dictionary(id)?;
-        let get = |key| dict.get(key).cloned();
+        let get = |key| dict.get(key).filter(|v| !self.is_null(v)).cloned();
         let own = Inherited {
             media_box: get("MediaBox"),
             crop_box: get("CropBox"),
@@ -318,11 +338,11 @@ impl<'a> Document<'a> {
     /// The streams making up a page's `Contents`, in order.
     pub fn content_streams(&self, page: &PageInfo) -> Result<Vec<telchar_syntax::Stream>> {
         let refs: Vec<ObjectId> = match page.dict.get("Contents") {
-            None => return Ok(Vec::new()),
+            None | Some(Object::Null) => return Ok(Vec::new()),
             Some(Object::Reference(r)) => match self.file.get(*r)? {
                 Some(IndirectBody::Stream(s)) => return Ok(vec![s]),
                 Some(IndirectBody::Object(Object::Array(items))) => refs_of(&items)?,
-                None => return Ok(Vec::new()),
+                None | Some(IndirectBody::Object(Object::Null)) => return Ok(Vec::new()),
                 Some(IndirectBody::Object(_)) => {
                     return Err(Error::new(ErrorKind::InvalidDocument, "Contents shall be a stream or an array"));
                 }
@@ -334,7 +354,7 @@ impl<'a> Document<'a> {
         for r in refs {
             match self.file.get(r)? {
                 Some(IndirectBody::Stream(s)) => out.push(s),
-                None => {}
+                None | Some(IndirectBody::Object(Object::Null)) => {}
                 Some(_) => {
                     return Err(Error::new(
                         ErrorKind::InvalidDocument,
@@ -438,7 +458,7 @@ impl<'a> Document<'a> {
             let count = d.get_integer("Count");
             if !children.is_empty() {
                 let visible: i64 = children.iter().map(|c| 1 + visible_count(c)).sum();
-                if count.map(i64::abs) != Some(visible) {
+                if count.map(i64::unsigned_abs) != u64::try_from(visible).ok() {
                     return Err(outline_error(format!(
                         "Count of outline item {id} should be ±{visible}, found {count:?}"
                     )));
@@ -551,6 +571,12 @@ impl<'a> Document<'a> {
                     {
                         push("7.7.3.3", format!("page {} has an empty Contents array", page.id));
                     }
+                    if let Some(Object::Array(a)) = page.dict.get("Contents")
+                        && a.contains(&Object::Null)
+                    {
+                        let message = format!("page {}: Contents array elements shall be indirect streams", page.id);
+                        push("7.7.3.3", message);
+                    }
                     match self.page_content(page) {
                         Ok(data) => match parse_content(&data).and_then(|ops| check_nesting(&ops).map(|()| ops)) {
                             Ok(ops) => {
@@ -590,7 +616,7 @@ impl<'a> Document<'a> {
         let mut parent = page.get_reference("Parent");
         let mut has = page.contains_key("Resources");
         while let Some(id) = parent.filter(|id| !has && seen.insert(*id)) {
-            let Ok(node) = self.file.get_dictionary(id) else { break };
+            let Ok(node) = self.file.get_node(id) else { break };
             has = node.contains_key("Resources");
             parent = node.get_reference("Parent");
         }
@@ -609,9 +635,14 @@ impl<'a> Document<'a> {
                 counts.insert(id, 1);
                 continue;
             }
-            let kids: Vec<ObjectId> =
-                dict.get_array("Kids").unwrap_or_default().iter().filter_map(Object::as_reference).collect();
+            let kids = dict.get("Kids").and_then(|kids| self.file.resolve(kids).ok());
+            let kids = kids.as_ref().and_then(Object::as_array).unwrap_or_default();
+            let has_missing = kids.contains(&Object::Null);
+            let kids: Vec<ObjectId> = kids.iter().filter_map(Object::as_reference).collect();
             if expanded {
+                if has_missing {
+                    push("7.7.3.2", format!("Kids of {id} refers to pages that do not exist (Table 30)"));
+                }
                 if kids.is_empty() {
                     push("7.7.3.2", format!("Kids of {id} shall have at least one element (Table 30)"));
                 }
@@ -639,9 +670,12 @@ fn outline_error(m: String) -> Error {
     Error::new(ErrorKind::InvalidDocument, m)
 }
 
+/// The parts of `Contents`. A null has the meaning of a reference to an object
+/// that does not exist (7.3.10), which damaged files have.
 fn refs_of(items: &[Object]) -> Result<Vec<ObjectId>> {
     items
         .iter()
+        .filter(|o| **o != Object::Null)
         .map(|o| {
             o.as_reference().ok_or_else(|| {
                 Error::new(ErrorKind::InvalidDocument, "Contents array elements shall be indirect streams")

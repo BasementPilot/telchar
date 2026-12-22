@@ -39,6 +39,13 @@ impl ColorFunction {
         Ok(out)
     }
 
+    /// As [`eval`](Self::eval), but where a calculator program is undefined,
+    /// its value very close to there.
+    pub fn eval_near(&self, inputs: &[f64]) -> Result<Vec<f64>> {
+        let values = self.0.iter().map(|function| function.eval_near(inputs));
+        Ok(values.collect::<Result<Vec<_>>>()?.concat())
+    }
+
     /// The domain of the first function.
     #[must_use]
     pub fn domain(&self) -> Vec<[f64; 2]> {
@@ -574,7 +581,7 @@ fn write_patches(w: &mut MeshWriter, patches: &[Patch], points: usize) -> Result
 impl ContentBuilder {
     /// `sh`: paints a shading resource over the current clipping area (8.7.4.2).
     pub fn shade(&mut self, shading: &Name) -> &mut Self {
-        if self.color_op() {
+        if self.color_op() && self.page_op("sh") {
             self.name(shading);
             self.raw(b" sh\n");
         }

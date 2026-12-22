@@ -415,17 +415,25 @@ impl Drawing<'_> {
         const SIZE: f64 = 7.0;
         let end = text.find(|c: char| !c.is_alphanumeric() && c != ' ').unwrap_or(text.len());
         let (name, rest) = text.split_at(end);
-        let name_width = unit_width(self.doc, self.part.bold, name)? * SIZE;
-        let space = mm(138.0) - name_width;
-        let mut shown = rest.to_owned();
-        while !shown.is_empty() && unit_width(self.doc, self.part.font, &shown)? * SIZE > space {
-            let kept = shown.trim_end_matches("...");
-            let last = kept.char_indices().last().map_or(0, |(at, _)| at);
-            shown = format!("{}...", &kept[..last]);
-        }
+        let whole = mm(138.0);
+        let (bold, regular) = (self.part.bold, self.part.font);
+        let shortened = |doc: &mut DocumentBuilder, font: FontId, text: &str, space: f64| -> Result<String> {
+            let (mut shown, mut kept) = (text.to_owned(), text);
+            while !shown.is_empty() && unit_width(doc, font, &shown)? * SIZE > space {
+                let Some((last, _)) = kept.char_indices().last() else { return Ok(String::new()) };
+                kept = &kept[..last];
+                shown = format!("{kept}...");
+            }
+            Ok(shown)
+        };
+        let shown_name = shortened(self.doc, bold, name, whole)?;
+        let name_width = unit_width(self.doc, bold, &shown_name)? * SIZE;
+        // Nothing follows a name that is too long itself.
+        let shown =
+            if shown_name == name { shortened(self.doc, regular, rest, whole - name_width)? } else { String::new() };
         let left = RECEIPT_WIDTH + 5.0;
         let mut lines =
-            vec![(name, self.part.bold, SIZE, left, y), (&shown, self.part.font, SIZE, left + name_width / mm(1.0), y)];
+            vec![(&*shown_name, bold, SIZE, left, y), (&*shown, regular, SIZE, left + name_width / mm(1.0), y)];
         lines.retain(|line| !line.0.is_empty());
         self.block(&lines)
     }

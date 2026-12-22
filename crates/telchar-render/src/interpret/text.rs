@@ -5,6 +5,8 @@ use crate::path::extent;
 
 /// How deep the glyphs of Type 3 fonts can show other ones.
 const MAX_GLYPH_DEPTH: usize = 4;
+/// How many pairs of glyphs are compared to find whether some overlap.
+const MOST_PAIRS: usize = 20_000_000;
 
 impl Interpreter<'_, '_, '_> {
     pub(super) fn text(&mut self, run: &mut Run<'_>, op: &Operation, visible: bool) -> Result<()> {
@@ -88,7 +90,7 @@ impl Interpreter<'_, '_, '_> {
         let text = run.state.text.clone();
         let mut shown: Vec<(DrawnGlyph, Matrix)> = Vec::new();
         let mut failure = None;
-        for item in items {
+        'items: for item in items {
             let mut advance = |by: f64| {
                 let (x, y) = if is_vertical { (0.0, by) } else { (by * text.scale, 0.0) };
                 run.matrix = Matrix::translate(x, y).then(&run.matrix);
@@ -102,6 +104,10 @@ impl Interpreter<'_, '_, '_> {
             };
             let mut rest = string.as_bytes();
             while !rest.is_empty() {
+                if self.items + shown.len() > MAX_ITEMS {
+                    failure = Some(Error::new(ErrorKind::LimitExceeded, "the page has too many glyphs"));
+                    break 'items;
+                }
                 let glyph = match font.font.next(rest) {
                     Ok(Some(glyph)) => glyph,
                     Ok(None) => break,
@@ -150,8 +156,19 @@ impl Interpreter<'_, '_, '_> {
                 }
                 (None, Some(index)) => self.substituted(index, glyph),
                 (None, None) => {
-                    if !is_blank && visible {
-                        self.mark(&run.state, glyph, matrix);
+                    let area = (!is_blank).then(|| box_of(glyph));
+                    if visible
+                        && mode != 7
+                        && let Some(area) = &area
+                    {
+                        self.mark(&run.state, area, matrix);
+                    }
+                    if mode >= 4 {
+                        // What is painted through the text stays there.
+                        self.items += 1;
+                        let device = matrix.then(&run.state.ctm);
+                        let clip = run.text_clip.get_or_insert_default();
+                        clip.extend(area.map(|area| (area, device, Rule::NonZero)));
                     }
                     continue;
                 }
@@ -174,6 +191,7 @@ impl Interpreter<'_, '_, '_> {
                 if mode >= 4
                     && let Some(area) = &mut run.text_clip
                 {
+                    self.items += 1;
                     area.push((path, device, Rule::NonZero));
                 }
             }
@@ -202,12 +220,8 @@ impl Interpreter<'_, '_, '_> {
     }
 
     /// A light box in place of a glyph whose shape is not known.
-    fn mark(&mut self, state: &State, glyph: &DrawnGlyph, matrix: &Matrix) {
-        let area = &glyph.area;
-        let (low, high) = if glyph.origin == (0.0, 0.0) { (0.0, 0.5) } else { (area.lly, area.ury) };
-        let space = area.width() * 0.05;
-        let rect = Rect { llx: area.llx + space, lly: low, urx: area.urx - space, ury: high };
-        let shape = Shape::Fill { path: Path::rect(&rect).shared(), rule: Rule::NonZero };
+    fn mark(&mut self, state: &State, area: &Rc<SharedPath>, matrix: &Matrix) {
+        let shape = Shape::Fill { path: Rc::clone(area), rule: Rule::NonZero };
         let mut light = state.clone();
         light.alpha[0] *= 0.3;
         self.add(&light, shape, matrix.then(&state.ctm), false);
@@ -266,12 +280,22 @@ impl Interpreter<'_, '_, '_> {
     }
 }
 
+/// The box in place of a glyph whose shape is not known.
+fn box_of(glyph: &DrawnGlyph) -> Rc<SharedPath> {
+    let area = &glyph.area;
+    let (low, high) = if glyph.origin == (0.0, 0.0) { (0.0, 0.5) } else { (area.lly, area.ury) };
+    let space = area.width() * 0.05;
+    let rect = Rect { llx: area.llx + space, lly: low, urx: area.urx - space, ury: high };
+    Path::rect(&rect).shared()
+}
+
 fn is_transparent(item: &Item) -> bool {
     let is_special = |effect: &Rc<Effect>| effect.mode != Mode::Normal || effect.mask.is_some() || effect.is_shape;
     item.opacity < 1.0 || item.effect.as_ref().is_some_and(is_special) || matches!(item.shape, Shape::Group(_))
 }
 
-/// Whether the rectangles around two items have a common part.
+/// Whether the rectangles around two items have a common part. If there are
+/// too many to tell, they could have one.
 fn overlap(items: &[Item]) -> bool {
     let mut boxes: Vec<[f64; 4]> = Vec::with_capacity(items.len());
     for item in items {
@@ -281,9 +305,13 @@ fn overlap(items: &[Item]) -> bool {
         boxes.extend(extent(&corners.map(|(x, y)| item.matrix.apply(x, y))));
     }
     boxes.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut left = MOST_PAIRS;
     boxes.iter().enumerate().any(|(i, a)| {
         let near = boxes[i + 1..].iter().take_while(|b| b[0] < a[2]);
-        near.into_iter().any(|b| b[1] < a[3] && b[3] > a[1])
+        near.into_iter().any(|b| {
+            left -= 1;
+            left == 0 || (b[1] < a[3] && b[3] > a[1])
+        })
     })
 }
 

@@ -207,3 +207,42 @@ fn errors() {
     editor.stamp_page(0, form, &StampOptions::new()).unwrap();
     assert!(editor.finish().unwrap_err().message.contains("content of page 1 cannot be read"));
 }
+
+#[test]
+fn content_that_closes_too_much() {
+    // The second operator Q has no q. It shall not restore the state for the
+    // stamp before the page is scaled.
+    let bytes = with_content(b"q Q Q 2 0 0 2 0 0 cm");
+    let doc = Document::open(&bytes).unwrap();
+    let mut editor = doc.edit().unwrap();
+    let form = text_form(&mut editor, 0, "X", 10.0, 10.0);
+    editor.stamp_page(0, form, &StampOptions::new()).unwrap();
+    let out = editor.finish().unwrap();
+    assert_eq!(start_of(&Document::open(&out).unwrap(), 0, "X"), (10.0, 10.0));
+}
+
+#[test]
+fn contents_in_an_array_of_its_own() {
+    let bytes = with_content(b"0 0 7 7 re f");
+    let doc = Document::open(&bytes).unwrap();
+    let page = doc.pages().unwrap()[0].id;
+    let mut dict = doc.file().get_dictionary(page).unwrap();
+    let mut update = IncrementalUpdate::new(doc.file());
+    let list = update.add(Object::Array(vec![dict.get("Contents").unwrap().clone()]));
+    dict.set("Contents", list);
+    update.set(page, IndirectBody::Object(dict.into())).unwrap();
+    let bytes = update.write().unwrap();
+    let doc = Document::open(&bytes).unwrap();
+    let mut editor = doc.edit().unwrap();
+    let form = text_form(&mut editor, 0, "X", 10.0, 10.0);
+    editor.stamp_page(0, form, &StampOptions::new()).unwrap();
+    let out = editor.finish().unwrap();
+    let doc = Document::open(&out).unwrap();
+    assert_eq!(doc.check(), []);
+    let page = &doc.pages().unwrap()[0];
+    assert!(String::from_utf8_lossy(&doc.page_content(page).unwrap()).contains("0 0 7 7 re f"));
+    let Some(Object::Array(items)) = page.dict.get("Contents") else { panic!("{:?}", page.dict) };
+    for item in items {
+        assert!(matches!(doc.file().get(item.as_reference().unwrap()).unwrap(), Some(IndirectBody::Stream(_))));
+    }
+}

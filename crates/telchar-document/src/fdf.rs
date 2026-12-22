@@ -457,7 +457,7 @@ impl Encoding {
 
 fn text(file: &FdfFile, dict: &Dictionary, key: &str) -> Result<Option<String>> {
     match dict.get(key).map(|o| file.resolve(o)).transpose()? {
-        Some(Object::String(s)) => Ok(Some(decode_text_string(s.as_bytes())?.text)),
+        Some(Object::String(s)) => Ok(Some(read_text_string(s.as_bytes()))),
         _ => Ok(None),
     }
 }
@@ -984,6 +984,9 @@ fn read_value(file: &FdfFile, value: &Object, encoding: &Encoding) -> Result<Opt
     })
 }
 
+/// No document has as many pages; so that numbers of pages can be counted from 1.
+pub(crate) const MAX_PAGE: usize = i32::MAX as usize;
+
 fn read_annotations(file: &mut FdfFile, fdf: &Dictionary) -> Result<Vec<FdfAnnotation>> {
     let items = match fdf.get("Annots").map(|o| file.resolve(o)).transpose()? {
         None | Some(Object::Null) => return Ok(Vec::new()),
@@ -1006,7 +1009,7 @@ fn read_annotations(file: &mut FdfFile, fdf: &Dictionary) -> Result<Vec<FdfAnnot
             None => file.add(dict.clone())?,
         };
         let page = dict.get("Page").map(|o| file.resolve(o)).transpose()?;
-        let page = page.and_then(|o| usize::try_from(o.as_integer()?).ok());
+        let page = page.and_then(|o| usize::try_from(o.as_integer()?).ok()).filter(|page| *page < MAX_PAGE);
         let Some(Object::Name(subtype)) = dict.get("Subtype").map(|o| file.resolve(o)).transpose()? else {
             return Err(err("an annotation shall have a Subtype (Table 166)"));
         };
@@ -1022,13 +1025,13 @@ fn read_annotations(file: &mut FdfFile, fdf: &Dictionary) -> Result<Vec<FdfAnnot
         });
     }
     // Some writers refer to the other annotation (Table 172 forbids it).
-    for index in 0..out.len() {
-        if let Some(target) = out[index].dict.get_reference("IRT")
-            && out[index].reply_to.is_none()
-            && let Some(other) = out.iter().find(|a| a.id == target)
-        {
-            out[index].reply_to = other.name.clone();
-        }
+    let mut names: BTreeMap<ObjectId, Option<String>> = BTreeMap::new();
+    for annotation in &out {
+        names.entry(annotation.id).or_insert_with(|| annotation.name.clone());
+    }
+    for annotation in out.iter_mut().filter(|a| a.reply_to.is_none()) {
+        let target = annotation.dict.get_reference("IRT");
+        annotation.reply_to = target.and_then(|target| names.get(&target)?.clone());
     }
     Ok(out)
 }

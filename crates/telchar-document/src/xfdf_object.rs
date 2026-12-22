@@ -74,7 +74,7 @@ impl Writer<'_> {
 
     /// `key` is empty or an attribute.
     fn object(&mut self, key: &str, object: &Object) -> Result<()> {
-        if self.out.len() > MAX_LENGTH || self.depth >= MAX_DEPTH {
+        if self.out.len() > MAX_LENGTH || self.depth.max(self.open.len()) >= MAX_DEPTH {
             return Err(Error::new(ErrorKind::LimitExceeded, "the appearance is too large for an XFDF file"));
         }
         match object {

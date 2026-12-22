@@ -103,6 +103,9 @@ impl Interpreter<'_, '_, '_> {
     }
 
     fn open_form(&mut self, run: &Run<'_>, form: &Stream, mut state: State) -> Result<Form> {
+        if self.bytes > MAX_BYTES {
+            return Err(Error::new(ErrorKind::LimitExceeded, "the page has too much content together"));
+        }
         if let &[a, b, c, d, e, f] = self.numbers(&form.dict, "Matrix")?.as_slice() {
             state.ctm = Matrix { a, b, c, d, e, f }.then(&state.ctm);
         }
@@ -263,6 +266,7 @@ impl Interpreter<'_, '_, '_> {
         if let Some(known) = self.masks.get(&key) {
             return Ok(known.mask.clone());
         }
+        self.operations += OPERATIONS_OF_MASK;
         // Damaged masks give only one warning.
         let state = run.state.clone();
         self.masks.insert(key, KnownMask { mask: None, _state: state.clone() });
@@ -291,7 +295,7 @@ impl Interpreter<'_, '_, '_> {
             _ => {
                 let function = self.doc.function(mask.get("TR").unwrap_or(&Object::Null))?;
                 let value = |i: usize| {
-                    let out = function.eval(&[i as f64 / STEPS as f64])?;
+                    let out = function.eval_near(&[i as f64 / STEPS as f64])?;
                     Ok(out.first().copied().unwrap_or(0.0).clamp(0.0, 1.0) as f32)
                 };
                 Some((0..=STEPS).map(value).collect::<Result<Vec<_>>>()?)

@@ -213,8 +213,11 @@ impl Decoder {
         self.referred(header, |d| if let Decoded::Symbols(d) = d { Some(d) } else { None })
     }
 
-    fn symbols(&self, header: &Header) -> Vec<Rc<Bitmap>> {
-        self.dictionaries(header).into_iter().flat_map(|d| &d.symbols).cloned().collect()
+    fn symbols(&mut self, header: &Header) -> Result<Vec<Rc<Bitmap>>> {
+        // A segment can refer to the same dictionary very often.
+        let count: usize = self.dictionaries(header).iter().map(|d| d.symbols.len()).sum();
+        self.budget.take(count.saturating_mul(size_of::<Rc<Bitmap>>()))?;
+        Ok(self.dictionaries(header).into_iter().flat_map(|d| &d.symbols).cloned().collect())
     }
 
     fn segment(&mut self, header: &Header, data: &[u8]) -> Result<()> {
@@ -295,7 +298,7 @@ impl Decoder {
             contexts = retained.0.clone();
         }
         let params = DictionaryParams { new_symbols, exported_symbols, generic, refinement };
-        let input = self.symbols(header);
+        let input = self.symbols(header)?;
         let budget = &mut self.budget;
         let symbols = decode_dictionary(reader.rest(), tables.as_ref(), &params, input, &mut contexts, budget)?;
         let mut retained = None;
@@ -312,7 +315,7 @@ impl Decoder {
         let refined = flags & 2 == 2;
         let refinement = refined.then(|| refinement_params(reader, flags >> 15 == 1, false)).transpose()?;
         let instances = reader.u32()?;
-        let symbols = self.symbols(header);
+        let symbols = self.symbols(header)?;
         let mut tables = None;
         if let Some(selected) = huffman {
             let mut own = self.tables(header);

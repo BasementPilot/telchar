@@ -49,7 +49,7 @@ fn endings(e: &mut Entries<'_>) -> (LineEnding, LineEnding) {
 }
 
 fn color(e: &mut Entries<'_>, key: &str) -> Option<DeviceColor> {
-    e.take_if(key, |v| DeviceColor::from_components(&v))
+    e.take_if(key, |v| DeviceColor::from_components(&v).map(DeviceColor::clamped))
 }
 
 fn quads(e: &mut Entries<'_>) -> Vec<Quad> {

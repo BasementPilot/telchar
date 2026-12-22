@@ -441,17 +441,23 @@ impl Painter<'_> {
             C::DestinationOut => self.masked(backdrop, source, true, area, to),
             // These consist of two of the others, which do not overlap where
             // the paintings are opaque.
-            C::SourceAtop => {
-                self.masked(backdrop, source, true, area, to)?;
-                self.masked(source, backdrop, false, area, to)
-            }
-            C::DestinationAtop => {
-                self.masked(source, backdrop, true, area, to)?;
-                self.masked(backdrop, source, false, area, to)
-            }
-            C::Xor => {
-                self.masked(source, backdrop, true, area, to)?;
-                self.masked(backdrop, source, true, area, to)
+            C::SourceAtop | C::DestinationAtop | C::Xor => {
+                // Each painting is written once: they can contain others.
+                let (source, backdrop) = (self.group(source, area)?, self.group(backdrop, area)?);
+                match mode {
+                    C::SourceAtop => {
+                        self.masked_group(backdrop, source, true, to)?;
+                        self.masked_group(source, backdrop, false, to)
+                    }
+                    C::DestinationAtop => {
+                        self.masked_group(source, backdrop, true, to)?;
+                        self.masked_group(backdrop, source, false, to)
+                    }
+                    _ => {
+                        self.masked_group(source, backdrop, true, to)?;
+                        self.masked_group(backdrop, source, true, to)
+                    }
+                }
             }
             _ => {
                 let blend = blend_mode(mode).ok_or_else(|| unsupported("sums of colours"))?;
@@ -480,10 +486,14 @@ impl Painter<'_> {
 
     /// A painting where another one is, or where it is not.
     fn masked(&mut self, paint: &Paint, mask: &Paint, outside: bool, area: Rect, to: &mut Target<'_>) -> Result<()> {
-        let (group, shown) = (self.group(mask, area)?, self.group(paint, area)?);
+        let (mask, shown) = (self.group(mask, area)?, self.group(paint, area)?);
+        self.masked_group(shown, mask, outside, to)
+    }
+
+    fn masked_group(&mut self, shown: ObjectId, mask: ObjectId, outside: bool, to: &mut Target<'_>) -> Result<()> {
         let transfer = outside.then(|| Function::linear(&[1.0], &[0.0]));
         to.content.save();
-        self.choose_mask(SoftMask::Alpha { group, transfer }, to)?;
+        self.choose_mask(SoftMask::Alpha { group: mask, transfer }, to)?;
         to.content.draw_xobject(&to.resources.add(ResourceKind::XObject, shown)).restore();
         Ok(())
     }
@@ -619,5 +629,26 @@ mod tests {
         assert_eq!(glyph_name("\u{1F469}\u{200D}\u{1F680}", |_| false), "u1F469_u200D_u1F680");
         assert_eq!(glyph_name("\u{2764}", |name| name == "u2764"), "u2764.alt1");
         assert_eq!(glyph_name("", |_| false), ".alt1");
+    }
+
+    #[test]
+    fn paintings_within_paintings_are_written_once() {
+        let data = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/fonts/TelcharTestColor.ttf");
+        let font = Font::parse(std::fs::read(data).unwrap()).unwrap();
+        let color = || Box::new(Paint::Solid(GlyphColor { rgb: Some([255, 0, 0]), alpha: 0.5 }));
+        let modes = [Composite::Xor, Composite::SourceAtop, Composite::DestinationAtop];
+        let mut paint = color();
+        for i in 0..12 {
+            paint = Box::new(Paint::Composite { source: paint, mode: modes[i % 3], backdrop: color() });
+        }
+        let mut doc = DocumentBuilder::new();
+        let images = BTreeMap::new();
+        let mut painter =
+            Painter { font: &font, doc: &mut doc, images: &images, shadings: BTreeMap::new(), states: BTreeMap::new() };
+        let (mut content, mut resources) = (ContentBuilder::new(), Resources::default());
+        let mut to = Target { content: &mut content, resources: &mut resources };
+        painter.paint(&paint, Rect::from_size(100.0, 100.0), &mut to).unwrap();
+        // Two groups and two states for each, not twice as many at each level.
+        assert!(doc.reserve().number < 100);
     }
 }

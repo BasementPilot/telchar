@@ -352,7 +352,7 @@ pub(crate) fn small(number: u64) -> Vec<u8> {
 /// identifiers that were read from DER.
 pub(crate) fn oid(dotted: &str) -> Vec<u8> {
     let mut arcs = dotted.split('.').map(|arc| arc.parse::<u64>().unwrap_or(0));
-    let first = arcs.next().unwrap_or(0) * 40 + arcs.next().unwrap_or(0);
+    let first = arcs.next().unwrap_or(0).saturating_mul(40).saturating_add(arcs.next().unwrap_or(0));
     let mut content = Vec::new();
     for arc in std::iter::once(first).chain(arcs) {
         let groups = (64 - arc.leading_zeros()).div_ceil(7).max(1);
@@ -368,6 +368,13 @@ pub(crate) const NULL: [u8; 2] = [5, 0];
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers_too_large_for_identifiers() {
+        for text in ["2.18446744073709551615", "18446744073709551615.1"] {
+            assert_ne!(single(&oid(text)).unwrap().oid().ok().as_deref(), Some(text));
+        }
+    }
 
     #[test]
     fn identifiers() {

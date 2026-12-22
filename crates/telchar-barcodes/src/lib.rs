@@ -107,16 +107,19 @@ impl Barcode {
         self.logo_space
     }
 
-    /// The three finder patterns in the corners of a QR code, and everything
-    /// else, to draw them at the same place in different colours. Other codes
-    /// have no such patterns: the first part is without dark modules.
+    /// The three finder patterns in the corners of a QR code, or the only one of
+    /// a Micro QR code, and everything else, to draw them at the same place in
+    /// different colours. Other codes have no such patterns: the first part is
+    /// without dark modules.
     #[must_use]
     pub fn split_finders(&self) -> (Self, Self) {
         let is_finder = |at: usize| {
             let (x, y) = (at % self.width, at / self.width);
             let (left, right) = (x < self.finder, x + self.finder >= self.width);
             let (top, bottom) = (y < self.finder, y + self.finder >= self.height);
-            top && (left || right) || bottom && left
+            // The smallest QR code has 21 modules, the largest Micro QR code 17.
+            let several = self.width >= 3 * self.finder;
+            top && left || several && (top && right || bottom && left)
         };
         let part = |finders: bool| {
             let modules = self.modules.iter().enumerate().map(|(at, &dark)| dark && is_finder(at) == finders);

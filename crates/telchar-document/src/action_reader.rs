@@ -7,10 +7,14 @@ use crate::reader::{Document, PageInfo};
 use crate::tags::Push;
 use std::collections::BTreeSet;
 use telchar_file::Version;
-use telchar_syntax::{Dictionary, IndirectBody, Name, Object, ObjectId, Result, decode_text_string};
+use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result, decode_text_string};
 
 /// Upper bound on the actions of one sequence, against malicious files.
 const MAX_SEQUENCE: usize = 10_000;
+/// Upper bound on the number of actions of a document, besides a few for each
+/// of its objects: places can share the same long sequence.
+const MAX_ACTIONS: usize = 200_000;
+const ACTIONS_PER_OBJECT: usize = 4;
 
 /// What triggers an action.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,6 +146,10 @@ fn text(name: &Name) -> String {
 struct Walker<'w, 'p, 'd> {
     doc: &'w Document<'d>,
     out: Vec<ActionInfo>,
+    /// How many actions there can be in `out`.
+    most: usize,
+    /// Whether there are more actions than that.
+    too_many: bool,
     push: &'w mut Push<'p>,
 }
 
@@ -168,6 +176,12 @@ impl Walker<'_, '_, '_> {
         let mut stack = vec![object.clone()];
         let mut count = 0;
         while let Some(object) = stack.pop() {
+            if self.out.len() >= self.most {
+                if !std::mem::replace(&mut self.too_many, true) {
+                    (self.push)("12.6.2", "the document has too many actions to look at all of them".into());
+                }
+                return;
+            }
             if let Object::Reference(id) = object
                 && !seen.insert(id)
             {
@@ -316,7 +330,8 @@ impl Walker<'_, '_, '_> {
                 let valid = state.as_array().unwrap_or_default().iter().all(|item| {
                     let follows = match (item, layers) {
                         (Object::Name(n), None | Some(1..)) if *n == "ON" || *n == "OFF" || *n == "Toggle" => 0usize,
-                        (Object::Reference(_), Some(n)) => n + 1,
+                        // Null stands for a layer that was deleted.
+                        (Object::Reference(_) | Object::Null, Some(n)) => n + 1,
                         _ => return false,
                     };
                     layers = Some(follows);
@@ -411,17 +426,22 @@ impl Document<'_> {
     /// (`JavaScript`, `Launch`) or sends data (`SubmitForm`, `URI`).
     pub fn actions(&self) -> Result<Vec<ActionInfo>> {
         let pages = self.pages()?;
-        Ok(self.find_actions(&pages, &mut |_, _| {}))
+        let (actions, too_many) = self.find_actions(&pages, &mut |_, _| {});
+        if too_many {
+            return Err(Error::new(ErrorKind::LimitExceeded, "the document has too many actions"));
+        }
+        Ok(actions)
     }
 
     pub(crate) fn check_actions(&self, pages: &[PageInfo], push: &mut Push<'_>) {
         self.find_actions(pages, push);
     }
 
-    fn find_actions(&self, pages: &[PageInfo], push: &mut Push<'_>) -> Vec<ActionInfo> {
+    fn find_actions(&self, pages: &[PageInfo], push: &mut Push<'_>) -> (Vec<ActionInfo>, bool) {
         let file = self.file();
         let catalog = self.catalog();
-        let mut walker = Walker { doc: self, out: Vec::new(), push };
+        let most = MAX_ACTIONS + ACTIONS_PER_OBJECT * self.file().xref().len();
+        let mut walker = Walker { doc: self, out: Vec::new(), most, too_many: false, push };
         if let Some(open) = catalog.get("OpenAction") {
             match file.resolve(open) {
                 Ok(Object::Array(_) | Object::Null) => {}
@@ -479,6 +499,6 @@ impl Document<'_> {
             }
             items.extend(item.children.into_iter().rev());
         }
-        walker.out
+        (walker.out, walker.too_many)
     }
 }

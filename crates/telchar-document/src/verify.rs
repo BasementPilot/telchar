@@ -189,6 +189,39 @@ pub(crate) fn is_time_stamp(dict: &Dictionary) -> bool {
     dict.has_type("DocTimeStamp") || dict.get_name("SubFilter").is_some_and(|n| *n == "ETSI.RFC3161")
 }
 
+/// A revision that ends with a signature.
+struct SignedRevision<'a> {
+    document: Document<'a>,
+    signatures: Vec<SignatureInfo>,
+    allowed: AllowedChanges,
+    /// The changes since then that are not permitted, for the fields that a
+    /// signature locks.
+    changes: Vec<(Option<LockedFields>, Vec<String>)>,
+}
+
+impl<'a> SignedRevision<'a> {
+    fn read(current: &Document<'a>, end: usize) -> Result<Self> {
+        let document = current.revision(end)?;
+        let (signatures, allowed) = (document.signatures()?, document.allowed_changes()?);
+        Ok(Self { document, signatures, allowed, changes: Vec::new() })
+    }
+
+    fn changes_until(&mut self, current: &Document<'_>, signature: &SignatureInfo) -> Result<Vec<String>> {
+        // The permissions are those that were signed.
+        let original = self.signatures.iter().find(|s| s.field == signature.field);
+        let Some(original) = original.filter(|s| s.contents == signature.contents) else {
+            return Err(invalid("the revision does not contain the signature"));
+        };
+        let locked = original.lock.as_ref().map(|l| &l.fields);
+        if let Some((_, changes)) = self.changes.iter().find(|(known, _)| known.as_ref() == locked) {
+            return Ok(changes.clone());
+        }
+        let changes = forbidden_changes(&self.document, current, self.allowed, locked)?;
+        self.changes.push((locked.cloned(), changes.clone()));
+        Ok(changes)
+    }
+}
+
 /// The cryptographic part of a check.
 struct Checked {
     problems: Vec<SignatureProblem>,
@@ -334,16 +367,29 @@ impl<'a> Document<'a> {
         self.add_document_data(&mut store);
         let mut proven = (options.time.unwrap_or_else(Time::now), TimeSource::Verification);
         let mut reports = Vec::with_capacity(signatures.len());
+        // Many fields can have the same signature, which is checked once: the
+        // results for signatures of the same revision, and this revision.
+        let mut known: Vec<SignatureReport> = Vec::new();
+        let mut revision = None;
         // From the last one, because later time-stamps prove the time of
         // earlier signatures (12.8.5.3).
         for (i, signature) in signatures.iter().enumerate().rev() {
-            let checked = match &signature.range {
-                Ok(range) => self.check_value(signature, *range, &store),
-                Err(e) => Checked::failed(SignatureProblem::Format(e.message.clone())),
+            known.retain(|report| report.signature.end() == signature.end());
+            let same = known.iter().find(|report| report.signature.dict == signature.dict);
+            let mut report = if let Some(same) = same {
+                SignatureReport { signature: signature.clone(), ..same.clone() }
+            } else {
+                let checked = match &signature.range {
+                    Ok(range) => self.check_value(signature, *range, &store),
+                    Err(e) => Checked::failed(SignatureProblem::Format(e.message.clone())),
+                };
+                let report = self.validate(signature.clone(), checked, &store, proven);
+                if signature.range.is_ok() {
+                    known.push(report.clone());
+                }
+                report
             };
-            let genuine = checked.problems.is_empty();
-            let mut report = self.validate(signature.clone(), checked, &store, proven);
-            if genuine
+            if report.is_valid()
                 && signature.kind == SignatureKind::DocumentTimeStamp
                 && report.validation.as_ref().is_some_and(Validation::is_trusted)
                 && let Some(time) = report.stamped_time
@@ -359,7 +405,15 @@ impl<'a> Document<'a> {
             if let Ok(range) = signature.range
                 && !report.covers_file
             {
-                match self.changes_after(signature, range) {
+                let (_, signed) = match revision.take().filter(|(end, _)| *end == range.end) {
+                    Some(known) => revision.insert(known),
+                    None => revision.insert((range.end, SignedRevision::read(self, range.end))),
+                };
+                let changes = match signed {
+                    Ok(signed) => signed.changes_until(self, signature),
+                    Err(e) => Err(e.clone()),
+                };
+                match changes {
                     Ok(changes) if changes.is_empty() => {}
                     Ok(changes) => report.problems.push(SignatureProblem::ForbiddenChanges(changes)),
                     Err(e) => {
@@ -372,17 +426,6 @@ impl<'a> Document<'a> {
         }
         reports.reverse();
         Ok(reports)
-    }
-
-    fn changes_after(&self, signature: &SignatureInfo, range: ByteRange) -> Result<Vec<String>> {
-        let signed = self.revision(range.end)?;
-        // The permissions are those that were signed.
-        let original = signed.signatures()?.into_iter().find(|s| s.field == signature.field);
-        let Some(original) = original.filter(|s| s.contents == signature.contents) else {
-            return Err(invalid("the revision does not contain the signature"));
-        };
-        let locked = original.lock.as_ref().map(|l| &l.fields);
-        forbidden_changes(&signed, self, signed.allowed_changes()?, locked)
     }
 
     /// The cryptographic check according to the format (12.8.3).
@@ -553,9 +596,22 @@ impl<'a> Document<'a> {
     /// The streams of one array of the document security store (Table 261),
     /// decoded. References that lead nowhere are skipped.
     pub(crate) fn dss_streams(&self, dss: &Dictionary, key: &str) -> Result<Vec<(ObjectId, Vec<u8>)>> {
+        self.unread_streams(dss, key, &mut BTreeSet::new())
+    }
+
+    /// The same without the streams in `read`, to which it adds the others.
+    fn unread_streams(
+        &self,
+        dss: &Dictionary,
+        key: &str,
+        read: &mut BTreeSet<ObjectId>,
+    ) -> Result<Vec<(ObjectId, Vec<u8>)>> {
         let list = dss.get(key).map(|o| self.file().resolve(o)).transpose()?;
         let mut out = Vec::new();
         for id in list.as_ref().and_then(Object::as_array).unwrap_or_default().iter().filter_map(Object::as_reference) {
+            if !read.insert(id) {
+                continue;
+            }
             if let Ok(Some(IndirectBody::Stream(stream))) = self.file().get(id)
                 && let Ok(data) = self.stream_data(&stream)
             {
@@ -569,27 +625,20 @@ impl<'a> Document<'a> {
     /// be read is of no use and does no harm.
     fn add_document_data(&self, store: &mut Store) {
         let Ok(Some(dss)) = self.resolved_dictionary(self.catalog(), "DSS") else { return };
-        let streams = |key| self.dss_streams(&dss, key).unwrap_or_default().into_iter().map(|(_, data)| data);
-        store.certificates.extend(streams("Certs").filter_map(|d| Certificate::from_der(&d).ok()));
-        store.responses.extend(streams("OCSPs").filter_map(|d| OcspResponse::from_der(&d).ok()));
-        store.lists.extend(streams("CRLs").filter_map(|d| RevocationList::from_der(&d).ok()));
-        // The arrays shall have all data of the records, but may not.
-        let listed: BTreeSet<ObjectId> = ["Certs", "OCSPs", "CRLs"]
-            .iter()
-            .filter_map(|key| self.file().resolve(dss.get(key)?).ok())
-            .flat_map(|list| {
-                let ids = list.as_array().unwrap_or_default().iter().filter_map(Object::as_reference);
-                ids.collect::<Vec<_>>()
-            })
-            .collect();
-        for (_, record) in self.records(&dss) {
-            let streams = |key| {
-                let streams = self.dss_streams(&record, key).unwrap_or_default().into_iter();
-                streams.filter(|(id, _)| !listed.contains(id)).map(|(_, data)| data)
+        let mut read = BTreeSet::new();
+        let mut add = |dict: &Dictionary, [certificates, responses, lists]: [&str; 3]| {
+            let mut streams = |key| {
+                let streams = self.unread_streams(dict, key, &mut read).unwrap_or_default();
+                streams.into_iter().map(|(_, data)| data)
             };
-            store.certificates.extend(streams("Cert").filter_map(|d| Certificate::from_der(&d).ok()));
-            store.responses.extend(streams("OCSP").filter_map(|d| OcspResponse::from_der(&d).ok()));
-            store.lists.extend(streams("CRL").filter_map(|d| RevocationList::from_der(&d).ok()));
+            store.certificates.extend(streams(certificates).filter_map(|d| Certificate::from_der(&d).ok()));
+            store.responses.extend(streams(responses).filter_map(|d| OcspResponse::from_der(&d).ok()));
+            store.lists.extend(streams(lists).filter_map(|d| RevocationList::from_der(&d).ok()));
+        };
+        add(&dss, ["Certs", "OCSPs", "CRLs"]);
+        // The arrays shall have all data of the records, but may not.
+        for (_, record) in self.records(&dss) {
+            add(&record, ["Cert", "OCSP", "CRL"]);
         }
     }
 
@@ -643,6 +692,7 @@ impl<'a> Document<'a> {
             Ok(signatures) => signatures,
             Err(e) => return push(e.kind.clause(), e.to_string()),
         };
+        let fields = self.form_fields().unwrap_or_default();
         let form = crate::fields::form(self.file(), self.catalog()).ok().flatten().unwrap_or_default();
         if !signatures.is_empty() && form.get_integer("SigFlags").unwrap_or(0) & 3 != 3 {
             push("12.7.3", "SigFlags of a signed document shall have the bits SignaturesExist and AppendOnly".into());
@@ -655,8 +705,12 @@ impl<'a> Document<'a> {
             if !s.dict.contains_key("Filter") {
                 report("12.8.1", "Filter is required (Table 255)");
             }
+            let is_same = |f: &&FormField| f.name == s.field && f.is_signature();
+            let id = fields.iter().find(is_same).and_then(|f| f.value.as_ref()?.as_reference());
+            let stored = id.and_then(|id| self.file().get_stored(id).ok().flatten());
+            let stored = stored.as_ref().and_then(IndirectBody::dictionary).unwrap_or(&s.dict);
             let indirect = |(_, v): (_, &Object)| contains_reference(v, false);
-            if s.dict.iter().any(indirect) {
+            if stored.iter().any(indirect) {
                 report("12.8.1", "all values of the signature dictionary shall be direct objects (Table 255)");
             }
             if s.format != "adbe.x509.rsa_sha1" && s.dict.contains_key("Cert") {

@@ -239,6 +239,12 @@ fn finders() {
     assert_eq!((count(&finders), count(&finders) + count(&rest)), (99, count(&code)));
     assert!(finders.is_dark(20, 0) && finders.is_dark(0, 20) && !finders.is_dark(20, 20) && !rest.is_dark(0, 0));
     assert_eq!((finders.width(), finders.height(), finders.quiet_zone()), (21, 21, (4, 4)));
+    // A Micro QR code has one.
+    for text in ["1", "12345", "FINDERS", "all fifteen byt"] {
+        let code = Barcode::micro_qr_code(text, QrLevel::Low).unwrap();
+        let (finders, rest) = code.split_finders();
+        assert_eq!((count(&finders), count(&finders) + count(&rest)), (33, count(&code)), "{text}");
+    }
     let code = Barcode::data_matrix("finders", DataMatrixShape::Square).unwrap();
     let (finders, rest) = code.split_finders();
     assert_eq!((count(&finders), rest), (0, code));

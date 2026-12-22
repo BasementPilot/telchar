@@ -7,7 +7,7 @@ use super::draw::{Instance, Painter, View, diagonal, unit_matrix};
 use super::noise::{Turbulence, displaced};
 use super::raster::{Raster, blended};
 use super::style::Style;
-use super::values::{color, length, numbers, opacity, split_outside};
+use super::values::{color, length, numbers, opacity, split_words};
 use super::{err, unsupported};
 use crate::builder::ResourceKind;
 use crate::color::ColorSpace;
@@ -263,7 +263,7 @@ impl Painter<'_> {
                 Function::Element(filter) => {
                     let region =
                         regions.get(functions[..i].iter().filter(|f| matches!(f, Function::Element(_))).count());
-                    self.apply(*filter, &run, value, *region.unwrap_or(&area), object, view)?
+                    self.apply(*filter, &run, value, *region.unwrap_or(&area), object)?
                 }
                 Function::Blur(0.0) => value,
                 Function::Blur(deviation) => {
@@ -338,7 +338,7 @@ impl Painter<'_> {
         for function in functions {
             match function {
                 Function::Element(filter) => {
-                    let Some(region) = self.filter_region(*filter, object, view)? else { return Ok(None) };
+                    let Some(region) = self.filter_region(*filter, object)? else { return Ok(None) };
                     regions.push(region);
                     reach += self.filter_reach(*filter, object)?;
                 }
@@ -376,11 +376,7 @@ impl Painter<'_> {
     /// Reads the property `filter`.
     fn functions<'f>(&self, text: &'f str, style: &Style, view: View) -> Result<Vec<Function<'f>>> {
         let mut out = Vec::new();
-        for function in split_outside(text, ' ') {
-            let function = function.trim();
-            if function.is_empty() {
-                continue;
-            }
+        for function in split_words(text) {
             let Some((name, rest)) = function.split_once('(') else {
                 out.push(Function::Unknown(function));
                 continue;
@@ -404,7 +400,7 @@ impl Painter<'_> {
                 "blur" => Function::Blur(if inside.is_empty() { 0.0 } else { size(inside)?.max(0.0) }),
                 "drop-shadow" => {
                     let (mut sizes, mut shade) = (Vec::new(), style.color);
-                    for word in split_outside(inside, ' ').into_iter().map(str::trim).filter(|word| !word.is_empty()) {
+                    for word in split_words(inside) {
                         if word.eq_ignore_ascii_case("currentcolor") {
                         } else if let Ok(Some(found)) = length(word) {
                             sizes.push(found.resolve(style.font_size, diagonal(view)));
@@ -441,9 +437,10 @@ impl Painter<'_> {
 
     /// Where a filter has an effect; `None` if it is relative to something
     /// without a size.
-    fn filter_region(&self, filter: usize, object: Option<Rect>, view: View) -> Result<Option<Rect>> {
+    fn filter_region(&self, filter: usize, object: Option<Rect>) -> Result<Option<Rect>> {
         let by_object = self.tree.nodes[filter].attribute("filterUnits") != Some("userSpaceOnUse");
         if !by_object {
+            let view = self.view_at(filter)?;
             let whole = Rect { llx: -0.1 * view.0, lly: -0.1 * view.1, urx: 1.1 * view.0, ury: 1.1 * view.1 };
             return Ok(Some(self.region(filter, Matrix::IDENTITY, view, whole)?));
         }
@@ -520,15 +517,8 @@ impl Painter<'_> {
     }
 
     /// Applies the effects of the element `filter`.
-    fn apply(
-        &self,
-        filter: usize,
-        run: &Run<'_>,
-        source: Value,
-        region: Rect,
-        object: Option<Rect>,
-        view: View,
-    ) -> Result<Value> {
+    fn apply(&self, filter: usize, run: &Run<'_>, source: Value, region: Rect, object: Option<Rect>) -> Result<Value> {
+        let view = self.view_at(filter)?;
         let source = run.cut(source, region);
         let empty = Value { below: None, has_source: false, region };
         let mut named: BTreeMap<&str, Value> = BTreeMap::new();
@@ -559,13 +549,8 @@ impl Painter<'_> {
                 Some(object) if by_object => (unit_matrix(object), (1.0, 1.0)),
                 _ => (Matrix::IDENTITY, view),
             };
-            let is_given = ["x", "y", "width", "height"].iter().any(|name| element.value(name).is_some());
-            let value = if is_given {
-                let own = self.region(node, unit, whole, value.region)?;
-                run.cut(Value { region: own, ..value }, intersection(own, region))
-            } else {
-                run.cut(value, region)
-            };
+            let own = self.region(node, unit, whole, self.inputs_region(node, &named, last.as_ref(), region))?;
+            let value = run.cut(Value { region: own, ..value }, intersection(own, region));
             if let Some(name) = element.attribute("result") {
                 named.insert(name.trim(), value.clone());
             }
@@ -573,6 +558,25 @@ impl Painter<'_> {
         }
         // Without effects, nothing is visible.
         Ok(last.unwrap_or(empty))
+    }
+
+    /// Where an effect is without attributes that say it: where its inputs are.
+    fn inputs_region(&self, node: usize, named: &BTreeMap<&str, Value>, last: Option<&Value>, region: Rect) -> Rect {
+        let nodes = &self.tree.nodes;
+        let of = |name: Option<&str>| match name.map(str::trim) {
+            Some("SourceGraphic" | "SourceAlpha") => region,
+            name => name.and_then(|name| named.get(name)).or(last).map_or(region, |value| value.region),
+        };
+        let one = |name: &str| of(nodes[node].attribute(name));
+        match nodes[node].tag.as_str() {
+            "feFlood" | "feImage" | "feTile" | "feTurbulence" => region,
+            "feMerge" => {
+                let merged = self.tree.elements(node).filter(|child| nodes[*child].tag == "feMergeNode");
+                merged.map(|child| of(nodes[child].attribute("in"))).reduce(union).unwrap_or(region)
+            }
+            "feBlend" | "feComposite" | "feDisplacementMap" => union(one("in"), one("in2")),
+            _ => one("in"),
+        }
     }
 
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]

@@ -360,6 +360,12 @@ fn templates_that_are_refused() {
     let mut tagged = page();
     tagged.begin_tag(&mut doc, paragraph).unwrap().end_tag();
     assert!(doc.add_template("a", tagged).unwrap_err().message.contains("tagged"));
+    // After an error, the name is free, and not that of the next template.
+    let mut unbalanced = page();
+    unbalanced.content().save();
+    assert!(doc.add_template("b", unbalanced).is_err());
+    doc.add_template("c", page()).unwrap();
+    doc.add_template("b", page()).unwrap();
     let mut doc = DocumentBuilder::new();
     let font = doc.add_font(FONT).unwrap();
     let font = doc.add_field_font(font).unwrap();
@@ -588,4 +594,15 @@ fn xmp_values_survive_encryption_and_unusual_text() {
     let xmp = read.xmp_of(&read.pages().unwrap()[0].dict).unwrap().unwrap();
     assert_eq!(xmp.text(namespace::DC, "title"), Some(text));
     assert_eq!(xmp.localized(namespace::DC, "title", "de"), Some("zwei\nZeilen"));
+}
+
+#[test]
+fn names_of_properties_are_those_of_xml() {
+    for name in ["m\u{B2}", "\u{AA}", "a\u{BD}", "a:b", "1a", ""] {
+        assert!(XmpProperty::new("http://ns.example.org/", name, "x").is_err(), "{name}");
+    }
+    for name in ["Gr\u{F6}\u{DF}e", "_a-1.b", "\u{540D}\u{524D}"] {
+        let xmp = Xmp::new().with(XmpProperty::new("http://ns.example.org/", name, "x").unwrap());
+        assert_eq!(Xmp::parse(&xmp.to_xml()).unwrap().text("http://ns.example.org/", name), Some("x"));
+    }
 }

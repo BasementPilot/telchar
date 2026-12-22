@@ -5,7 +5,9 @@ use crate::header::{Header, Version, parse_header, rfind};
 use crate::identity::{Identity, ObjectKey};
 use crate::security::{Credential, EncryptionInfo, Security};
 use crate::writer::FileWriter;
-use crate::xref::{XrefEntry, XrefSection, XrefStreamLayout, parse_xref_stream_data, read_xref_section};
+use crate::xref::{
+    MAX_STREAM_ENTRIES, XrefEntry, XrefSection, XrefStreamLayout, parse_xref_stream_data, read_xref_section,
+};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -20,6 +22,9 @@ use telchar_syntax::{
 const MAX_SECTIONS: usize = 10_000;
 /// Maximum length of a chain of objects consisting only of a reference.
 const MAX_REFERENCE_CHAIN: usize = 64;
+/// How deep the search for the `Length` of a stream can go: it can be in an
+/// object stream, and the `Length` of that in an object of its own (7.5.7).
+const MAX_LENGTH_LOOKUPS: usize = 2;
 /// Maximum number of objects in one object stream.
 const MAX_OBJECTS_PER_STREAM: usize = 1_000_000;
 
@@ -63,6 +68,26 @@ struct ObjectStream {
     parsed: RefCell<Vec<Option<Object>>>,
 }
 
+impl ObjectStream {
+    /// An object ends before the next object's offset or at the end of the
+    /// stream (7.5.7 NOTE 7).
+    fn text(&self, index: usize) -> Option<&[u8]> {
+        let start = self.objects.get(index)?.1;
+        let end = self.objects.get(index + 1).map_or(self.data.len(), |next| next.1);
+        self.data.get(start..end)
+    }
+}
+
+/// Longer names stay objects of their own (the limit of PDF 1.7). Otherwise,
+/// many references to one of them would need much memory.
+const MAX_SMALL_NAME: usize = 127;
+/// How many objects that consist only of a reference may be before a small
+/// value.
+const MAX_SMALL_CHAIN: usize = 8;
+/// The numbers and the keyword at the begin of an object are within this many
+/// bytes. Many wrong entries can point at the same white space before one.
+const MAX_OBJECT_HEADER: usize = 4096;
+
 /// Objects from at most this many bytes of object streams are kept after they
 /// were parsed, because they need more memory than their text.
 const MAX_KEPT: usize = 1 << 25;
@@ -77,7 +102,16 @@ pub struct PdfFile<'a> {
     sections: Vec<Section>,
     xref: BTreeMap<u32, XrefEntry>,
     limits: DecodeLimits,
-    object_streams: RefCell<BTreeMap<u32, Rc<ObjectStream>>>,
+    /// Also those that cannot be read, so that not every object in them
+    /// decodes them again.
+    object_streams: RefCell<BTreeMap<u32, Result<Rc<ObjectStream>>>>,
+    /// The indirect lengths of streams; many streams can have the same.
+    lengths: RefCell<BTreeMap<ObjectId, Result<Option<i64>>>>,
+    /// The names, numbers and other small values that are objects of their
+    /// own; `None` for all other objects.
+    small: RefCell<BTreeMap<ObjectId, Option<Object>>>,
+    /// The nodes of trees without `Kids`, see [`PdfFile::get_node`].
+    nodes: RefCell<BTreeMap<ObjectId, Rc<Dictionary>>>,
     /// How many bytes the parsed objects had that are kept.
     kept: Cell<usize>,
     security: Option<Security>,
@@ -123,6 +157,9 @@ impl<'a> FileForThread<'a> {
             xref: copy.xref,
             limits: copy.limits,
             object_streams: RefCell::new(BTreeMap::new()),
+            lengths: RefCell::new(BTreeMap::new()),
+            small: RefCell::new(BTreeMap::new()),
+            nodes: RefCell::new(BTreeMap::new()),
             kept: Cell::new(0),
             security: copy.security,
             memory: copy.memory,
@@ -171,6 +208,9 @@ impl<'a> PdfFile<'a> {
             }],
             limits: DecodeLimits::default(),
             object_streams: RefCell::new(BTreeMap::new()),
+            lengths: RefCell::new(BTreeMap::new()),
+            small: RefCell::new(BTreeMap::new()),
+            nodes: RefCell::new(BTreeMap::new()),
             kept: Cell::new(0),
             security: None,
             memory: Some(Memory { base, added }),
@@ -180,11 +220,19 @@ impl<'a> PdfFile<'a> {
 
     /// A key for results that a program has calculated from an object: see
     /// [`ObjectKey`]. `None` for objects that belong only to this file in
-    /// memory, and not to the writer behind it.
+    /// memory, and not to the writer behind it, and for those that do not
+    /// exist.
     #[must_use]
     pub fn object_key(&self, id: ObjectId) -> Option<ObjectKey> {
         match &self.memory {
-            None => Some(self.identity.key(id.number)),
+            None => match self.entry_of(id)? {
+                XrefEntry::InUse { generation, .. } if generation == id.generation => {
+                    Some(self.identity.key(id.number))
+                }
+                XrefEntry::Compressed { .. } if id.generation == 0 => Some(self.identity.key(id.number)),
+                // References to other generations are references to null.
+                _ => None,
+            },
             Some(memory) => {
                 memory.base.get(id).filter(|_| memory.added.get(id).is_none())?;
                 Some(memory.base.identity.key(id.number))
@@ -249,6 +297,8 @@ impl<'a> PdfFile<'a> {
         let startxref = parse_startxref(input)?;
         let mut sections = Vec::new();
         let mut visited = BTreeSet::new();
+        let mut hybrids = BTreeSet::new();
+        let mut in_streams = 0;
         let mut next = Some(startxref);
         while let Some(offset) = next {
             if !visited.insert(offset) {
@@ -265,14 +315,25 @@ impl<'a> PdfFile<'a> {
                     .as_integer()
                     .and_then(|v| u64::try_from(v).ok())
                     .ok_or_else(|| Error::new(ErrorKind::InvalidTrailer, "XRefStm shall be a non-negative integer"))?;
-                let stream = read_section(input, header.base, at, &limits)?;
-                if stream.kind == SectionKind::Table {
-                    return Err(Error::new(
-                        ErrorKind::InvalidTrailer,
-                        "XRefStm shall point at a cross-reference stream",
-                    ));
+                // An older section with the same stream adds nothing to it.
+                if hybrids.insert(at) {
+                    let stream = read_section(input, header.base, at, &limits)?;
+                    if stream.kind == SectionKind::Table {
+                        return Err(Error::new(
+                            ErrorKind::InvalidTrailer,
+                            "XRefStm shall point at a cross-reference stream",
+                        ));
+                    }
+                    section.hybrid = Some(stream.entries);
                 }
-                section.hybrid = Some(stream.entries);
+            }
+            // Those of tables cannot be more than the file has space for.
+            in_streams += match section.kind {
+                SectionKind::Stream(_) => section.entries.len(),
+                SectionKind::Table => section.hybrid.as_ref().map_or(0, BTreeMap::len),
+            };
+            if in_streams > MAX_STREAM_ENTRIES {
+                return Err(Error::new(ErrorKind::LimitExceeded, "too many cross-reference entries"));
             }
             next = match section.trailer.get("Prev") {
                 None => None,
@@ -301,6 +362,9 @@ impl<'a> PdfFile<'a> {
             xref,
             limits,
             object_streams: RefCell::new(BTreeMap::new()),
+            lengths: RefCell::new(BTreeMap::new()),
+            small: RefCell::new(BTreeMap::new()),
+            nodes: RefCell::new(BTreeMap::new()),
             kept: Cell::new(0),
             security: None,
             memory: None,
@@ -376,6 +440,7 @@ impl<'a> PdfFile<'a> {
     fn adopt(&mut self, security: Security) -> Result<()> {
         let encrypt_metadata = security.info.encrypt_metadata;
         self.object_streams.borrow_mut().clear();
+        self.lengths.borrow_mut().clear();
         self.kept.set(0);
         self.security = Some(security);
         if !encrypt_metadata {
@@ -472,8 +537,114 @@ impl<'a> PdfFile<'a> {
 
     /// Reads the indirect object `id`. Returns `Ok(None)` if the object is
     /// free or undefined, which the specification treats as null (7.3.10).
+    ///
+    /// Any value in it can be an object of its own. Names, numbers, booleans
+    /// and null take the place of the references to them, so that they are the
+    /// same as direct ones; an entry whose value is null is missing (7.3.7).
+    /// [`PdfFile::get_stored`] returns the object as it is in the file.
     pub fn get(&self, id: ObjectId) -> Result<Option<IndirectBody>> {
-        self.get_inner(id, true)
+        let mut body = self.get_stored(id)?;
+        // Objects in memory that are missing can still be added.
+        if self.memory.is_none() {
+            match &mut body {
+                Some(IndirectBody::Object(object @ (Object::Array(_) | Object::Dictionary(_)))) => {
+                    self.replace_small(object);
+                }
+                Some(IndirectBody::Stream(stream)) => self.replace_small_entries(&mut stream.dict),
+                _ => {}
+            }
+        }
+        Ok(body)
+    }
+
+    /// Reads the indirect object `id` with all its references. Most callers
+    /// want [`PdfFile::get`].
+    pub fn get_stored(&self, id: ObjectId) -> Result<Option<IndirectBody>> {
+        self.get_inner(id, MAX_LENGTH_LOOKUPS)
+    }
+
+    fn replace_small(&self, object: &mut Object) {
+        match object {
+            Object::Reference(id) => {
+                if let Some(small) = self.small_value(*id) {
+                    *object = small;
+                }
+            }
+            Object::Array(items) => items.iter_mut().for_each(|item| self.replace_small(item)),
+            Object::Dictionary(dict) => self.replace_small_entries(dict),
+            _ => {}
+        }
+    }
+
+    fn replace_small_entries(&self, dict: &mut Dictionary) {
+        dict.iter_mut().for_each(|(_, value)| self.replace_small(value));
+        dict.remove_null();
+    }
+
+    /// The value of an object if it is small.
+    fn small_value(&self, id: ObjectId) -> Option<Object> {
+        if let Some(known) = self.small.borrow().get(&id) {
+            return known.clone();
+        }
+        let mut current = id;
+        let mut value = None;
+        for _ in 0..MAX_SMALL_CHAIN {
+            // An object that cannot be read is an error where it is needed.
+            let Ok(object) = self.small_object(current) else { break };
+            match object {
+                Some(Object::Reference(next)) => current = next,
+                object => {
+                    value = object;
+                    break;
+                }
+            }
+        }
+        self.small.borrow_mut().insert(id, value.clone());
+        value
+    }
+
+    /// Reads an object, but not one that begins like a string, an array or a
+    /// dictionary.
+    fn small_object(&self, id: ObjectId) -> Result<Option<Object>> {
+        let next = match self.entry_of(id) {
+            Some(XrefEntry::InUse { offset, generation }) if generation == id.generation => {
+                let start = usize::try_from(offset).ok().and_then(|o| o.checked_add(self.header.base));
+                let (found, end) = self.object_header(start.unwrap_or(self.input.len()))?;
+                if found != id {
+                    return Ok(None);
+                }
+                self.input.get(end..).unwrap_or_default().iter().copied().find(|b| !is_whitespace(*b))
+            }
+            Some(XrefEntry::Compressed { stream, index }) if id.generation == 0 => {
+                let stream = self.object_stream(stream, MAX_LENGTH_LOOKUPS)?;
+                let data = usize::try_from(index).ok().and_then(|i| stream.text(i)).unwrap_or_default();
+                data.iter().copied().find(|b| !is_whitespace(*b))
+            }
+            // Viewers that ignore generation numbers or `Size` find an object
+            // here. The reference stays, so that this can be examined.
+            _ => {
+                let is_missing = matches!(self.xref.get(&id.number), None | Some(XrefEntry::Free { .. }));
+                return Ok(is_missing.then_some(Object::Null));
+            }
+        };
+        if matches!(next, Some(b'<' | b'[' | b'(')) {
+            return Ok(None);
+        }
+        Ok(match self.get_stored(id)? {
+            Some(IndirectBody::Object(Object::String(_) | Object::Array(_) | Object::Dictionary(_)))
+            | Some(IndirectBody::Stream(_)) => None,
+            Some(IndirectBody::Object(Object::Name(name))) if name.as_bytes().len() > MAX_SMALL_NAME => None,
+            Some(IndirectBody::Object(object)) => Some(object),
+            None => Some(Object::Null),
+        })
+    }
+
+    /// The identifier at the begin of an object, and where that ends.
+    fn object_header(&self, pos: usize) -> Result<(ObjectId, usize)> {
+        let end = pos.saturating_add(MAX_OBJECT_HEADER).min(self.input.len());
+        let mut parser = Parser::at(&self.input[..end], pos.min(end));
+        let id = parser.parse_object_header()?;
+        Ok((id, parser.position()))
     }
 
     fn entry_of(&self, id: ObjectId) -> Option<XrefEntry> {
@@ -484,7 +655,7 @@ impl<'a> PdfFile<'a> {
         self.xref.get(&id.number).copied()
     }
 
-    fn get_inner(&self, id: ObjectId, allow_stream_length_lookup: bool) -> Result<Option<IndirectBody>> {
+    fn get_inner(&self, id: ObjectId, lookups: usize) -> Result<Option<IndirectBody>> {
         if let Some(memory) = &self.memory {
             return Ok(memory.added.get(id).or_else(|| memory.base.get(id)).cloned());
         }
@@ -497,45 +668,56 @@ impl<'a> PdfFile<'a> {
                     .ok_or_else(|| {
                         Error::new(ErrorKind::InvalidXref, format!("offset of object {id} is beyond the file"))
                     })?;
-                self.parse_at(id, pos, allow_stream_length_lookup).map(Some)
+                self.parse_at(id, pos, lookups).map(Some)
             }
             // Compressed objects have generation 0 (7.5.7).
-            Some(XrefEntry::Compressed { stream, index }) if id.generation == 0 => self
-                .compressed_object(id, stream, index, allow_stream_length_lookup)
-                .map(|o| Some(IndirectBody::Object(o))),
+            Some(XrefEntry::Compressed { stream, index }) if id.generation == 0 => {
+                self.compressed_object(id, stream, index, lookups).map(|o| Some(IndirectBody::Object(o)))
+            }
             _ => Ok(None),
         }
     }
 
-    fn parse_at(&self, id: ObjectId, pos: usize, allow_stream_length_lookup: bool) -> Result<IndirectBody> {
-        let mut parser = Parser::at(self.input, pos);
-        let mut resolve = |length_id: ObjectId| -> Result<Option<i64>> {
-            if !allow_stream_length_lookup {
-                return Ok(None);
-            }
-            match self.get_inner(length_id, false)? {
-                Some(IndirectBody::Object(Object::Integer(n))) => Ok(Some(n)),
-                _ => Ok(None),
-            }
-        };
-        let obj = parser.parse_indirect_object(&mut resolve)?;
-        if obj.id != id {
+    /// The value of an indirect `Length`, if it is an integer.
+    fn stream_length(&self, id: ObjectId, lookups: usize) -> Result<Option<i64>> {
+        let Some(left) = lookups.checked_sub(1) else { return Ok(None) };
+        if let Some(known) = self.lengths.borrow().get(&id) {
+            return known.clone();
+        }
+        let length = self.get_inner(id, left).map(|body| match body {
+            Some(IndirectBody::Object(Object::Integer(n))) => Some(n),
+            _ => None,
+        });
+        // With fewer lookups, more fails.
+        if lookups == MAX_LENGTH_LOOKUPS {
+            self.lengths.borrow_mut().insert(id, length.clone());
+        }
+        length
+    }
+
+    fn parse_at(&self, id: ObjectId, pos: usize, lookups: usize) -> Result<IndirectBody> {
+        // Many wrong entries can point at one long object, so that only its
+        // begin is read.
+        let (found, _) = self.object_header(pos)?;
+        if found != id {
             return Err(Error::at(
                 ErrorKind::InvalidXref,
                 pos,
-                format!("cross-reference entry for {id} points at object {}", obj.id),
+                format!("cross-reference entry for {id} points at object {found}"),
             ));
         }
+        let obj =
+            Parser::at(self.input, pos).parse_indirect_object(&mut |length| self.stream_length(length, lookups))?;
         match &self.security {
             Some(security) => security.decrypt_body(id, obj.body),
             None => Ok(obj.body),
         }
     }
 
-    fn compressed_object(&self, id: ObjectId, stream: u32, index: u32, allow: bool) -> Result<Object> {
-        let objstm = self.object_stream(stream, allow)?;
+    fn compressed_object(&self, id: ObjectId, stream: u32, index: u32, lookups: usize) -> Result<Object> {
+        let objstm = self.object_stream(stream, lookups)?;
         let i = usize::try_from(index).unwrap_or(usize::MAX);
-        let &(number, start) = objstm.objects.get(i).ok_or_else(|| {
+        let &(number, _) = objstm.objects.get(i).ok_or_else(|| {
             Error::new(ErrorKind::InvalidXref, format!("object stream {stream} has no object at index {index}"))
         })?;
         if number != id.number {
@@ -547,11 +729,7 @@ impl<'a> PdfFile<'a> {
         if let Some(Some(known)) = objstm.parsed.borrow().get(i) {
             return Ok(known.clone());
         }
-        // Each object ends before the next object's offset or at the end of
-        // the stream (7.5.7 NOTE 7).
-        let end = objstm.objects.get(i + 1).map_or(objstm.data.len(), |&(_, s)| s);
-        let slice =
-            objstm.data.get(start..end).ok_or_else(|| Error::new(ErrorKind::InvalidXref, "object stream offset"))?;
+        let slice = objstm.text(i).ok_or_else(|| Error::new(ErrorKind::InvalidXref, "object stream offset"))?;
         let mut parser = Parser::new(slice);
         let obj = parser.parse_object()?;
         if !parser.at_end()? {
@@ -572,17 +750,26 @@ impl<'a> PdfFile<'a> {
 
     /// The numbers of the objects in an object stream.
     pub(crate) fn objects_in_stream(&self, number: u32) -> Result<Vec<u32>> {
-        Ok(self.object_stream(number, true)?.objects.iter().map(|o| o.0).collect())
+        Ok(self.object_stream(number, MAX_LENGTH_LOOKUPS)?.objects.iter().map(|o| o.0).collect())
     }
 
-    fn object_stream(&self, number: u32, allow: bool) -> Result<Rc<ObjectStream>> {
-        if let Some(s) = self.object_streams.borrow().get(&number) {
-            return Ok(Rc::clone(s));
+    fn object_stream(&self, number: u32, lookups: usize) -> Result<Rc<ObjectStream>> {
+        if let Some(known) = self.object_streams.borrow().get(&number) {
+            return known.clone();
         }
+        let stream = self.read_object_stream(number, lookups).map(Rc::new);
+        // With fewer lookups, more fails.
+        if stream.is_ok() || lookups == MAX_LENGTH_LOOKUPS {
+            self.object_streams.borrow_mut().insert(number, stream.clone());
+        }
+        stream
+    }
+
+    fn read_object_stream(&self, number: u32, lookups: usize) -> Result<ObjectStream> {
         let id = ObjectId { number, generation: 0 };
         // An object stream is an uncompressed indirect stream.
         let stream = match self.entry_of(id) {
-            Some(XrefEntry::InUse { .. }) => match self.get_inner(id, allow)? {
+            Some(XrefEntry::InUse { .. }) => match self.get_inner(id, lookups)? {
                 Some(IndirectBody::Stream(s)) => s,
                 _ => return Err(Error::new(ErrorKind::InvalidXref, format!("object {id} is not an object stream"))),
             },
@@ -619,9 +806,7 @@ impl<'a> PdfFile<'a> {
             objects.push((num, abs));
         }
         let parsed = RefCell::new(vec![None; objects.len()]);
-        let parsed = Rc::new(ObjectStream { data, objects, parsed });
-        self.object_streams.borrow_mut().insert(number, Rc::clone(&parsed));
-        Ok(parsed)
+        Ok(ObjectStream { data, objects, parsed })
     }
 
     /// The dictionary of the stream object `id`, without decrypting its
@@ -633,10 +818,7 @@ impl<'a> PdfFile<'a> {
             Err(e) if e.kind == ErrorKind::InvalidPassword => match self.entry_of(id) {
                 Some(XrefEntry::InUse { offset, .. }) => {
                     let pos = usize::try_from(offset).unwrap_or(usize::MAX).saturating_add(self.header.base);
-                    let mut length = |id| match self.get_inner(id, false)? {
-                        Some(IndirectBody::Object(Object::Integer(n))) => Ok(Some(n)),
-                        _ => Ok(None),
-                    };
+                    let mut length = |id| self.stream_length(id, MAX_LENGTH_LOOKUPS);
                     let object =
                         Parser::at(self.input, pos.min(self.input.len())).parse_indirect_object(&mut length)?;
                     Ok(object.body.as_stream().map(|s| s.dict.clone()))
@@ -661,6 +843,23 @@ impl<'a> PdfFile<'a> {
             };
         }
         Err(Error::new(ErrorKind::LimitExceeded, "reference chain too long or cyclic"))
+    }
+
+    /// Like [`PdfFile::get_dictionary`], but without `Kids`: a node of a tree
+    /// from which others inherit. It is kept, because everything below it asks
+    /// for it, and to read a long list each time would take very long.
+    pub fn get_node(&self, id: ObjectId) -> Result<Rc<Dictionary>> {
+        if let Some(node) = self.nodes.borrow().get(&id) {
+            return Ok(Rc::clone(node));
+        }
+        let mut node = self.get_dictionary(id)?;
+        node.remove(b"Kids");
+        let node = Rc::new(node);
+        // Objects in memory can still change.
+        if self.memory.is_none() {
+            self.nodes.borrow_mut().insert(id, Rc::clone(&node));
+        }
+        Ok(node)
     }
 
     /// Reads `id` and requires it to be a dictionary (or stream dictionary).

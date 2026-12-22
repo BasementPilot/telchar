@@ -108,6 +108,33 @@ fn page_numbers_headers_and_watermarks() {
     assert_eq!(code, 2, "{errors}");
 }
 
+/// The opacity is for the picture as a whole: neither do its shapes show
+/// through each other, nor does the opacity of one of them replace it.
+#[test]
+fn opacity_of_pictures() {
+    let (new, blank) = (New::file("opacity"), New::file("blank"));
+    let mut doc = telchar::document::DocumentBuilder::new();
+    doc.add_page(telchar::document::PageBuilder::new(telchar::document::Rect::from_size(100.0, 100.0))).unwrap();
+    std::fs::write(&blank.0, doc.finish().unwrap()).unwrap();
+    let svg = New(blank.0.with_extension("svg"));
+    let shapes = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\"><rect width=\"60\" height=\"60\"/>\
+        <rect x=\"30\" y=\"30\" width=\"60\" height=\"60\"/><rect x=\"70\" width=\"20\" height=\"20\" opacity=\"0.5\"/></svg>";
+    std::fs::write(&svg.0, shapes).unwrap();
+    let place = ["--at", "center", "--margin", "0", "--width", "100", "--opacity", "0.2"];
+    let call = ["stamp", blank.name(), "--output", new.name(), "--picture", svg.name()];
+    let (code, _, errors) = telchar(&[&call[..4], &place, &call[4..]].concat());
+    assert_eq!((code, errors.as_str()), (0, ""));
+    let bytes = std::fs::read(&new.0).unwrap();
+    let doc = Document::open(&bytes).unwrap();
+    let options = telchar::render::RenderOptions {
+        size: telchar::render::Size::Scale(1.0),
+        ..telchar::render::RenderOptions::default()
+    };
+    let picture = telchar::render::render_page(&doc, &doc.pages().unwrap()[0], &options).unwrap();
+    let gray = [(10, 10), (45, 45), (80, 80), (80, 10)].map(|(x, y)| picture.pixel(x, y)[0]);
+    assert_eq!(gray, [204, 204, 204, 229]);
+}
+
 #[test]
 fn encrypted_files() {
     let new = New::file("encrypted");
@@ -118,6 +145,18 @@ fn encrypted_files() {
     let (code, _, errors) = telchar(&[&call[..], &["--password", "owner"]].concat());
     assert_eq!((code, errors.as_str()), (0, ""));
     assert!(texts(new.name(), "user")[0].contains("Copy"));
+}
+
+#[test]
+fn pages_that_are_listed_twice_get_one_stamp() {
+    let new = New::file("twice");
+    let letter = file("examples/output/letter.pdf");
+    let call = ["stamp", &letter, "--output", new.name(), "--font", FONT, "--pages", "1-3,2", "--text", "No {number}."];
+    let (code, _, errors) = telchar(&call);
+    assert_eq!((code, errors.as_str()), (0, ""));
+    let texts = texts(new.name(), "");
+    let count = |page: usize| texts[page].matches("No ").count();
+    assert_eq!([count(0), count(1), count(2), count(3)], [1, 1, 1, 0]);
 }
 
 #[test]
@@ -134,7 +173,13 @@ fn wrong_calls() {
         (vec!["--output", output, "--opacity", "2", "--font", FONT, "--text", "x"], "from 0 to 1"),
         (vec!["--output", output, "--color", "red", "--text", "x"], "#808080"),
         (vec!["--output", output, "--digits", "0", "--text", "x"], "1 to 20"),
+        (
+            vec!["--output", output, "--font", FONT, "--start", "18446744073709551615", "--text", "{number}"],
+            "--start is too large",
+        ),
         (vec!["--output", output, "--picture", "missing.png"], "cannot read"),
+        // Settings after the text would be ignored.
+        (vec!["--output", output, "--font", FONT, "--text", "x", "--size", "20"], "--size has no effect"),
         (vec!["--output", output, "--frame", "1", "--text", "x"], "no option --frame"),
     ] {
         let (code, _, errors) = telchar(&[&["stamp", &letter][..], &call].concat());

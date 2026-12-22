@@ -653,7 +653,10 @@ impl Document<'_> {
     pub fn associated_files(&self, dict: &Dictionary) -> Result<Vec<FileEntry>> {
         match dict.get("AF").map(|af| self.file().resolve(af)).transpose()? {
             None | Some(Object::Null) => Ok(Vec::new()),
-            Some(Object::Array(files)) => files.iter().map(|f| self.file_entry(f)).collect(),
+            // Some programs delete a file, but not the references to it.
+            Some(Object::Array(files)) => {
+                files.iter().filter(|f| **f != Object::Null).map(|f| self.file_entry(f)).collect()
+            }
             // Earlier drafts of 14.13 allowed a single dictionary.
             Some(file @ Object::Dictionary(_)) => Ok(vec![self.file_entry(&file)?]),
             Some(_) => Err(err("AF shall be an array of file specification dictionaries (14.13)")),

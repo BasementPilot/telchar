@@ -10,11 +10,13 @@ use crate::jpeg::inspect_jpeg;
 use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ops::Range;
-use telchar_filters::{CcittParams, decode_ccitt, decode_jpeg, decode_lzw, decode_run_length, decode_zlib};
+use telchar_filters::{CcittParams, decode_ccitt, decode_jpeg, decode_lzw, decode_zlib};
 use telchar_syntax::{Error, ErrorKind, Result};
 
 /// What decoded data may have beyond the pixels before it is an error.
 const SLACK: usize = 1 << 20;
+/// The same for all blocks of a page together: many can use the same data.
+const TOTAL_SLACK: usize = 1 << 26;
 /// The greatest number of samples for a pixel.
 const MAX_SAMPLES: usize = 32;
 /// The greatest width of an image and its tiles.
@@ -452,6 +454,7 @@ impl<'a> Page<'_, 'a> {
         let blocks = across.saturating_mul(down).saturating_mul(count);
         let row = row_bytes(layout.width as u32, samples, layout.bits);
         let mut planes = vec![Vec::new(); count];
+        let mut slack = TOTAL_SLACK;
         for (number, plane) in planes.iter_mut().enumerate() {
             for index in 0..across * down {
                 let data = self.block(number * across * down + index, layout, blocks)?;
@@ -464,7 +467,7 @@ impl<'a> Page<'_, 'a> {
                 let rows = layout.block.1.min(layout.height - y);
                 // Tiles are complete at the edges too.
                 let stored = if layout.is_tiled { layout.block.1 } else { rows };
-                let mut block = self.decoded(data, layout, samples, stored)?;
+                let mut block = self.decoded(data, layout, samples, stored, &mut slack)?;
                 let length = row_bytes(layout.block.0 as u32, samples, layout.bits);
                 if layout.bits == 16 && self.file.is_little {
                     block.as_chunks_mut::<2>().0.iter_mut().for_each(|pair| pair.swap(0, 1));
@@ -484,8 +487,16 @@ impl<'a> Page<'_, 'a> {
         Ok(planes)
     }
 
-    /// The bytes of a block of `rows` rows without compression.
-    fn decoded(&self, data: Cow<'a, [u8]>, layout: &Layout, samples: usize, rows: usize) -> Result<Vec<u8>> {
+    /// The bytes of a block of `rows` rows without compression. `slack` is
+    /// what the blocks may still have beyond their pixels.
+    fn decoded(
+        &self,
+        data: Cow<'a, [u8]>,
+        layout: &Layout,
+        samples: usize,
+        rows: usize,
+        slack: &mut usize,
+    ) -> Result<Vec<u8>> {
         let width = layout.block.0;
         let (h, v) = layout.subsampling;
         let is_shared = layout.subsampling != (1, 1);
@@ -498,7 +509,7 @@ impl<'a> Page<'_, 'a> {
             row_bytes(width as u32, samples, layout.bits).checked_mul(rows)
         };
         let length = length.ok_or_else(|| Error::new(ErrorKind::LimitExceeded, "TIFF: the image is too large"))?;
-        let most = length.saturating_add(SLACK);
+        let most = length.saturating_add(SLACK.min(*slack));
         let fax = |params: CcittParams| -> Result<Vec<u8>> {
             if layout.bits != 1 || samples != 1 {
                 return Err(err("only images with 1 bit can be facsimiles"));
@@ -508,7 +519,7 @@ impl<'a> Page<'_, 'a> {
             decode_ccitt(&data, &params, most)
         };
         let mut out = match layout.compression {
-            1 => data.into_owned(),
+            1 => data[..length.min(data.len())].to_vec(),
             2 => fax(CcittParams { byte_align: true, ..CcittParams::default() })?,
             3 => {
                 let k = i32::from(self.one(tag::T4_OPTIONS, 0)? & 1 != 0);
@@ -534,11 +545,12 @@ impl<'a> Page<'_, 'a> {
                 if image.components != samples || w < width || h < rows {
                     return Err(err("the JPEG data do not fit the image"));
                 }
+                *slack = slack.saturating_sub(image.samples.len().saturating_sub(length));
                 let lines = image.samples.chunks_exact(w * samples).take(rows);
                 lines.flat_map(|line| &line[..width * samples]).copied().collect()
             }
             8 | 32946 => decode_zlib(&data, most)?,
-            32773 => decode_run_length(&data)?,
+            32773 => unpack_bits(&data, length),
             code => {
                 let name = match code {
                     6 => "old JPEG data",
@@ -555,6 +567,7 @@ impl<'a> Page<'_, 'a> {
         if out.len() < length {
             return Err(err("a strip or tile is not complete"));
         }
+        *slack = slack.saturating_sub(out.len() - length);
         out.truncate(length);
         Ok(if is_shared { spread(&out, width, rows, (h, v)) } else { out })
     }
@@ -667,6 +680,30 @@ impl<'a> Page<'_, 'a> {
         }
         Ok(())
     }
+}
+
+/// Decodes PackBits data (section 9) up to `length` bytes, or as far as they
+/// go. Unlike in RunLengthDecode of PDF, 128 has no meaning.
+fn unpack_bits(mut data: &[u8], length: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    while let Some((&code, rest)) = data.split_first()
+        && out.len() < length
+    {
+        data = rest;
+        match (code, rest) {
+            (0..=127, _) => {
+                let (run, rest) = rest.split_at(rest.len().min(usize::from(code) + 1));
+                out.extend_from_slice(run);
+                data = rest;
+            }
+            (129.., [value, rest @ ..]) => {
+                out.extend(std::iter::repeat_n(*value, 257 - usize::from(code)));
+                data = rest;
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Undoes the prediction of a row: each sample is the difference to the one

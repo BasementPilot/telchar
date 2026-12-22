@@ -2,6 +2,7 @@
 //! diagnostics for all that a file contains.
 
 use crate::color::{ColorSpace, DeviceN, DeviceNAttributes, MixingHints};
+use crate::function::Tables;
 use crate::icc::IccProfile;
 use crate::reader::Document;
 use crate::tags::Push;
@@ -22,6 +23,7 @@ struct Reading {
     /// `None` while the space is being read.
     spaces: BTreeMap<ObjectId, Option<Result<ColorSpace>>>,
     profiles: BTreeMap<ObjectId, Option<Result<IccProfile>>>,
+    tables: Tables,
     /// Violations that do not prevent reading.
     notes: Vec<(&'static str, String)>,
 }
@@ -109,12 +111,12 @@ impl Document<'_> {
                     return Err(bad("a Separation space needs a colourant name (8.6.6.4)"));
                 };
                 let alternate = Box::new(self.read_space(item(1), depth, reading)?);
-                ColorSpace::Separation { name, alternate, tint: self.function(item(2))? }
+                ColorSpace::Separation { name, alternate, tint: self.shared_function(item(2), &mut reading.tables)? }
             }
             b"DeviceN" => {
                 let names = self.read_names(item(0)).ok_or_else(|| bad("DeviceN needs colourant names (8.6.6.5)"))?;
                 let alternate = self.read_space(item(1), depth, reading)?;
-                let tint = self.function(item(2))?;
+                let tint = self.shared_function(item(2), &mut reading.tables)?;
                 let attributes = match get(3)? {
                     Object::Null => None,
                     Object::Dictionary(d) => Some(self.read_inks(&d, depth, reading)?),

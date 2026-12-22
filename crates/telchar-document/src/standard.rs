@@ -4,6 +4,8 @@
 
 use crate::structure_rules::{RULES, TYPES};
 use std::borrow::Cow;
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 
 /// Name of the standard structure namespace for PDF 2.0 (14.8.6.1).
 pub const NAMESPACE_PDF_2_0: &str = "http://iso.org/pdf2/ssn";
@@ -212,7 +214,14 @@ pub(crate) struct Violation {
 
 struct Rules<'n> {
     nodes: &'n [RuleNode],
+    /// The results for elements whose rules depend on those around them, so
+    /// that deeply nested ones are not followed again and again.
+    codes: RefCell<BTreeMap<(usize, usize), Code>>,
+    grouping: RefCell<BTreeMap<usize, bool>>,
 }
+
+/// A rule and the element that has it; `None` for the structure tree root.
+type Code = Option<(u8, Option<usize>)>;
 
 impl Rules<'_> {
     fn standard(&self, i: usize) -> Option<StandardType> {
@@ -221,31 +230,43 @@ impl Rules<'_> {
 
     /// The rule for child column `column` in element `parent`, after resolving
     /// the types that inherit their containment rules. `None` if unknown.
-    fn code(&self, parent: Option<usize>, column: usize) -> Option<(u8, Option<usize>)> {
-        let mut current = parent;
-        loop {
-            let Some(p) = current else { return Some((RULES[0][column], None)) };
-            let t = self.standard(p)?;
-            let code = RULES[t.rule_index()? + 1][column];
+    fn code(&self, parent: Option<usize>, column: usize) -> Code {
+        let Some(mut current) = parent else { return Some((RULES[0][column], None)) };
+        let mut passed = Vec::new();
+        let code = loop {
+            if let Some(known) = self.codes.borrow().get(&(current, column)) {
+                break *known;
+            }
+            let Some(t) = self.standard(current) else { break None };
+            let Some(row) = t.rule_index() else { break None };
+            let code = RULES[row + 1][column];
             if code != b'd' || !t.is_transparent() {
-                return Some((code, Some(p)));
+                break Some((code, Some(current)));
             }
             // Part, Div and NonStruct inherit the rules of their parent.
-            current = self.nodes[p].parent;
-            current?;
-        }
+            passed.push((current, column));
+            let Some(p) = self.nodes[current].parent else { break None };
+            current = p;
+        };
+        self.codes.borrow_mut().extend(passed.into_iter().map(|place| (place, code)));
+        code
     }
 
     /// Whether element `i` is used as a grouping level element: it encloses
     /// no content itself and is not inside a block or inline level element
     /// (14.8.4.1, 14.8.4.2).
     fn used_as_grouping(&self, i: usize) -> bool {
+        let mut passed = Vec::new();
         let mut current = i;
-        loop {
-            if self.nodes[current].kids.contains(&RuleKid::Content) {
-                return false;
+        let is_grouping = loop {
+            if let Some(known) = self.grouping.borrow().get(&current) {
+                break *known;
             }
-            let Some(p) = self.nodes[current].parent else { return true };
+            passed.push(current);
+            if self.nodes[current].kids.contains(&RuleKid::Content) {
+                break false;
+            }
+            let Some(p) = self.nodes[current].parent else { break true };
             match self.standard(p) {
                 Some(
                     StandardType::Document
@@ -256,7 +277,7 @@ impl Rules<'_> {
                     | StandardType::BlockQuote
                     | StandardType::Private
                     | StandardType::Index,
-                ) => return true,
+                ) => break true,
                 Some(
                     StandardType::Part
                     | StandardType::Div
@@ -272,9 +293,11 @@ impl Rules<'_> {
                     | StandardType::Formula
                     | StandardType::Artifact,
                 ) => current = p,
-                _ => return false,
+                _ => break false,
             }
-        }
+        };
+        self.grouping.borrow_mut().extend(passed.into_iter().map(|i| (i, is_grouping)));
+        is_grouping
     }
 
     fn label(&self, i: Option<usize>) -> String {
@@ -358,7 +381,9 @@ impl Rules<'_> {
     /// Within each Document or DocumentFragment all headings are either Hn
     /// or H (14.8.4.3).
     fn check_headings(&self, out: &mut Vec<Violation>) {
-        let mut kinds: std::collections::BTreeMap<Option<usize>, (bool, bool)> = std::collections::BTreeMap::new();
+        let mut kinds: BTreeMap<Option<usize>, (bool, bool)> = BTreeMap::new();
+        // The documents that elements with headings in them are in.
+        let mut scopes: BTreeMap<usize, Option<usize>> = BTreeMap::new();
         for (i, node) in self.nodes.iter().enumerate() {
             let numbered = match node.standard {
                 Some(StandardType::Heading(_)) => true,
@@ -366,11 +391,18 @@ impl Rules<'_> {
                 _ => continue,
             };
             let mut scope = node.parent;
+            let mut passed = Vec::new();
             while let Some(p) = scope
                 && !matches!(self.standard(p), Some(StandardType::Document | StandardType::DocumentFragment))
             {
+                if let Some(known) = scopes.get(&p) {
+                    scope = *known;
+                    break;
+                }
+                passed.push(p);
                 scope = self.nodes[p].parent;
             }
+            scopes.extend(passed.into_iter().map(|p| (p, scope)));
             let entry = kinds.entry(scope).or_default();
             let before = *entry;
             if numbered {
@@ -392,7 +424,7 @@ impl Rules<'_> {
 /// Checks a structure tree against Annex L, ISO/TS 32005 7.2 and the
 /// supplemental rules of 14.8.4. `nodes` must form a tree.
 pub(crate) fn check_rules(nodes: &[RuleNode], roots: &[usize]) -> Vec<Violation> {
-    let rules = Rules { nodes };
+    let rules = Rules { nodes, codes: RefCell::default(), grouping: RefCell::default() };
     let mut out = Vec::new();
     if roots.len() != 1 || nodes[roots[0]].standard != Some(StandardType::Document) {
         out.push(Violation {

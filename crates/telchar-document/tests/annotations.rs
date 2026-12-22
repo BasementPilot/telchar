@@ -745,3 +745,116 @@ fn damaged_annotations() {
     }
     assert!(opened > 100, "{opened}");
 }
+
+/// Entries of `Annots` whose object does not exist do not prevent that others
+/// are removed, and replies to replies go as well.
+#[test]
+fn removing_with_damaged_entries() {
+    let bytes = existing(None);
+    let doc = Document::open(&bytes).unwrap();
+    let pages = doc.pages().unwrap();
+    let mut annotator = doc.annotate().unwrap();
+    let reply = read(&bytes)[2].id.unwrap();
+    annotator.add(0, Annotation::note(9.0, 9.0, NoteIcon::Note).in_reply_to(reply)).unwrap();
+    let bytes = annotator.finish().unwrap();
+    let doc = Document::open(&bytes).unwrap();
+    let mut page = doc.pages().unwrap()[0].dict.clone();
+    let Object::Array(mut entries) = doc.file().resolve(page.get("Annots").unwrap()).unwrap() else { panic!() };
+    entries.reverse();
+    entries.push(Object::Reference(ObjectId { number: 9999, generation: 0 }));
+    page.set("Annots", Object::Array(entries));
+    let mut update = IncrementalUpdate::new(doc.file());
+    update.set(pages[0].id, page).unwrap();
+    let bytes = update.write().unwrap();
+
+    let doc = Document::open(&bytes).unwrap();
+    let marked = before_named(&doc, "first");
+    let mut annotator = doc.annotate().unwrap();
+    annotator.remove(marked).unwrap();
+    let bytes = annotator.finish().unwrap();
+    let left = Document::open(&bytes).unwrap();
+    let page = &left.pages().unwrap()[0];
+    let Object::Array(entries) = left.file().resolve(page.dict.get("Annots").unwrap()).unwrap() else { panic!() };
+    let kinds: Vec<_> =
+        entries.iter().filter_map(|o| left.file().resolve(o).unwrap().as_dictionary().cloned()).collect();
+    assert_eq!(kinds.iter().map(|d| d.get_name("Subtype").unwrap().as_bytes()).collect::<Vec<_>>(), [b"Widget"]);
+}
+
+fn before_named(doc: &Document<'_>, name: &str) -> telchar_document::AnnotationId {
+    let page = doc.pages().unwrap().remove(0);
+    let entries = doc.file().resolve(page.dict.get("Annots").unwrap()).unwrap();
+    let all = doc.annotations(&page).unwrap();
+    assert!(all.len() < entries.as_array().unwrap().len());
+    all.iter().find(|a| a.name.as_deref() == Some(name)).unwrap().id.unwrap()
+}
+
+/// The last key that the parent tree can have (14.7.5.4).
+#[test]
+fn last_key_of_the_parent_tree() {
+    let mut doc = DocumentBuilder::new();
+    let mut page = page();
+    let root = doc.add_element(None, StandardType::Document).unwrap();
+    let annot = doc.add_element(Some(root), StandardType::Annot).unwrap();
+    page.add_tagged_annotation(&mut doc, annot, Annotation::caret(rect())).unwrap();
+    doc.add_page(page).unwrap();
+    let bytes = doc.finish().unwrap();
+    let doc = Document::open(&bytes).unwrap();
+    let id = doc.catalog().get_reference("StructTreeRoot").unwrap();
+    let mut tree = doc.file().get_dictionary(id).unwrap();
+    tree.set("ParentTreeNextKey", i64::MAX - 1);
+    let mut update = IncrementalUpdate::new(doc.file());
+    update.set(id, tree).unwrap();
+    let bytes = update.write().unwrap();
+    let doc = Document::open(&bytes).unwrap();
+    let parent = doc.structure().unwrap().unwrap().elements[0].id.unwrap();
+    let mut annotator = doc.annotate().unwrap();
+    annotator.add_tagged(0, Annotation::caret(rect()), parent).unwrap();
+    let changed = annotator.finish().unwrap();
+    assert_eq!(read(&changed)[1].dict.get_integer("StructParent"), Some(i64::MAX - 1));
+}
+
+/// Keys of the parent tree are left over in documents that have lost their
+/// structure.
+#[test]
+fn removing_without_structure() {
+    let mut doc = DocumentBuilder::new();
+    let mut page = page();
+    let root = doc.add_element(None, StandardType::Document).unwrap();
+    let annot = doc.add_element(Some(root), StandardType::Annot).unwrap();
+    page.add_tagged_annotation(&mut doc, annot, Annotation::caret(rect())).unwrap();
+    doc.add_page(page).unwrap();
+    let bytes = doc.finish().unwrap();
+    let doc = Document::open(&bytes).unwrap();
+    let mut catalog = doc.catalog().clone();
+    catalog.remove(b"StructTreeRoot");
+    let mut update = IncrementalUpdate::new(doc.file());
+    update.set(doc.file().trailer().get_reference("Root").unwrap(), catalog).unwrap();
+    let bytes = update.write().unwrap();
+    let doc = Document::open(&bytes).unwrap();
+    let all = |doc: &Document<'_>| doc.annotations(&doc.pages().unwrap()[0]).unwrap();
+    let found = all(&doc).remove(0);
+    assert!(found.dict.contains_key("StructParent"));
+    let mut annotator = doc.annotate().unwrap();
+    annotator.remove(found.id.unwrap()).unwrap();
+    let bytes = annotator.finish().unwrap();
+    assert!(all(&Document::open(&bytes).unwrap()).is_empty());
+}
+
+#[test]
+fn a_copy_of_a_page_cannot_have_the_same_annotations() {
+    let mut doc = DocumentBuilder::new();
+    let mut first = page();
+    first.add_annotation(&mut doc, Annotation::note(10.0, 10.0, NoteIcon::default())).unwrap();
+    doc.add_page(first.clone()).unwrap();
+    doc.add_page(first).unwrap();
+    assert!(doc.finish().unwrap_err().message.contains("12.5.2"));
+}
+
+#[test]
+fn a_page_with_annotations_that_was_not_added_is_a_clear_error() {
+    let mut doc = DocumentBuilder::new();
+    let mut lost = page();
+    lost.add_annotation(&mut doc, Annotation::note(10.0, 10.0, NoteIcon::default())).unwrap();
+    doc.add_page(page()).unwrap();
+    assert!(doc.finish().unwrap_err().message.contains("a page with an annotation was not added"));
+}

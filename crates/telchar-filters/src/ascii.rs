@@ -61,12 +61,12 @@ pub fn encode_ascii_hex(data: &[u8]) -> Vec<u8> {
 /// group of one character, and `~` not followed by `>`.
 pub fn decode_ascii85(data: &[u8]) -> Result<Vec<u8>> {
     let mut out = Vec::new();
-    ascii85_into(data, &mut out).map(|()| out)
+    ascii85_into(data, usize::MAX, &mut out).map(|()| out)
 }
 
 /// What comes before an error is in `out`.
-pub(crate) fn ascii85_into(data: &[u8], out: &mut Vec<u8>) -> Result<()> {
-    out.reserve(data.len() * 4 / 5);
+pub(crate) fn ascii85_into(data: &[u8], max_output: usize, out: &mut Vec<u8>) -> Result<()> {
+    out.reserve((data.len() / 5 * 4).min(max_output));
     let mut group = [0u8; 5];
     let mut n = 0usize;
     let mut i = 0usize;
@@ -84,6 +84,10 @@ pub(crate) fn ascii85_into(data: &[u8], out: &mut Vec<u8>) -> Result<()> {
             b'z' => {
                 if n != 0 {
                     return Err(err("ASCII85Decode: 'z' inside a group"));
+                }
+                // Only these groups become longer.
+                if out.len() + 4 > max_output {
+                    return Err(Error::new(ErrorKind::LimitExceeded, "decoded stream exceeds the size limit"));
                 }
                 out.extend_from_slice(&[0, 0, 0, 0]);
             }

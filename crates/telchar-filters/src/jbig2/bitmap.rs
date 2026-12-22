@@ -3,16 +3,17 @@
 use super::bad;
 use telchar_syntax::{Error, ErrorKind, Result};
 
-/// The memory that decoding may still use.
+/// The memory that decoding may still use, and how much it may still draw.
 pub(super) struct Budget {
     left: usize,
+    pixels: usize,
 }
 
 impl Budget {
     /// `bytes` is the limit for the decoded, packed image. Symbols, auxiliary
     /// buffers and the page with one byte per pixel need more.
     pub(super) fn new(bytes: usize) -> Self {
-        Self { left: bytes.saturating_mul(8) }
+        Self { left: bytes.saturating_mul(8), pixels: bytes.saturating_mul(32) }
     }
 
     pub(super) fn take(&mut self, bytes: usize) -> Result<()> {
@@ -20,6 +21,16 @@ impl Budget {
             .left
             .checked_sub(bytes)
             .ok_or_else(|| Error::new(ErrorKind::LimitExceeded, "JBIG2 data needs more memory than the limit"))?;
+        Ok(())
+    }
+
+    /// Counts a symbol or pattern that is drawn. A few bytes can draw large
+    /// ones very often at the same place. Short rows need more time per pixel.
+    pub(super) fn draws(&mut self, part: &Bitmap) -> Result<()> {
+        self.pixels = self
+            .pixels
+            .checked_sub(part.width.saturating_add(16).saturating_mul(part.height))
+            .ok_or_else(|| Error::new(ErrorKind::LimitExceeded, "JBIG2 data draws too many symbols or patterns"))?;
         Ok(())
     }
 

@@ -152,7 +152,9 @@ impl Document<'_> {
                 let bound = |key: &str| -> Result<Option<i64>> { Ok(reader.get(dict, key)?.as_integer()) };
                 let widths = reader.get(dict, "Widths")?.as_array().map(<[Object]>::len);
                 let is_complete = match (bound("FirstChar")?, bound("LastChar")?, widths) {
-                    (Some(first), Some(last), Some(count)) => i64::try_from(count) == Ok(last - first + 1),
+                    (Some(first), Some(last), Some(count)) => {
+                        last.checked_sub(first).and_then(|n| n.checked_add(1)) == i64::try_from(count).ok()
+                    }
                     _ => false,
                 };
                 if !is_complete {

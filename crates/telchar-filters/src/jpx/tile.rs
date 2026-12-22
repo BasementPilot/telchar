@@ -348,6 +348,15 @@ struct Packets<'a> {
 }
 
 impl Packets<'_> {
+    /// Counts places that are examined without reading a packet.
+    fn skip(&mut self, places: u64) -> Result<()> {
+        self.skipped += places;
+        if self.skipped > MOST_SKIPPED {
+            return Err(limit("the progression of a JPEG 2000 tile is too complicated"));
+        }
+        Ok(())
+    }
+
     /// Reads a part of the progression. The result is whether there can be
     /// more data: the last packets may be missing (B.11).
     fn volume(&mut self, volume: &Volume, style: Style) -> Result<bool> {
@@ -356,12 +365,14 @@ impl Packets<'_> {
             let resolution = &layout.components[usize::from(p.component)][usize::from(p.resolution)];
             resolution.precincts[p.precinct as usize].next_layer
         };
-        let mut places = self.layout.places.clone();
-        places.retain(|p| {
+        // Each of many changes of the progression examines all places.
+        self.skip(self.layout.places.len() as u64)?;
+        let is_part = |p: &&Place| {
             (volume.resolutions.0..volume.resolutions.1).contains(&p.resolution)
                 && (volume.components.0..volume.components.1).contains(&p.component)
                 && next(self.layout, p) < layers
-        });
+        };
+        let mut places: Vec<Place> = self.layout.places.iter().filter(is_part).copied().collect();
         places.sort_by_key(|p| {
             let (c, r) = (u32::from(p.component), u32::from(p.resolution));
             match volume.order {
@@ -382,10 +393,7 @@ impl Packets<'_> {
             for layer in first..layers {
                 for place in group {
                     if next(self.layout, place) != layer {
-                        self.skipped += 1;
-                        if self.skipped > MOST_SKIPPED {
-                            return Err(limit("the progression of a JPEG 2000 tile is too complicated"));
-                        }
+                        self.skip(1)?;
                     } else if !self.packet(place, layer)? {
                         return Ok(false);
                     }

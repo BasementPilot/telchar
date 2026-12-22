@@ -58,6 +58,10 @@ impl XrefEntry {
 /// One cross-reference section: object number to entry.
 pub type XrefSection = BTreeMap<u32, XrefEntry>;
 
+/// Maximum number of entries in all cross-reference streams of a file. The
+/// entries of a few kilobytes of compressed data could need all memory.
+pub(crate) const MAX_STREAM_ENTRIES: usize = 1 << 25;
+
 /// Largest value of the 10-digit offset field.
 const MAX_FIELD: u64 = 9_999_999_999;
 
@@ -278,6 +282,9 @@ impl XrefStreamLayout {
 pub fn parse_xref_stream_data(data: &[u8], layout: &XrefStreamLayout) -> Result<XrefSection> {
     let entry_len: usize = layout.widths.iter().sum();
     let total: u64 = layout.index.iter().map(|&(_, c)| u64::from(c)).sum();
+    if total > MAX_STREAM_ENTRIES as u64 {
+        return Err(Error::new(ErrorKind::LimitExceeded, "too many cross-reference entries"));
+    }
     let needed = usize::try_from(total)
         .ok()
         .and_then(|t| t.checked_mul(entry_len))

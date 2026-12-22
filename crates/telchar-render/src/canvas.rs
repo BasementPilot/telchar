@@ -23,6 +23,10 @@ pub(crate) const TOLERANCE: f64 = 0.1;
 const THINNEST_LINE: f64 = 0.125;
 /// How many clipping paths are kept.
 const CLIPS: usize = 32;
+/// The bytes of soft masks, meshes and tiles that are kept.
+const MOST_KEPT: usize = 1 << 28;
+/// The most dashes of a path. With more, it is drawn in one piece.
+const MOST_DASHES: f64 = 1_000_000.0;
 /// How many pixels are painted at the same time.
 const BAND: usize = 1 << 21;
 /// The same for pages with groups, whose pixels need more memory.
@@ -156,6 +160,19 @@ pub(crate) struct Means<'m> {
 impl Means<'_> {
     fn spend(&mut self, pixels: usize) {
         self.work = self.work.saturating_sub(pixels as u64);
+    }
+
+    /// Fills polygons, unless their edges are more work than what is left:
+    /// each of them is looked at in every row that it crosses.
+    fn fill(&mut self, polygons: &[Vec<Point>], rule: Rule, area: Pixels, paint: &mut dyn FnMut(Row<'_>, &mut Self)) {
+        let (top, bottom) = (f64::from(area.top), f64::from(area.bottom));
+        let edge = |(a, b): (&Point, &Point)| 1.0 + (a.1.max(b.1).min(bottom) - a.1.min(b.1).max(top)).max(0.0) * 16.0;
+        let edges = |p: &Vec<Point>| p.iter().zip(p.iter().cycle().skip(1)).map(edge).sum::<f64>();
+        let edges = polygons.iter().map(edges).sum::<f64>() as u64;
+        self.work = self.work.saturating_sub(edges);
+        if self.work > 0 {
+            fill(polygons, rule, area, &mut |row| paint(row, self));
+        }
     }
 }
 
@@ -339,6 +356,8 @@ struct Painter<'p> {
     meshes: HashMap<u64, Rc<MeshRaster>>,
     tiles: HashMap<*const Tiling, Rc<Layer>>,
     repeated: HashMap<*const Tiling, Rc<Repeated>>,
+    /// The bytes of the last four, and of those of the groups around.
+    kept: [usize; 2],
 }
 
 impl<'p> Painter<'p> {
@@ -355,7 +374,21 @@ impl<'p> Painter<'p> {
             meshes: HashMap::new(),
             tiles: HashMap::new(),
             repeated: HashMap::new(),
+            kept: [0; 2],
         }
+    }
+
+    /// Makes room for something else that is kept.
+    fn keep(&mut self, bytes: usize) {
+        let [own, around] = &mut self.kept;
+        if *own + *around + bytes > MOST_KEPT {
+            self.softs.clear();
+            self.meshes.clear();
+            self.tiles.clear();
+            self.repeated.clear();
+            *own = 0;
+        }
+        *own += bytes;
     }
 
     /// Returns whether everything was painted.
@@ -381,7 +414,8 @@ impl<'p> Painter<'p> {
                 self.item(item, place, area, &clip.1, to, means);
             }
         }
-        true
+        // Whatever used it up may be incomplete.
+        means.work > 0
     }
 
     fn mask(&mut self, clip: Option<usize>, means: &mut Means<'_>) -> Rc<Mask> {
@@ -461,11 +495,11 @@ impl<'p> Painter<'p> {
                     return;
                 }
                 let polygons = path.transformed(&matrix).polygons(TOLERANCE);
-                fill(&polygons, *rule, area, &mut |row| paint(row, means));
+                means.fill(&polygons, *rule, area, &mut paint);
             }
             Shape::Stroke { path, style, adjusted } => {
                 if let Some(polygons) = self.line(path, style, *adjusted, &matrix) {
-                    fill(&polygons, Rule::NonZero, area, &mut |row| paint(row, means));
+                    means.fill(&polygons, Rule::NonZero, area, &mut paint);
                 }
             }
             Shape::Image(..) => {
@@ -510,9 +544,15 @@ impl<'p> Painter<'p> {
             w if adjusted && w < 0.5 => 1.0,
             w => w.max(THINNEST_LINE),
         };
-        let style = Style { width: pixels * self.finer / scale, ..Style::clone(style) };
+        let mut style = Style { width: pixels * self.finer / scale, ..Style::clone(style) };
         let tolerance = TOLERANCE / scale;
-        let mut polygons = stroke(&path.flattened(tolerance), &style, tolerance);
+        let lines = path.flattened(tolerance);
+        let length = |points: &Vec<Point>| points.windows(2).map(|p| (p[1].0 - p[0].0).hypot(p[1].1 - p[0].1)).sum();
+        let length: f64 = lines.iter().map(|line| -> f64 { length(&line.points) }).sum();
+        if length / style.dashes.iter().sum::<f64>() * style.dashes.len() as f64 > MOST_DASHES {
+            style.dashes.clear();
+        }
+        let mut polygons = stroke(&lines, &style, tolerance);
         for p in polygons.iter_mut().flatten() {
             *p = matrix.apply(p.0, p.1);
         }
@@ -542,9 +582,15 @@ impl<'p> Painter<'p> {
                 let mesh = match known.filter(|known| known.area.intersection(&area) == area) {
                     Some(mesh) => Some(Rc::clone(mesh)),
                     // Many items, such as glyphs, can have the same.
-                    None => shade.mesh(&matrix, if known.is_some() { self.region } else { area }).map(Rc::new),
+                    None => {
+                        let area = if known.is_some() { self.region } else { area };
+                        shade.mesh(&matrix, area, &mut means.work).map(Rc::new)
+                    }
                 };
-                if let Some(mesh) = &mesh {
+                if let Some(mesh) = &mesh
+                    && !self.meshes.get(&number).is_some_and(|known| Rc::ptr_eq(known, mesh))
+                {
+                    self.keep(mesh.bytes());
                     self.meshes.insert(number, Rc::clone(mesh));
                 }
                 PlacedShade::new(shade, &matrix, mesh).map(Colors::Shade)
@@ -573,9 +619,13 @@ impl<'p> Painter<'p> {
         let masks = std::mem::take(&mut self.masks);
         let recent = std::mem::take(&mut self.recent);
         let kept = (std::mem::take(&mut self.meshes), std::mem::take(&mut self.tiles), std::mem::take(&mut self.softs));
+        let repeated = std::mem::take(&mut self.repeated);
+        let [own, outer] = self.kept;
+        self.kept = [0, own + outer];
         let is_complete = self.paint(&group.items, places, &mut layer, means);
         (self.region, self.masks, self.recent) = (region, masks, recent);
         (self.meshes, self.tiles, self.softs) = kept;
+        (self.repeated, self.kept) = (repeated, [own, outer]);
         is_complete.then_some(layer)
     }
 
@@ -615,6 +665,7 @@ impl<'p> Painter<'p> {
                 values.push(last.1);
             }
         }
+        self.keep(values.len() * size_of::<f32>());
         let raster = Rc::new(SoftRaster { area, values, outside });
         self.softs.insert(Rc::as_ptr(mask), Rc::clone(&raster));
         raster
@@ -622,7 +673,8 @@ impl<'p> Painter<'p> {
 
     /// A painter for a picture inside of this one.
     fn other<'o>(&self, picture: &'o Picture, view: Matrix, region: Pixels) -> Painter<'o> {
-        Painter { finer: self.finer, ..Painter::new(picture, view, region, self.all) }
+        let kept = [0, self.kept[0] + self.kept[1]];
+        Painter { finer: self.finer, kept, ..Painter::new(picture, view, region, self.all) }
     }
 
     // Tiling patterns (8.7.3)
@@ -651,6 +703,7 @@ impl<'p> Painter<'p> {
                 return Some(Colors::Repeated(Rc::clone(tile)));
             }
             let tile = Rc::new(self.repeat(tiling, &matrix, means)?);
+            self.keep(tile.layer.bytes());
             self.repeated.insert(key, Rc::clone(&tile));
             return Some(Colors::Repeated(tile));
         }
@@ -670,6 +723,7 @@ impl<'p> Painter<'p> {
         let area = if self.tiles.contains_key(&key) { self.region } else { area };
         let mut layer = new_layer(area, &tiling.picture.blending);
         self.paint_tiles(tiling, &matrix, None, &mut layer, means);
+        self.keep(layer.bytes());
         let layer = Rc::new(layer);
         self.tiles.insert(key, Rc::clone(&layer));
         Some(Colors::Tiles(layer))
@@ -810,7 +864,7 @@ fn narrowed(outer: &Mask, area: &Area, view: &Matrix, means: &mut Means<'_>) -> 
     means.spend(size);
     let mut coverage = vec![if is_rectangle { 255 } else { 0u8 }; size];
     for (polygons, rule) in parts.iter().filter(|_| !is_rectangle) {
-        fill(polygons, *rule, area, &mut |row| {
+        means.fill(polygons, *rule, area, &mut |row, _| {
             let at = (row.y - area.top) as usize * width + (row.x - area.left) as usize;
             for (out, &new) in coverage[at..].iter_mut().zip(row.coverage) {
                 *out = 255 - times(255 - *out, 255 - new);
@@ -899,10 +953,29 @@ mod tests {
     }
 
     #[test]
+    fn what_is_kept_is_limited() {
+        let picture = Picture::new(Blending::srgb());
+        let all = Pixels { left: 0, top: 0, right: 4, bottom: 2 };
+        let mut painter = Painter::new(&picture, ONE, all, all);
+        let mesh = || Rc::new(SoftRaster { area: all, values: Vec::new(), outside: 0.0 });
+        for i in 0..5usize {
+            painter.keep(MOST_KEPT / 4);
+            painter.softs.insert(std::ptr::without_provenance(i), mesh());
+        }
+        assert_eq!(painter.softs.len(), 1);
+        // Pictures inside of this one count it as well.
+        let mut inner = painter.other(&picture, ONE, all);
+        inner.softs.insert(std::ptr::null(), mesh());
+        inner.keep(MOST_KEPT);
+        assert!(inner.softs.is_empty());
+    }
+
+    #[test]
     fn the_work_is_limited() {
         let items = vec![item(0.0, 0.0, 4.0, 2.0, [0; 3]); 10];
         let picture = Picture { items, ..Picture::new(Blending::srgb()) };
         assert!(!canvas(&picture, [0; 4], 20).0);
-        assert!(canvas(&picture, [0; 4], 100).0);
+        // The edges count as well.
+        assert!(canvas(&picture, [0; 4], 1000).0);
     }
 }

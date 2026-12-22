@@ -84,6 +84,21 @@ fn navigation_round_trip() {
 }
 
 #[test]
+fn names_of_destinations_are_text() {
+    for name in ["plain", "Übersicht", "目次", ""] {
+        let mut doc = DocumentBuilder::new();
+        let mut page = PageBuilder::new(Rect::a5());
+        page.add_link(Rect::new(10.0, 10.0, 100.0, 30.0), Target::Named(name.into()));
+        doc.add_page(page).unwrap();
+        doc.add_named_destination(name, Destination { page: 0, view: View::Fit });
+        let bytes = doc.finish().unwrap();
+        let d = Document::open(&bytes).unwrap();
+        let Some(Object::String(target)) = &d.links(&d.pages().unwrap()[0]).unwrap()[0].target else { panic!() };
+        assert_eq!(d.named_destinations().unwrap()[0].0, target.as_bytes(), "{name}");
+    }
+}
+
+#[test]
 fn large_name_trees_have_limits() {
     let mut doc = DocumentBuilder::new();
     doc.add_page(PageBuilder::new(Rect::a5())).unwrap();
@@ -118,6 +133,21 @@ fn builder_validation() {
     item.color = Some([2.0, 0.0, 0.0]);
     doc.set_outline(vec![item]);
     assert!(doc.finish().is_err(), "colour out of range");
+}
+
+#[test]
+fn outlines_that_are_nested_too_deeply_are_an_error() {
+    let of_depth = |depth: usize| {
+        let nested = (1..depth)
+            .fold(OutlineItem::new("last", dest(0)), |item, _| OutlineItem::new("above", dest(0)).with_child(item));
+        let mut doc = DocumentBuilder::new();
+        doc.add_page(PageBuilder::new(Rect::a4())).unwrap();
+        doc.set_outline(vec![nested]);
+        doc.finish()
+    };
+    // What can be written can also be read.
+    assert_eq!(Document::open(&of_depth(256).unwrap()).unwrap().check(), vec![]);
+    assert!(of_depth(257).unwrap_err().message.contains("too deep"));
 }
 
 /// Hand-built broken outline: wrong Prev and wrong Count.
@@ -170,4 +200,37 @@ fn outline_diagnostics() {
     );
     let bytes = w.write(&TrailerInfo { root, info: None }).unwrap();
     assert!(Document::open(&bytes).unwrap().check().iter().any(|x| x.clause == "7.9.6"));
+}
+
+#[test]
+fn catalog_entries_do_not_replace_navigation() {
+    for key in ["Outlines", "PageLabels"] {
+        let mut doc = DocumentBuilder::new();
+        doc.add_page(PageBuilder::new(Rect::a5())).unwrap();
+        doc.set_outline(vec![OutlineItem::new("One", dest(0))]);
+        doc.add_page_labels(0, PageLabel { style: None, prefix: Some("A".into()), start: 1 });
+        doc.set_catalog_entry(key, Dictionary::new()).unwrap();
+        assert!(doc.finish().unwrap_err().message.contains(key));
+    }
+}
+
+/// Page labels with the largest numbers.
+#[test]
+fn labels_with_large_numbers() {
+    let document = |style, start| {
+        let mut doc = DocumentBuilder::new();
+        for _ in 0..3 {
+            doc.add_page(PageBuilder::new(Rect::a5())).unwrap();
+        }
+        doc.add_page_labels(0, PageLabel { style: Some(style), prefix: None, start });
+        doc.finish().unwrap()
+    };
+    let bytes = document(LabelStyle::Decimal, u32::MAX - 1);
+    let labels = Document::open(&bytes).unwrap().page_labels().unwrap().unwrap();
+    assert_eq!(labels[..2], ["4294967294", "4294967295"]);
+    // 165 million letters for each page.
+    let bytes = document(LabelStyle::LowerLetters, u32::MAX - 9);
+    let error = Document::open(&bytes).unwrap().page_labels().unwrap_err();
+    assert_eq!(error.kind, telchar_syntax::ErrorKind::LimitExceeded);
+    assert_eq!(LabelStyle::UpperLetters.format(0), "");
 }

@@ -47,6 +47,34 @@ fn metadata_round_trip() {
 }
 
 #[test]
+fn later_metadata_replace_all_of_the_earlier_ones() {
+    let first = Metadata {
+        language: Some("de".into()),
+        created: Some(PdfDate::utc(2020, 1, 2, 3, 4, 5).unwrap()),
+        ..Metadata::default()
+    };
+    let file = |change: &dyn Fn(&mut DocumentBuilder)| {
+        let mut doc = DocumentBuilder::new();
+        doc.set_metadata(&first).unwrap();
+        change(&mut doc);
+        doc.set_metadata(&Metadata::default()).unwrap();
+        doc.add_page(PageBuilder::new(Rect::a4())).unwrap();
+        doc.finish().unwrap()
+    };
+    let bytes = file(&|_| ());
+    assert!(!bytes.windows(12).any(|w| w == b"CreationDate"));
+    let d = Document::open(&bytes).unwrap();
+    assert_eq!((d.check(), d.info().unwrap(), d.catalog().get("Lang")), (vec![], vec![], None));
+    // What the application has set itself stays.
+    let bytes = file(&|doc| {
+        doc.set_catalog_entry("Lang", PdfString::literal(b"fr".to_vec())).unwrap();
+        doc.set_info(Dictionary::new().with("ModDate", PdfString::literal(b"D:2021".to_vec())));
+    });
+    let d = Document::open(&bytes).unwrap();
+    assert_eq!((d.info().unwrap().len(), d.catalog().contains_key("Lang")), (1, true));
+}
+
+#[test]
 fn info_diagnostics() {
     let mut w = FileWriter::new(Version::PDF_2_0);
     let pages = w.add(

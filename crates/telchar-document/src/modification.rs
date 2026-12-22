@@ -15,7 +15,7 @@ use crate::tags::{StructureKid, StructureTree};
 use crate::template::{annotations_of, is_widget, widget_field};
 use crate::verify::is_time_stamp;
 use std::collections::{BTreeMap, BTreeSet};
-use telchar_file::{PdfFile, Version};
+use telchar_file::{PdfFile, Version, XrefEntry};
 use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, Result, decode_text_string};
 
 /// Differences that are listed at most.
@@ -38,6 +38,31 @@ enum Role {
     Structure,
 }
 
+/// How an object was reached. Objects can have several roles, and what a rule
+/// permits for one of them holds only where the object has this role.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Route {
+    Document,
+    /// Through an entry that names annotations.
+    Annotation,
+    /// As a part of what is painted, for which no role counts.
+    Painted,
+}
+
+impl Route {
+    /// The route to the value of an entry.
+    fn below(self, key: &[u8]) -> Self {
+        match key {
+            _ if self == Self::Painted => self,
+            b"Resources" | b"Contents" | b"AP" | b"MK" | b"OCProperties" => Self::Painted,
+            // Object references of the logical structure (14.7.5.3), markup
+            // annotations (12.5.6.2), actions (12.6.4) and 3D content.
+            b"Obj" | b"IRT" | b"Popup" | b"T" | b"AN" | b"Annotation" | b"TA" | b"3DA" => Self::Annotation,
+            _ => Self::Document,
+        }
+    }
+}
+
 /// Entries that a page inherits (Table 31), and those that differ between a
 /// template and a page made from it.
 const INHERITED: [&[u8]; 4] = [b"MediaBox", b"CropBox", b"Rotate", b"Resources"];
@@ -50,8 +75,10 @@ struct Comparison<'x, 'a> {
     locked: Option<&'x LockedFields>,
     fields: Vec<FormField>,
     roles: BTreeMap<ObjectId, Role>,
-    visited: BTreeSet<(ObjectId, ObjectId)>,
-    pending: Vec<(String, ObjectId, ObjectId)>,
+    /// The route to the values that are compared now.
+    route: Route,
+    visited: BTreeSet<(Route, ObjectId, ObjectId)>,
+    pending: Vec<(String, Route, ObjectId, ObjectId)>,
     changes: Vec<String>,
     /// Whether pages were made from templates, so that the page tree differs.
     grown: bool,
@@ -152,6 +179,7 @@ fn compare<'x, 'a>(
         locked,
         fields,
         roles,
+        route: Route::Document,
         visited: BTreeSet::new(),
         pending: Vec::new(),
         changes: Vec::new(),
@@ -237,6 +265,7 @@ impl Comparison<'_, '_> {
             // A reader that relies on a wrong number would not show all
             // signed pages.
             current.check_counts(&mut |_, message| self.report(message));
+            self.hidden_attributes(&new_pages);
         }
         self.form(signed, current, &added)?;
         self.catalog(signed, current, &added);
@@ -252,14 +281,21 @@ impl Comparison<'_, '_> {
         Ok(())
     }
 
+    /// Compares values that were reached in this way.
+    fn along(&mut self, route: Route, compare: impl FnOnce(&mut Self)) {
+        let outer = std::mem::replace(&mut self.route, route);
+        compare(self);
+        self.route = outer;
+    }
+
     /// Compares everything that was found so far.
     fn work(&mut self) {
-        while let Some((what, old, new)) = self.pending.pop() {
+        while let Some((what, route, old, new)) = self.pending.pop() {
             if self.changes.len() >= MAX_CHANGES {
                 self.pending.clear();
                 return;
             }
-            self.bodies(&what, old, new);
+            self.along(route, |this| this.bodies(&what, old, new));
         }
     }
 
@@ -427,7 +463,7 @@ impl Comparison<'_, '_> {
                 let new = dictionary(self.new, new.get_bytes(kind.as_bytes())).unwrap_or_default();
                 for (name, old) in old.iter() {
                     let new = new.get_bytes(name.as_bytes()).unwrap_or(&Object::Null);
-                    self.values("the resources of the form", old, new);
+                    self.along(Route::Painted, |this| this.values("the resources of the form", old, new));
                 }
             }
         }
@@ -489,7 +525,7 @@ impl Comparison<'_, '_> {
             if !permitted {
                 let what = format!("the catalog entry {}", String::from_utf8_lossy(key));
                 let get = |d: &Dictionary| d.get_bytes(key).cloned().unwrap_or(Object::Null);
-                self.values(&what, &get(old), &get(new));
+                self.along(Route::Document.below(key), |this| this.values(&what, &get(old), &get(new)));
             }
         }
     }
@@ -513,12 +549,28 @@ impl Comparison<'_, '_> {
         });
     }
 
+    /// Reports attributes of pages, own or inherited ones, that only some
+    /// viewers find. Without new pages, the whole page tree is compared.
+    fn hidden_attributes(&mut self, pages: &[PageInfo]) {
+        let mut seen = BTreeSet::new();
+        for page in pages {
+            let mut node = Some(page.dict.clone());
+            while let Some(dict) = node {
+                if INHERITED.iter().any(|key| dict.get_bytes(key).is_some_and(|value| self.is_hidden(value))) {
+                    self.report("the attributes of the pages changed");
+                }
+                let parent = dict.get_reference("Parent").filter(|id| seen.insert(*id));
+                node = parent.and_then(|id| self.new.get_dictionary(id).ok());
+            }
+        }
+    }
+
     /// Compares the attributes of pages that can be inherited.
     fn attributes(&mut self, what: &str, old: &PageInfo, new: &PageInfo) {
         if (old.media_box, old.crop_box, old.rotate) != (new.media_box, new.crop_box, new.rotate) {
             self.report(format!("{what} changed"));
         }
-        self.dictionaries(what, &old.resources, &new.resources, &|_| false);
+        self.along(Route::Painted, |this| this.dictionaries(what, &old.resources, &new.resources, &|_| false));
     }
 
     /// Whether the new pages are the old ones and others that were made from
@@ -642,7 +694,7 @@ impl Comparison<'_, '_> {
         for id in old_index.keys().chain([&old.root]) {
             self.roles.entry(*id).or_insert(Role::Structure);
         }
-        self.pending.push((STRUCTURE.to_owned(), old.root, new.root));
+        self.pending.push((STRUCTURE.to_owned(), Route::Document, old.root, new.root));
         let mut pending = vec![(old.dict.clone(), new.dict.clone())];
         while let Some((before, after)) = pending.pop() {
             let before = children(self.old, &before)?;
@@ -657,6 +709,8 @@ impl Comparison<'_, '_> {
                     self.values(STRUCTURE, kid, kid);
                     if let Some(id) = kid.as_reference().filter(|id| old_index.contains_key(id)) {
                         pending.push((self.old.get_dictionary(id)?, self.new.get_dictionary(id)?));
+                    } else if let Object::Dictionary(element) = kid {
+                        pending.push((element.clone(), element.clone()));
                     }
                 } else if !belongs(self.old, &old, &old_index, kid, &gone) {
                     self.report(format!("{STRUCTURE} changed"));
@@ -713,7 +767,13 @@ impl Comparison<'_, '_> {
                 after.retain(|o| is_field(self.new, o));
             }
             let what = format!("the annotations of page {}", i + 1);
-            self.values(&what, &Object::Array(before), &Object::Array(after));
+            let (old_list, new_list) = (old_page.dict.get("Annots"), new_page.dict.get("Annots"));
+            let same =
+                old_list == new_list && new_list.and_then(Object::as_reference).is_none_or(|id| self.is_untouched(id));
+            if !same && new_list.is_some_and(|list| self.is_hidden(list)) {
+                self.report(format!("{what} changed"));
+            }
+            self.along(Route::Annotation, |this| this.values(&what, &Object::Array(before), &Object::Array(after)));
         }
         Ok(())
     }
@@ -775,8 +835,34 @@ impl Comparison<'_, '_> {
         });
     }
 
+    /// Whether no update contains an object with this number.
+    fn is_untouched(&self, id: ObjectId) -> bool {
+        let same = |number: u32| self.old.xref().get(&number) == self.new.xref().get(&number);
+        let container = match self.old.xref().get(&id.number) {
+            Some(XrefEntry::Compressed { stream, .. }) => Some(*stream),
+            _ => None,
+        };
+        same(id.number) && container.is_none_or(same)
+    }
+
+    /// Whether `object` leads to an object that does not exist according to
+    /// the standard, but which viewers may find that ignore generation numbers
+    /// or `Size`.
+    fn is_hidden(&self, object: &Object) -> bool {
+        let mut next = object.as_reference();
+        let mut seen = BTreeSet::new();
+        while let Some(id) = next.filter(|id| seen.insert(*id)) {
+            next = match self.new.get(id) {
+                Ok(None) => return !matches!(self.new.xref().get(&id.number), None | Some(XrefEntry::Free { .. })),
+                Ok(Some(IndirectBody::Object(object))) => object.as_reference(),
+                _ => None,
+            };
+        }
+        false
+    }
+
     fn bodies(&mut self, what: &str, old: ObjectId, new: ObjectId) {
-        if !self.visited.insert((old, new)) {
+        if !self.visited.insert((self.route, old, new)) {
             return;
         }
         let role = self.roles.get(&old).copied();
@@ -784,21 +870,27 @@ impl Comparison<'_, '_> {
             self.report(format!("{what}: object {old} was replaced"));
             return;
         }
-        if matches!(role, Some(Role::Annotation)) && self.may(AllowedChanges::Annotate) {
+        let role = role.filter(|_| self.route != Route::Painted);
+        if matches!(role, Some(Role::Annotation))
+            && self.route == Route::Annotation
+            && self.may(AllowedChanges::Annotate)
+        {
             return;
         }
         let (before, after) = match (self.old.get(old), self.new.get(new)) {
             (Ok(before), Ok(after)) => (before, after),
-            (Err(_), Err(_)) if old == new && self.old.xref().get(&old.number) == self.new.xref().get(&new.number) => {
-                return;
-            }
+            (Err(_), Err(_)) if old == new && self.is_untouched(old) => return,
             _ => {
                 self.report(format!("{what}: object {new} cannot be read"));
                 return;
             }
         };
         match (before, after) {
-            (None, None) => {}
+            (None | Some(IndirectBody::Object(Object::Null)), None) => {
+                if (old != new || !self.is_untouched(old)) && self.is_hidden(&new.into()) {
+                    self.report(format!("{what} changed (object {new})"));
+                }
+            }
             (Some(IndirectBody::Object(before)), Some(IndirectBody::Object(after))) => match (role, &before, &after) {
                 (Some(Role::Field(i)), Object::Dictionary(before), Object::Dictionary(after)) => {
                     self.field(i, before, after);
@@ -822,7 +914,7 @@ impl Comparison<'_, '_> {
                 }
                 self.dictionaries(what, &before.dict, &after.dict, &|_| false);
             }
-            (None, Some(IndirectBody::Object(Object::Null))) | (Some(IndirectBody::Object(Object::Null)), None) => {}
+            (None, Some(IndirectBody::Object(Object::Null))) => {}
             _ => self.report(format!("{what} changed (object {new})")),
         }
     }
@@ -831,22 +923,25 @@ impl Comparison<'_, '_> {
     fn dictionaries(&mut self, what: &str, old: &Dictionary, new: &Dictionary, permitted: &dyn Fn(&[u8]) -> bool) {
         for (key, before) in old.iter() {
             if !permitted(key.as_bytes()) {
-                self.values(what, before, new.get_bytes(key.as_bytes()).unwrap_or(&Object::Null));
+                let after = new.get_bytes(key.as_bytes()).unwrap_or(&Object::Null);
+                self.along(self.route.below(key.as_bytes()), |this| this.values(what, before, after));
             }
         }
         for (key, after) in new.iter() {
             if !permitted(key.as_bytes()) && old.get_bytes(key.as_bytes()).is_none() {
-                self.values(what, &Object::Null, after);
+                self.along(self.route.below(key.as_bytes()), |this| this.values(what, &Object::Null, after));
             }
         }
     }
 
     fn values(&mut self, what: &str, old: &Object, new: &Object) {
         match (old, new) {
-            (Object::Reference(a), Object::Reference(b)) => self.pending.push((what.to_owned(), *a, *b)),
+            (Object::Reference(a), Object::Reference(b)) => self.pending.push((what.to_owned(), self.route, *a, *b)),
             (Object::Reference(_), _) | (_, Object::Reference(_)) => {
                 match (self.old.resolve(old), self.new.resolve(new)) {
-                    (Ok(a), Ok(b)) if a.as_reference().is_none() && b.as_reference().is_none() => {
+                    (Ok(a), Ok(b))
+                        if a.as_reference().is_none() && b.as_reference().is_none() && !self.is_hidden(new) =>
+                    {
                         self.values(what, &a, &b);
                     }
                     _ => self.report(format!("{what} changed")),

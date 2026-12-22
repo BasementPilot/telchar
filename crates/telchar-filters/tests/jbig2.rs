@@ -208,3 +208,79 @@ fn pages_of_a_file() {
     other.extend(headers.into_iter().chain(data));
     assert_eq!(Jbig2Image::from_file(&other, 2).unwrap(), Jbig2Image::from_file(&file, 2).unwrap());
 }
+
+/// A segment with a number up to 256.
+fn segment(number: u8, kind: u8, refers_to: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut out = vec![0, 0, 0, number, kind];
+    if refers_to.len() > 4 {
+        out.extend((0xE000_0000 | refers_to.len() as u32).to_be_bytes());
+        out.resize(out.len() + (refers_to.len() + 1).div_ceil(8), 0);
+    } else {
+        out.push((refers_to.len() as u8) << 5);
+    }
+    out.extend(refers_to);
+    out.push(1);
+    out.extend((data.len() as u32).to_be_bytes());
+    out.extend(data);
+    out
+}
+
+/// The information about a page, and with one more byte, the start of a region.
+fn sizes(width: u32, height: u32, more: usize) -> Vec<u8> {
+    [&width.to_be_bytes()[..], &height.to_be_bytes(), &vec![0; more]].concat()
+}
+
+/// 146 bytes that draw a pattern of 255 x 255 pixels 90,000 times.
+#[test]
+fn patterns_that_are_drawn_too_often() {
+    let patterns = [&[1, 255, 255, 0, 0, 0, 0][..], &[0xFF; 40]].concat();
+    let halftone = |across: u32| [sizes(255, 255, 10), sizes(across, 300, 20)].concat();
+    let data = |across: u32| {
+        [
+            segment(0, 48, &[], &sizes(255, 255, 11)),
+            segment(1, 16, &[], &patterns),
+            segment(2, 22, &[1], &halftone(across)),
+        ]
+        .concat()
+    };
+    assert_eq!(decode_jbig2(&data(0), None, 1 << 17).unwrap(), [0xFF; 32 * 255]);
+    let error = decode_jbig2(&data(300), None, 1 << 17).unwrap_err();
+    assert!(error.message.contains("too many symbols or patterns"), "{error:?}");
+}
+
+/// Billions of rows without pixels.
+#[test]
+fn empty_regions_need_no_time() {
+    let generic = [&sizes(0, u32::MAX, 9)[..], &[4, 2, 255], &[0; 8]].concat();
+    let refinement = [&sizes(0, u32::MAX, 9)[..], &[1], &[0; 8]].concat();
+    let page = segment(0, 48, &[], &sizes(8, 8, 11));
+    let data = [page, segment(1, 38, &[], &generic), segment(2, 42, &[], &refinement)].concat();
+    assert_eq!(decode_jbig2(&data, None, 1 << 16).unwrap(), [0xFF; 8]);
+    assert_eq!(decode_jbig2(&segment(0, 48, &[], &sizes(0, u32::MAX, 11)), None, 1 << 16).unwrap(), []);
+}
+
+/// A dictionary of 1000 empty symbols that another one refers to 1000 times.
+#[test]
+fn symbols_of_too_many_references() {
+    let bits = |text: String| -> Vec<u8> {
+        let byte = |part: &[u8]| part.iter().enumerate().fold(0, |byte, (i, bit)| byte | (bit - b'0') << (7 - i));
+        text.as_bytes().chunks(8).map(byte).collect()
+    };
+    let head = |symbols: u32| [&[0, 1][..], &symbols.to_be_bytes(), &symbols.to_be_bytes()].concat();
+    // One class of height with symbols of width 0; then all are exported.
+    let symbols = bits(format!("0{}11111100000", "0".repeat(1000)));
+    let first = [head(1000), symbols, bits(format!("00000110{:016b}", 1000 - 272))].concat();
+    // Exports none of its input.
+    let second = |times: u32| [head(0), bits(format!("111{:032b}", times * 1000 - 65808))].concat();
+    let data = |times: u32| {
+        [
+            segment(0, 48, &[], &sizes(8, 8, 11)),
+            segment(1, 0, &[], &first),
+            segment(2, 0, &vec![1; times as usize], &second(times)),
+        ]
+        .concat()
+    };
+    assert_eq!(decode_jbig2(&data(100), None, 1 << 18).unwrap(), [0xFF; 8]);
+    let error = decode_jbig2(&data(1000), None, 1 << 18).unwrap_err();
+    assert_eq!(error.kind, telchar_syntax::ErrorKind::LimitExceeded);
+}

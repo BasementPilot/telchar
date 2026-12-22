@@ -8,10 +8,20 @@ use crate::content::{Operation, parse_content};
 use crate::function::Function;
 use crate::icc::IccColorSpace;
 use crate::reader::{Document, PageInfo};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use telchar_filters::{JpxColorSpace, JpxImage};
 use telchar_syntax::{Dictionary, IndirectBody, Name, Object, ObjectId};
+
+/// How many different graphics states one stream is examined with, for each
+/// font and pattern: pages can have copies of their own of these.
+const MAX_STATES: usize = 1000;
+/// How much content is examined again with another graphics state, in bytes. A
+/// small file can otherwise need years: a form has as many states as there are
+/// combinations of the patterns, fonts and modes around it.
+const MAX_REPEATED: usize = 1 << 28;
+/// What examining a stream costs besides its data, in the same unit.
+const STREAM_COST: usize = 1000;
 
 /// A set of device colour spaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -141,6 +151,11 @@ impl State {
         self.blending.as_ref().map(|s| &*s.0)
     }
 
+    /// The font and the patterns.
+    fn references(&self) -> [Option<ObjectId>; 3] {
+        [&self.font, &self.fill.pattern, &self.stroke.pattern].map(|o| o.as_ref().and_then(Object::as_reference))
+    }
+
     fn new(paint: Paint) -> Self {
         Self {
             fill: paint.clone(),
@@ -182,7 +197,17 @@ struct Walk<'w, 'd> {
     visitor: &'w mut dyn Visitor,
     place: String,
     pending: Vec<Pending>,
-    seen: BTreeMap<ObjectId, Vec<State>>,
+    /// The states in which streams were examined, by [`State::references`].
+    seen: BTreeMap<(ObjectId, [Option<ObjectId>; 3]), Vec<State>>,
+    examined: BTreeSet<ObjectId>,
+    /// The states in which text with a Type 3 font was shown. Their glyph
+    /// descriptions were examined.
+    shown: Vec<State>,
+    /// What is left of [`MAX_REPEATED`].
+    budget: usize,
+    /// Streams of which not all states are examined.
+    skipped: BTreeSet<ObjectId>,
+    fonts: BTreeMap<ObjectId, Rc<Dictionary>>,
     spaces: BTreeMap<ObjectId, Option<Rc<ColorSpace>>>,
     spots: BTreeMap<Name, (ColorSpace, Function)>,
 }
@@ -197,6 +222,11 @@ impl Document<'_> {
             place: String::new(),
             pending: Vec::new(),
             seen: BTreeMap::new(),
+            examined: BTreeSet::new(),
+            shown: Vec::new(),
+            budget: MAX_REPEATED,
+            skipped: BTreeSet::new(),
+            fonts: BTreeMap::new(),
             spaces: BTreeMap::new(),
             spots: BTreeMap::new(),
         };
@@ -261,13 +291,24 @@ impl Walk<'_, '_> {
 
     fn finish(&mut self) {
         while let Some(mut next) = self.pending.pop() {
-            let states = self.seen.entry(next.stream).or_default();
+            let states = self.seen.entry((next.stream, next.state.references())).or_default();
             if states.contains(&next.state) {
+                continue;
+            }
+            let is_repeated = !self.examined.insert(next.stream);
+            if is_repeated && (states.len() >= MAX_STATES || self.budget == 0) {
+                if self.skipped.insert(next.stream) {
+                    let what = "it is used in too many different graphics states";
+                    self.visitor.unreadable(&self.place, &next.stream.to_string(), what);
+                }
                 continue;
             }
             states.push(next.state.clone());
             self.visitor.stream(next.stream);
             let Ok(Some(IndirectBody::Stream(stream))) = self.doc.file().get(next.stream) else { continue };
+            if is_repeated {
+                self.budget = self.budget.saturating_sub(stream.data.len() + STREAM_COST);
+            }
             let own = self.doc.resolved_dictionary(&stream.dict, "Resources").ok().flatten();
             let scope = Scope { own: own.map(Rc::new).or(next.font_resources), around: next.resources };
             self.group(&stream.dict, scope.resources(), &mut next.state);
@@ -464,7 +505,8 @@ impl Walk<'_, '_> {
             }
             return;
         };
-        if let Some(named) = space.as_name().and_then(|n| self.resource(&scope.around, "ColorSpace", n.as_bytes())) {
+        if let Some(named) = space.as_name().and_then(|n| self.resource(scope.resources(), "ColorSpace", n.as_bytes()))
+        {
             space = named;
         }
         let (devices, space) = self.devices(&space, scope.resources());
@@ -484,11 +526,28 @@ impl Walk<'_, '_> {
     }
 
     fn text(&mut self, strings: &[Object], state: &State, scope: &Scope) {
-        let dict = state.font.as_ref().and_then(|o| self.dictionary(o)).unwrap_or_default();
+        let dict = match state.font.as_ref().and_then(Object::as_reference) {
+            // Read once, as text is shown with few fonts, but very often.
+            Some(id) => match self.fonts.get(&id) {
+                Some(known) => known.clone(),
+                None => {
+                    let dict = Rc::new(self.doc.file().get_dictionary(id).unwrap_or_default());
+                    self.fonts.insert(id, dict.clone());
+                    dict
+                }
+            },
+            None => Rc::new(state.font.as_ref().and_then(Object::as_dictionary).cloned().unwrap_or_default()),
+        };
         if let Some(font) = &state.font {
             self.visitor.text(&self.place, font.as_reference(), &dict, state.mode, strings);
         }
         if dict.get_name("Subtype").is_some_and(|s| *s == "Type3") {
+            if self.shown.contains(state) {
+                return;
+            }
+            if self.shown.len() < MAX_STATES {
+                self.shown.push(state.clone());
+            }
             let own = self.doc.resolved_dictionary(&dict, "Resources").ok().flatten();
             let own = own.map(Rc::new);
             let glyphs = self.doc.resolved_dictionary(&dict, "CharProcs").ok().flatten().unwrap_or_default();

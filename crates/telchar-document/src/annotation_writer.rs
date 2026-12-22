@@ -6,7 +6,7 @@ use crate::annotation::{
     CurvedShape, FreeText, Leaders, LineEnding, LineShape, Overlay, Point, Quad, Stamp, TextMarkup,
 };
 use crate::annotation_shapes::{
-    EndingShape, NOTE_SIZE, bounds, caret, cloud, cloud_radius, direction, ellipse_points, ending, grown, mark_text,
+    EndingShape, NOTE_SIZE, bounds, caret, cloud, cloud_radius, direction, ellipse_points, ending, grown, mark_texts,
     note_icon, offset, paint, pilcrow, polyline, union,
 };
 use crate::appearance::{DefaultAppearance, DeviceColor, Frame, Shown, VariableText, rounded};
@@ -421,6 +421,7 @@ impl DocumentBuilder {
             dict.set("AP", self.appearance_dictionary(normal, &others)?);
         }
         self.common_entries(a, &mut dict)?;
+        self.external_data(a, id, &mut dict)?;
 
         let popup = match a.popup {
             None => None,
@@ -438,7 +439,6 @@ impl DocumentBuilder {
                 Some((window, entries))
             }
         };
-        self.external_data(a, id, &mut dict)?;
         Ok(Built { dict, popup })
     }
 
@@ -672,7 +672,7 @@ impl DocumentBuilder {
                 if let Some(color) = a.color {
                     color.fill(content);
                     color.stroke(content);
-                    quads.iter().for_each(|q| mark_text(content, *markup, q));
+                    mark_texts(content, *markup, quads);
                 }
                 Ok(d)
             }

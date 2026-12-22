@@ -77,6 +77,10 @@ impl Document<'_> {
                 continue;
             };
             let Some(font) = find(given, &name) else { continue };
+            if used.is_incomplete {
+                out.reasons.push(format!("the font {name} cannot be embedded: it shows too many different strings"));
+                continue;
+            }
             let new = if is_composite {
                 self.composite_with(&reader, used, cid_font, font, objects)
             } else {

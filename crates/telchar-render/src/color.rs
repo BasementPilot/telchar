@@ -674,7 +674,7 @@ impl Node {
             }
             Self::Tint(function, count, alternate) => {
                 let values: Vec<f64> = (0..*count).map(unit).collect();
-                function.eval(&values).map_or(Tone::Gray(0.5), |values| alternate.tone(&values))
+                function.eval_near(&values).map_or(Tone::Gray(0.5), |values| alternate.tone(&values))
             }
             // Nobody asks for the colour of a pattern, and those of inks are
             // no tones.

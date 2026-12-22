@@ -319,3 +319,94 @@ fn programs_with_outlines() {
         assert_eq!(read.width(read.num_glyphs()), None);
     }
 }
+
+/// Changes the record of a table: a new length, or new data at the end.
+fn with_table(font: &[u8], tag: &[u8; 4], change: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
+    let mut font = font.to_vec();
+    let number = |font: &[u8], at: usize| u32::from_be_bytes(font[at..at + 4].try_into().unwrap()) as usize;
+    let record = (0..).map(|i| 12 + 16 * i).find(|&at| &font[at..at + 4] == tag).unwrap();
+    let (at, length) = (number(&font, record + 8), number(&font, record + 12));
+    let mut table = font[at..at + length].to_vec();
+    change(&mut table);
+    let end = font.len() as u32;
+    font[record + 8..record + 12].copy_from_slice(&end.to_be_bytes());
+    font[record + 12..record + 16].copy_from_slice(&(table.len() as u32).to_be_bytes());
+    font.extend(table);
+    font
+}
+
+/// The first version of OS/2 was shorter on Apple's systems.
+#[test]
+fn short_table_of_metrics() {
+    let whole = font("Inter-Regular.ttf");
+    let short = with_table(&data("Inter-Regular.ttf"), b"OS/2", |os2| {
+        os2[..2].fill(0);
+        os2.truncate(68);
+    });
+    let short = Font::parse(short).unwrap();
+    let (a, b) = (short.metrics(), whole.metrics());
+    assert_eq!((a.weight, a.ascent, a.descent), (b.weight, b.ascent, b.descent));
+    assert!((a.cap_height - b.cap_height).abs() < 20 && (a.x_height - b.x_height).abs() < 60);
+}
+
+/// Records of the table `name` for the platform 3 with the encoding 0, which
+/// symbolic fonts have, and for the platform 1.
+#[test]
+fn names_for_other_systems() {
+    let named = |platform: u16, encoding: u16, text: &[u8]| {
+        let table = with_table(&data("Inter-Regular.ttf"), b"name", |name| {
+            let words = [0, 1, 18, platform, encoding, 0, 1, text.len() as u16, 0];
+            *name = words.iter().flat_map(|v| v.to_be_bytes()).collect();
+            name.extend(text);
+        });
+        Font::parse(table).unwrap().family_name().map(str::to_owned)
+    };
+    assert_eq!(named(3, 0, b"\0S\0y\0m").as_deref(), Some("Sym"));
+    assert_eq!(named(1, 0, b"M\x9Fller \xDB").as_deref(), Some("Müller €"));
+}
+
+/// The codes and widths of embedded programs come from the PDF file, so one
+/// damaged glyph or table does not make the others unusable.
+#[test]
+fn embedded_programs_with_damaged_parts() {
+    let whole = data("Inter-Regular.ttf");
+    let expected = EmbeddedProgram::parse(&whole).unwrap();
+    for length in [0, 3, 7] {
+        let program = with_table(&whole, b"cmap", |cmap| cmap.truncate(length));
+        let program = EmbeddedProgram::parse(&program).unwrap();
+        assert_eq!(program.width(40), expected.width(40));
+        assert!(program.subtable(3, 1).is_none());
+    }
+    // A bare CFF program whose second glyph has an unknown operator.
+    let mut cff = font("TelcharTestCFF.otf").table(b"CFF ").unwrap().to_vec();
+    let expected = EmbeddedProgram::parse(&cff).unwrap();
+    let outlines = EmbeddedOutlines::parse(&cff).unwrap().get(&[1, 2, 3]);
+    let glyph = Cff::parse(&cff).unwrap();
+    assert!(glyph.num_glyphs() > 3);
+    let code = char_string(&cff, 2);
+    cff[code] = 2;
+    let program = EmbeddedProgram::parse(&cff).unwrap();
+    assert_eq!((program.width(1), program.width(2), program.width(3)), (expected.width(1), None, expected.width(3)));
+    assert_eq!(program.encoding(), expected.encoding());
+    let found = EmbeddedOutlines::parse(&cff).unwrap().get(&[1, 2, 3]);
+    assert_eq!((&found[0], &found[1], &found[2]), (&outlines[0], &None, &outlines[2]));
+}
+
+/// Where the charstring of a glyph begins in a CFF program, whose INDEX of
+/// charstrings is found by the number of its entries.
+fn char_string(cff: &[u8], glyph: usize) -> usize {
+    let count = Cff::parse(cff).unwrap().num_glyphs().to_be_bytes();
+    let number = |at: usize, size: usize| cff[at..at + size].iter().fold(0, |v, &b| v << 8 | usize::from(b));
+    let is_index = |&at: &usize| {
+        let size = usize::from(cff[at + 2]);
+        let last = at + 3 + number(at, 2) * size;
+        cff[at..at + 2] == count
+            && (1..=2).contains(&size)
+            && last + size < cff.len()
+            && number(at + 3, size) == 1
+            && last + size - 1 + number(last, size) <= cff.len()
+    };
+    let at = (4..cff.len() - 4).find(is_index).unwrap();
+    let size = usize::from(cff[at + 2]);
+    at + 2 + (number(at, 2) + 1) * size + number(at + 3 + glyph * size, size)
+}

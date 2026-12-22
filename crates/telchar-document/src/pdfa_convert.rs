@@ -19,7 +19,8 @@ use crate::reader::{Document, PageInfo};
 use crate::redaction::remove_signatures;
 use crate::rewrite::Rewrite;
 use crate::structure::err;
-use crate::xmp::{Xmp, XmpProperty};
+use crate::xmp::namespace::DC;
+use crate::xmp::{Xmp, XmpProperty, XmpValue};
 use crate::xmp_schema::{EXTENSION, Schemas, XmpSchema};
 use crate::{DocumentBuilder, StandardType, standard::NAMESPACE_PDF_1_7};
 use std::collections::BTreeSet;
@@ -34,6 +35,10 @@ const PDFX_ID: &str = "http://www.npes.org/pdfx/ns/id/";
 const PDFX: &str = "http://ns.adobe.com/pdfx/1.3/";
 /// Values of an annotation that matter for its look are nested less deeply.
 const MAX_NESTING: usize = 8;
+/// At most so many values of all annotations are examined to draw them, or a
+/// few for each byte of a large file.
+const MAX_VALUES: usize = 1_000_000;
+const VALUES_PER_BYTE: usize = 4;
 /// If one field cannot be drawn, at most so many are tried one by one.
 const MAX_SINGLE_FIELDS: usize = 200;
 
@@ -283,6 +288,7 @@ impl Document<'_> {
         self.repair_object_metadata(&mut repair)?;
 
         let mut metadata = self.metadata_for(level, repair.changes)?;
+        let complete = self.texts_in_all_languages(&metadata);
         let stated = self.resolved_dictionary(self.file().trailer(), "Info").ok().flatten().unwrap_or_default();
         let info = if level.is_old() {
             let mut info = stated;
@@ -321,7 +327,13 @@ impl Document<'_> {
         let version =
             if level.is_old() { Version { major: 1, minor: 7 } } else { self.version().max(Version::PDF_2_0) };
         loop {
-            repair.objects.set(stream, metadata_stream(identified(&metadata, level)?.to_xmp()));
+            let mut xml = identified(&metadata, level)?.to_xmp();
+            if !complete.is_empty() {
+                let mut xmp = Xmp::parse(&xml)?;
+                complete.iter().for_each(|property| xmp.set(property.clone()));
+                xml = xmp.to_xml();
+            }
+            repair.objects.set(stream, metadata_stream(xml));
             let pdf = repair.objects.write(version, XrefMode::ObjectStreams, None, root, info)?;
             let count = metadata.properties.len();
             metadata.properties.retain(|p| p.namespace() != PDFUA_ID);
@@ -331,6 +343,29 @@ impl Document<'_> {
             }
             repair.changes.lost("the metadata no longer claim PDF/UA, whose rules the file does not follow");
         }
+    }
+
+    /// The properties of which [`Metadata`] only has a part: titles and
+    /// descriptions in several languages, and lists of languages.
+    fn texts_in_all_languages(&self, metadata: &Metadata) -> Vec<XmpProperty> {
+        let Ok(Some(xmp)) = self.xmp() else { return Vec::new() };
+        let same_text = |name, text: &Option<String>| {
+            let property = xmp.get(DC, name)?;
+            let XmpValue::Alternatives(items) = &property.value else { return None };
+            let has_languages = items.iter().all(|i| i.value.as_text().is_some() && i.language().is_some())
+                && items.iter().any(|i| i.language() == Some("x-default"));
+            (items.len() > 1 && has_languages && xmp.text(DC, name) == text.as_deref()).then_some(property)
+        };
+        let languages = xmp.get(DC, "language").filter(|property| {
+            let XmpValue::Bag(items) = &property.value else { return false };
+            let has = |language: &str| items.iter().any(|i| i.value.as_text() == Some(language));
+            items.len() > 1 && metadata.language.as_deref().is_some_and(has)
+        });
+        [same_text("title", &metadata.title), same_text("description", &metadata.subject), languages]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect()
     }
 
     /// The metadata without what PDF/A does not permit.
@@ -537,6 +572,7 @@ impl Document<'_> {
         let file = self.file();
         let mut builder = DocumentBuilder::with_version(self.version());
         let mut drawn = Vec::new();
+        let mut left = MAX_VALUES.max(file.input().len().saturating_mul(VALUES_PER_BYTE));
         for page in self.pages()? {
             for object in annotation_list(file, &page).unwrap_or_default() {
                 let Some(id) = object.as_reference() else { continue };
@@ -547,7 +583,11 @@ impl Document<'_> {
                 if is_other || is_hidden || !permits_annotation(level, &kind) || self.has_look(&dict) {
                     continue;
                 }
-                let Object::Dictionary(flat) = self.flat(&dict.into(), MAX_NESTING) else { continue };
+                let Object::Dictionary(flat) = self.flat(&dict.into(), MAX_NESTING, &mut left) else { continue };
+                if left == 0 {
+                    // Not all values are there.
+                    break;
+                }
                 let copy = builder.add_object(flat.clone());
                 if builder.draw_missing(&FdfFile::new(), &flat, &kind, copy, None).unwrap_or(false) {
                     let look = builder.object_dictionary(copy)?.clone();
@@ -586,17 +626,20 @@ impl Document<'_> {
         has_normal || area.is_none_or(|r| r.width() == 0.0 || r.height() == 0.0)
     }
 
-    /// An object without references.
-    fn flat(&self, object: &Object, depth: usize) -> Object {
+    /// An object without references. `left` is how many values there may be,
+    /// as arrays can name the same ones again and again.
+    fn flat(&self, object: &Object, depth: usize, left: &mut usize) -> Object {
+        let Some(rest) = left.checked_sub(1) else { return Object::Null };
+        *left = rest;
         let Some(depth) = depth.checked_sub(1) else { return Object::Null };
         match self.file().resolve(object).unwrap_or(Object::Null) {
-            Object::Array(items) => Object::Array(items.iter().map(|o| self.flat(o, depth)).collect()),
+            Object::Array(items) => Object::Array(items.iter().map(|o| self.flat(o, depth, left)).collect()),
             Object::Dictionary(dict) => {
                 let mut out = Dictionary::new();
                 for (key, value) in dict.iter() {
                     let leads_away = ["P", "Parent", "Popup", "IRT", "A", "AA", "FS", "OC", "AF"];
                     if !leads_away.iter().any(|k| *key == **k) {
-                        out.insert(key.clone(), self.flat(value, depth));
+                        out.insert(key.clone(), self.flat(value, depth, left));
                     }
                 }
                 out.into()

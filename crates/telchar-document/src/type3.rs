@@ -316,7 +316,7 @@ impl DocumentBuilder {
         }
         let resources = font.resources.to_dictionary();
         let mut procedures = Dictionary::new();
-        let mut entry = Type3Entry { id: self.reserve(), dict: Dictionary::new(), glyphs: BTreeMap::new() };
+        let mut glyphs = BTreeMap::new();
         let mut bounds: Option<Rect> = None;
         let mut widths: BTreeMap<u8, f64> = BTreeMap::new();
         let mut differences = Vec::new();
@@ -361,7 +361,7 @@ impl DocumentBuilder {
                     }));
             }
             widths.insert(code, glyph.width);
-            entry.glyphs.insert(c, (code, round3(glyph.width * m.a * 1000.0)));
+            glyphs.insert(c, (code, round3(glyph.width * m.a * 1000.0)));
         }
         let first = widths.keys().next().copied().unwrap_or(0);
         let last = widths.keys().next_back().copied().unwrap_or(0);
@@ -401,8 +401,8 @@ impl DocumentBuilder {
                 .with("ItalicAngle", number(font.italic_angle));
             dict.set("FontDescriptor", self.add_object(descriptor));
         }
-        entry.dict = dict;
-        Ok(self.add_type3_entry(entry))
+        let id = self.reserve();
+        Ok(self.add_type3_entry(Type3Entry { id, dict, glyphs }))
     }
 }
 

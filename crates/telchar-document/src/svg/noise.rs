@@ -69,8 +69,9 @@ impl Lattice {
     }
 
     fn noise(&self, channel: usize, [x, y]: [f64; 2], stitch: Option<&Stitch>) -> f64 {
+        // Beyond this, numbers have no fractions, and the noise is 0.
         let lattice = |v: f64| {
-            let t = v + PERLIN as f64;
+            let t = (v + PERLIN as f64).clamp(-1e15, 1e15);
             let whole = t as i64;
             (whole, whole + 1, t - whole as f64)
         };
@@ -151,10 +152,11 @@ impl Turbulence {
                         point = point.map(|v| v * 2.0);
                         ratio *= 2.0;
                         if let Some(stitch) = &mut stitch {
-                            stitch.width *= 2;
-                            stitch.wrap_x = 2 * stitch.wrap_x - PERLIN;
-                            stitch.height *= 2;
-                            stitch.wrap_y = 2 * stitch.wrap_y - PERLIN;
+                            let twice = |v: i64| v.saturating_mul(2);
+                            stitch.width = twice(stitch.width);
+                            stitch.wrap_x = twice(stitch.wrap_x).saturating_sub(PERLIN);
+                            stitch.height = twice(stitch.height);
+                            stitch.wrap_y = twice(stitch.wrap_y).saturating_sub(PERLIN);
                         }
                     }
                     let color = if self.is_fractal { (sum * 255.0 + 255.0) / 2.0 } else { sum * 255.0 };
@@ -220,6 +222,7 @@ mod tests {
         assert!((g[0].hypot(g[1]) - 1.0).abs() < 1e-12);
         assert_eq!(lattice.noise(0, [3.0, 5.0], None), 0.0);
         assert!(lattice.noise(0, [3.3, 5.6], None).abs() <= 1.0);
+        assert!(lattice.noise(0, [1e30, -1e30], None).abs() <= 1.0);
     }
 
     #[test]

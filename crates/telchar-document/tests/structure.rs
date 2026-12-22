@@ -620,3 +620,22 @@ fn reads_foreign_structures() {
     let found = wtpdf(&bytes, WtpdfLevel::Reuse);
     assert!(found.iter().any(|m| m.contains("8.3.1") && m.contains("1 painting operators")), "{found:?}");
 }
+
+#[test]
+fn titles_with_another_prefix() {
+    let title = |bytes: &[u8]| wtpdf(bytes, WtpdfLevel::Reuse).iter().any(|m| m.contains("shall include dc:title"));
+    let bytes = sample();
+    assert!(!title(&bytes));
+    let doc = Document::open(&bytes).unwrap();
+    let xml = doc.metadata_xml().unwrap().unwrap();
+    let id = doc.catalog().get_reference("Metadata").unwrap();
+    let with = |xml: String| {
+        let dict = telchar_syntax::parse_object(b"<</Type/Metadata/Subtype/XML>>").unwrap();
+        let mut update = telchar_file::IncrementalUpdate::new(doc.file());
+        let stream = telchar_syntax::Stream::new(dict.as_dictionary().unwrap().clone(), xml.into_bytes());
+        update.set(id, stream).unwrap();
+        update.write().unwrap()
+    };
+    assert!(!title(&with(xml.replace("dc:", "d:").replace("xmlns:dc=", "xmlns:d="))));
+    assert!(title(&with(xml.replace("dc:title", "dc:source"))));
+}

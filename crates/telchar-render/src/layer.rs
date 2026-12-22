@@ -60,6 +60,11 @@ fn union(a: f32, b: f32) -> f32 {
 }
 
 impl Layer {
+    pub(crate) fn bytes(&self) -> usize {
+        let own = self.own.as_ref().map_or(0, |own| own.len() * size_of::<Cover>());
+        (self.data.len() + self.backdrop.as_ref().map_or(0, Vec::len)) * size_of::<f32>() + own
+    }
+
     /// An isolated group (11.4.5).
     pub(crate) fn new(area: Pixels, process: usize, spots: usize) -> Self {
         let channels = process + spots;

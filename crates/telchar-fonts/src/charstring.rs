@@ -16,6 +16,9 @@ const ENDCHAR: u8 = 14;
 const MAX_DEPTH: usize = 32;
 const MAX_STACK: usize = 513;
 const MAX_STEPS: usize = 1_000_000;
+/// The largest size of all charstrings of a converted font. Subroutines can
+/// make large glyphs of a few bytes.
+const MAX_TOTAL: usize = 128 * 1024 * 1024;
 
 /// The subroutines that a charstring can call, as ranges of `data`.
 pub(crate) struct Subroutines<'a> {
@@ -78,6 +81,17 @@ impl Glyph {
     }
 }
 
+/// Adds a charstring to those of a converted font, of which `total` is the size
+/// until now.
+pub(crate) fn add_to(all: &mut Vec<Vec<u8>>, total: &mut usize, program: Vec<u8>) -> Result<()> {
+    *total += program.len();
+    if *total > MAX_TOTAL {
+        return Err(font_error("the converted outlines are too large"));
+    }
+    all.push(program);
+    Ok(())
+}
+
 /// Writes an operator with its operands, divided into several ones if Type 2
 /// charstrings do not permit so many operands.
 pub(crate) fn write_operator(out: &mut Vec<u8>, args: &[f64], operator: u8) -> Result<()> {
@@ -92,6 +106,23 @@ pub(crate) fn write_operator(out: &mut Vec<u8>, args: &[f64], operator: u8) -> R
     }
     let mut rest = args;
     match operator {
+        // An additional operand at the start is the width. Each operator
+        // counts the distances from 0 again.
+        1 | 3 | 18 | 23 | 19 | 20 => {
+            let (width, stems) = args.split_at(args.len() % 2);
+            let has_mask = matches!(operator, 19 | 20);
+            let mut at = 0.0;
+            for (i, chunk) in stems.chunks(LIMIT - 2).enumerate() {
+                let mut operands = if i == 0 { width.to_vec() } else { Vec::new() };
+                operands.push(at + chunk[0]);
+                operands.extend(&chunk[1..]);
+                write(&operands, if has_mask { 23 } else { operator });
+                at += chunk.iter().sum::<f64>();
+            }
+            if has_mask {
+                write(&[], operator);
+            }
+        }
         5..=8 => args.chunks(LIMIT).for_each(|chunk| write(chunk, operator)),
         24 | 25 => {
             let (first, second) = args.split_at(args.len() - if operator == 24 { 2 } else { 6 });
@@ -342,7 +373,7 @@ impl State<'_> {
             }
             29 => {
                 let i = self.pop()?.max(0.0) as usize;
-                let at = self.stack.len().checked_sub(i + 1);
+                let at = self.stack.len().checked_sub(i.saturating_add(1));
                 let value = at.and_then(|at| self.stack.get(at)).copied();
                 value.ok_or_else(|| font_error("charstring index out of range"))?
             }
@@ -490,7 +521,7 @@ fn execute<'a>(program: &'a [u8], subrs: &Subroutines<'a>, mut state: State<'_>)
                 } else {
                     (subrs.global, &mut state.glyph.global)
                 };
-                let number = usize::try_from(number + bias(list.len())).ok();
+                let number = usize::try_from(number.saturating_add(bias(list.len()))).ok();
                 let found = number.and_then(|n| Some((n, subrs.data.get(list.get(n)?.clone())?)));
                 let (number, body) = found.ok_or_else(|| font_error("call of a missing subroutine"))?;
                 used.insert(number);
@@ -706,6 +737,56 @@ mod tests {
                 assert_eq!(draw(false), draw(true), "{operator} {count}");
             }
         }
-        assert!(write_operator(&mut Vec::new(), &[0.0; 50], 1).is_err());
+        assert!(write_operator(&mut Vec::new(), &[0.0; 50], 21).is_err());
+    }
+
+    #[test]
+    fn huge_numbers() {
+        // 107 is squared until it is infinite.
+        let huge = [&[107][..], &[1012, 1027, 1012, 1024].repeat(12)].concat();
+        for end in [&[1012, 1029][..], &[1010], &[1029], &[1012, 1020], &[1012, 1021, 1014], &[5, 1012, 1030]] {
+            let _ = run(&program(&[&[1, 2][..], &huge, end].concat()), &NONE);
+        }
+        assert!(run(&program(&[&[1, 2][..], &huge, &[1012, 1029]].concat()), &NONE).is_err());
+    }
+
+    #[test]
+    fn many_stems_are_divided() {
+        for operator in [1, 3, 18, 23, 19, 20] {
+            for count in [48, 50, 51, 98, 145] {
+                let args: Vec<f64> = (0..count).map(|i| f64::from(i % 7 - 3)).collect();
+                let mut code = Vec::new();
+                write_operator(&mut code, &args, operator).unwrap();
+                // The edges of the stems; each operator begins at 0 again.
+                let (mut width, mut edges, mut stack) = (None, Vec::new(), Vec::new());
+                for &byte in &code {
+                    if byte >= 32 {
+                        stack.push(f64::from(byte) - 139.0);
+                        continue;
+                    }
+                    assert!(stack.len() <= 48);
+                    if stack.len() % 2 == 1 {
+                        assert!(width.is_none() && edges.is_empty());
+                        width = Some(stack.remove(0));
+                    }
+                    let mut at = 0.0;
+                    edges.extend(stack.drain(..).map(|v| {
+                        at += v;
+                        at
+                    }));
+                }
+                assert_eq!(code.last(), Some(&operator));
+                let (first, rest) = args.split_at(count as usize % 2);
+                let mut at = 0.0;
+                let expected: Vec<f64> = rest
+                    .iter()
+                    .map(|v| {
+                        at += v;
+                        at
+                    })
+                    .collect();
+                assert_eq!((width, edges), (first.first().copied(), expected), "{operator} {count}");
+            }
+        }
     }
 }

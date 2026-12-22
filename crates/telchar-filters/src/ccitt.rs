@@ -118,7 +118,9 @@ impl CcittParams {
             }
         }
         for (key, value, usual) in [
-            ("EndOfLine", self.end_of_line, default.end_of_line),
+            // Group 4 data never have these patterns, and some readers would
+            // look for them.
+            ("EndOfLine", self.end_of_line && self.k >= 0, default.end_of_line),
             ("EncodedByteAlign", self.byte_align, default.byte_align),
             ("EndOfBlock", self.end_of_block, default.end_of_block),
             ("BlackIs1", self.black_is_1, default.black_is_1),
@@ -282,6 +284,9 @@ fn read_end_of_line(bits: &mut BitReader<'_>) -> bool {
 /// uncompressed mode, an option of T.4 and T.6, raises `Unsupported`.
 pub fn decode_ccitt(data: &[u8], params: &CcittParams, max_output: usize) -> Result<Vec<u8>> {
     let columns = params.columns as usize;
+    if columns == 0 {
+        return Err(bad("Columns of CCITTFaxDecode shall be positive (Table 11)"));
+    }
     let end_of_line = params.end_of_line && params.k >= 0;
     let mut bits = BitReader::new(data);
     let mut out = Vec::new();

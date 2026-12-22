@@ -244,3 +244,15 @@ fn redaction() {
     }
     assert_eq!(seen, 3);
 }
+
+#[test]
+fn small_images_need_little_memory() {
+    // A page of 360 x 0x496D61 pixels in an image of 360 x 80.
+    let mut page = vec![0, 0, 0, 0, 0x30, 0, 1, 0, 0, 0, 19];
+    page.extend([0, 0, 1, 0x68, 0, 0x49, 0x6D, 0x61]);
+    page.extend([0; 11]);
+    let dict = Dictionary::new().with("Width", 360).with("Height", 80).with("BitsPerComponent", 1);
+    let dict = dict.with("ColorSpace", Object::name("DeviceGray")).with("Filter", Object::name("JBIG2Decode"));
+    let found = messages(&file_with(dict, page, None));
+    assert!(found.iter().any(|m| m.contains("more memory than the limit")), "{found:?}");
+}

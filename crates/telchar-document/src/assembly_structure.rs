@@ -11,6 +11,10 @@ use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Name, Object, O
 /// The nesting of structure elements that is followed.
 const MAX_DEPTH: usize = 256;
 
+/// How often new names of types are examined before all get names that no
+/// other document has.
+const MAX_ROUNDS: usize = 20;
+
 /// The structure of the new document.
 #[derive(Debug, Default)]
 pub(crate) struct Structure {
@@ -61,7 +65,7 @@ impl State {
 /// The changes to the elements, which are only made if all can be read.
 #[derive(Default)]
 struct Plan {
-    changed: Vec<(ObjectId, Dictionary)>,
+    changed: BTreeMap<ObjectId, Dictionary>,
     deleted: BTreeSet<ObjectId>,
     seen: BTreeSet<ObjectId>,
     order: Vec<ObjectId>,
@@ -69,7 +73,7 @@ struct Plan {
     roles: BTreeMap<Name, Name>,
     classes: BTreeMap<Name, Name>,
     ids: BTreeMap<Vec<u8>, Vec<u8>>,
-    /// The elements with identifiers.
+    /// The elements with their old identifiers.
     identified: Vec<(Vec<u8>, ObjectId)>,
     /// How many children were elements that occur earlier in the tree.
     repeated: usize,
@@ -161,15 +165,25 @@ impl Structure {
             match kid {
                 Object::Dictionary(dict) => set(dict),
                 Object::Reference(id) => {
-                    plan.changed.iter_mut().filter(|(changed, _)| changed == id).for_each(|(_, dict)| set(dict));
+                    if let Some(dict) = plan.changed.get_mut(id) {
+                        set(dict);
+                    }
                 }
                 _ => {}
             }
         }
-        // Now all elements are known: references to others are removed.
+        // Now all elements are known: references to others are removed, and new
+        // identifiers can be different from all others.
+        self.identifiers(&mut plan);
         let is_kept = |id: ObjectId| plan.seen.contains(&id) && !plan.deleted.contains(&id);
-        for (_, dict) in &mut plan.changed {
+        for dict in plan.changed.values_mut() {
             finish_element(part, &is_kept, &plan.ids, dict)?;
+            for (_, kid) in dict.iter_mut().filter(|(key, _)| **key == "K") {
+                finish_direct(part, &is_kept, &plan.ids, kid)?;
+            }
+        }
+        for kid in &mut kids {
+            finish_direct(part, &is_kept, &plan.ids, kid)?;
         }
 
         let mut namespaces = Vec::new();
@@ -192,7 +206,8 @@ impl Structure {
         }
         part.objects.deleted.extend(plan.deleted);
         let ids = plan.identified.into_iter().filter(|(_, id)| !part.objects.deleted.contains(id));
-        let ids = ids.flat_map(|(name, id)| [PdfString::literal(name).into(), id.into()]).collect();
+        let new_id = |name: Vec<u8>| plan.ids.get(&name).cloned().unwrap_or(name);
+        let ids = ids.flat_map(|(name, id)| [PdfString::literal(new_id(name)).into(), id.into()]).collect();
         holder.set("Kids", Object::Array(kids));
         holder.set("RoleMap", roles);
         holder.set("ClassMap", classes);
@@ -209,28 +224,42 @@ impl Structure {
     /// would change the meaning in the other documents.
     fn roles(&self, part: &Part<'_, '_>, root: &Dictionary, plan: &mut Plan) -> Result<Dictionary> {
         let map = part.objects.dictionary(root, "RoleMap")?;
-        let mut resolved = Vec::new();
+        let mut roles: BTreeMap<Name, Object> = BTreeMap::new();
         for (name, value) in map.iter() {
             let value = part.objects.resolve(value)?;
-            if value.as_name() == Some(name) {
-                continue;
+            if value.as_name() != Some(name) {
+                roles.insert(name.clone(), value);
             }
-            let is_taken =
-                |n: &[u8]| Name::new(n.to_vec()).is_ok_and(|n| self.roles.get(&n).is_some_and(|known| *known != value));
-            let new = if is_standard(name) {
-                unused(name.as_bytes(), |n| n == name.as_bytes() || is_taken(n))
-            } else {
-                unused(name.as_bytes(), is_taken)
-            };
-            if new != name.as_bytes() {
-                plan.roles.insert(name.clone(), Name::new(new.clone())?);
+        }
+        let renamed = |value: &Object, new: &BTreeMap<Name, Name>| {
+            value.as_name().and_then(|value| new.get(value)).cloned().map_or_else(|| value.clone(), Object::Name)
+        };
+        // A new name changes the values that refer to it, which can then differ
+        // from those of the other documents as well.
+        for round in 0.. {
+            let mut is_changed = false;
+            for (name, value) in &roles {
+                let value = renamed(value, &plan.roles);
+                let is_taken = |n: &[u8]| {
+                    Name::new(n.to_vec()).is_ok_and(|n| {
+                        let is_other = self.roles.get(&n).is_some_and(|known| *known != value || round >= MAX_ROUNDS);
+                        is_other || if n == *name { is_standard(name) } else { map.get_bytes(n.as_bytes()).is_some() }
+                    })
+                };
+                let old = plan.roles.get(name).unwrap_or(name);
+                if is_taken(old.as_bytes()) {
+                    let new = Name::new(unused(name.as_bytes(), is_taken))?;
+                    is_changed |= new != *old;
+                    plan.roles.insert(name.clone(), new);
+                }
             }
-            resolved.push((Name::new(new)?, value));
+            if !is_changed {
+                break;
+            }
         }
         let mut out = Dictionary::new();
-        for (name, value) in resolved {
-            let renamed = value.as_name().and_then(|value| plan.roles.get(value)).cloned();
-            out.insert(name, renamed.map_or(value, Object::Name));
+        for (name, value) in &roles {
+            out.insert(plan.roles.get(name).unwrap_or(name).clone(), renamed(value, &plan.roles));
         }
         Ok(out)
     }
@@ -309,7 +338,7 @@ impl Structure {
         // The parent where an element is kept, also if it named another one.
         if let Some(id) = id {
             for kid in kids.iter().filter_map(Object::as_reference) {
-                if let Some((_, kid)) = plan.changed.iter_mut().find(|(changed, _)| *changed == kid) {
+                if let Some(kid) = plan.changed.get_mut(&kid) {
                     kid.set("P", id);
                 }
             }
@@ -339,24 +368,32 @@ impl Structure {
             dict.set("C", classes);
         }
         if let (Some(id), Object::String(name)) = (id, part.objects.entry(&dict, "ID")?) {
-            let old = name.as_bytes().to_vec();
-            let new = unused(&old, |n| self.ids.contains_key(n));
-            if new != old {
-                dict.set("ID", PdfString::literal(new.clone()));
-                plan.ids.insert(old, new.clone());
-            }
-            plan.identified.push((new, id));
+            plan.identified.push((name.as_bytes().to_vec(), id));
         }
         Ok(match id {
             Some(id) => {
-                plan.changed.push((id, dict));
+                plan.changed.insert(id, dict);
                 (Some(kid.clone()), state)
             }
-            None => {
-                finish_element(part, &|id| !plan.deleted.contains(&id), &plan.ids, &mut dict)?;
-                (Some(dict.into()), state)
-            }
+            None => (Some(dict.into()), state),
         })
+    }
+
+    /// New identifiers for those that other documents have already.
+    fn identifiers(&self, plan: &mut Plan) {
+        let own: BTreeSet<&Vec<u8>> = plan.identified.iter().map(|(name, _)| name).collect();
+        for old in &own {
+            let is_taken = |n: &[u8]| self.ids.contains_key(n) || (n != old.as_slice() && own.contains(&n.to_vec()));
+            let new = unused(old, is_taken);
+            if new != **old {
+                plan.ids.insert((*old).clone(), new);
+            }
+        }
+        for (name, id) in &plan.identified {
+            if let (Some(new), Some(dict)) = (plan.ids.get(name), plan.changed.get_mut(id)) {
+                dict.set("ID", PdfString::literal(new.clone()));
+            }
+        }
     }
 
     /// Numbers of the new file for the root and for namespaces that it has
@@ -526,8 +563,26 @@ fn kid_list(part: &Part<'_, '_>, dict: &Dictionary) -> Result<Vec<Object>> {
     })
 }
 
+/// Finishes the elements among the children that are direct objects.
+fn finish_direct(
+    part: &Part<'_, '_>,
+    is_kept: &dyn Fn(ObjectId) -> bool,
+    ids: &BTreeMap<Vec<u8>, Vec<u8>>,
+    kid: &mut Object,
+) -> Result<()> {
+    match kid {
+        Object::Dictionary(dict) => {
+            finish_element(part, is_kept, ids, dict)?;
+            let mut kids = dict.iter_mut().filter(|(key, _)| **key == "K");
+            kids.try_for_each(|(_, kid)| finish_direct(part, is_kept, ids, kid))
+        }
+        Object::Array(kids) => kids.iter_mut().try_for_each(|kid| finish_direct(part, is_kept, ids, kid)),
+        _ => Ok(()),
+    }
+}
+
 /// Removes references to other elements that are missing, and changes the
-/// identifiers of header cells.
+/// identifiers of header cells and of lists that are continued.
 fn finish_element(
     part: &Part<'_, '_>,
     is_kept: &dyn Fn(ObjectId) -> bool,
@@ -548,7 +603,7 @@ fn finish_element(
     }
     let renamed = |object: &Object| -> Result<Object> {
         let Object::Dictionary(mut attributes) = part.objects.resolve(object)? else { return Ok(object.clone()) };
-        if !attributes.contains_key("Headers") {
+        if !attributes.contains_key("Headers") && !attributes.contains_key("ContinuedFrom") {
             return Ok(object.clone());
         }
         let header = |o: &Object| match o {
@@ -558,8 +613,13 @@ fn finish_element(
             },
             _ => o.clone(),
         };
-        let headers = part.list(&attributes, "Headers")?.iter().map(header).collect();
-        attributes.set("Headers", Object::Array(headers));
+        if attributes.contains_key("Headers") {
+            let headers = part.list(&attributes, "Headers")?.iter().map(header).collect();
+            attributes.set("Headers", Object::Array(headers));
+        }
+        if attributes.contains_key("ContinuedFrom") {
+            attributes.set("ContinuedFrom", header(&part.objects.entry(&attributes, "ContinuedFrom")?));
+        }
         Ok(attributes.into())
     };
     let attributes = match part.objects.entry(dict, "A")? {

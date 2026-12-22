@@ -5,7 +5,7 @@ use crate::annotation_reader::{annotation_list, numbers_of, text};
 use crate::artwork::ArtworkFormat;
 use crate::language::MultiLanguageText;
 use crate::media::{SoftwareIdentifier, TemporaryFiles, compare_versions, is_absolute_url, is_content_type};
-use crate::multimedia::{MAX_RENDITIONS, SUBTYPES, ViewInfo};
+use crate::multimedia::{KnownArtworks, MAX_RENDITIONS, SUBTYPES, SharedArtwork, ViewInfo};
 use crate::names::NameTree;
 use crate::reader::{Document, PageInfo};
 use crate::rich_media::{RichMediaKind, asset_name_problem};
@@ -700,7 +700,7 @@ static RICH_CONFIGURATION: Table = Table {
     entries: &[
         optional("Subtype", RICH_KINDS),
         optional("Name", Kind::Text),
-        required("Instances", Kind::Dictionaries(&RICH_INSTANCE)),
+        optional("Instances", Kind::Dictionaries(&RICH_INSTANCE)),
     ],
     options: &[],
 };
@@ -747,15 +747,27 @@ struct Annotations {
     subtypes: BTreeMap<ObjectId, String>,
     /// The instances of rich media annotations.
     instances: BTreeMap<ObjectId, BTreeSet<ObjectId>>,
-    /// The views that a 3D or rich media annotation can show.
-    views: BTreeMap<ObjectId, Rc<Vec<ViewInfo>>>,
-    /// The views of each 3D stream, which many annotations can show.
-    shared: BTreeMap<ObjectId, Rc<Vec<ViewInfo>>>,
+    /// The 3D streams of 3D annotations.
+    artworks: BTreeMap<ObjectId, Rc<SharedArtwork>>,
+    /// The views of rich media annotations.
+    views: BTreeMap<ObjectId, Vec<ViewInfo>>,
+    /// The 3D streams, which many annotations can show.
+    shared: KnownArtworks,
+    /// The assets of each `RichMediaContent`.
+    assets: BTreeMap<ObjectId, Rc<BTreeSet<ObjectId>>>,
 }
 
 impl Annotations {
     fn is(&self, id: Option<ObjectId>, subtypes: &[&str]) -> bool {
         id.and_then(|id| self.subtypes.get(&id)).is_some_and(|s| subtypes.contains(&s.as_str()))
+    }
+
+    /// The views that a 3D or rich media annotation can show.
+    fn views(&self, id: ObjectId) -> &[ViewInfo] {
+        match self.artworks.get(&id) {
+            Some(artwork) => &artwork.views,
+            None => self.views.get(&id).map_or(&[], Vec::as_slice),
+        }
     }
 }
 
@@ -834,6 +846,11 @@ impl Checker<'_, '_, '_> {
             }
             return Ok(());
         };
+        // The reader leaves out entries whose value is null. Streams that many
+        // annotations share take long to read.
+        if matches!(entry.kind, Kind::Any) && *object != Object::Null {
+            return Ok(());
+        }
         let body = self.body(object)?;
         let key = entry.key;
         let value = body.as_object();
@@ -1244,7 +1261,7 @@ impl Checker<'_, '_, '_> {
         Ok(())
     }
 
-    fn artwork_annotation(&mut self, dict: &Dictionary, known: &Annotations) -> Result<()> {
+    fn artwork_annotation(&mut self, dict: &Dictionary, known: &mut Annotations) -> Result<()> {
         self.table(dict, &ARTWORK_ANNOTATION)?;
         if let Some(activation) = self.dictionary(dict, "3DA")? {
             self.presentation(&activation, &ARTWORK_ACTIVATION)?;
@@ -1271,29 +1288,28 @@ impl Checker<'_, '_, '_> {
         if let Some(position) = self.get(dict, "GEO")? {
             self.position(&position)?;
         }
-        if let Some(reference) = self.dictionary(dict, "3DD")?
+        if dict.get_reference("3DD").is_none_or(|id| !known.shared.contains_key(&id))
+            && let Some(reference) = self.dictionary(dict, "3DD")?
             && !reference.has_type("3DRef")
         {
             self.report("13.6.3.3", "a 3D reference dictionary shall have the Type 3DRef (Table 314)");
         }
-        let Some((id, stream)) = self.document.artwork_stream(dict)? else {
+        let Some((id, artwork)) = self.document.shared_artwork(dict, &mut known.shared)? else {
             self.wrong(&ARTWORK_ANNOTATION, "shall have a 3D stream, or a reference to one, as 3DD");
             return Ok(());
         };
-        let views = match known.shared.get(&id) {
-            Some(views) => Rc::clone(views),
-            None => Rc::new(self.document.view_list(&stream.dict, "VA").unwrap_or_default()),
-        };
+        let SharedArtwork { dict: stream_dict, views, .. } = &*artwork;
         if let Some(view) = dict.get("3DV") {
-            self.view_reference(view, &views, "3DV of the 3D annotation", "13.6.2")?;
+            self.view_reference(view, views, "3DV of the 3D annotation", "13.6.2")?;
         }
         if !self.is_new(&id.into()) {
             return Ok(());
         }
-        self.artwork(&stream.dict, &views)?;
+        self.artwork(stream_dict, views)?;
+        let Some((_, stream)) = self.document.artwork_stream(dict)? else { return Ok(()) };
         let data = self.document.stream_data(&stream)?;
         let formats = [ArtworkFormat::U3d, ArtworkFormat::Prc];
-        let format = formats.into_iter().find(|f| stream.dict.get_name("Subtype").is_some_and(|s| *s == *f.name()));
+        let format = formats.into_iter().find(|f| stream_dict.get_name("Subtype").is_some_and(|s| *s == *f.name()));
         if let Some(format) = format
             && !data.starts_with(format.signature())
         {
@@ -1532,7 +1548,7 @@ impl Checker<'_, '_, '_> {
 
     // Rich media (13.7).
 
-    fn rich_media_annotation(&mut self, dict: &Dictionary) -> Result<()> {
+    fn rich_media_annotation(&mut self, dict: &Dictionary, known: &mut Annotations) -> Result<()> {
         let Some(content) = self.dictionary(dict, "RichMediaContent")? else {
             self.report("13.7.2", "a rich media annotation shall have a dictionary RichMediaContent (Table 333)");
             return Ok(());
@@ -1572,11 +1588,20 @@ impl Checker<'_, '_, '_> {
             }
         }
         if let Some(scripts) = self.get(&activation, "Scripts")? {
-            let mut assets = BTreeSet::new();
-            if let Some(tree) = content.get("Assets") {
-                let entries = crate::navigation::read_tree(self.document.file(), tree, false)?;
-                assets.extend(entries.iter().filter_map(|(_, value)| value.as_reference()));
-            }
+            let id = dict.get_reference("RichMediaContent");
+            let assets = match id.and_then(|id| known.assets.get(&id)) {
+                Some(assets) => Rc::clone(assets),
+                None => {
+                    let tree = content.get("Assets");
+                    let entries = tree.map(|t| crate::navigation::read_tree(self.document.file(), t, false));
+                    let entries = entries.transpose()?.unwrap_or_default();
+                    let assets = Rc::new(entries.iter().filter_map(|(_, value)| value.as_reference()).collect());
+                    if let Some(id) = id {
+                        known.assets.insert(id, Rc::clone(&assets));
+                    }
+                    assets
+                }
+            };
             let listed = |o: &Object| o.as_reference().is_some_and(|id| assets.contains(&id));
             if !scripts.as_array().is_some_and(|s| s.iter().all(listed)) {
                 self.wrong(&RICH_ACTIVATION, "shall have an array of references to assets as Scripts");
@@ -1618,9 +1643,6 @@ impl Checker<'_, '_, '_> {
                 self.wrong(&RICH_CONFIGURATION, format!("shall have a unique Name, not {name:?}"));
             }
             let Some(Object::Array(items)) = self.get(&dict, "Instances")? else { continue };
-            if items.is_empty() {
-                self.wrong(&RICH_CONFIGURATION, "shall have at least one of the Instances");
-            }
             for item in &items {
                 match item.as_reference() {
                     Some(id) => drop(instances.insert(id)),
@@ -1670,7 +1692,7 @@ impl Checker<'_, '_, '_> {
                     self.report(clause, "TA of a GoTo3DView action shall be a 3D or rich media annotation (Table 220)");
                     return Ok(());
                 }
-                let views = target.and_then(|id| known.views.get(&id)).map_or(&[][..], |views| views.as_slice());
+                let views = target.map_or(&[][..], |id| known.views(id));
                 let value = dict.get("V").unwrap_or(&Object::Null);
                 // Also relative to the current view.
                 let resolved = self.document.file().resolve(value)?;
@@ -1827,8 +1849,8 @@ impl Document<'_> {
             };
             let mut checker = Checker { document: self, push, place, seen: &mut seen };
             let result = match subtype.as_str() {
-                "3D" => checker.artwork_annotation(dict, &known),
-                "RichMedia" => checker.rich_media_annotation(dict),
+                "3D" => checker.artwork_annotation(dict, &mut known),
+                "RichMedia" => checker.rich_media_annotation(dict, &mut known),
                 _ => Ok(()),
             };
             let result = result.and_then(|()| checker.external_data(dict, &known, names.get(page).unwrap_or(&none)));
@@ -1861,16 +1883,12 @@ impl Document<'_> {
     /// What actions can refer to in an annotation.
     fn collect(&self, id: ObjectId, subtype: &str, dict: &Dictionary, known: &mut Annotations) {
         known.subtypes.insert(id, subtype.to_owned());
-        let views = match subtype {
-            "3D" => match self.artwork_stream(dict) {
-                Ok(Some((stream_id, stream))) => {
-                    let new = || Rc::new(self.view_list(&stream.dict, "VA").unwrap_or_default());
-                    let views = Rc::clone(known.shared.entry(stream_id).or_insert_with(new));
-                    known.views.insert(id, views);
-                    return;
+        match subtype {
+            "3D" => {
+                if let Ok(Some((_, artwork))) = self.shared_artwork(dict, &mut known.shared) {
+                    known.artworks.insert(id, artwork);
                 }
-                _ => return,
-            },
+            }
             "RichMedia" => {
                 let Ok(Some(content)) = self.resolved_dictionary(dict, "RichMediaContent") else { return };
                 let mut instances = BTreeSet::new();
@@ -1884,10 +1902,9 @@ impl Document<'_> {
                     }
                 }
                 known.instances.insert(id, instances);
-                self.view_list(&content, "Views")
+                known.views.insert(id, self.view_list(&content, "Views").unwrap_or_default());
             }
-            _ => return,
-        };
-        known.views.insert(id, Rc::new(views.unwrap_or_default()));
+            _ => {}
+        }
     }
 }

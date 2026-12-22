@@ -1,7 +1,7 @@
 //! Smaller TrueType programs from those that PDF files embed (ISO 32000-2
 //! 9.9.2). Such programs often lack tables that [`Font`](crate::Font) needs.
 
-use crate::embedded::{post_names, tables};
+use crate::embedded::{MAX_SUBTABLES, post_names, tables};
 use crate::font::parse_cmap_subtable;
 use crate::reader::{Reader, font_error};
 use crate::subset::{assemble, cmap};
@@ -193,7 +193,7 @@ impl<'a> Program<'a> {
         let Some(table) = self.tables.get(b"cmap") else { return Ok(None) };
         let mut r = Reader::at(table, 2);
         let mut subtables = Vec::new();
-        for _ in 0..r.u16()? {
+        for _ in 0..r.u16()?.min(MAX_SUBTABLES) {
             let key = (r.u16()?, r.u16()?);
             let at = r.u32()? as usize;
             let Some(data) = table.get(at..).filter(|_| matches!(key, (1, 0) | (3, 0 | 1))) else { continue };

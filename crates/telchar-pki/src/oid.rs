@@ -13,6 +13,7 @@ pub(crate) const RSA: &str = "1.2.840.113549.1.1.1";
 pub(crate) const RSA_SHA1: &str = "1.2.840.113549.1.1.5";
 pub(crate) const MGF1: &str = "1.2.840.113549.1.1.8";
 pub(crate) const RSA_OAEP: &str = "1.2.840.113549.1.1.7";
+pub(crate) const P_SPECIFIED: &str = "1.2.840.113549.1.1.9";
 pub(crate) const RSA_PSS: &str = "1.2.840.113549.1.1.10";
 pub(crate) const RSA_SHA256: &str = "1.2.840.113549.1.1.11";
 pub(crate) const RSA_SHA384: &str = "1.2.840.113549.1.1.12";

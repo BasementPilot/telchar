@@ -10,6 +10,7 @@ use crate::standard::{
     NAMESPACE_MATHML, NAMESPACE_PDF_1_7, NAMESPACE_PDF_2_0, RuleKid, RuleNode, StandardType, check_rules,
 };
 use crate::structure::PhoneticAlphabet;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use telchar_syntax::{
     Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result, decode_text_string, read_text_string,
@@ -21,6 +22,19 @@ const MAX_ELEMENTS: usize = 10_000_000;
 const MAX_ROLE_STEPS: usize = 64;
 
 pub(crate) type Push<'p> = dyn FnMut(&'static str, String) + 'p;
+
+/// What the elements refer to by name, read once for all of them.
+#[derive(Default)]
+struct Names {
+    roles: Option<Dictionary>,
+    classes: Option<Dictionary>,
+    /// The namespaces and standard types of elements with a type and a
+    /// namespace (the reference of `NS`).
+    known: BTreeMap<(String, Option<ObjectId>), KnownType>,
+}
+
+/// The name of the namespace, and the standard type with its own.
+type KnownType = (Option<String>, Option<(StandardType, &'static str)>);
 
 /// A resource dictionary entry: its identifier, unless direct, and dictionary.
 type Resource = (Option<ObjectId>, Dictionary);
@@ -388,6 +402,14 @@ impl Document<'_> {
             entry.as_reference().ok_or_else(|| bad("StructTreeRoot shall be an indirect reference (Table 355 P)"))?;
         let dict = self.file().get_dictionary(root)?;
         let mut tree = StructureTree { root, elements: Vec::new(), roots: Vec::new(), dict, problems: Vec::new() };
+        let mut names = Names::default();
+        for (key, map) in [("RoleMap", &mut names.roles), ("ClassMap", &mut names.classes)] {
+            match tree.dict.get(key).map(|o| self.file().resolve(o)).transpose() {
+                Ok(Some(Object::Dictionary(dict))) => *map = Some(dict),
+                Ok(_) => {}
+                Err(e) => tree.problems.push(format!("{key} cannot be read: {}", e.message)),
+            }
+        }
         let mut seen = BTreeSet::new();
         // (element, parent, position among the parent's children); the stack
         // is filled in reverse so that elements are stored depth first.
@@ -409,7 +431,7 @@ impl Document<'_> {
                 tree.problems.push(format!("structure element {name} is not a dictionary (Table 355)"));
                 continue;
             };
-            let mut element = match self.read_element(id, &d, parent, &tree.dict) {
+            let mut element = match self.read_element(id, &d, parent, &mut names) {
                 Ok(element) => element,
                 Err(error) => {
                     tree.problems.push(format!("structure element {name} cannot be read: {}", error.message));
@@ -506,7 +528,7 @@ impl Document<'_> {
         id: Option<ObjectId>,
         d: &Dictionary,
         parent: Option<usize>,
-        root: &Dictionary,
+        names: &mut Names,
     ) -> Result<StructureElement> {
         let text = |key: &str| -> Result<Option<String>> {
             match d.get(key).map(|o| self.file().resolve(o)).transpose()? {
@@ -517,15 +539,23 @@ impl Document<'_> {
         };
         let name = d.get_name("S").ok_or_else(|| bad("a structure element shall have a type S (Table 355)"))?;
         let name = String::from_utf8_lossy(name.as_bytes()).into_owned();
-        let namespace = match d.get("NS") {
-            None => None,
-            Some(ns) => Some(self.namespace(ns)?),
+        let place = d.get("NS").map(Object::as_reference);
+        let key = (name.clone(), place.flatten());
+        let (namespace, role) = match names.known.get(&key) {
+            Some(known) if place != Some(None) => known.clone(),
+            _ => {
+                let namespace = d.get("NS").map(|ns| self.namespace(ns)).transpose()?;
+                let role = self.standard_type(&name, namespace.as_ref(), names.roles.as_ref())?;
+                let found = (namespace.map(|(uri, _)| uri), role);
+                // Not for namespaces that are direct objects.
+                if place != Some(None) {
+                    names.known.insert(key, found.clone());
+                }
+                found
+            }
         };
-        let role = self.standard_type(&name, namespace.as_ref(), root)?;
         let mut attributes = Vec::new();
         let mut classes = Vec::new();
-        let class_map = root.get("ClassMap").map(|c| self.file().resolve(c)).transpose()?;
-        let class_map = class_map.as_ref().and_then(Object::as_dictionary);
         let mut first = 0;
         for class in self.kid_list(d.get("C"))? {
             match self.file().resolve(&class)? {
@@ -533,7 +563,7 @@ impl Document<'_> {
                     first = attributes.len();
                     let name = String::from_utf8_lossy(class.as_bytes()).into_owned();
                     // A class that the map does not have is empty (errata).
-                    let definition = class_map.and_then(|m| m.get_bytes(class.as_bytes()));
+                    let definition = names.classes.as_ref().and_then(|m| m.get_bytes(class.as_bytes()));
                     self.read_attributes(definition, Some(&name), &mut attributes)?;
                     classes.push(name);
                 }
@@ -560,7 +590,7 @@ impl Document<'_> {
         };
         Ok(StructureElement {
             id,
-            namespace: namespace.map(|(uri, _)| uri),
+            namespace,
             standard: role.map(|(t, _)| t),
             in_pdf_2_0: role.is_some_and(|(_, ns)| ns == NAMESPACE_PDF_2_0),
             parent,
@@ -614,14 +644,22 @@ impl Document<'_> {
     /// The attributes with their values, and those in arrays, as direct
     /// objects; `NS` stays a reference.
     fn direct_values(&self, mut entries: Dictionary) -> Result<Dictionary> {
+        let item = |o: &Object| {
+            let mut item = self.file().resolve(o)?;
+            // User properties (Table 362).
+            if let Object::Dictionary(property) = &mut item {
+                for (_, value) in property.iter_mut() {
+                    *value = self.file().resolve(value)?;
+                }
+            }
+            Ok(item)
+        };
         for (key, value) in entries.clone().iter() {
             if *key == "NS" {
                 continue;
             }
             let resolved = match self.file().resolve(value)? {
-                Object::Array(items) => {
-                    Object::Array(items.iter().map(|o| self.file().resolve(o)).collect::<Result<_>>()?)
-                }
+                Object::Array(items) => Object::Array(items.iter().map(item).collect::<Result<_>>()?),
                 other => other,
             };
             if resolved != *value {
@@ -648,12 +686,10 @@ impl Document<'_> {
         &self,
         name: &str,
         namespace: Option<&(String, Dictionary)>,
-        root: &Dictionary,
+        role_map: Option<&Dictionary>,
     ) -> Result<Option<(StandardType, &'static str)>> {
         let mut name = name.to_owned();
         let mut namespace = namespace.cloned();
-        let role_map = root.get("RoleMap").map(|r| self.file().resolve(r)).transpose()?;
-        let role_map = role_map.as_ref().and_then(Object::as_dictionary);
         let text = |n: &Name| String::from_utf8_lossy(n.as_bytes()).into_owned();
         let mut seen = BTreeSet::new();
         for _ in 0..MAX_ROLE_STEPS {
@@ -944,9 +980,14 @@ impl Document<'_> {
             Some(t) => read_tree(self.file(), t, false)?,
             None => Vec::new(),
         };
+        let mut leads_to: BTreeMap<&[u8], &Object> = BTreeMap::new();
+        for (key, value) in &listed {
+            if let Object::String(s) = key {
+                leads_to.entry(s.as_bytes()).or_insert(value);
+            }
+        }
         for (id, e) in ids {
-            let found = listed.iter().find(|(k, _)| matches!(k, Object::String(s) if s.as_bytes() == id));
-            if found.map(|(_, v)| v.as_reference()) != Some(e.id) {
+            if leads_to.get(id).map(|v| v.as_reference()) != Some(e.id) {
                 push("14.7.2", format!("the IDTree does not lead to {} (Table 354)", describe(e)));
             }
         }
@@ -970,6 +1011,9 @@ impl Document<'_> {
         }
         let pages: BTreeMap<ObjectId, &PageInfo> = pages.iter().map(|p| (p.id, p)).collect();
         let mut scans: BTreeMap<(ObjectId, Option<ObjectId>), ContentScan> = BTreeMap::new();
+        // Of each content stream, whether it has StructParent, and its entry of
+        // the parent tree.
+        let mut holders: BTreeMap<ObjectId, (bool, Object)> = BTreeMap::new();
         let mut used = BTreeSet::new();
         for e in &tree.elements {
             let label = describe(e);
@@ -984,7 +1028,7 @@ impl Document<'_> {
                         if !used.insert((stream.unwrap_or(page), mcid)) {
                             push("14.7.5.4", format!("MCID {mcid} on page {page} belongs to several elements"));
                         }
-                        if let std::collections::btree_map::Entry::Vacant(slot) = scans.entry((page, stream)) {
+                        if let Entry::Vacant(slot) = scans.entry((page, stream)) {
                             let scan = self.scan_content(info, stream)?;
                             if scan.nested {
                                 push("14.7.5.1.1", format!("content items on page {page} are nested"));
@@ -997,11 +1041,17 @@ impl Document<'_> {
                         if !scans.get(&(page, stream)).is_some_and(|s| s.mcids.contains_key(&mcid)) {
                             push("14.7.5.2", format!("{label}: page {page} has no marked content with MCID {mcid}"));
                         }
-                        let holder = match stream {
-                            Some(s) => self.file().get_dictionary(s)?,
-                            None => info.dict.clone(),
+                        let holder = match holders.entry(stream.unwrap_or(page)) {
+                            Entry::Occupied(known) => known.into_mut(),
+                            Entry::Vacant(slot) => {
+                                let of_stream = stream.map(|s| self.file().get_dictionary(s)).transpose()?;
+                                let holder = of_stream.as_ref().unwrap_or(&info.dict);
+                                let entry = holder.get_integer("StructParents").and_then(|k| parents.get(&k));
+                                let entry = entry.map(|o| self.file().resolve(o)).transpose()?;
+                                slot.insert((holder.contains_key("StructParent"), entry.unwrap_or(Object::Null)))
+                            }
                         };
-                        if holder.contains_key("StructParent") {
+                        if holder.0 {
                             let what = "shall not have both StructParent and StructParents";
                             push("14.7.5.4", format!("object {} {what}", stream.unwrap_or(page)));
                         }
@@ -1010,11 +1060,9 @@ impl Document<'_> {
                         {
                             push("14.7.5.2", format!("{label}: StmOwn refers to missing object {owner} (Table 357)"));
                         }
-                        let entry = holder.get_integer("StructParents").and_then(|k| parents.get(&k));
-                        let entry = entry.map(|o| self.file().resolve(o)).transpose()?;
-                        let back = entry
-                            .as_ref()
-                            .and_then(Object::as_array)
+                        let back = holder
+                            .1
+                            .as_array()
                             .and_then(|a| a.get(usize::try_from(mcid).ok()?))
                             .and_then(Object::as_reference);
                         if back.is_none() || back != e.id {

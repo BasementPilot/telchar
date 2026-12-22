@@ -30,7 +30,7 @@ impl Ramp {
         let mut colors = vec![0.0; (STEPS + 1) * channels];
         for (i, color) in colors.chunks_exact_mut(channels).enumerate() {
             let t = domain[0] + i as f64 / STEPS as f64 * (domain[1] - domain[0]);
-            converter.color(&function.eval(&[t]).unwrap_or_default(), color);
+            converter.color(&function.eval_near(&[t]).unwrap_or_default(), color);
         }
         Self { domain, channels, colors }
     }
@@ -185,7 +185,7 @@ impl Shade {
         match (&self.kind, spot) {
             (Kind::Axial { ramp, .. } | Kind::Radial { ramp, .. }, Spot::Part(part)) => ramp.at(part, color),
             (Kind::Function { function, converter, .. }, Spot::Point(u, v)) => {
-                converter.color(&function.eval(&[u, v]).unwrap_or_default(), color);
+                converter.color(&function.eval_near(&[u, v]).unwrap_or_default(), color);
             }
             _ => {}
         }
@@ -356,7 +356,7 @@ impl Tensor {
 
     /// The triangles in the order in which they are painted: where the patch covers itself, the part with the greatest v
     /// and then the greatest u is on top.
-    fn divide(&self, out: &mut Vec<[Corner; 3]>) {
+    fn divide(&self, paint: &mut impl FnMut(&[Corner; 3])) {
         let length =
             |points: [Point; 4]| points.windows(2).map(|p| (p[1].0 - p[0].0).hypot(p[1].1 - p[0].1)).sum::<f64>();
         let parts = |longest: f64| (longest / 4.0).ceil().clamp(1.0, MOST_PARTS) as usize;
@@ -370,8 +370,8 @@ impl Tensor {
             let above = row(j);
             for i in 0..columns {
                 let [a, b, c, d] = [&below[i], &below[i + 1], &above[i], &above[i + 1]].map(Corner::clone);
-                out.push([a, b.clone(), c.clone()]);
-                out.push([b, c, d]);
+                paint(&[a, b.clone(), c.clone()]);
+                paint(&[b, c, d]);
             }
             below = above;
         }
@@ -389,8 +389,9 @@ pub(crate) struct MeshRaster {
 
 impl MeshRaster {
     /// `None` if the shading is no mesh.
-    pub(crate) fn new(shade: &Shade, matrix: &Matrix, area: Pixels) -> Option<Self> {
-        let mut pieces = Vec::new();
+    /// `work` becomes less by the pixels of all parts, and nothing is painted
+    /// after it.
+    pub(crate) fn new(shade: &Shade, matrix: &Matrix, area: Pixels, work: &mut u64) -> Option<Self> {
         let moved = |corner: &Corner| Corner { point: matrix.apply(corner.point.0, corner.point.1), ..corner.clone() };
         let is_here = |points: &mut dyn Iterator<Item = Point>| {
             let points: Vec<Point> = points.collect();
@@ -399,35 +400,42 @@ impl MeshRaster {
             around.is_some_and(|around| !Pixels::around(around).intersection(&area).is_empty())
         };
         let colors = match &shade.kind {
-            Kind::Triangles(triangles, colors) => {
-                for triangle in triangles {
-                    let triangle = [0, 1, 2].map(|i| moved(&triangle[i]));
-                    if is_here(&mut triangle.iter().map(|c| c.point)) {
-                        pieces.push(triangle);
-                    }
-                }
-                colors
-            }
-            Kind::Patches(patches, colors) => {
-                for patch in patches {
-                    let patch = patch.transformed(matrix);
-                    if is_here(&mut patch.control.iter().flatten().copied()) {
-                        patch.divide(&mut pieces);
-                    }
-                }
-                colors
-            }
+            Kind::Triangles(_, colors) | Kind::Patches(_, colors) => colors,
             _ => return None,
         };
-        let count = match colors {
-            MeshColors::Ramp(_) => 1,
-            MeshColors::Components(_) => pieces.first().map_or(1, |t| t[0].values.len()).max(1),
+        let count = match (colors, &shade.kind) {
+            (MeshColors::Components(_), Kind::Triangles(triangles, _)) => triangles.first().map(|t| t[0].values.len()),
+            (MeshColors::Components(_), Kind::Patches(patches, _)) => patches.first().map(|p| p.values[0].len()),
+            _ => None,
         };
+        let count = count.unwrap_or(1).max(1);
         let size = area.width() * area.height();
         let mut values = vec![0f32; size * count];
         let mut is_inside = vec![false; size];
-        for triangle in &pieces {
-            paint_triangle(triangle, area, count, &mut values, &mut is_inside);
+        let mut paint = |triangle: &[Corner; 3]| {
+            if *work > 0 {
+                let pixels = paint_triangle(triangle, area, count, &mut values, &mut is_inside);
+                *work = work.saturating_sub(1 + pixels as u64);
+            }
+        };
+        match &shade.kind {
+            Kind::Triangles(triangles, _) => {
+                for triangle in triangles {
+                    let triangle = [0, 1, 2].map(|i| moved(&triangle[i]));
+                    if is_here(&mut triangle.iter().map(|c| c.point)) {
+                        paint(&triangle);
+                    }
+                }
+            }
+            Kind::Patches(patches, _) => {
+                for patch in patches {
+                    let patch = patch.transformed(matrix);
+                    if is_here(&mut patch.control.iter().flatten().copied()) {
+                        patch.divide(&mut paint);
+                    }
+                }
+            }
+            _ => {}
         }
         let channels = shade.channels;
         let mut out = vec![0f32; size * channels];
@@ -445,6 +453,10 @@ impl MeshRaster {
         Some(Self { area, channels, colors: out, is_inside })
     }
 
+    pub(crate) fn bytes(&self) -> usize {
+        self.colors.len() * size_of::<f32>() + self.is_inside.len()
+    }
+
     fn at(&self, x: i32, y: i32, color: &mut [f32]) -> f32 {
         let at = (y - self.area.top) as usize * self.area.width() + (x - self.area.left) as usize;
         color.copy_from_slice(&self.colors[at * self.channels..(at + 1) * self.channels]);
@@ -453,13 +465,20 @@ impl MeshRaster {
 }
 
 /// Writes the values of a triangle to the pixels whose centres are inside.
-fn paint_triangle(triangle: &[Corner; 3], area: Pixels, count: usize, values: &mut [f32], is_inside: &mut [bool]) {
+/// Returns how many pixels it looked at.
+fn paint_triangle(
+    triangle: &[Corner; 3],
+    area: Pixels,
+    count: usize,
+    values: &mut [f32],
+    is_inside: &mut [bool],
+) -> usize {
     let [a, b, c] = [0, 1, 2].map(|i| triangle[i].point);
-    let Some([left, top, right, bottom]) = extent(&[a, b, c]) else { return };
+    let Some([left, top, right, bottom]) = extent(&[a, b, c]) else { return 0 };
     let around = Pixels::around([left, top, right, bottom]).intersection(&area);
     let size = (b.0 - a.0) * (c.1 - a.1) - (c.0 - a.0) * (b.1 - a.1);
     if around.is_empty() || !size.is_normal() {
-        return;
+        return 0;
     }
     for y in around.top..around.bottom {
         for x in around.left..around.right {
@@ -478,6 +497,7 @@ fn paint_triangle(triangle: &[Corner; 3], area: Pixels, count: usize, values: &m
             }
         }
     }
+    around.width() * around.height()
 }
 
 /// A shading in pixels.
@@ -558,8 +578,8 @@ impl Source for PlacedShade {
 
 impl Shade {
     /// The pixels of a mesh; `None` for other shadings.
-    pub(crate) fn mesh(&self, matrix: &Matrix, area: Pixels) -> Option<MeshRaster> {
-        if self.is_mesh() { MeshRaster::new(self, matrix, area) } else { None }
+    pub(crate) fn mesh(&self, matrix: &Matrix, area: Pixels, work: &mut u64) -> Option<MeshRaster> {
+        if self.is_mesh() { MeshRaster::new(self, matrix, area, work) } else { None }
     }
 }
 

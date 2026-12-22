@@ -6,15 +6,20 @@ use telchar_syntax::{Error, ErrorKind, Result};
 /// 129-255: repeat the next byte 257-length times; 128: EOD.
 pub fn decode_run_length(data: &[u8]) -> Result<Vec<u8>> {
     let mut out = Vec::new();
-    run_length_into(data, &mut out).map(|()| out)
+    run_length_into(data, usize::MAX, &mut out).map(|()| out)
 }
 
-/// What comes before an error is in `out`.
-pub(crate) fn run_length_into(data: &[u8], out: &mut Vec<u8>) -> Result<()> {
-    out.reserve(data.len() * 2);
+/// Stops with an error at the first run after which there would be more than
+/// `max_output` bytes. What comes before an error is in `out`.
+pub(crate) fn run_length_into(data: &[u8], max_output: usize, out: &mut Vec<u8>) -> Result<()> {
+    out.reserve(data.len().saturating_mul(2).min(max_output));
     let mut i = 0usize;
     while let Some(&len) = data.get(i) {
         i += 1;
+        let run = if len < 128 { usize::from(len) + 1 } else { 257 - usize::from(len) };
+        if len != 128 && out.len() + run > max_output {
+            return Err(Error::new(ErrorKind::LimitExceeded, "decoded stream exceeds the size limit"));
+        }
         match len {
             0..=127 => {
                 let n = usize::from(len) + 1;

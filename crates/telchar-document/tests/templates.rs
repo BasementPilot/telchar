@@ -481,6 +481,23 @@ fn pages_of_form_data() {
     assert_eq!(filled.form().unwrap().unwrap().field("person.code").unwrap().widgets.len(), 2);
 }
 
+/// The time for many fields grows with their number, not with its square.
+#[test]
+fn form_data_with_many_fields() {
+    let bytes = sample(INTER);
+    let mut own = FdfTemplate::new("Row 1.a");
+    let mut fields = Fdf::new().with_field("total", "1").with_field("total", "2");
+    fields
+        .fields
+        .extend((0..60_000).map(|i| Fdf::new().with_field(format!("a.long.name.of.a.field.{i}"), "").fields.remove(0)));
+    own.fields = fields.with_field("total", "3").fields;
+    let mut data = Fdf::new();
+    data.pages = vec![FdfPage { templates: vec![own] }];
+    let imported = Document::open(&bytes).unwrap().import_pages(&data, &[]).unwrap().data;
+    assert_eq!(imported.fields.len(), 60_001);
+    assert_eq!(imported.fields.last(), Fdf::new().with_field("total", "3").fields.first());
+}
+
 #[test]
 fn permissions_and_encryption() {
     let build = |permissions: Permissions| {

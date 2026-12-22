@@ -240,8 +240,10 @@ impl Reader<'_, '_, '_> {
         let precision = match (&precision, style) {
             (None, _) | (_, b"R" | b"T") => None,
             (Some(value), _) => {
-                let value = value.as_integer().and_then(|v| u32::try_from(v).ok()).filter(|v| *v > 0);
-                let valid = value.filter(|v| style != b"D" || v.is_multiple_of(10));
+                // Denominators are smaller than the largest power of ten.
+                let largest = if style == b"D" { i64::MAX } else { u32::MAX.into() };
+                let value = value.as_integer().filter(|v| (1..=largest).contains(v));
+                let valid = value.filter(|v| style != b"D" || v % 10 == 0);
                 if valid.is_none() {
                     self.report(
                         "12.9.1",
@@ -253,7 +255,7 @@ impl Reader<'_, '_, '_> {
         };
         format.fraction = match style {
             b"D" => FractionStyle::Decimals(precision.map_or(2, |p| p.ilog10().min(MAX_DECIMALS))),
-            b"F" => FractionStyle::Denominator(precision.unwrap_or(16)),
+            b"F" => FractionStyle::Denominator(precision.and_then(|p| u32::try_from(p).ok()).unwrap_or(16)),
             b"R" => FractionStyle::Round,
             b"T" => FractionStyle::Truncate,
             _ => {

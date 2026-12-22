@@ -3,10 +3,10 @@
 //! (ISO 32000-2 12.7).
 
 use telchar_document::{
-    Access, Action, Alignment, BorderStyle, CheckBox, ChoiceField, ChoiceKind, ChoiceOption, Destination, DeviceColor,
-    Document, DocumentBuilder, Encryption, EncryptionAlgorithm, Field, FieldFont, FieldKind, FieldSelection, FieldType,
-    FieldValue, FontId, Mark, PageBuilder, Permissions, RadioButtons, Rect, SubmitFormat, SubmitOptions, Target,
-    TextField, TextStyle, Widget,
+    Access, Action, Alignment, Article, BorderStyle, CheckBox, ChoiceField, ChoiceKind, ChoiceOption, Destination,
+    DeviceColor, Document, DocumentBuilder, Encryption, EncryptionAlgorithm, Field, FieldFont, FieldKind,
+    FieldSelection, FieldType, FieldValue, FontId, Mark, PageBuilder, Permissions, RadioButtons, Rect, SubmitFormat,
+    SubmitOptions, Target, TextField, TextStyle, Type3Font, Type3Glyph, Widget,
 };
 use telchar_file::{IncrementalUpdate, PdfFile};
 use telchar_syntax::{Dictionary, IndirectBody, Object, ObjectId, PdfString};
@@ -676,4 +676,138 @@ fn linearized_forms() {
     let doc = Document::open(&filled).unwrap();
     assert_eq!(doc.check(), vec![]);
     assert_eq!((value(&doc, "group.text1"), value(&doc, "check")), ("x".into(), selected(&["Yes"])));
+}
+
+/// Entries that viewers tolerate do not prevent that a field is filled in.
+#[test]
+fn filling_in_fields_with_odd_looks() {
+    let bytes = sample();
+    let widget = |source: &str| {
+        let Object::Dictionary(entries) = telchar_syntax::parse_object(source.as_bytes()).unwrap() else { panic!() };
+        let id = Document::open(&bytes).unwrap().form().unwrap().unwrap().field("person.name").unwrap().widgets[0];
+        let changed = change(&bytes, id, |field| {
+            field.remove(b"AP");
+            entries.iter().for_each(|(key, value)| field.insert(key.clone(), value.clone()));
+        });
+        let doc = Document::open(&changed).unwrap();
+        let mut form = doc.fill_form().unwrap();
+        form.set_text("person.name", "Ada").unwrap();
+        let filled = form.finish().unwrap();
+        appearance(&Document::open(&filled).unwrap(), "person.name", 0).1
+    };
+    for dashes in ["[0]", "[0 0]", "[-1 2]"] {
+        let text = widget(&format!("<</MK<</BC[1 0 0]>>/BS<</W 2/S/D/D{dashes}>>>>"));
+        assert!(text.contains("[3] 0 d") && text.contains("(Ada) Tj"), "{text}");
+    }
+    let text = widget("<</MK<</BG[2 -1 0.5]>>>>");
+    assert!(text.contains("1 0 0.5 rg") && text.contains("(Ada) Tj"), "{text}");
+    // The clipping path is not larger than the field.
+    let text = widget("<</MK<</BC[1 0 0]>>/BS<</W -3/S/S>>>>");
+    assert!(text.contains("0 0 200 20 re\nW") && text.contains("(Ada) Tj"), "{text}");
+}
+
+/// Numbers may be indirect objects (7.3.10).
+#[test]
+fn indirect_indices_of_options() {
+    let bytes = sample();
+    let doc = Document::open(&bytes).unwrap();
+    let id = doc.form().unwrap().unwrap().field("list").unwrap().id;
+    let mut dict = doc.file().get_dictionary(id).unwrap();
+    let Some(Object::Array(indices)) = dict.get("I").cloned() else { panic!() };
+    let mut update = IncrementalUpdate::new(doc.file());
+    let indices = indices.into_iter().map(|index| {
+        let id = update.allocate();
+        update.set(id, index).unwrap();
+        Object::Reference(id)
+    });
+    let indices = indices.collect();
+    dict.set("I", Object::Array(indices));
+    update.set(id, dict).unwrap();
+    assert_eq!(Document::open(&update.write().unwrap()).unwrap().check(), vec![]);
+}
+
+/// Bytes without a character in names, and references to objects that do not
+/// exist, are reported but do not prevent that a form is used.
+#[test]
+fn forms_with_harmless_damage() {
+    let bytes = change_field(&sample(), "news", |field| field.set("T", PdfString::literal(b"che\x9fck".to_vec())));
+    let gone = Object::Reference(ObjectId { number: 9999, generation: 0 });
+    let bytes = change_form(&bytes, |form| {
+        let Some(Object::Array(mut fields)) = form.get("Fields").cloned() else { panic!() };
+        fields.insert(0, gone.clone());
+        fields.push(Object::Null);
+        form.set("Fields", Object::Array(fields));
+    });
+    let bytes = change_field(&bytes, "card", |field| {
+        let Some(Object::Array(mut kids)) = field.get("Kids").cloned() else { panic!() };
+        kids.push(gone.clone());
+        field.set("Kids", Object::Array(kids));
+    });
+    let doc = Document::open(&bytes).unwrap();
+    let mut found: Vec<String> = doc.check().iter().map(|d| d.clause.to_string()).collect();
+    found.sort();
+    assert_eq!(found, ["12.7.4.1", "12.7.4.1", "7.9.2.2"]);
+    let mut form = doc.fill_form().unwrap();
+    form.set_text("notes", "x").unwrap().set_checked("che\u{FFFD}ck", true).unwrap();
+    let filled = form.finish().unwrap();
+    assert_eq!(value(&Document::open(&filled).unwrap(), "notes"), "x".into());
+}
+
+/// Children repeat the names and values of their parents.
+#[test]
+fn long_names_with_many_children() {
+    let long = "x".repeat(1 << 20);
+    for entry in ["T", "V"] {
+        let bytes = change_form(&sample(), |form| form.set("Fields", Object::Array(Vec::new())));
+        let doc = Document::open(&bytes).unwrap();
+        let mut update = IncrementalUpdate::new(doc.file());
+        let parent = update.allocate();
+        let kid = |update: &mut IncrementalUpdate<'_, '_>| {
+            let name = PdfString::literal(b"a".to_vec());
+            update.add(Dictionary::new().with("Parent", parent).with("FT", Object::name("Tx")).with("T", name)).into()
+        };
+        let kids = (0..100).map(|_| kid(&mut update)).collect();
+        let dict = Dictionary::new().with(entry, PdfString::literal(long.clone().into_bytes()));
+        update.set(parent, dict.with("Kids", Object::Array(kids))).unwrap();
+        let bytes =
+            change_form(&update.write().unwrap(), |form| form.set("Fields", Object::Array(vec![parent.into()])));
+        let error = Document::open(&bytes).unwrap().form().unwrap_err();
+        assert_eq!(error.kind, telchar_syntax::ErrorKind::LimitExceeded, "{entry}");
+    }
+}
+
+#[test]
+fn many_fields_with_the_same_parent() {
+    let (mut doc, font) = builder();
+    let mut page = page();
+    for i in 0..3000 {
+        let field = Field::text(format!("group.f{i}"), TextField::new(TextStyle::new(font, 9.0)));
+        let field = doc.add_field(field).unwrap();
+        page.add_widget(&mut doc, field, Widget::new(rect(i % 12))).unwrap();
+    }
+    doc.add_page(page).unwrap();
+    let bytes = doc.finish().unwrap();
+    // Each field asks its parent for attributes; its list of kids is long.
+    let start = std::time::Instant::now();
+    let doc = Document::open(&bytes).unwrap();
+    assert_eq!(doc.form_fields().unwrap().len(), 3001);
+    assert_eq!(doc.check(), vec![]);
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+}
+
+#[test]
+fn documents_can_be_finished_after_errors() {
+    let (mut doc, font) = builder();
+    let field = doc.add_field(Field::text("a", TextField::new(TextStyle::new(font, 0.0)))).unwrap();
+    let mut page = page();
+    let dashed = Widget::new(rect(0)).with_border(Some(DeviceColor::BLACK), 1.0, BorderStyle::Dashed(vec![-1.0]));
+    assert!(page.add_widget(&mut doc, field, dashed).is_err());
+    let foreign = DocumentBuilder::new().add_article(Article::new("elsewhere"));
+    assert!(page.add_article_part(&mut doc, foreign, rect(0)).is_err());
+    let mut wrong = Type3Font::new("Marks", 1.0);
+    wrong.add_glyph('a', Type3Glyph::uncolored(f64::NAN, Rect::from_size(1.0, 1.0))).unwrap();
+    assert!(doc.add_type3_font(wrong).is_err());
+    page.add_widget(&mut doc, field, Widget::new(rect(0))).unwrap();
+    doc.add_page(page).unwrap();
+    assert_eq!(Document::open(&doc.finish().unwrap()).unwrap().check(), vec![]);
 }

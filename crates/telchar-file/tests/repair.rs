@@ -204,3 +204,103 @@ fn hostile_files_take_no_longer() {
     assert!(repaired.pdf.len() < 1000);
     assert!(PdfFile::parse(&repaired.pdf).unwrap().get(id(4_294_967_290)).unwrap().is_some());
 }
+
+/// A damaged number can be the greatest one, with a table and with a stream.
+#[test]
+fn greatest_object_number() {
+    for mode in [XrefMode::Table, XrefMode::ObjectStreams] {
+        let pdf = numbered(mode, &[7.into()]);
+        let end = pdf.windows(9).rposition(|w| w == b"startxref").unwrap();
+        let damaged = [&pdf[..end], b"4294967295 0 obj 5 endobj\n"].concat();
+        let repaired = repair(&damaged, "").unwrap();
+        let file = PdfFile::parse(&repaired.pdf).unwrap();
+        for (number, value) in [(3, 7), (u32::MAX, 5)] {
+            assert_eq!(file.get(id(number)).unwrap(), Some(Object::Integer(value).into()), "{mode:?}");
+        }
+        assert!(file.get_dictionary(id(1)).unwrap().has_type("Catalog"));
+        // It can still be changed.
+        let mut update = IncrementalUpdate::new(&file);
+        let new = update.add(Object::Integer(6));
+        let updated = update.write().unwrap();
+        assert_eq!(PdfFile::parse(&updated).unwrap().get(new).unwrap(), Some(Object::Integer(6).into()));
+    }
+}
+
+/// A catalog (1), a page tree (2) and more objects.
+fn numbered(mode: XrefMode, objects: &[Object]) -> Vec<u8> {
+    let mut w = FileWriter::new(Version::PDF_2_0);
+    w.set_xref_mode(mode).unwrap();
+    let (root, pages) = (w.reserve(), w.reserve());
+    let last = 2 + u32::try_from(objects.len()).unwrap();
+    let catalog = Dictionary::new().with("Type", Object::name("Catalog")).with("Pages", pages);
+    w.set(root, catalog.with("Metadata", id(last))).unwrap();
+    w.set(pages, Dictionary::new().with("Type", Object::name("Pages")).with("Kids", vec![]).with("Count", 0)).unwrap();
+    for object in objects {
+        w.add(object.clone());
+    }
+    w.write(&TrailerInfo { root, info: None }).unwrap()
+}
+
+#[test]
+fn objects_before_the_header() {
+    // An entry is wrong, and the text before the file looks like an object.
+    let pdf = replaced(&numbered(XrefMode::Table, &[7.into(), 8.into()]), b"\n3 0 obj", b"\n9 0 obj");
+    let repaired = repair(&[&b"1 0 obj 5 endobj\n"[..], &pdf].concat(), "").unwrap();
+    let file = PdfFile::parse(&repaired.pdf).unwrap();
+    assert!(file.get_dictionary(id(1)).unwrap().has_type("Catalog"));
+    assert_eq!(file.get(id(4)).unwrap(), Some(Object::Integer(8).into()));
+}
+
+#[test]
+fn offsets_that_are_too_large_by_one() {
+    // `11 0 obj`, the cross-reference stream, is read as `1 0 obj`.
+    let pdf = numbered(XrefMode::Stream, &(1231..1239).map(Object::Integer).collect::<Vec<_>>());
+    let damaged = replaced(&pdf, b"1231", b"123");
+    let repaired = repair(&damaged, "").unwrap();
+    assert!(!repaired.notes.is_empty());
+    let file = PdfFile::parse(&repaired.pdf).unwrap();
+    assert!(file.get_dictionary(id(1)).unwrap().has_type("Catalog"));
+    assert_eq!(file.get(id(10)).unwrap(), Some(Object::Integer(1238).into()));
+}
+
+#[test]
+fn lost_objects_stay_lost() {
+    // The last object is damaged; no new one gets its number.
+    let damage = |mode| {
+        let pdf = numbered(mode, &[5.into(), Dictionary::new().with("A", 77).into()]);
+        let start = pdf.windows(9).rposition(|w| w == b"startxref").unwrap();
+        replaced(&pdf[..start], b"/A 77", b"/A 7(")
+    };
+    // In an object stream, too.
+    let packed = b"1 0 obj\n<</Type /Catalog /Pages 2 0 R /Metadata 4 0 R>>\nendobj\n\
+        2 0 obj\n<</Type /Pages /Kids [] /Count 0>>\nendobj\n\
+        3 0 obj\n<</Type /ObjStm /N 2 /First 8 /Length 17>>\nstream\n4 0 5 5 <</A 5 77\nendstream\nendobj\n";
+    for damaged in [damage(XrefMode::Table), [&b"%PDF-1.7\n"[..], packed].concat()] {
+        let repaired = repair(&damaged, "").unwrap();
+        let file = PdfFile::parse(&repaired.pdf).unwrap();
+        assert_eq!(file.get(id(4)).unwrap(), None, "{:?}", repaired.notes);
+        assert!(matches!(file.xref()[&4], telchar_file::XrefEntry::Free { .. }));
+        file.object_ids().for_each(|id| assert!(file.get(id).is_ok(), "{id}"));
+        let again = repair(&repaired.pdf, "").unwrap();
+        assert!(again.notes.is_empty(), "{:?}", again.notes);
+    }
+    let notes = repair(&[&b"%PDF-1.7\n"[..], packed].concat(), "").unwrap().notes;
+    assert!(notes.iter().any(|n| n.contains("objects that are lost: 4")), "{notes:?}");
+}
+
+#[test]
+fn a_stream_is_no_page_tree() {
+    // The page tree has lost its end and the next object its beginning.
+    let damaged = b"%PDF-1.7\n1 0 obj\n<</Type /Catalog /Pages 2 0 R>>\nendobj\n\
+        2 0 obj\n<</Type /Pages /Count 1 /Length 1>>\nstream\nx\nendstream\nendobj\n";
+    let error = repair(damaged, "").unwrap_err();
+    assert!(error.message.contains("no page tree"), "{error}");
+}
+
+#[test]
+fn numbers_of_damaged_objects_do_not_grow_the_file() {
+    let damaged = b"%PDF-1.7\n1 0 obj\n<</Type /Catalog /Pages 2 0 R>>\nendobj\n\
+        2 0 obj\n<</Type /Pages /Kids [] /Count 0>>\nendobj\n4000000000 0 obj\n<<(\nendobj\n";
+    let repaired = repair(damaged, "").unwrap();
+    assert_eq!(PdfFile::parse(&repaired.pdf).unwrap().size(), Some(3));
+}

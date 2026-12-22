@@ -120,7 +120,7 @@ pub(crate) fn wide(password: &str) -> Vec<Vec<u8>> {
 
 /// The key derivation of RFC 7292 B.2.
 pub(crate) fn derive(hash: Hash, password: &[u8], (salt, count): (&[u8], u64), purpose: Use, length: usize) -> Vec<u8> {
-    let block = if hash.size() > 32 { 128 } else { 64 };
+    let block = hash.block();
     let stretch =
         |data: &[u8]| -> Vec<u8> { data.iter().copied().cycle().take(data.len().div_ceil(block) * block).collect() };
     let mut input = [stretch(salt), stretch(password)].concat();
@@ -228,5 +228,21 @@ mod tests {
         let out = pbkdf2(Hash::Sha256, b"passwd", b"salt", 1, 64);
         assert_eq!(out[..8], [0x55, 0xac, 0x04, 0x6e, 0x56, 0xe3, 0x08, 0x9f]);
         assert_eq!(out[60..], [0xd3, 0xa1, 0x97, 0x83]);
+    }
+
+    /// The blocks of SHA-3 have other lengths than those of SHA-2 (values of
+    /// OpenSSL).
+    #[test]
+    fn pkcs12_derivation_with_sha3() {
+        let salt = [0x0A, 0x58, 0xCF, 0x64, 0x53, 0x0D, 0x82, 0x3F];
+        let cases = [
+            (Hash::Sha3_256, [0xDE, 0x5B, 0xF5, 0x79], [0xD1, 0xD4, 0x07, 0xB8]),
+            (Hash::Sha3_384, [0x22, 0x56, 0x27, 0x6F], [0xFA, 0x55, 0xF5, 0x33]),
+            (Hash::Sha3_512, [0x13, 0x46, 0x6B, 0xBC], [0x11, 0x53, 0x7B, 0x73]),
+        ];
+        for (hash, start, end) in cases {
+            let out = derive(hash, &wide("smeg")[0], (&salt, 3), Use::Mac, 40);
+            assert_eq!((&out[..4], &out[36..]), (&start[..], &end[..]), "{hash:?}");
+        }
     }
 }

@@ -624,8 +624,11 @@ impl PageBuilder {
         if !rect.is_finite() || rect.width() <= 0.0 || rect.height() <= 0.0 {
             return Err(err("a part of an article shall have a positive width and height"));
         }
+        if article.0 >= doc.view.threads.len() {
+            return Err(err("the article is of another document"));
+        }
         let id = doc.reserve();
-        let thread = doc.view.threads.get_mut(article.0).ok_or_else(|| err("the article is of another document"))?;
+        let thread = &mut doc.view.threads[article.0];
         thread.beads.push(Bead { id, rect, page: None });
         self.view.beads.push((article.0, thread.beads.len() - 1));
         Ok(self)

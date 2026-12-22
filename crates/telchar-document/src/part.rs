@@ -149,7 +149,7 @@ fn is_xml_name_token(name: &str) -> bool {
 }
 
 /// `Name` of XML 1.0, which is also a name token.
-fn is_xml_name(name: &str) -> bool {
+pub(crate) fn is_xml_name(name: &str) -> bool {
     is_xml_name_token(name) && name.chars().next().is_some_and(starts_xml_name)
 }
 

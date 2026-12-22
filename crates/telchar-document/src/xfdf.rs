@@ -30,6 +30,8 @@ const NAMESPACE: &str = "http://ns.adobe.com/xfdf/";
 /// Upper bound on the length of all names of fields together: the names of
 /// parents count for each child, so a short file could have very long ones.
 const MAX_NAMES: usize = 1 << 26;
+/// Upper bound on the number of different things that are reported as not read.
+const MAX_IGNORED: usize = 1000;
 
 /// An XFDF file, see [`Fdf::write_xfdf`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,7 +190,7 @@ pub(crate) fn from_hex(text: &str) -> Option<Vec<u8>> {
 
 /// Remembers something that is not read.
 pub(crate) fn ignore(ignored: &mut Vec<String>, what: String) {
-    if !ignored.contains(&what) {
+    if ignored.len() < MAX_IGNORED && !ignored.contains(&what) {
         ignored.push(what);
     }
 }

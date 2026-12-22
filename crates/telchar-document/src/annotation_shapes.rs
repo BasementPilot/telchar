@@ -138,9 +138,13 @@ pub(crate) fn cloud_radius(intensity: f64) -> f64 {
 }
 
 /// Adds a closed path of semicircles that stand on the edges of a polygon,
-/// with at most this radius, curving outwards.
+/// with at most this radius, curving outwards. Very long outlines get larger
+/// semicircles, which nobody can tell apart at that size.
 pub(crate) fn cloud(content: &mut ContentBuilder, corners: &[Point], radius: f64) {
+    const MAX_ARCS: f64 = 10_000.0;
     let next = |i: usize| corners[(i + 1) % corners.len()];
+    let outline: f64 = corners.iter().enumerate().map(|(i, p)| (next(i).0 - p.0).hypot(next(i).1 - p.1)).sum();
+    let radius = radius.max(outline / (2.0 * MAX_ARCS));
     let area: f64 = corners.iter().enumerate().map(|(i, p)| p.0 * next(i).1 - next(i).0 * p.1).sum();
     // To the right of the edges of a counterclockwise polygon.
     let outwards = if area < 0.0 { 1.0 } else { -1.0 };
@@ -157,7 +161,7 @@ pub(crate) fn cloud(content: &mut ContentBuilder, corners: &[Point], radius: f64
         }
         let towards = direction(from, to);
         // A tolerance for rounding, so that equal edges get equal arcs.
-        let count = (length / (2.0 * radius) - 1e-9).ceil().clamp(1.0, 10_000.0);
+        let count = (length / (2.0 * radius) - 1e-9).ceil().clamp(1.0, MAX_ARCS);
         let r = length / count / 2.0;
         let k = r * KAPPA;
         for n in 0..count as usize {
@@ -200,8 +204,16 @@ pub(crate) fn ellipse_points(area: Rect, step: f64) -> Vec<Point> {
         .collect()
 }
 
-/// Marks text in a quadrilateral. The current colours are set.
-pub(crate) fn mark_text(content: &mut ContentBuilder, markup: TextMarkup, quad: &Quad) {
+/// The number of points in the waves of one annotation.
+const MAX_WAVES: usize = 500_000;
+
+/// Marks text in quadrilaterals. The current colours are set.
+pub(crate) fn mark_texts(content: &mut ContentBuilder, markup: TextMarkup, quads: &[Quad]) {
+    let waves = (MAX_WAVES / quads.len().max(1)).clamp(2, 20_000);
+    quads.iter().for_each(|quad| mark_text(content, markup, quad, waves));
+}
+
+fn mark_text(content: &mut ContentBuilder, markup: TextMarkup, quad: &Quad, waves: usize) {
     let [a, b, c, d] = quad.0;
     let height = (((d.0 - a.0).hypot(d.1 - a.1)) + ((c.0 - b.0).hypot(c.1 - b.1))) / 2.0;
     // A point above the lower edge, as fractions of its length and the height.
@@ -222,7 +234,7 @@ pub(crate) fn mark_text(content: &mut ContentBuilder, markup: TextMarkup, quad: 
         }
         TextMarkup::Squiggly => {
             let length = (b.0 - a.0).hypot(b.1 - a.1);
-            let count = (length / (height * 0.12).max(0.5)).ceil().clamp(2.0, 20_000.0) as usize;
+            let count = (length / (height * 0.12).max(0.5)).ceil().clamp(2.0, waves as f64) as usize;
             content.line_width(height * 0.05).line_join(LineJoin::Round);
             let points: Vec<Point> =
                 (0..=count).map(|i| at(i as f64 / count as f64, if i % 2 == 0 { 0.04 } else { 0.14 })).collect();

@@ -165,6 +165,13 @@ fn both_pages_side_by_side() {
     assert!(has(red, 0) && !has(red, 316) && has(green, 316) && !has(green, 0));
     assert!(has(orange, 0) && has(orange, 316));
 
+    // Also on pages without white paper, whose empty pixels are black.
+    let mut clear = options();
+    clear.render.background = [0; 4];
+    let tinted = draw_comparison(&old, &new, &result, 0, &clear).unwrap();
+    let at = (0..200 * 616).map(|i| (i % 616, i / 616)).find(|&(x, y)| picture.pixel(x, y) == red).unwrap();
+    assert_eq!(tinted.pixel(at.0, at.1), red);
+
     // The added page has nothing on its left.
     let picture = draw_comparison(&old, &new, &result, 1, &options()).unwrap();
     assert_eq!(picture.pixel(100, 100), [225, 225, 225, 255]);

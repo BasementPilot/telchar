@@ -203,6 +203,12 @@ const KEPT_STRINGS: [u16; 5] = [1, 2, 3, 4, 1200];
 /// Entries of a Font DICT: FontMatrix, PaintType, StrokeWidth.
 const KEPT_FONT: [u16; 3] = [1207, 1205, 1208];
 
+/// How many Font DICTs a font can have, and how many entries and subroutines
+/// all of them.
+/// Damaged fonts can have thousands of Font DICTs that share their data.
+pub(crate) const MAX_FONTS: usize = 256;
+pub(crate) const MAX_SUBROUTINES: usize = 1 << 21;
+
 /// The number of standard strings (Appendix A).
 const STANDARD_STRINGS: u16 = 391;
 
@@ -372,7 +378,16 @@ impl<'a> Cff<'a> {
         let (fonts, select) = if find(&top, ROS).is_some() {
             let at = offset(&top, FD_ARRAY).ok_or_else(|| font_error("CID-keyed CFF has no FDArray"))?;
             let ranges = index(data, at)?.0;
-            let fonts = ranges.into_iter().map(|r| FontDict::read(data, dict(&data[r])?)).collect::<Result<_>>()?;
+            let (mut fonts, mut entries) = (Vec::new(), 0);
+            // FDSelect cannot name more of them.
+            for range in ranges.into_iter().take(MAX_FONTS) {
+                let font = FontDict::read(data, dict(&data[range])?)?;
+                entries += font.private.len() + font.subrs.len();
+                if entries > MAX_SUBROUTINES {
+                    return Err(font_error("the Font DICTs have too many entries"));
+                }
+                fonts.push(font);
+            }
             let at = offset(&top, FD_SELECT).ok_or_else(|| font_error("CID-keyed CFF has no FDSelect"))?;
             (fonts, font_select(data, at, count)?)
         } else {
@@ -576,8 +591,8 @@ impl<'a> Cff<'a> {
         self.fonts.iter().find_map(|f| find(&f.private, STD_VW)?.operands.first()).copied().filter(|&w| w > 0.0)
     }
 
-    /// The name of the font, its `FontMatrix`, and the box of all glyphs, as
-    /// far as they are stated.
+    /// The name of the font and the box of all glyphs, as far as they are
+    /// stated.
     pub(crate) fn facts(&self) -> Result<Facts> {
         let names = index(self.data, usize::from(self.data[2]))?.0;
         let numbers = |dict: &[Entry<'_>], key: u16| find(dict, key).map(|e| e.operands.clone()).unwrap_or_default();
@@ -598,7 +613,6 @@ impl<'a> Cff<'a> {
                 .unwrap_or_default(),
             family: string(3),
             weight: string(4),
-            matrix: numbers(&self.top, FONT_MATRIX).try_into().ok(),
             bbox: numbers(&self.top, 5).try_into().ok(),
             italic_angle: numbers(&self.top, 1202).first().copied().unwrap_or(0.0),
             fixed_pitch: numbers(&self.top, 1201).first().is_some_and(|&v| v != 0.0),
@@ -636,7 +650,7 @@ impl<'a> Cff<'a> {
             char_strings.push(self.copy_glyph(glyph, &mut global, local, None)?);
         }
 
-        let mut strings = Strings(Vec::new());
+        let mut strings = Strings::default();
         let mut top = self.top_entries(&mut strings, true)?;
         if !self.has_matrix() {
             font_matrix(&mut top, units_per_em);
@@ -681,7 +695,7 @@ impl<'a> Cff<'a> {
             let width = if same { None } else { Some(self.width(glyph)?) };
             char_strings.push(self.copy_glyph(glyph, &mut global, &mut local, width)?);
         }
-        let mut strings = Strings(Vec::new());
+        let mut strings = Strings::default();
         let mut top = self.top_entries(&mut strings, false)?;
         let font = &self.fonts[usize::from(first)];
         match find(&font.entries, FONT_MATRIX) {
@@ -696,9 +710,10 @@ impl<'a> Cff<'a> {
             _ => {}
         }
         let mut charset = vec![0];
+        let mut known = BTreeSet::from([0]);
         for (glyph_name, _) in glyphs {
             let sid = strings.add(glyph_name.as_bytes())?;
-            if charset.contains(&sid) || glyph_name.is_empty() {
+            if !known.insert(sid) || glyph_name.is_empty() {
                 return Err(font_error(format!("the glyph name {glyph_name:?} is not unique")));
             }
             charset.push(sid);
@@ -818,6 +833,7 @@ impl<'a> Cff<'a> {
 /// The Font DICT of each range of glyphs (FDSelect).
 pub(crate) fn font_select(data: &[u8], at: usize, count: u16) -> Result<Vec<(u16, u8)>> {
     let mut r = Reader::at(data, at);
+    let bad = |_| font_error("FDSelect names a missing glyph or Font DICT");
     match r.bytes(1)?[0] {
         0 => Ok((0..).zip(r.bytes(usize::from(count))?.iter().copied()).collect()),
         3 => {
@@ -831,7 +847,8 @@ pub(crate) fn font_select(data: &[u8], at: usize, count: u16) -> Result<Vec<(u16
         // Only in CFF2 fonts.
         4 => {
             let ranges = r.u32()?.min(65536);
-            let range = |_| Ok((r.u32()? as u16, r.u16()? as u8));
+            // Glyphs have 16 bits, and the new font at most 256 parts.
+            let range = |_| Ok((u16::try_from(r.u32()?).map_err(bad)?, u8::try_from(r.u16()?).map_err(bad)?));
             let ranges = (0..ranges).map(range).collect::<Result<Vec<(u16, u8)>>>()?;
             if ranges.first().is_none_or(|r| r.0 != 0) || !ranges.is_sorted_by(|a, b| a.0 < b.0) {
                 return Err(font_error("the ranges of FDSelect shall start at 0 and ascend"));
@@ -848,7 +865,6 @@ pub(crate) struct Facts {
     pub(crate) name: String,
     pub(crate) family: Option<String>,
     pub(crate) weight: Option<String>,
-    pub(crate) matrix: Option<[f64; 6]>,
     pub(crate) bbox: Option<[f64; 4]>,
     pub(crate) italic_angle: f64,
     pub(crate) fixed_pitch: bool,
@@ -934,7 +950,7 @@ impl Program<'_> {
         let top = &mut self.top;
         let offsets = if select.is_some() { 4 * 5 + 6 } else { 4 * 5 + 3 };
         let names = write_index(&[self.name.as_bytes().to_vec()])?;
-        let strings = write_index(&self.strings.0)?;
+        let strings = write_index(&self.strings.texts)?;
         let subrs = write_index(&self.global)?;
         let char_strings = write_index(&self.char_strings)?;
         let top_size = write_index(&[vec![0; top.len() + offsets]])?.len();
@@ -1012,17 +1028,21 @@ pub(crate) fn write_entry(out: &mut Vec<u8>, key: u16, values: &[f64]) {
 
 /// The strings of a new font.
 #[derive(Default)]
-pub(crate) struct Strings(Vec<Vec<u8>>);
+pub(crate) struct Strings {
+    texts: Vec<Vec<u8>>,
+    /// Where each of them is.
+    known: BTreeMap<Vec<u8>, usize>,
+}
 
 impl Strings {
     pub(crate) fn add(&mut self, text: &[u8]) -> Result<u16> {
         if let Some(sid) = standard_strings().iter().position(|s| s.as_bytes() == text) {
             return Ok(sid as u16);
         }
-        let index = self.0.iter().position(|s| s == text).unwrap_or_else(|| {
-            self.0.push(text.to_vec());
-            self.0.len() - 1
-        });
+        let index = *self.known.entry(text.to_vec()).or_insert(self.texts.len());
+        if index == self.texts.len() {
+            self.texts.push(text.to_vec());
+        }
         u16::try_from(index + usize::from(STANDARD_STRINGS)).map_err(|_| font_error("too many strings"))
     }
 }
@@ -1155,5 +1175,58 @@ mod tests {
     fn rejects_bad_headers() {
         assert!(inspect(&[2, 0, 4, 1]).is_err());
         assert!(inspect(&[1, 0, 4, 1, 0, 1, 7]).is_err(), "offSize 7");
+    }
+
+    /// Thousands of Font DICTs with the same subroutines.
+    #[test]
+    fn parts_that_share_their_subroutines() {
+        let index = |items: &[Vec<u8>]| write_index(items).unwrap();
+        let font = |parts: usize| {
+            let mut dicts = Vec::new();
+            let mut out = Vec::new();
+            // The lengths of the parts do not depend on the offsets.
+            for _ in 0..2 {
+                let mut top = vec![139, 139, 139, 12, 30];
+                let start = 4 + 6 + 5 + 5 + 4 * 7 + 1 + 4;
+                let glyphs = index(&[vec![14]]);
+                let subrs = index(&vec![Vec::new(); 65_000]);
+                let private = start + glyphs.len() + 2;
+                let entries = [
+                    (CHAR_STRINGS, start),
+                    (FD_SELECT, start + glyphs.len()),
+                    (FD_ARRAY, private + 6 + subrs.len()),
+                    (FONT_NAME, 0),
+                ];
+                for (key, value) in entries {
+                    long_integer(&mut top, value).unwrap();
+                    operator(&mut top, key);
+                }
+                dicts = Vec::new();
+                integer(&mut dicts, 6);
+                long_integer(&mut dicts, private).unwrap();
+                operator(&mut dicts, PRIVATE);
+                out = [vec![1, 0, 4, 1], index(&[b"A".to_vec()]), index(&[top]), vec![0; 4]].concat();
+                out.resize(start, 0);
+                let mut private = Vec::new();
+                long_integer(&mut private, 6).unwrap();
+                operator(&mut private, SUBRS);
+                private.resize(6, 0);
+                out.extend([glyphs, vec![0, 0], private, subrs].concat());
+            }
+            out.extend(index(&vec![dicts; parts]));
+            out
+        };
+        let started = std::time::Instant::now();
+        assert_eq!(Cff::parse(&font(2)).unwrap().fonts[1].subrs.len(), 65_000);
+        assert!(Cff::parse(&font(3_000)).is_err());
+        assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn numbers_of_parts() {
+        let select = |font: u8| [4, 0, 0, 0, 1, 0, 0, 0, 0, font, 7, 0, 0, 0, 9];
+        assert_eq!(font_select(&select(0), 0, 9).unwrap(), [(0, 7)]);
+        // Not the part 7.
+        assert!(font_select(&select(1), 0, 9).is_err());
     }
 }

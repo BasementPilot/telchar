@@ -9,6 +9,7 @@ use crate::lexer::{
     Lexer, Token, TokenKind, is_token_boundary, is_valid_generation_number_syntax, is_valid_object_number_syntax,
 };
 use crate::object::{Dictionary, IndirectBody, IndirectObject, Name, Object, ObjectId, Stream};
+use std::collections::BTreeSet;
 
 /// Parser configuration.
 #[derive(Debug, Clone, Copy)]
@@ -40,7 +41,7 @@ pub type LengthResolver<'r> = dyn FnMut(ObjectId) -> Result<Option<i64>> + 'r;
 
 enum Frame {
     Array(Vec<Object>, usize),
-    Dict { dict: Dictionary, key: Option<Name>, seen: Vec<Name>, start: usize },
+    Dict { dict: Dictionary, key: Option<Name>, seen: BTreeSet<Name>, start: usize },
 }
 
 /// PDF object parser.
@@ -161,7 +162,7 @@ impl<'a> Parser<'a> {
                     if tok.kind == TokenKind::ArrayStart {
                         stack.push(Frame::Array(Vec::new(), start));
                     } else {
-                        stack.push(Frame::Dict { dict: Dictionary::new(), key: None, seen: Vec::new(), start });
+                        stack.push(Frame::Dict { dict: Dictionary::new(), key: None, seen: BTreeSet::new(), start });
                     }
                     continue;
                 }
@@ -201,14 +202,13 @@ impl<'a> Parser<'a> {
                 Some(Frame::Dict { dict, key, seen, .. }) => match key.take() {
                     None => match value {
                         Object::Name(n) => {
-                            if seen.contains(&n) {
+                            if !seen.insert(n.clone()) {
                                 return Err(Error::at(
                                     ErrorKind::InvalidDictionary,
                                     start,
                                     format!("duplicate dictionary key {n:?}"),
                                 ));
                             }
-                            seen.push(n.clone());
                             *key = Some(n);
                         }
                         other => {
@@ -219,7 +219,7 @@ impl<'a> Parser<'a> {
                             ));
                         }
                     },
-                    Some(k) => dict.insert(k, value),
+                    Some(k) => dict.append(k, value),
                 },
             }
         }
@@ -568,5 +568,16 @@ mod tests {
         assert_eq!(items.len(), 10);
         assert!(matches!(items[3], Item::Keyword(b"RG", _)));
         assert!(matches!(items[9], Item::Keyword(b"R", _)));
+    }
+
+    #[test]
+    fn many_keys_take_no_longer() {
+        let entries: String = (0..200_000).map(|i| format!("/Key{i} {i} ")).collect();
+        let start = std::time::Instant::now();
+        let object = parse_object(format!("<<{entries}>>").as_bytes()).unwrap();
+        assert_eq!(object.as_dictionary().unwrap().len(), 200_000);
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+        let error = parse_object(format!("<<{entries}/Key5 null>>").as_bytes()).unwrap_err();
+        assert!(error.message.contains("duplicate"), "{error}");
     }
 }

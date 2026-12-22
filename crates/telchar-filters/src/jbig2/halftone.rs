@@ -115,6 +115,7 @@ pub(super) fn decode_halftone(
     for (i, value) in values.iter().enumerate() {
         let pattern = patterns.get(*value as usize).ok_or_else(|| bad("a halftone region has an unknown pattern"))?;
         let (x, y) = place(i);
+        budget.draws(pattern)?;
         out.draw(pattern, x, y, params.operator);
     }
     Ok(out)

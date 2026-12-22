@@ -39,7 +39,6 @@ impl Painter<'_> {
         alpha: f64,
         area: Option<Rect>,
         painted: Option<Rect>,
-        view: View,
         canvas: &mut Canvas,
     ) -> Result<Option<Ready>> {
         match paint {
@@ -55,13 +54,17 @@ impl Painter<'_> {
                 let (Some(area), Some(painted)) = (area, painted) else { return Ok(None) };
                 match self.find(id, &["linearGradient", "radialGradient", "pattern"]) {
                     None => match other {
-                        Some(other) => self.ready(other, alpha, Some(area), Some(painted), view, canvas),
+                        Some(other) => self.ready(other, alpha, Some(area), Some(painted), canvas),
                         None => Ok(None),
                     },
-                    Some(node) if self.tree.nodes[node].tag == "pattern" => {
-                        self.pattern(node, alpha, area, view, canvas)
+                    Some(node) => {
+                        let view = self.view_at(node)?;
+                        if self.tree.nodes[node].tag == "pattern" {
+                            self.pattern(node, alpha, area, view, canvas)
+                        } else {
+                            self.gradient(node, alpha, area, painted, view, canvas)
+                        }
                     }
-                    Some(node) => self.gradient(node, alpha, area, painted, view, canvas),
                 }
             }
         }
@@ -100,7 +103,7 @@ impl Painter<'_> {
         if style.property(&self.tree.nodes[node], "color-interpolation")?.as_deref() == Some("linearRGB") {
             return Err(unsupported("gradients in linear light"));
         }
-        let stops = self.stops(&chain)?;
+        let mut stops = self.stops(&chain)?;
         let solid = |color: GlyphColor| {
             let alpha = alpha * color.alpha;
             (alpha > 0.0).then(|| Ready { ink: color.rgb.map(Ink::Color), alpha, mask: None })
@@ -140,6 +143,17 @@ impl Painter<'_> {
             Some("repeat") => Extend::Repeat,
             _ => Extend::Pad,
         };
+        if extend != Extend::Pad {
+            // The part from 0 to 1 is repeated, also without stops there.
+            if let Some(&(at, first)) = stops.first()
+                && at > 0.0
+            {
+                stops.insert(0, (0.0, first));
+            }
+            if stops.last().is_some_and(|stop| stop.0 < 1.0) {
+                stops.push((1.0, last));
+            }
+        }
         let line = ColorLine { extend, stops };
         let paint = if self.tree.nodes[node].tag == "linearGradient" {
             let from = [get("x1", "0%", whole.0)?, get("y1", "0%", whole.1)?];
@@ -326,7 +340,7 @@ impl Painter<'_> {
         let grid = inner.raster.take().map(|raster| (raster.grid, raster.frame));
         let mut pattern = TilingPattern::colored(tile, width, height);
         pattern.set_matrix(matrix.then(&canvas.matrix()));
-        *pattern.content() = inner.content;
+        *pattern.content() = inner.take_content();
         *pattern.resources() = inner.resources;
         let id = self.doc.add_tiling_pattern(pattern)?;
         let name = canvas.resources.add(ResourceKind::Pattern, id);

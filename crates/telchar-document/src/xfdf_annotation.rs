@@ -3,13 +3,13 @@
 
 use crate::content::format_number;
 use crate::decode::decode_stream;
-use crate::fdf::{Entries, Fdf, FdfAnnotation, read_file};
+use crate::fdf::{Entries, Fdf, FdfAnnotation, MAX_PAGE, read_file};
 use crate::geometry::{number, numbers};
 use crate::rich_text::RichText;
 use crate::structure::err;
 use crate::xfdf::{Element, Output, from_hex, ignore, to_hex};
 use crate::xfdf_object::{read_appearance, write_appearance};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use telchar_file::FdfFile;
 use telchar_filters::flate_stream;
 use telchar_syntax::{
@@ -90,9 +90,16 @@ fn boolean(object: &Object) -> Option<bool> {
 
 pub(crate) fn write_annotations(fdf: &Fdf, out: &mut Output) -> Result<()> {
     let popups = || fdf.annotations.iter().filter(|p| p.subtype == "Popup");
+    let (mut by_id, mut by_parent) = (BTreeMap::new(), BTreeMap::new());
+    for popup in popups() {
+        by_id.entry(popup.id).or_insert(popup);
+        if let Some(parent) = popup.dict.get_reference("Parent") {
+            by_parent.entry(parent).or_insert(popup);
+        }
+    }
     let popup_of = |a: &FdfAnnotation| {
-        let named = a.dict.get_reference("Popup").and_then(|id| popups().find(|p| p.id == id));
-        named.or_else(|| popups().find(|p| p.dict.get_reference("Parent") == Some(a.id)))
+        let named = a.dict.get_reference("Popup").and_then(|id| by_id.get(&id));
+        named.or_else(|| by_parent.get(&a.id)).copied()
     };
     let mut written = BTreeSet::new();
     for annotation in fdf.annotations.iter().filter(|a| a.subtype != "Popup") {
@@ -102,6 +109,22 @@ pub(crate) fn write_annotations(fdf: &Fdf, out: &mut Output) -> Result<()> {
             out.left_out.push(what);
             continue;
         };
+        // Without its line or file, the annotation could not be read.
+        let missing = match annotation.subtype.as_str() {
+            "Line" => {
+                let line = Entries::new(&fdf.objects, annotation.dict.clone()).take_numbers("L");
+                line.is_none_or(|line| line.len() != 4).then_some("line L (Table 178)")
+            }
+            "FileAttachment" => {
+                let file = annotation.dict.get("FS").map(|o| read_file(&fdf.objects, o)).transpose()?.flatten();
+                file.is_none_or(|(name, _)| name.trim().is_empty()).then_some("file FS (Table 187)")
+            }
+            _ => None,
+        };
+        if let Some(missing) = missing {
+            out.left_out.push(format!("{what}, which has no valid {missing}"));
+            continue;
+        }
         let popup = popup_of(annotation).filter(|p| written.insert(p.id));
         write_annotation(&fdf.objects, annotation, popup, element, &what, out)?;
     }
@@ -170,11 +193,14 @@ fn write_annotation(
             out.element(element, &text, what);
         }
     }
-    if let Some(vertices) = e.take_numbers("Vertices") {
+    // Everything has to be in a form in which it can be read again. The rest
+    // is reported.
+    if let Some(vertices) = e.take_if("Vertices", |v| (v.len().is_multiple_of(2)).then_some(v)) {
         out.element("vertices", &join_points(&vertices), what);
     }
     if let Some(Object::Array(lines)) = e.get("InkList")
         && let Some(lines) = lines.iter().map(|line| e.numbers_of(line)).collect::<Option<Vec<_>>>()
+        && lines.iter().all(|line| line.len().is_multiple_of(2))
     {
         out.xml.push_str("<inklist>");
         lines.iter().for_each(|line| out.element("gesture", &join_points(line), what));
@@ -220,12 +246,13 @@ fn report_rest(e: &Entries<'_>, known: &[&str], what: &str, out: &mut Output) {
 
 fn write_attributes(e: &mut Entries<'_>, subtype: &str, what: &str, out: &mut Output) {
     for (attribute, key) in NUMBERS {
-        if let Some(number) = e.take(key, Object::as_number) {
+        let valid = |v: &f64| key != "CA" || (0.0..=1.0).contains(v);
+        if let Some(number) = e.take(key, |o| o.as_number().filter(valid)) {
             out.attribute(attribute, &format_number(number), what);
         }
     }
     for (attribute, key) in LISTS {
-        if let Some(numbers) = e.take_numbers(key) {
+        if let Some(numbers) = e.take_if(key, |v| is_valid_list(key, &v).then_some(v)) {
             out.attribute(attribute, &join(&numbers), what);
         }
     }
@@ -296,24 +323,26 @@ pub(crate) struct Border {
     pub(crate) corners: Option<(f64, f64)>,
 }
 
-/// `BS`, or `Border`, which only counts without it (Table 166).
+/// `BS`, or `Border`, which only counts without it (Table 166). Dashes that
+/// cannot be drawn count as missing (8.4.3.6).
 pub(crate) fn take_border(e: &mut Entries<'_>) -> Option<Border> {
+    let can_draw = |d: &Vec<f64>| d.iter().all(|v| *v >= 0.0) && d.iter().any(|v| *v > 0.0);
     if let Some(Object::Dictionary(dict)) = e.get("BS") {
         let mut dict = Entries::new(e.file, dict);
         ["BS", "Border"].iter().for_each(|key| drop(e.dict.remove(key.as_bytes())));
         return Some(Border {
-            width: dict.take("W", Object::as_number).unwrap_or(1.0),
+            width: dict.take("W", Object::as_number).unwrap_or(1.0).max(0.0),
             style: dict.take_name("S").unwrap_or_else(|| "S".to_owned()),
-            dashes: dict.take_numbers("D"),
+            dashes: dict.take_numbers("D").filter(can_draw),
             corners: None,
         });
     }
     let Object::Array(items) = e.get("Border")? else { return None };
     let number = |i: usize| items.get(i).and_then(|o| e.file.resolve(o).ok()?.as_number());
-    let dashes = items.get(3).and_then(|d| e.numbers_of(d)).filter(|d| !d.is_empty());
+    let dashes = items.get(3).and_then(|d| e.numbers_of(d)).filter(can_draw);
     let radii = (number(0).unwrap_or(0.0), number(1).unwrap_or(0.0));
     let border = Border {
-        width: number(2).unwrap_or(1.0),
+        width: number(2).unwrap_or(1.0).max(0.0),
         style: if dashes.is_some() { "D" } else { "S" }.to_owned(),
         dashes,
         corners: (radii.0 > 0.0 && radii.1 > 0.0).then_some(radii),
@@ -453,7 +482,8 @@ impl Source<'_> {
 
     fn color(&mut self, name: &str) -> Result<Option<Object>> {
         let Some(text) = self.value(name) else { return Ok(None) };
-        let digits = text.strip_prefix('#').filter(|d| d.len() == 6).and_then(from_hex);
+        let digits =
+            text.strip_prefix('#').filter(|d| d.len() == 6 && !d.contains(char::is_whitespace)).and_then(from_hex);
         let components = digits.ok_or_else(|| self.bad(name))?;
         Ok(Some(numbers(&components.iter().map(|&c| f64::from(c) / 255.0).collect::<Vec<_>>())))
     }
@@ -488,7 +518,7 @@ pub(crate) fn read_annotations(annots: Element, fdf: &mut Fdf) -> Result<()> {
 /// Attributes that all annotations have, also popup windows.
 fn read_common(s: &mut Source<'_>, subtype: &'static str, parent: Option<usize>) -> Result<(usize, Dictionary)> {
     let page = match s.value("page") {
-        Some(page) => page.parse().ok(),
+        Some(page) => page.parse().ok().filter(|page| *page < MAX_PAGE),
         None => parent,
     };
     let page = page.ok_or_else(|| s.bad("page"))?;
@@ -602,6 +632,15 @@ fn add(fdf: &mut Fdf, id: ObjectId, page: usize, subtype: &str, dict: Dictionary
     fdf.annotations.push(FdfAnnotation { page, subtype, name, author, contents, reply_to, dict, id });
 }
 
+/// Whether an entry with numbers has the right number of them.
+fn is_valid_list(key: &str, list: &[f64]) -> bool {
+    match key {
+        "QuadPoints" => list.len().is_multiple_of(8),
+        "RD" => list.len() == 4,
+        _ => list.len() == 4 || list.len() == 6,
+    }
+}
+
 fn read_attributes(s: &mut Source<'_>, subtype: &str, dict: &mut Dictionary) -> Result<()> {
     // Names that some programs use instead.
     for (other, name) in [("leaderExtended", "leaderExtend"), ("leader-offset", "leaderOffset"), ("IT", "intent")] {
@@ -619,12 +658,7 @@ fn read_attributes(s: &mut Source<'_>, subtype: &str, dict: &mut Dictionary) -> 
     }
     for (attribute, key) in LISTS {
         let Some(list) = s.numbers(attribute)? else { continue };
-        let valid = match key {
-            "QuadPoints" => list.len() % 8 == 0,
-            "RD" => list.len() == 4,
-            _ => list.len() == 4 || list.len() == 6,
-        };
-        if !valid {
+        if !is_valid_list(key, &list) {
             return Err(s.bad(attribute));
         }
         dict.set(key, numbers(&list));

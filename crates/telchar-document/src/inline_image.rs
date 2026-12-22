@@ -51,6 +51,12 @@ const MAX_DATA: usize = 4096;
 /// How far the content after a possible end of an image is examined.
 const LOOKAHEAD: usize = 512;
 
+/// What the images before in the same content have shown: whether no operations
+/// follow any `EI` in the rest of it, so that it is not searched again for each
+/// image. The second one is for places where unknown operators are permitted.
+#[derive(Default)]
+pub(crate) struct Searched([bool; 2]);
+
 fn err(position: usize, message: impl Into<String>) -> Error {
     Error::at(ErrorKind::InvalidContent, position, message.into())
 }
@@ -190,7 +196,12 @@ fn operations_follow(input: &[u8], at: usize, compatible: bool) -> bool {
 }
 
 /// Reads an inline image. The parser is behind `BI`, which is at `position`.
-pub(crate) fn read(parser: &mut Parser<'_>, position: usize, compatible: bool) -> Result<Operation> {
+pub(crate) fn read(
+    parser: &mut Parser<'_>,
+    position: usize,
+    compatible: bool,
+    searched: &mut Searched,
+) -> Result<Operation> {
     let input = parser.input();
     let mut operands = Vec::new();
     let (dict, mut start) = loop {
@@ -233,7 +244,7 @@ pub(crate) fn read(parser: &mut Parser<'_>, position: usize, compatible: bool) -
     });
     let (start, end, after) = match known {
         Some(found) => found,
-        None => search(input, starts[1], compatible)
+        None => search(input, starts[1], compatible, searched)
             .ok_or_else(|| err(position, "the inline image has no end EI (8.9.7)"))?,
     };
     parser.set_position(after);
@@ -243,7 +254,8 @@ pub(crate) fn read(parser: &mut Parser<'_>, position: usize, compatible: bool) -
 
 /// Searches for an `EI` that operations follow. Image data can contain the
 /// same characters by chance.
-fn search(input: &[u8], start: usize, compatible: bool) -> Option<(usize, usize, usize)> {
+fn search(input: &[u8], start: usize, compatible: bool, searched: &mut Searched) -> Option<(usize, usize, usize)> {
+    let is_damaged = &mut searched.0[usize::from(compatible)];
     let mut first = None;
     for at in start..input.len().saturating_sub(1) {
         if input[at..at + 2] != *b"EI" || end_operator(input, at).is_none() {
@@ -255,11 +267,16 @@ fn search(input: &[u8], start: usize, compatible: bool) -> Option<(usize, usize,
             continue;
         }
         let found = (start, if spaced { at - 1 } else { at }, at + 2);
-        if operations_follow(input, at + 2, compatible) {
+        // The first place was perhaps no possible end for the images before.
+        if (at == start || !*is_damaged) && operations_follow(input, at + 2, compatible) {
             return Some(found);
         }
         first.get_or_insert(found);
+        if *is_damaged {
+            return first;
+        }
     }
+    *is_damaged = true;
     // The content after the image is damaged.
     first
 }
@@ -605,5 +622,16 @@ mod tests {
         ] {
             assert!(parse_content(wrong).is_err(), "{}", String::from_utf8_lossy(wrong));
         }
+    }
+
+    /// None of the ends has valid operations behind it.
+    #[test]
+    fn many_images_in_damaged_content() {
+        let data = b"BI /F /Fl ID x\nEI bogus ".repeat(20000);
+        let start = std::time::Instant::now();
+        let (operations, error) = crate::content::parse_damaged_content(&data);
+        assert!(start.elapsed() < std::time::Duration::from_secs(3), "{:?}", start.elapsed());
+        assert_eq!((operations.len(), error.is_some()), (20000, true));
+        assert_eq!(operations[7].inline_image().unwrap().data, b"x");
     }
 }

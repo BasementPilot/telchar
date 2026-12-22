@@ -50,26 +50,29 @@ fn children(tree: &StructureTree, index: usize) -> Vec<usize> {
     out
 }
 
-/// The type of the element that an element is in; `None` for the root.
-fn parent(tree: &StructureTree, index: usize) -> Option<Option<T>> {
-    let mut current = tree.elements[index].parent;
-    while let Some(p) = current {
-        let element = &tree.elements[p];
-        if !only_groups(element.standard) {
-            return Some(element.standard);
-        }
-        current = element.parent;
+/// The type of the element that each element is in; `None` for the root.
+fn parents(tree: &StructureTree) -> Vec<Option<Option<T>>> {
+    let mut out: Vec<Option<Option<T>>> = Vec::with_capacity(tree.elements.len());
+    for element in &tree.elements {
+        // Parents come before their children.
+        out.push(element.parent.and_then(|p| match tree.elements[p].standard {
+            standard if only_groups(standard) => out[p],
+            standard => Some(standard),
+        }));
     }
-    None
+    out
 }
 
 pub(crate) fn check(tree: &StructureTree, found: &mut Findings) {
     headings(tree, found);
     notes(tree, found);
+    let all_parents = parents(tree);
     for (i, element) in tree.elements.iter().enumerate() {
         let label = describe(element);
         let Some(standard) = element.standard else { continue };
-        let kids: Vec<Option<T>> = children(tree, i).into_iter().map(|k| tree.elements[k].standard).collect();
+        // The children of groups count for the element around them.
+        let kids = if only_groups(Some(standard)) { Vec::new() } else { children(tree, i) };
+        let kids: Vec<Option<T>> = kids.into_iter().map(|k| tree.elements[k].standard).collect();
         let subject = match standard {
             T::Table | T::THead | T::TBody | T::TFoot | T::Tr | T::Th | T::Td => TABLES,
             _ => STRUCTURE,
@@ -82,7 +85,7 @@ pub(crate) fn check(tree: &StructureTree, found: &mut Findings) {
             }
         }
         if let Some(parents) = parents {
-            let parent = parent(tree, i);
+            let parent = all_parents[i];
             if !parent.flatten().is_some_and(|p| parents.contains(&p)) {
                 let within = parent.map_or_else(|| "the structure tree root".into(), name_of);
                 found.add(subject, format!("{label} shall not be in {within}"));

@@ -82,6 +82,32 @@ fn signed_files_are_valid_and_trusted() {
     assert!(code == 2 && errors.contains("error"), "{errors}");
 }
 
+/// A file that only the owner of this certificate can open.
+fn for_recipient(certificate: &str) -> New {
+    use telchar::document::{DocumentBuilder, Encryption, PageBuilder, Rect};
+    use telchar::file::RecipientRights;
+    let certificate = telchar::pki::Certificate::from_pem(&std::fs::read_to_string(certificate).unwrap()).unwrap();
+    let mut doc = DocumentBuilder::new();
+    doc.add_page(PageBuilder::new(Rect::from_size(99.0, 99.0))).unwrap();
+    doc.set_encryption(Encryption::for_recipients(&certificate[..1], RecipientRights::Owner)).unwrap();
+    let new = New::file("recipient");
+    std::fs::write(&new.0, doc.finish().unwrap()).unwrap();
+    new
+}
+
+#[test]
+fn files_for_the_signer_as_a_recipient() {
+    let (key, certificate, new) = (pki("rsa.key"), pki("to-rsa.pem"), New::file("signed-recipient"));
+    let file = for_recipient(&certificate);
+    let call = ["sign", file.name(), "--key", &key, "--certificates", &certificate, "--output", new.name()];
+    let (code, out, errors) = telchar(&call, &[]);
+    assert!(code == 0 && out.contains("Signature1 is signed by") && !out.contains("problem"), "{out}{errors}");
+    // The signed file can be opened again, but this certificate is not for
+    // signing.
+    let (code, _, errors) = telchar(&[&call[..6], &["--long-term", "--output", "none.pdf"]].concat(), &[]);
+    assert!(code == 2 && errors.contains("not meant for this use"), "{errors}");
+}
+
 #[test]
 fn time_stamps_come_over_http() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -255,6 +281,7 @@ fn long_term_signatures() {
         &[],
     );
     assert!(code == 2 && errors.contains("root certificate") && !without.0.exists(), "{errors}");
+    assert!(errors.contains("--certificates or --trust"), "{errors}");
     // Unless it is given in another way.
     let below = New::file("below-root");
     std::fs::write(below.name(), pem("signer.pem") + &pem("ca.pem")).unwrap();

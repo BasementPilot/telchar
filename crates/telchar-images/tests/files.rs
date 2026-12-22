@@ -440,3 +440,42 @@ fn errors_of_webp_files() {
     other[6..10].fill(0);
     assert!(message(&webp(&[(b"VP8 ", &other)])).contains("empty"));
 }
+
+#[test]
+fn packed_bits() {
+    let of = |data: &[u8]| {
+        let mut block = data.to_vec();
+        block.resize(16, 0);
+        decode(&tiff(&block, &[&gray(&[(259, 3, &[32773]), (279, 4, &[data.len() as u32])])]), 4)
+    };
+    // 128 does nothing, and more than the pixels does not matter.
+    assert_eq!(of(&[128, 1, 5, 6, 128, 255, 7]).unwrap().data, [5, 6, 7, 7]);
+    assert_eq!(of(&[2, 1, 2, 3, 200, 9, 200, 9]).unwrap().data, [1, 2, 3, 9]);
+    assert!(of(&[3, 1, 2, 3]).unwrap_err().message.contains("not complete"));
+    assert!(of(&[2, 1, 2, 3, 200]).unwrap_err().message.contains("not complete"));
+}
+
+/// Strips that all have the same data, which is far longer than one of them.
+#[test]
+fn strips_that_share_their_data() {
+    let of = |compression: u32, data: &[u8], strips: u32| {
+        let places = vec![8; strips as usize];
+        let lengths = vec![data.len() as u32; strips as usize];
+        let fields: [Field<'_>; 6] = [
+            (256, 3, &[1]),
+            (257, 4, &[strips]),
+            (278, 3, &[1]),
+            (259, 3, &[compression]),
+            (273, 4, &places),
+            (279, 4, &lengths),
+        ];
+        decode(&tiff(data, &[&gray(&fields)]), u64::from(strips))
+    };
+    let start = std::time::Instant::now();
+    assert_eq!(of(1, &[7; 1 << 20], 20000).unwrap().data, vec![7; 20000]);
+    assert_eq!(of(32773, &[129, 7].repeat(20000), 5000).unwrap().data, vec![7; 5000]);
+    assert!(start.elapsed() < std::time::Duration::from_secs(3), "{:?}", start.elapsed());
+    let packed = encode_zlib(&[7; 1 << 20], Level::Default);
+    assert_eq!(of(8, &packed, 20).unwrap().data, [7; 20]);
+    assert_eq!(of(8, &packed, 100).unwrap_err().kind, ErrorKind::LimitExceeded);
+}

@@ -61,6 +61,8 @@ pub(super) struct Placed {
 /// object.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Open {
+    /// How many `Q` have no `q` before them.
+    surplus: usize,
     states: usize,
     marks: usize,
     text: bool,
@@ -71,7 +73,8 @@ fn open_at_end(content: &[u8]) -> Result<Open> {
     for operation in parse_content(content)? {
         match operation.operator.as_slice() {
             b"q" => open.states += 1,
-            b"Q" => open.states = open.states.saturating_sub(1),
+            b"Q" if open.states == 0 => open.surplus += 1,
+            b"Q" => open.states -= 1,
             b"BMC" | b"BDC" => open.marks += 1,
             b"EMC" => open.marks = open.marks.saturating_sub(1),
             b"BT" => open.text = true,
@@ -216,7 +219,8 @@ impl DocumentEditor<'_, '_> {
                 paint(content, name, matrix, one.options.artifact.as_ref());
             }
             let mut first = before.finish()?;
-            first.extend_from_slice(b"q\n");
+            // A `Q` without `q` would restore the state for the stamp too early.
+            first.extend(b"q\n".repeat(open.surplus + 1));
             let mut last = b"\n".to_vec();
             if open.text {
                 last.extend_from_slice(b"ET\n");
@@ -225,6 +229,13 @@ impl DocumentEditor<'_, '_> {
             last.extend(b"Q\n".repeat(open.states + 1));
             last.extend(after.finish()?);
 
+            let list = match info.dict.get("Contents") {
+                Some(contents @ Object::Reference(_)) => match self.document.file().resolve(contents)? {
+                    Object::Array(items) => Some(items.iter().map(|o| self.adopt(o)).collect::<Vec<_>>()),
+                    _ => None,
+                },
+                _ => None,
+            };
             let first = self.builder.add_stream(Dictionary::new(), &first);
             let last = self.builder.add_stream(Dictionary::new(), &last);
             let id = self.placeholder(info.id);
@@ -232,7 +243,11 @@ impl DocumentEditor<'_, '_> {
             let mut contents = vec![Object::Reference(first)];
             match dict.get("Contents") {
                 Some(Object::Array(items)) => contents.extend(items.iter().cloned()),
-                Some(Object::Reference(stream)) => contents.push(Object::Reference(*stream)),
+                // Also an array can be an object of its own (Table 31).
+                Some(Object::Reference(id)) => match list {
+                    Some(items) => contents.extend(items),
+                    None => contents.push(Object::Reference(*id)),
+                },
                 _ => {}
             }
             contents.push(Object::Reference(last));
@@ -262,7 +277,7 @@ mod tests {
     #[test]
     fn what_stays_open() {
         let open = open_at_end(b"q q 1 0 0 1 5 5 cm Q /P <<>> BDC BT /F1 1 Tf").unwrap();
-        assert_eq!(open, Open { states: 1, marks: 1, text: true });
-        assert_eq!(open_at_end(b"q Q Q EMC").unwrap(), Open::default());
+        assert_eq!(open, Open { surplus: 0, states: 1, marks: 1, text: true });
+        assert_eq!(open_at_end(b"q Q Q EMC").unwrap(), Open { surplus: 1, ..Open::default() });
     }
 }

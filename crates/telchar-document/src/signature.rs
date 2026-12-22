@@ -10,7 +10,7 @@ use crate::builder::DocumentBuilder;
 use crate::fields::{FormField, LockedFields, fields, form};
 use crate::geometry::Rect;
 use crate::modification::count_changes;
-use crate::reader::Document;
+use crate::reader::{Document, existing};
 use crate::seed_value::{Facts, SeedValues};
 use crate::verify::{SignatureKind, VerificationOptions};
 use telchar_file::integrity::signature_error;
@@ -465,26 +465,27 @@ impl<'d, 'a> Revision<'d, 'd, 'a> {
             Some(_) => Err(invalid("Annots and Fields shall be arrays")),
         };
         let file = self.document.file();
-        match page.dict.get("Annots") {
-            Some(Object::Reference(list)) => {
-                let annotations = append(Some(file.resolve(&Object::Reference(*list))?))?;
-                self.update.set(*list, annotations)?;
+        match existing(file, page.dict.get("Annots")) {
+            Some(list) => {
+                let annotations = append(Some(file.resolve(&Object::Reference(list))?))?;
+                self.update.set(list, annotations)?;
             }
-            other => {
+            None => {
                 let mut dict = page.dict.clone();
-                dict.set("Annots", append(other.cloned())?);
+                let direct = page.dict.get("Annots").filter(|o| o.as_reference().is_none());
+                dict.set("Annots", append(direct.cloned())?);
                 self.update.set(page.id, dict)?;
             }
         }
         let mut form = form(file, &self.catalog)?.unwrap_or_default();
-        match form.get("Fields") {
-            Some(Object::Reference(list)) => {
-                let list = *list;
+        match existing(file, form.get("Fields")) {
+            Some(list) => {
                 let fields = append(Some(file.resolve(&Object::Reference(list))?))?;
                 self.update.set(list, fields)?;
             }
-            other => {
-                let fields = append(other.cloned())?;
+            None => {
+                let direct = form.get("Fields").filter(|o| o.as_reference().is_none());
+                let fields = append(direct.cloned())?;
                 form.set("Fields", fields);
             }
         }
@@ -499,9 +500,9 @@ impl<'d, 'a> Revision<'d, 'd, 'a> {
         }
         // SignaturesExist and AppendOnly.
         form.set("SigFlags", form.get_integer("SigFlags").unwrap_or(0) | 3);
-        match self.catalog.get("AcroForm") {
-            Some(Object::Reference(id)) => self.update.set(*id, form)?,
-            _ => self.catalog.set("AcroForm", form),
+        match existing(self.document.file(), self.catalog.get("AcroForm")) {
+            Some(id) => self.update.set(id, form)?,
+            None => self.catalog.set("AcroForm", form),
         }
         Ok(())
     }
@@ -567,7 +568,8 @@ impl<'a> Document<'a> {
             if !field.is_signature() {
                 return Err(invalid(format!("the field {name} is no signature field")));
             }
-            if field.value.is_some() {
+            let value = field.value.as_ref().map(|v| self.file().resolve(v)).transpose()?;
+            if value.is_some_and(|value| value != Object::Null) {
                 return Err(invalid(format!("the field {name} is signed already")));
             }
             if options.appearance.as_ref().is_some_and(|a| a.rect.width() != 0.0) {

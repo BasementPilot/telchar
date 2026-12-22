@@ -183,8 +183,12 @@ impl Document<'_> {
     }
 
     fn check_extensions(&self, push: &mut Push<'_>) {
-        let Some(value) = self.catalog().get("Extensions") else { return };
-        if contains_reference(value) {
+        if !self.catalog().contains_key("Extensions") {
+            return;
+        }
+        let stored = self.file().get_stored(self.catalog_id()).ok().flatten();
+        let stored = stored.as_ref().and_then(IndirectBody::dictionary);
+        if stored.and_then(|catalog| catalog.get("Extensions")).is_some_and(contains_reference) {
             push("7.12.1", "Extensions and everything in it shall be direct objects".into());
         }
         let extensions = match self.extensions() {

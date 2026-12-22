@@ -517,6 +517,21 @@ impl DocumentBuilder {
     /// outlines of the font, if it has any;
     /// [`FormFiller`](crate::FormFiller) shows the colours again.
     pub fn add_field_font_with(&mut self, font: FontId, characters: &str) -> Result<FieldFont> {
+        let mut reserved = Vec::new();
+        let added = self.try_add_field_font(font, characters, &mut reserved);
+        if added.is_err() {
+            // The document can still be finished without the font.
+            reserved.into_iter().try_for_each(|id| self.set_object(id, Object::Null))?;
+        }
+        added
+    }
+
+    fn try_add_field_font(
+        &mut self,
+        font: FontId,
+        characters: &str,
+        reserved: &mut Vec<ObjectId>,
+    ) -> Result<FieldFont> {
         let has_colors = self.shows_colors(font)?;
         let font = self.font(font)?.clone();
         if !font.permissions().allows_editing() {
@@ -536,6 +551,7 @@ impl DocumentBuilder {
         let index = self.form.fonts.len();
         let name = Name::new(format!("FF{}", self.form.first_font + index + 1).into_bytes())?;
         let id = self.reserve();
+        reserved.push(id);
         let mut codes = BTreeMap::new();
         let (mut shaper, mut colors) = (None, None);
         if simple {
@@ -563,6 +579,8 @@ impl DocumentBuilder {
             if has_colors {
                 colors = self.field_colors(&mut embedded, &mut codes, shaper.as_deref(), &characters)?;
             }
+            let fonts = colors.iter().flat_map(|colors| &colors.fonts);
+            reserved.extend(fonts.filter_map(Object::as_reference));
             if font.has_only_pictures() {
                 let is_seen = |c: &char| !c.is_whitespace() && !is_invisible(*c);
                 let has_color = |c: &char| colors.as_ref().is_some_and(|colors| colors.characters.contains_key(c));
@@ -706,6 +724,11 @@ pub(crate) fn glyph_character(name: &[u8]) -> Option<char> {
     });
     names.get(name).copied().or_else(|| telchar_fonts::glyph_name::character(name))
 }
+
+/// The CIDs in all ranges of `W` or `W2` together. Each CID can have metrics
+/// once, so that this is generous; without a limit, a small file with many
+/// ranges would take hours.
+pub(crate) const MAX_RANGES: i64 = 1 << 22;
 
 /// The widths of all single-byte codes, and the ascent and descent.
 pub(crate) type CodeWidths = (Vec<Option<f64>>, (f64, f64));
@@ -870,7 +893,7 @@ impl FontReader<'_, '_> {
             let first = self.get(self.dict, "FirstChar")?.as_integer().unwrap_or(0);
             let missing = self.get(&descriptor, "MissingWidth")?.as_number().unwrap_or(0.0);
             let width = |code: i64| -> Result<Option<f64>> {
-                let width = usize::try_from(code - first).ok().and_then(|i| list.get(i));
+                let width = code.checked_sub(first).and_then(|i| usize::try_from(i).ok()).and_then(|i| list.get(i));
                 let width = width.map(|o| self.file.resolve(o)).transpose()?;
                 Ok(Some(width.and_then(|o| o.as_number()).unwrap_or(missing)))
             };
@@ -909,7 +932,7 @@ impl FontReader<'_, '_> {
         for (code, c) in self.encoding()? {
             let width = match &widths {
                 Object::Array(widths) => {
-                    let index = usize::try_from(i64::from(code) - first).ok();
+                    let index = i64::from(code).checked_sub(first).and_then(|i| usize::try_from(i).ok());
                     match index.and_then(|i| widths.get(i)) {
                         Some(width) => self.file.resolve(width)?.as_number().unwrap_or(missing),
                         None => missing,
@@ -943,6 +966,7 @@ impl FontReader<'_, '_> {
     /// The widths of the CIDs (9.7.4.3).
     pub(crate) fn cid_widths(&self, cid_font: &Dictionary) -> Result<BTreeMap<i64, f64>> {
         let mut widths = BTreeMap::new();
+        let mut room = MAX_RANGES;
         let bad = || err("W shall contain CIDs and widths (9.7.4.3)");
         let items = self.get(cid_font, "W")?;
         let mut items = items.as_array().unwrap_or_default().iter();
@@ -950,12 +974,19 @@ impl FontReader<'_, '_> {
             let first = self.file.resolve(first)?.as_integer().ok_or_else(bad)?;
             match self.file.resolve(items.next().ok_or_else(bad)?)? {
                 Object::Array(list) => {
-                    for (cid, width) in (first..).zip(&list) {
-                        widths.insert(cid, self.file.resolve(width)?.as_number().ok_or_else(bad)?);
+                    for (i, width) in (0..).zip(&list) {
+                        widths.insert(
+                            first.checked_add(i).ok_or_else(bad)?,
+                            self.file.resolve(width)?.as_number().ok_or_else(bad)?,
+                        );
                     }
                 }
                 Object::Integer(last) if (0..=0xFFFF).contains(&first) && last <= 0xFFFF => {
                     let width = self.file.resolve(items.next().ok_or_else(bad)?)?.as_number().ok_or_else(bad)?;
+                    room -= last.saturating_sub(first).max(0);
+                    if room < 0 {
+                        return Err(bad());
+                    }
                     widths.extend((first..=last).map(|cid| (cid, width)));
                 }
                 _ => return Err(bad()),

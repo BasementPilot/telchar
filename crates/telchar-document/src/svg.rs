@@ -168,20 +168,21 @@ impl SvgImage {
         let palette = palette.iter().enumerate().map(|(i, color)| (format!("--color{i}"), value(color))).collect();
         let text = GlyphColor { rgb: None, alpha: 1.0 };
         let mut painter = Painter::new(doc, self, Style::initial(palette, text), 0);
-        let Some((canvas, area)) = painter.draw_glyph(node, units, resources)? else { return Ok(None) };
+        let Some((mut canvas, area)) = painter.draw_glyph(node, units, resources)? else { return Ok(None) };
         if !painter.has_blend {
+            let content = canvas.take_content().finish()?;
             *resources = canvas.resources;
-            return Ok(Some((canvas.content.finish()?, area)));
+            return Ok(Some((content, area)));
         }
         let mut form = FormBuilder::new(area);
         form.set_group(TransparencyGroup::isolated(ColorSpace::DeviceRgb));
-        (form.content, form.resources) = (canvas.content, canvas.resources);
+        (form.content, form.resources) = (canvas.take_content(), canvas.resources);
         let mut content = ContentBuilder::new();
         content.draw_xobject(&resources.add(ResourceKind::XObject, doc.add_form(form)?));
         Ok(Some((content.finish()?, area)))
     }
 
-    fn write(&self, doc: &mut DocumentBuilder, nested: usize) -> Result<ObjectId> {
+    fn write(&self, doc: &mut DocumentBuilder, nested: usize, is_group: bool) -> Result<ObjectId> {
         let (width, height) = self.size;
         let area = Rect::from_size(width, height);
         let black = GlyphColor { rgb: Some([0; 3]), alpha: 1.0 };
@@ -194,11 +195,11 @@ impl SvgImage {
         let has_blend = painter.has_blend;
         let mut form = FormBuilder::new(area);
         form.set_matrix(Matrix::scale(1.0 / width, 1.0 / height));
-        if has_blend {
+        if has_blend || is_group {
             // Colours are mixed with those of the image only.
             form.set_group(TransparencyGroup::isolated(ColorSpace::DeviceRgb));
         }
-        (form.content, form.resources) = (canvas.content, canvas.resources);
+        (form.content, form.resources) = (canvas.take_content(), canvas.resources);
         doc.add_form(form)
     }
 }
@@ -211,7 +212,7 @@ impl DocumentBuilder {
     /// Colours are device colours (RGB). Text needs the fonts of
     /// [`SvgImage::font`] and [`SvgImage::default_font`].
     pub fn add_svg(&mut self, image: &SvgImage) -> Result<ObjectId> {
-        image.write(self, 0)
+        image.write(self, 0, false)
     }
 }
 

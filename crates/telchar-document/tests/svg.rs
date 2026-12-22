@@ -286,3 +286,166 @@ fn compressed_files() {
     assert!(SvgImage::parse(&data).is_err() && SvgImage::parse(&data[..20]).is_err());
     assert!(SvgImage::parse(&data[..5]).is_err() && SvgImage::parse(b"\xFF\xFEa").is_err());
 }
+
+/// The error of an image that would need too much time or memory.
+fn is_limited(inner: &str) {
+    assert_eq!(error(inner).kind, ErrorKind::LimitExceeded);
+}
+
+#[test]
+fn style_sheets_have_limits() {
+    let shape = "<rect width='5' height='5'/>";
+    // Each part can be one of 70 elements.
+    let deep = format!("{}{shape}{}", "<g>".repeat(70), "</g>".repeat(70));
+    is_limited(&format!("<style>y {} rect{{fill:red}}</style>{deep}", "g ".repeat(24)));
+    is_limited(&format!("<style>{}{}</style>", "@media all{".repeat(20_000), "}".repeat(20_000)));
+    is_limited(&format!("<style>*{{--a:{}}}</style>{}", "x".repeat(200_000), "<g/>".repeat(5000)));
+    let shapes = "<rect width='5' height='5' fill='var(--a)'/>".repeat(1500);
+    is_limited(&format!("<g style='--a:{}'>{shapes}</g>", "x".repeat(200_000)));
+    // Three times as many variables in each one.
+    let mut style = String::from("--v0: ;");
+    for i in 1..=9 {
+        style += &format!("--v{i}:{};", format!("var(--v{})", i - 1).repeat(3));
+    }
+    let shapes = "<rect width='5' height='5' fill='var(--v9)red'/>".repeat(3000);
+    is_limited(&format!("<g style='{style}'>{shapes}</g>"));
+    // Long paths, texts and images that are repeated.
+    let uses = "<use href='#a'/>".repeat(2000);
+    let path = format!("<defs><path id='a' fill='none' d='M0 0{}'/></defs>", "L1 1 2 5".repeat(4000));
+    is_limited(&(path + &uses));
+    // These are wrong, and end.
+    assert!(
+        content(&format!("<rect width='5' height='5' fill='{}'/>", "url(#a) ".repeat(50_000))).contains("0 0 0 rg")
+    );
+    let nested = format!("{}red{}", "light-dark(".repeat(5000), ")".repeat(5000));
+    assert!(draw(&svg(&format!("<rect width='5' height='5' fill='{nested}'/>"))).is_err());
+}
+
+#[test]
+fn selectors_with_siblings() {
+    let text = content(
+        "<style>rect:first-child{fill:red} rect:last-child{fill:lime} circle ~ rect{stroke:blue} circle + rect{stroke-width:7}</style>\
+        <g><rect width='1' height='1'/><circle r='1'/><rect width='2' height='2'/><rect width='3' height='3'/></g>",
+    );
+    assert_eq!((text.matches("1 0 0 rg").count(), text.matches("0 1 0 rg").count()), (1, 1), "{text}");
+    assert_eq!((text.matches("\nB\n").count(), text.matches("7 w").count()), (2, 1), "{text}");
+}
+
+#[test]
+fn the_property_font_sets_all() {
+    let width = |style: &str| content(&format!("<rect style='{style}' width='1em' height='5'/>"));
+    assert!(width("font-size:20px;font:10px Arial").contains("10 0 l"));
+    assert!(width("font:10px Arial;font-size:20px").contains("20 0 l"));
+}
+
+#[test]
+fn opacity_of_images_within_images() {
+    // The picture is one group, whose parts do not show each other.
+    let inner =
+        "%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='9'%3E%3Crect width='8' height='8'/%3E%3C/svg%3E";
+    let image = |opacity: &str| {
+        content(&format!("<image {opacity} width='9' height='9' href=\"data:image/svg+xml,{inner}\"/>"))
+    };
+    assert!(image("opacity='.3'").contains("/Transparency"));
+    assert!(!image("").contains("/Transparency"));
+}
+
+#[test]
+fn filters_on_several_lines() {
+    let shape = "<rect width='50' height='50' filter='drop-shadow(2px 2px red)opacity(.5)'/>";
+    assert_eq!(pictures(shape).0, 1);
+    let text = "<style>rect{filter:blur(1px)\nopacity(.5)}</style><rect width='50' height='50'/>";
+    assert_eq!(pictures(text).0, 1);
+}
+
+#[test]
+fn noise_and_dashes_of_extreme_sizes() {
+    let noise = |stitch: &str| {
+        format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1e9 1e9'><filter id='a'><feTurbulence baseFrequency='1e9' \
+            numOctaves='24' {stitch}/></filter><rect width='1e9' height='1e9' filter='url(#a)'/></svg>"
+        )
+    };
+    draw(&noise("")).unwrap();
+    draw(&noise("stitchTiles='stitch'")).unwrap();
+    // Dashes that a content stream cannot express are a solid line.
+    let line = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1e-5 1e-5'><path d='M0 0L1e-5 1e-5' stroke='red' \
+        stroke-dasharray='1e-7'/></svg>";
+    assert!(!draw(line).unwrap().1.contains("[0 0]"));
+}
+
+/// Coordinates are rounded, but not so that it can be seen.
+#[test]
+fn small_view_boxes_keep_their_details() {
+    let draw = |size: &str, path: &str, line: &str| {
+        let head = "<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'";
+        let line = format!("stroke='red' stroke-width='{line}' stroke-dasharray='{line}'");
+        draw(&format!("{head} viewBox='0 0 {size} {size}'><path d='{path}' fill='none' {line}/></svg>")).unwrap().1
+    };
+    let text = draw("0.00001", "M.000001234 0L.000005 .00000789", ".0000001");
+    assert!(text.contains("\n0.000001234 0 m\n0.000005 0.00000789 l\n"), "{text}");
+    assert!(text.contains("\n0.0000001 w\n") && text.contains("[0.0000001 0.0000001] 0 d"), "{text}");
+    let text = draw("100", "M1.23456789 0L5 7", "1");
+    assert!(text.contains("\n1.234568 0 m\n"), "{text}");
+}
+
+#[test]
+fn gradients_repeat_from_0_to_1() {
+    let bounds = |spread: &str| {
+        let text = draw(&svg(&format!(
+            "<linearGradient id='a' {spread} x2='.5'><stop offset='.2' stop-color='red'/><stop offset='.8' stop-color='blue'/>\
+            </linearGradient><rect width='100' height='100' fill='url(#a)'/>"
+        )));
+        let text = text.unwrap().1;
+        text.split("/Coords [").nth(1).unwrap().split(']').next().unwrap().to_owned()
+    };
+    // Not only the part between the colours.
+    assert_eq!([bounds("spreadMethod='repeat'"), bounds("")], ["0 0 1 0", "0.1 0 0.4 0"]);
+}
+
+/// Where the last glyph ends on a page with twice the size of the image.
+fn end_of(inner: &str) -> f64 {
+    let bytes = draw(&svg(inner)).unwrap().0;
+    let doc = Document::open(&bytes).unwrap();
+    let text = doc.page_text(&doc.pages().unwrap()[0]).unwrap();
+    text.glyphs.last().unwrap().to.0
+}
+
+#[test]
+fn a_first_offset_moves_the_anchor() {
+    for anchor in ["start", "middle", "end"] {
+        let end = |more: &str| end_of(&format!("<text x='50' text-anchor='{anchor}' {more}>AV</text>"));
+        let width_of = |text: &str| end_of(&format!("<text>{text}</text>")) / 2.0;
+        let moved = end("dx='-8'") - end("");
+        assert!((moved + 16.0).abs() < 0.01, "{anchor}: {moved}");
+        // What only has another height begins where the first letter would end without an anchor.
+        let part = match anchor {
+            "start" => 1.0,
+            "middle" => 0.5,
+            _ => 0.0,
+        };
+        let begin = 50.0 + width_of("A");
+        let expected = 2.0 * (begin + part * width_of("V"));
+        assert!((end("y='50 40'") - expected).abs() < 0.1, "{anchor}");
+    }
+}
+
+#[test]
+fn letters_with_own_places_are_kerned() {
+    let width = |inner: &str| end_of(&format!("<path id='p' d='M0 50H100' fill='none'/>{inner}"));
+    let plain = width("<text y='50' font-size='20'>AVAVA</text>");
+    let path = width("<text font-size='20'><textPath href='#p'>AVAVA</textPath></text>");
+    assert!((plain - path).abs() < 0.1, "{plain} {path}");
+    // A height alone does not send letters back to the start of the path.
+    let heights = width("<text font-size='20' y='1 2 3 4 5'><textPath href='#p'>AVAVA</textPath></text>");
+    assert!((path - heights).abs() < 0.1, "{path} {heights}");
+}
+
+#[test]
+fn groups_do_not_take_lines_from_outside() {
+    let text = draw(&svg("<path d='M0 0H9' stroke='red' stroke-width='3' stroke-dasharray='2'/>\
+        <g opacity='.5'><path d='M0 5H9' stroke='red'/><path d='M0 6H9' stroke='red'/></g>"));
+    let text = text.unwrap().1;
+    let group = text.split("stream").find(|part| part.contains("0 5 m")).unwrap();
+    assert!(group.contains("1 w") && group.contains("[] 0 d"), "{group}");
+}

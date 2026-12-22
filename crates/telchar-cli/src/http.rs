@@ -29,11 +29,12 @@ const MAX_LINE: u64 = 1 << 13;
 
 /// The host, the port, and the path of an address.
 fn parts(address: &str) -> Result<(&str, u16, &str), String> {
-    let Some(rest) = address.strip_prefix("http://") else {
+    let (scheme, rest) = address.split_at_checked(7).unwrap_or_default();
+    if !scheme.eq_ignore_ascii_case("http://") {
         return Err(format!(
             "{address} is no address with http://; time-stamps are signed, so that they are safe without https://"
         ));
-    };
+    }
     let rest = rest.split('#').next().unwrap_or(rest);
     let end = rest.find(['/', '?']).unwrap_or(rest.len());
     let (host, path) = rest.split_at(end);
@@ -201,6 +202,8 @@ mod tests {
         assert_eq!(parts("http://tsa.example:318"), Ok(("tsa.example", 318, "")));
         assert_eq!(parts("http://[::1]:8080/x"), Ok(("[::1]", 8080, "/x")));
         assert_eq!(parts("http://[::1]/x"), Ok(("[::1]", 80, "/x")));
+        // RFC 3986 3.1
+        assert_eq!(parts("HTTP://tsa.example/A"), Ok(("tsa.example", 80, "/A")));
         for wrong in [
             "https://tsa.example",
             "tsa.example",

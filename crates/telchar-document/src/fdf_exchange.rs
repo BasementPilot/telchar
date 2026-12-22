@@ -234,9 +234,15 @@ impl Document<'_> {
 
         // Replies name the other annotation (IRT, Table 172).
         let mut names: BTreeMap<ObjectId, String> = BTreeMap::new();
+        let mut known: BTreeMap<ObjectId, Option<String>> = BTreeMap::new();
+        for (_, id, info) in &chosen {
+            if let Some(id) = id {
+                known.entry(*id).or_insert_with(|| info.name.clone());
+            }
+        }
         for (page, _, info) in &chosen {
             let Some(target) = info.dict.get_reference("IRT") else { continue };
-            let other = chosen.iter().find(|c| c.1 == Some(target)).map(|c| c.2.name.clone());
+            let other = known.get(&target).cloned();
             let name = match other {
                 Some(Some(name)) => name,
                 Some(None) => format!("telchar-{page}-{}", target.number),
@@ -329,22 +335,22 @@ impl FormFiller<'_, '_> {
         let mut widgets: Vec<(ObjectId, i64)> = Vec::new();
         let mut buttons = Vec::new();
         let mut names = BTreeSet::new();
+        let mut fields: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for (index, field) in self.fields.iter().enumerate() {
+            if field.terminal && field.field_type.is_some() {
+                fields.entry(field.name.clone()).or_default().push(index);
+            }
+        }
         for data in &fdf.fields {
             if !names.insert(data.name.as_str()) {
                 return Err(err(format!("the form data have the field {} twice", data.name)));
             }
-            let same: Vec<usize> = (0..self.fields.len())
-                .filter(|&i| {
-                    let field = &self.fields[i];
-                    field.name == data.name && field.terminal && field.field_type.is_some()
-                })
-                .collect();
-            if same.is_empty() {
+            let Some(same) = fields.get(&data.name) else {
                 report.unknown.push(data.name.clone());
                 continue;
-            }
+            };
             report.ignored.extend(data.ignored.iter().map(|key| (data.name.clone(), key.clone())));
-            for index in same {
+            for &index in same {
                 let is_button = self.document.field_info(&self.fields[index])?.field_type == FieldType::Button;
                 match &data.appearance {
                     Some(appearance) if is_button => {
@@ -547,8 +553,9 @@ impl Annotator<'_, '_> {
     /// not exist, or a type of annotation is not allowed in FDF files.
     pub fn import(&mut self, fdf: &Fdf) -> Result<ImportedAnnotations> {
         let mut out = ImportedAnnotations::default();
-        let mut on_pages: BTreeMap<usize, Vec<(String, Option<AnnotationId>)>> = BTreeMap::new();
+        let mut on_pages: BTreeMap<usize, BTreeMap<String, Option<AnnotationId>>> = BTreeMap::new();
         let mut new: Vec<&FdfAnnotation> = Vec::new();
+        let mut new_names: BTreeMap<(usize, &str), ObjectId> = BTreeMap::new();
         // Annotations of the FDF file that are in the document already.
         let mut present: BTreeMap<ObjectId, Option<AnnotationId>> = BTreeMap::new();
         for annotation in &fdf.annotations {
@@ -562,27 +569,34 @@ impl Annotator<'_, '_> {
                 return Err(err(format!("an annotation {subtype} has no rectangle Rect (Table 166)")));
             }
             if let Entry::Vacant(entry) = on_pages.entry(page) {
-                entry.insert(self.names_on_page(page)?);
+                // The first one counts if a name occurs twice.
+                entry.insert(self.names_on_page(page)?.into_iter().rev().collect());
             }
             let Some(name) = &annotation.name else {
                 new.push(annotation);
                 continue;
             };
-            if new.iter().any(|a| a.page == page && a.name.as_ref() == Some(name)) {
+            if new_names.contains_key(&(page, name.as_str())) {
                 return Err(err(format!("the form data have two annotations {name:?} on page {page} (Table 166)")));
             }
-            match on_pages[&page].iter().find(|(other, _)| other == name) {
-                Some((_, id)) => {
+            match on_pages[&page].get(name) {
+                Some(id) => {
                     present.insert(annotation.id, *id);
                     out.skipped.push(name.clone());
                 }
-                None => new.push(annotation),
+                None => {
+                    new_names.insert((page, name), annotation.id);
+                    new.push(annotation);
+                }
             }
         }
         // The windows of annotations that are skipped.
         new.retain(|a| {
             a.subtype != "Popup" || !a.dict.get_reference("Parent").is_some_and(|p| present.contains_key(&p))
         });
+
+        let new_ids: BTreeSet<ObjectId> = new.iter().map(|a| a.id).collect();
+        new_names.retain(|_, id| new_ids.contains(id));
 
         // What the annotations answer.
         enum Target {
@@ -593,11 +607,11 @@ impl Annotator<'_, '_> {
         for annotation in &new {
             let target = match (&annotation.reply_to, annotation.dict.get_reference("IRT")) {
                 (Some(name), _) => {
-                    let added = new.iter().find(|a| a.page == annotation.page && a.name.as_ref() == Some(name));
-                    let existing = on_pages[&annotation.page].iter().find(|(other, _)| other == name);
-                    added.map(|a| Target::New(a.id)).or(existing.and_then(|(_, id)| *id).map(Target::Existing))
+                    let added = new_names.get(&(annotation.page, name.as_str()));
+                    let existing = on_pages[&annotation.page].get(name).copied().flatten();
+                    added.map(|&id| Target::New(id)).or(existing.map(Target::Existing))
                 }
-                (None, Some(id)) => new.iter().find(|a| a.id == id).map(|a| Target::New(a.id)),
+                (None, Some(id)) => new_ids.contains(&id).then_some(Target::New(id)),
                 (None, None) => {
                     targets.push(None);
                     continue;

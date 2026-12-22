@@ -6,10 +6,16 @@ use crate::builder::DocumentBuilder;
 use crate::calculator::Calculator;
 use crate::geometry::{is_increasing, number, numbers};
 use crate::reader::Document;
-use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Object, Result};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use telchar_syntax::{Dictionary, Error, ErrorKind, IndirectBody, Object, ObjectId, Result};
 
 /// Largest number of sample values accepted in a Type 0 function.
 pub const MAX_SAMPLES: usize = 1 << 26;
+
+/// The most samples between which one value is interpolated: each input can
+/// double their number.
+const MAX_CORNERS: usize = 1 << 14;
 
 /// How deeply stitching functions can be nested in a file.
 const MAX_DEPTH: usize = 16;
@@ -22,7 +28,16 @@ fn bad(m: impl Into<String>) -> Error {
 
 /// `Interpolate` of 7.10.1; an empty source interval maps to `y0`.
 fn interpolate(x: f64, [x0, x1]: [f64; 2], [y0, y1]: [f64; 2]) -> f64 {
-    if x0 == x1 { y0 } else { y0 + (x - x0) * (y1 - y0) / (x1 - x0) }
+    if x0 == x1 {
+        return y0;
+    }
+    let y = y0 + (x - x0) * (y1 - y0) / (x1 - x0);
+    if y.is_finite() {
+        return y;
+    }
+    // The differences of the largest numbers are not numbers any more.
+    let t = (x / 2.0 - x0 / 2.0) / (x1 / 2.0 - x0 / 2.0);
+    y0 * (1.0 - t) + y1 * t
 }
 
 fn pairs(v: &[[f64; 2]]) -> Object {
@@ -51,7 +66,8 @@ pub struct Sampled {
     bits: u8,
     encode: Vec<[f64; 2]>,
     decode: Vec<[f64; 2]>,
-    samples: Vec<u32>,
+    /// Shared, as functions of a file can refer to the same table often.
+    samples: Arc<Vec<u32>>,
     cubic: bool,
 }
 
@@ -120,6 +136,7 @@ impl Sampled {
             return Err(bad(format!("a sample value does not fit {bits} bits")));
         }
         let encode = size.iter().map(|&s| [0.0, (s - 1) as f64]).collect();
+        let samples = Arc::new(samples);
         Ok(Self { decode: range.clone(), domain, range, size, bits, encode, samples, cubic: false })
     }
 
@@ -199,7 +216,7 @@ impl Sampled {
     fn data(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.samples.len() * usize::from(self.bits) / 8 + 1);
         let (mut acc, mut held) = (0u64, 0u32);
-        for &s in &self.samples {
+        for &s in self.samples.iter() {
             acc = (acc << self.bits) | u64::from(s);
             held += u32::from(self.bits);
             while held >= 8 {
@@ -215,7 +232,7 @@ impl Sampled {
 
     /// Interpolation between the surrounding samples, for one input after
     /// the other.
-    fn eval(&self, x: &[f64]) -> Vec<f64> {
+    fn eval(&self, x: &[f64]) -> Result<Vec<f64>> {
         let n = self.range.len();
         // Corners of the surrounding cell: (index of the sample, weight).
         let mut corners = vec![(0usize, 1.0f64)];
@@ -225,6 +242,9 @@ impl Sampled {
             let e = interpolate(v.clamp(self.domain[i][0], self.domain[i][1]), self.domain[i], self.encode[i])
                 .clamp(0.0, last);
             let around = weights(e, self.size[i], self.cubic);
+            if corners.len() * around.len() > MAX_CORNERS {
+                return Err(Error::new(ErrorKind::LimitExceeded, "a sampled function has too many inputs"));
+            }
             let next = corners.iter().flat_map(|&(at, w)| around.iter().map(move |&(k, v)| (at + k * stride, w * v)));
             corners = next.collect();
             stride *= self.size[i];
@@ -237,7 +257,7 @@ impl Sampled {
             })
             .collect();
         clip(&mut out, &self.range);
-        out
+        Ok(out)
     }
 }
 
@@ -324,7 +344,7 @@ impl Function {
     pub fn calculator(domain: &[[f64; 2]], range: &[[f64; 2]], source: &str) -> Result<Self> {
         let f =
             Self::Calculator { domain: domain.to_vec(), range: range.to_vec(), program: Calculator::parse(source)? };
-        f.validate()?;
+        f.check(true)?;
         Ok(f)
     }
 
@@ -369,8 +389,15 @@ impl Function {
     }
 
     /// Checks the constraints of Tables 38 to 41 and 7.10.5.3. Calculator
-    /// programs are run at the corners and the centre of their domain.
+    /// programs are run at the corners and the centre of their domain. They can
+    /// be undefined at some of them, such as `ln` at 0, but not at all.
     pub fn validate(&self) -> Result<()> {
+        self.check(false)
+    }
+
+    /// With `is_strict`, calculator programs give a result at all of these
+    /// places, as those that are written do.
+    fn check(&self, is_strict: bool) -> Result<()> {
         match self {
             Self::Sampled(_) => Ok(()), // checked on construction
             Self::Exponential { domain, c0, c1, n, range } => {
@@ -412,7 +439,7 @@ impl Function {
                 }
                 let outputs = functions[0].outputs();
                 for f in functions {
-                    f.validate()?;
+                    f.check(is_strict)?;
                     if f.domain().len() != 1 {
                         return Err(bad("stitched functions shall have one input (Table 41)"));
                     }
@@ -426,16 +453,21 @@ impl Function {
                 check_intervals(domain, "Domain")?;
                 check_intervals(range, "Range")?;
                 let centre: Vec<f64> = domain.iter().map(|d| f64::midpoint(d[0], d[1])).collect();
-                self.eval(&centre)?;
+                let mut results = vec![self.eval(&centre)];
                 // All corners up to six inputs, otherwise the two extremes.
                 let m = domain.len();
                 let corners = if m <= 6 { (0..1u64 << m).collect() } else { vec![0, u64::MAX] };
                 for mask in corners {
                     let corner: Vec<f64> =
                         domain.iter().enumerate().map(|(i, d)| d[usize::from(mask >> (i % 64) & 1 == 1)]).collect();
-                    self.eval(&corner)?;
+                    results.push(self.eval(&corner));
                 }
-                Ok(())
+                let is_defined = !is_strict && results.iter().any(Result::is_ok);
+                results
+                    .into_iter()
+                    .find(Result::is_err)
+                    .filter(|_| !is_defined)
+                    .map_or(Ok(()), |error| error.map(|_| ()))
             }
         }
     }
@@ -449,7 +481,7 @@ impl Function {
             return Err(bad(format!("the function takes {inputs} input values")));
         }
         Ok(match self {
-            Self::Sampled(s) => s.eval(x),
+            Self::Sampled(s) => s.eval(x)?,
             Self::Exponential { domain, c0, c1, n, range } => {
                 let x = x[0].clamp(domain[0], domain[1]);
                 let mut out: Vec<f64> = c0.iter().zip(c1).map(|(a, b)| a + x.powf(*n) * (b - a)).collect();
@@ -486,10 +518,26 @@ impl Function {
         })
     }
 
+    /// As [`eval`](Self::eval), but where a calculator program is undefined,
+    /// such as `ln` at 0, its value very close to there, in the direction of
+    /// the centre of the domain.
+    pub fn eval_near(&self, x: &[f64]) -> Result<Vec<f64>> {
+        self.eval(x).or_else(|error| {
+            if x.len() != self.domain().len() {
+                return Err(error);
+            }
+            let inside = |(x, d): (&f64, &[f64; 2])| {
+                let x = x.clamp(d[0], d[1]);
+                x + (f64::midpoint(d[0], d[1]) - x) * 1e-6
+            };
+            self.eval(&x.iter().zip(&self.domain()).map(inside).collect::<Vec<_>>())
+        })
+    }
+
     /// Writes the function: Types 2 and 3 as a dictionary, Types 0 and 4 as
     /// an indirect stream of `doc`.
     pub(crate) fn write(&self, doc: &mut DocumentBuilder) -> Result<Object> {
-        self.validate()?;
+        self.check(true)?;
         Ok(match self {
             Self::Sampled(s) => {
                 let mut d = Dictionary::new()
@@ -548,17 +596,35 @@ fn check_range(range: Option<&[[f64; 2]]>, outputs: usize) -> Result<()> {
     Ok(())
 }
 
+/// Tables of functions that have been read.
+pub(crate) type Tables = BTreeMap<ObjectId, Sampled>;
+
+/// What has been read of one function.
+struct Reading<'a> {
+    count: usize,
+    samples: usize,
+    known: &'a mut Tables,
+}
+
 impl Document<'_> {
     /// Reads a function object (7.10): a dictionary or stream, or a
     /// reference to one. The function is checked like one to be written.
     pub fn function(&self, object: &Object) -> Result<Function> {
-        self.nested_function(object, MAX_DEPTH, &mut 0)
+        self.shared_function(object, &mut BTreeMap::new())
     }
 
-    fn nested_function(&self, object: &Object, depth: usize, count: &mut usize) -> Result<Function> {
-        *count += 1;
-        let depth = depth.checked_sub(1).filter(|_| *count <= MAX_FUNCTIONS);
+    /// Reads a function; tables that are `known` are not read again.
+    pub(crate) fn shared_function(&self, object: &Object, known: &mut Tables) -> Result<Function> {
+        self.nested_function(object, MAX_DEPTH, &mut Reading { count: 0, samples: 0, known })
+    }
+
+    fn nested_function(&self, object: &Object, depth: usize, reading: &mut Reading<'_>) -> Result<Function> {
+        reading.count += 1;
+        let depth = depth.checked_sub(1).filter(|_| reading.count <= MAX_FUNCTIONS);
         let depth = depth.ok_or_else(|| bad("a stitching function is nested too deeply or too large (7.10.4)"))?;
+        if let Some(table) = object.as_reference().and_then(|id| reading.known.get(&id)) {
+            return Ok(Function::Sampled(table.clone()));
+        }
         let body = match object {
             Object::Reference(id) => self.file().get(*id)?,
             other => Some(other.clone().into()),
@@ -616,7 +682,12 @@ impl Document<'_> {
                 let size = size.ok_or_else(|| bad("Size shall consist of positive integers (Table 39)"))?;
                 let bits = get("BitsPerSample")?.as_integer().and_then(|b| u8::try_from(b).ok());
                 let bits = bits.filter(|b| (1..=32).contains(b)).ok_or_else(|| missing("BitsPerSample"))?;
-                let samples = unpack(&data()?, sample_count(&size, range.len())?, bits)?;
+                let count = sample_count(&size, range.len())?;
+                reading.samples += count;
+                if reading.samples > MAX_SAMPLES {
+                    return Err(Error::new(ErrorKind::LimitExceeded, "the tables of a function are too large"));
+                }
+                let samples = unpack(&data()?, count, bits)?;
                 let mut f = Sampled::new(domain, range, size, bits, samples)?;
                 if let Some(encode) = intervals("Encode")? {
                     f = f.with_encode(encode)?;
@@ -640,7 +711,7 @@ impl Document<'_> {
             },
             Some(3) => {
                 let Object::Array(items) = get("Functions")? else { return Err(missing("Functions")) };
-                let functions = items.iter().map(|f| self.nested_function(f, depth, count)).collect::<Result<_>>()?;
+                let functions = items.iter().map(|f| self.nested_function(f, depth, reading)).collect::<Result<_>>()?;
                 let bounds = list("Bounds")?.ok_or_else(|| missing("Bounds"))?;
                 let encode = list("Encode")?.ok_or_else(|| missing("Encode"))?;
                 Function::Stitching { domain: one()?, functions, bounds, encode, range }
@@ -655,6 +726,9 @@ impl Document<'_> {
             _ => return Err(bad("FunctionType shall be 0, 2, 3 or 4 (Table 38)")),
         };
         function.validate()?;
+        if let (Function::Sampled(table), Some(id)) = (&function, object.as_reference()) {
+            reading.known.insert(id, table.clone());
+        }
         Ok(function)
     }
 
@@ -663,7 +737,7 @@ impl Document<'_> {
         for id in self.file().object_ids() {
             let Ok(Some(body)) = self.file().get(id) else { continue };
             if body.dictionary().is_some_and(|d| d.contains_key("FunctionType"))
-                && let Err(e) = self.function(&id.into())
+                && let Err(e) = self.function(&id.into()).and_then(|function| function.check(true))
             {
                 push("7.10", format!("function {id}: {}", e.message));
             }
@@ -899,5 +973,27 @@ mod tests {
         assert_eq!(d.get_array("Encode").unwrap().len(), 4);
         let f = Function::calculator(&[[0.0, 1.0]], &[[0.0, 1.0]], "{1 exch sub}").unwrap();
         assert!(f.write(&mut doc).unwrap().as_reference().is_some(), "Type 4 is an indirect stream");
+    }
+
+    #[test]
+    fn largest_numbers_in_tables() {
+        let huge = [-1.7e308, 1.7e308];
+        let f = Sampled::new(vec![huge], vec![[0.0, 1.0]], vec![1], 8, vec![255]).unwrap();
+        let f = Function::Sampled(f.with_encode(vec![huge]).unwrap());
+        assert_eq!(f.eval(&[0.0]).unwrap(), vec![1.0]);
+        let f = Sampled::new(vec![[0.0, 1.0]], vec![huge], vec![2], 8, vec![0, 255]).unwrap();
+        assert_eq!(Function::Sampled(f).eval(&[0.0]).unwrap(), vec![-1.7e308]);
+    }
+
+    #[test]
+    fn tables_with_many_inputs_have_a_limit() {
+        let table = |inputs: usize| {
+            let unit = vec![[0.0, 1.0]; inputs];
+            Function::Sampled(Sampled::new(unit, vec![[0.0, 1.0]], vec![2; inputs], 1, vec![1; 1 << inputs]).unwrap())
+        };
+        assert_eq!(table(10).eval(&[0.5; 10]).unwrap(), vec![1.0]);
+        assert_eq!(table(20).eval(&[0.5; 20]).unwrap_err().kind, ErrorKind::LimitExceeded);
+        // Between fewer samples there is no limit.
+        assert_eq!(table(20).eval(&[1.0; 20]).unwrap(), vec![1.0]);
     }
 }

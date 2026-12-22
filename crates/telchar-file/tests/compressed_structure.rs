@@ -2,7 +2,8 @@
 //! Object streams (7.5.7) and cross-reference streams (7.5.8).
 
 use telchar_file::{
-    FileWriter, IncrementalUpdate, PdfFile, SectionKind, TrailerInfo, Version, XrefEntry, XrefMode, check_file,
+    FileWriter, IncrementalUpdate, PdfFile, SectionKind, TrailerInfo, Version, XrefEntry, XrefMode, XrefStreamLayout,
+    check_file, xref::parse_xref_stream_data,
 };
 use telchar_filters::encode_zlib;
 use telchar_syntax::{Dictionary, ErrorKind, IndirectBody, Object, ObjectId, PdfString, Stream};
@@ -497,4 +498,170 @@ fn entry_0_of_a_stream_needs_no_generation() {
     let bytes = with_entry_0([1, 0, 15, 0, 0]);
     let problems = check_file(&PdfFile::parse(&bytes).unwrap());
     assert!(problems.iter().any(|p| p.clause == "7.5.8.3" && p.message.contains("entry 0")), "{problems:?}");
+}
+
+/// A file from objects with the numbers 1, 2 and so on, a cross-reference
+/// stream with entries of 1 and 4 bytes, and more of them.
+fn with_stream_entries(objects: &[Vec<u8>], more: &[(u8, u32)], extra: &str) -> Vec<u8> {
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut entries = vec![(0, 0)];
+    for (index, object) in objects.iter().enumerate() {
+        entries.push((1, u32::try_from(out.len()).unwrap()));
+        out.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+        out.extend_from_slice(object);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    entries.extend_from_slice(more);
+    let (number, start) = (entries.len(), out.len());
+    entries.push((1, u32::try_from(start).unwrap()));
+    let data: Vec<u8> = entries.iter().flat_map(|(kind, v)| [&[*kind][..], &v.to_be_bytes()].concat()).collect();
+    let (size, length) = (entries.len(), data.len());
+    out.extend_from_slice(
+        format!("{number} 0 obj <</Type /XRef /Size {size} /W [1 4 0] /Root 1 0 R {extra}/Length {length}>>\nstream\n")
+            .as_bytes(),
+    );
+    out.extend_from_slice(&data);
+    out.extend_from_slice(format!("\nendstream\nendobj\nstartxref\n{start}\n%%EOF\n").as_bytes());
+    out
+}
+
+fn packed(dict: &str, data: &[u8]) -> Vec<u8> {
+    let data = encode_zlib(data, telchar_filters::Level::Default);
+    let dict = format!("<<{dict} /Filter /FlateDecode /Length {}>>\nstream\n", data.len());
+    [dict.as_bytes(), &data, b"\nendstream"].concat()
+}
+
+const CATALOG: &[u8] = b"<</Type /Catalog>>";
+
+#[test]
+fn length_in_an_object_stream_with_an_indirect_length() {
+    // 7.5.7 forbids only the length of the object stream itself.
+    let bytes = with_stream_entries(
+        &[
+            CATALOG.to_vec(),
+            b"<</Type /ObjStm /N 1 /First 4 /Length 3 0 R>>\nstream\n5 0 3\nendstream".to_vec(),
+            b"5".to_vec(),
+            b"<</Length 5 0 R>>\nstream\nabc\nendstream".to_vec(),
+        ],
+        &[(2, 2)],
+        "",
+    );
+    let file = PdfFile::parse(&bytes).unwrap();
+    assert_eq!(file.get(id(4, 0)).unwrap().unwrap().as_stream().unwrap().data, b"abc");
+
+    // An object stream that needs an object of its own cannot be read.
+    let bytes = with_stream_entries(
+        &[CATALOG.to_vec(), b"<</Type /ObjStm /N 1 /First 4 /Length 3 0 R>>\nstream\n3 0 5\nendstream".to_vec()],
+        &[(2, 2)],
+        "",
+    );
+    let file = PdfFile::parse(&bytes).unwrap();
+    assert!(file.get(id(2, 0)).is_err() && file.get(id(3, 0)).is_err());
+}
+
+#[test]
+fn small_files_with_many_entries() {
+    // The entries would need gigabytes.
+    let layout =
+        |size: u32| Dictionary::new().with("Size", size).with("W", Object::Array(vec![0.into(), 1.into(), 0.into()]));
+    let layout = XrefStreamLayout::from_dict(&layout(400_000_000)).unwrap();
+    assert_eq!(parse_xref_stream_data(&[], &layout).unwrap_err().kind, ErrorKind::LimitExceeded);
+
+    // Many sections of a table name the same stream.
+    let mut out = b"%PDF-1.7\n1 0 obj ".to_vec();
+    out.extend_from_slice(&packed("/Type /XRef /Size 1000000 /W [0 1 0]", &vec![0; 1_000_000]));
+    out.extend_from_slice(b"\nendobj\n");
+    let mut at = 0;
+    for index in 0..200 {
+        let previous = if index == 0 { String::new() } else { format!("/Prev {at}") };
+        at = out.len();
+        out.extend_from_slice(format!("xref\n0 0\ntrailer\n<</Size 5 /XRefStm 9 {previous}>>\n").as_bytes());
+    }
+    out.extend_from_slice(format!("startxref\n{at}\n%%EOF\n").as_bytes());
+    let start = std::time::Instant::now();
+    assert_eq!(PdfFile::parse(&out).unwrap().xref().len(), 1_000_000);
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+}
+
+#[test]
+fn nothing_is_read_again_for_every_object() {
+    let long = format!("[{}]", "1 ".repeat(400_000)).into_bytes();
+    // 1000 entries lead to one long object.
+    let mut objects = vec![CATALOG.to_vec(), long.clone()];
+    let at = u32::try_from(b"%PDF-1.7\n1 0 obj\n\nendobj\n".len() + CATALOG.len()).unwrap();
+    let same = with_stream_entries(&objects, &[(1, at); 1000], "");
+    // 1000 streams have it as their length.
+    objects.extend(vec![b"<</Length 2 0 R>>\nstream\n\nendstream".to_vec(); 1000]);
+    let lengths = with_stream_entries(&objects, &[], "");
+    // 1000 objects are in an object stream that is damaged.
+    let damaged = packed("/Type /ObjStm /N 1000 /First 4", &vec![0; 20_000_000]);
+    let in_stream = with_stream_entries(&[CATALOG.to_vec(), damaged], &[(2, 2); 1000], "");
+    for (what, bytes) in [("same", same), ("lengths", lengths), ("in stream", in_stream)] {
+        let file = PdfFile::parse(&bytes).unwrap();
+        let start = std::time::Instant::now();
+        assert_eq!(file.object_ids().filter(|&id| file.get(id).is_err()).count(), 1000, "{what}");
+        assert!(start.elapsed().as_secs() < 20, "{what}: {:?}", start.elapsed());
+    }
+}
+
+#[test]
+fn object_streams_in_use_cannot_be_changed() {
+    let (bytes, expected) = build(XrefMode::ObjectStreams, 3);
+    let file = PdfFile::parse(&bytes).unwrap();
+    let XrefEntry::Compressed { stream, .. } = file.xref()[&expected[0].0.number] else { panic!() };
+    let mut update = IncrementalUpdate::new(&file);
+    update.delete(id(stream, 0)).unwrap();
+    assert_eq!(update.write().unwrap_err().kind, ErrorKind::InvalidObjectNumber);
+    // Nothing needs it if all its objects are replaced.
+    for (&number, entry) in file.xref() {
+        if matches!(entry, XrefEntry::Compressed { .. }) {
+            let body = file.get(id(number, 0)).unwrap().unwrap();
+            update.set(id(number, 0), body).unwrap();
+        }
+    }
+    let updated = update.write().unwrap();
+    let updated = PdfFile::parse(&updated).unwrap();
+    assert_eq!(updated.get(expected[0].0).unwrap().as_ref(), Some(&expected[0].1));
+}
+
+#[test]
+fn linearized_with_an_indirect_kids_array() {
+    let mut w = FileWriter::new(Version::PDF_2_0);
+    let (root, tree, page) = (w.reserve(), w.reserve(), w.reserve());
+    let kids = w.add(Object::Array(vec![page.into()]));
+    let typed = |name: &'static str| Dictionary::new().with("Type", Object::name(name));
+    w.set(root, typed("Catalog").with("Pages", tree)).unwrap();
+    w.set(tree, typed("Pages").with("Kids", kids).with("Count", 1)).unwrap();
+    w.set(page, typed("Page").with("Parent", tree)).unwrap();
+    w.set_linearized(true);
+    let bytes = w.write(&TrailerInfo { root, info: None }).unwrap();
+    let file = PdfFile::parse(&bytes).unwrap();
+    assert!(file.is_linearized());
+    assert_eq!(check_file(&file), vec![]);
+}
+
+#[test]
+fn linearized_objects_with_two_uses_are_not_lost() {
+    // A structure element refers to a page directly instead of with OBJR,
+    // and the action on opening is a structure element.
+    for mode in [XrefMode::Table, XrefMode::Stream, XrefMode::ObjectStreams] {
+        let mut w = structured(false);
+        w.set_xref_mode(mode).unwrap();
+        let (root, structure, page) = (id(1, 0), id(3, 0), id(5, 0));
+        let Some(IndirectBody::Object(Object::Dictionary(d))) = w.get_mut(structure) else { panic!() };
+        d.set("K", Object::Array(vec![id(7, 0).into(), page.into()]));
+        let Some(IndirectBody::Object(Object::Dictionary(d))) = w.get_mut(root) else { panic!() };
+        d.set("OpenAction", id(7, 0));
+        w.set_linearized(true);
+        let bytes = w.write(&TrailerInfo { root, info: None }).unwrap();
+        let file = PdfFile::parse(&bytes).unwrap_or_else(|e| panic!("{mode:?}: {e}"));
+        assert_eq!(check_file(&file), vec![], "{mode:?}");
+        let catalog = file.get_dictionary(file.root().unwrap()).unwrap();
+        let tree = file.get_dictionary(catalog.get_reference("Pages").unwrap()).unwrap();
+        for kid in tree.get_array("Kids").unwrap() {
+            assert!(file.get_dictionary(kid.as_reference().unwrap()).unwrap().has_type("Page"), "{mode:?}");
+        }
+        let action = file.get_dictionary(catalog.get_reference("OpenAction").unwrap()).unwrap();
+        assert!(action.contains_key("ActualText"), "{mode:?}");
+    }
 }

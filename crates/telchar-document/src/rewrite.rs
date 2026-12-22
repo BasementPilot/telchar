@@ -27,12 +27,16 @@ impl Objects for Rewrite<'_, '_> {
 impl<'f, 'a> Rewrite<'f, 'a> {
     pub(crate) fn new(file: &'f PdfFile<'a>) -> Self {
         let last = file.xref().keys().next_back().copied().unwrap_or(0);
-        Self { file, changed: BTreeMap::new(), deleted: BTreeSet::new(), next: last + 1 }
+        Self { file, changed: BTreeMap::new(), deleted: BTreeSet::new(), next: last.wrapping_add(1) }
     }
 
     pub(crate) fn add(&mut self, body: impl Into<IndirectBody>) -> ObjectId {
+        // Damaged files can use the greatest number already.
+        while self.file.xref().contains_key(&self.next) {
+            self.next = self.next.wrapping_add(1);
+        }
         let id = ObjectId { number: self.next, generation: 0 };
-        self.next += 1;
+        self.next = self.next.wrapping_add(1);
         self.changed.insert(id, body.into());
         id
     }
@@ -95,6 +99,16 @@ impl<'f, 'a> Rewrite<'f, 'a> {
     /// The objects that can be reached, each with the keys that lead to it.
     /// The shortest way from the first root counts.
     pub(crate) fn reachable(&self, roots: &[(&str, ObjectId)]) -> Result<Vec<(ObjectId, String)>> {
+        self.reachable_by(roots, &longer)
+    }
+
+    /// The same, where `longer` adds a key to those before it. In a long chain
+    /// of objects, all keys need much memory.
+    pub(crate) fn reachable_by(
+        &self,
+        roots: &[(&str, ObjectId)],
+        longer: &dyn Fn(&str, &[u8]) -> String,
+    ) -> Result<Vec<(ObjectId, String)>> {
         let mut seen: BTreeSet<ObjectId> = BTreeSet::new();
         let mut queue: VecDeque<(ObjectId, String)> = VecDeque::new();
         for (name, id) in roots {
@@ -107,10 +121,10 @@ impl<'f, 'a> Rewrite<'f, 'a> {
             let Some(body) = self.get(id)? else { continue };
             let mut found = Vec::new();
             match &body {
-                IndirectBody::Object(object) => named_references(object, &path, &mut found),
+                IndirectBody::Object(object) => named_references(object, &path, longer, &mut found),
                 IndirectBody::Stream(stream) => {
                     for (key, object) in stream.dict.iter() {
-                        named_references(object, &longer(&path, key.as_bytes()), &mut found);
+                        named_references(object, &longer(&path, key.as_bytes()), longer, &mut found);
                     }
                 }
             }
@@ -178,9 +192,20 @@ impl<'f, 'a> Rewrite<'f, 'a> {
     }
 }
 
+/// Longer paths lose their middle. Lists such as the outline can have tens of
+/// thousands of items, each with a path that contains the one before.
+const MAX_PATH: usize = 500;
+
 pub(crate) fn longer(path: &str, key: &[u8]) -> String {
     let key = String::from_utf8_lossy(key);
-    if path.is_empty() { key.into_owned() } else { format!("{path}.{key}") }
+    if path.is_empty() {
+        return key.into_owned();
+    }
+    if path.len() <= MAX_PATH {
+        return format!("{path}.{key}");
+    }
+    let start: String = path.chars().take(MAX_PATH / 8).collect();
+    format!("{start}…{key}")
 }
 
 fn each_reference(object: &Object, visit: &mut dyn FnMut(ObjectId)) {
@@ -192,12 +217,17 @@ fn each_reference(object: &Object, visit: &mut dyn FnMut(ObjectId)) {
     }
 }
 
-fn named_references(object: &Object, path: &str, out: &mut Vec<(ObjectId, String)>) {
+fn named_references(
+    object: &Object,
+    path: &str,
+    longer: &dyn Fn(&str, &[u8]) -> String,
+    out: &mut Vec<(ObjectId, String)>,
+) {
     match object {
         Object::Reference(id) => out.push((*id, path.to_owned())),
-        Object::Array(items) => items.iter().for_each(|o| named_references(o, path, out)),
+        Object::Array(items) => items.iter().for_each(|o| named_references(o, path, longer, out)),
         Object::Dictionary(dict) => {
-            dict.iter().for_each(|(key, o)| named_references(o, &longer(path, key.as_bytes()), out));
+            dict.iter().for_each(|(key, o)| named_references(o, &longer(path, key.as_bytes()), longer, out));
         }
         _ => {}
     }

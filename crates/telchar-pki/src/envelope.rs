@@ -146,7 +146,10 @@ fn parse_padding(algorithm: &Value<'_>) -> Result<EncryptionPadding> {
                     }
                     mask = key::parse_hash(&function.next()?)?;
                 }
-                if !parameters.is_empty() {
+                // The label may be written although it is empty (RFC 4055 4.1).
+                let default = der::sequence(&[&der::oid(oid::P_SPECIFIED), &der::octets(&[])]);
+                let label = parameters.optional(der::context(2))?;
+                if label.is_some_and(|value| value.content != default) || !parameters.is_empty() {
                     return Err(Error::Unsupported("RSA encryption with a label".into()));
                 }
             }
@@ -395,6 +398,19 @@ mod tests {
         }
         assert_eq!(decrypt(&fixture("rsa.p7m"), &mut recipient("to-p256")).unwrap(), None);
         assert!(decrypt(&fixture("openssl-rsa.p7s"), &mut recipient("to-rsa")).is_err());
+    }
+
+    /// The empty label is the default and may be written (RFC 4055 4.1).
+    #[test]
+    fn oaep_with_explicit_empty_label() {
+        let parse = |label: &[u8]| {
+            let source = der::sequence(&[&der::oid(oid::P_SPECIFIED), &der::octets(label)]);
+            let parameters = der::sequence(&[&der::encode(der::context(2), &[&source])]);
+            let algorithm = der::sequence(&[&der::oid(oid::RSA_OAEP), &parameters]);
+            parse_padding(&der::Reader::new(&algorithm).next().unwrap())
+        };
+        assert_eq!(parse(b"").unwrap(), EncryptionPadding::Oaep(Hash::Sha1, Hash::Sha1));
+        assert!(matches!(parse(b"label"), Err(Error::Unsupported(_))));
     }
 
     #[test]

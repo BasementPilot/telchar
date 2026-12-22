@@ -1,7 +1,7 @@
 //! A small XML reader for rich text strings (12.7.4.3), spot colour data
 //! (14.11.5), metadata (14.3.2) and SVG images.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use telchar_syntax::{Error, ErrorKind, Result};
 
 /// Upper bound on the nesting of elements, against malicious files.
@@ -225,7 +225,7 @@ impl<'x> XmlReader<'x> {
         }
         let name = self.name()?;
         let mut attributes: Vec<(String, String)> = Vec::new();
-        let mut keys = Vec::new();
+        let mut keys = BTreeSet::new();
         loop {
             self.rest = self.rest.trim_start();
             if let Some(rest) = self.rest.strip_prefix('>') {
@@ -249,10 +249,9 @@ impl<'x> XmlReader<'x> {
             if value.contains('<') {
                 return Err(bad_xml(format!("the value of {key} contains <")));
             }
-            if keys.contains(&key) {
+            if !keys.insert(key) {
                 return Err(bad_xml(format!("the attribute {key} occurs twice")));
             }
-            keys.push(key);
             // White space becomes a space, unless it is a character reference
             // (XML 1.0, 3.3.3).
             let value = line_ends(value).replace(['\t', '\n'], " ");

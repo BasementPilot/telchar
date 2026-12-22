@@ -4,7 +4,7 @@
 use telchar_file::{
     FileWriter, IncrementalUpdate, PdfFile, TrailerInfo, Version, XrefEntry, check_file, parse_startxref,
 };
-use telchar_syntax::{Dictionary, ErrorKind, Object, ObjectId, PdfString, Stream};
+use telchar_syntax::{Dictionary, ErrorKind, Name, Object, ObjectId, PdfString, Stream};
 
 fn id(n: u32, g: u16) -> ObjectId {
     ObjectId { number: n, generation: g }
@@ -469,4 +469,158 @@ fn keys_of_objects() {
     let (a, b) = (PdfFile::parse(&bytes).unwrap(), PdfFile::parse(&bytes).unwrap());
     assert_eq!(a.object_key(one), a.object_key(one));
     assert_ne!(a.object_key(one), b.object_key(one));
+    // Another generation of the number is another object, which does not exist.
+    assert!(a.object_key(one).is_some());
+    assert!(a.object_key(id(one.number, 17)).is_none() && a.object_key(id(99, 0)).is_none());
+}
+
+#[test]
+fn updates_find_new_numbers_quickly() {
+    let mut w = FileWriter::new(Version::PDF_2_0);
+    let root = w.add(Dictionary::new().with("Type", Object::name("Catalog")));
+    for n in 0..200_000 {
+        w.add(Object::Integer(n));
+    }
+    let bytes = w.write(&TrailerInfo { root, info: None }).unwrap();
+    let file = PdfFile::parse(&bytes).unwrap();
+    let start = std::time::Instant::now();
+    let mut update = IncrementalUpdate::new(&file);
+    let numbers: Vec<u32> = (0..50_000).map(|n| update.add(Object::Integer(n)).number).collect();
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+    assert!(numbers.iter().copied().eq(200_002..250_002));
+}
+
+/// A file with one object and this `Size`.
+fn with_size(size: u64) -> Vec<u8> {
+    let mut out = b"%PDF-1.7\n1 0 obj\n<</Type /Catalog>>\nendobj\n".to_vec();
+    let start = out.len();
+    out.extend_from_slice(
+        format!(
+            "xref\n0 2\n0000000000 65535 f \n0000000009 00000 n \ntrailer\n<</Size {size} /Root 1 0 R>>\nstartxref\n{start}\n%%EOF\n"
+        )
+        .as_bytes(),
+    );
+    out
+}
+
+#[test]
+fn updates_after_the_greatest_number() {
+    let bytes = with_size(u64::from(u32::MAX));
+    let file = PdfFile::parse(&bytes).unwrap();
+    let mut update = IncrementalUpdate::new(&file);
+    let last = update.add(Object::Integer(1));
+    assert_eq!(last.number, u32::MAX);
+    let updated = update.write().unwrap();
+    assert_eq!(PdfFile::parse(&updated).unwrap().get(last).unwrap(), Some(Object::Integer(1).into()));
+    // Another object must not replace the last one.
+    let other = update.add(Object::Integer(2));
+    let updated = update.write().unwrap();
+    let file = PdfFile::parse(&updated).unwrap();
+    for (id, value) in [(last, 1), (other, 2)] {
+        assert_eq!(file.get(id).unwrap(), Some(Object::Integer(value).into()));
+    }
+    assert!(file.root().is_ok_and(|root| root != other));
+}
+
+#[test]
+fn files_in_memory_cannot_be_updated() {
+    let mut w = FileWriter::new(Version::PDF_2_0);
+    let root = w.add(Dictionary::new().with("Type", Object::name("Catalog")));
+    let file = PdfFile::from_writers(&w, w.addition(), root).unwrap();
+    let mut update = IncrementalUpdate::new(&file);
+    update.add(Object::Integer(1));
+    assert_eq!(update.write().unwrap_err().kind, ErrorKind::InvalidDocument);
+}
+
+/// Values that are objects of their own are the same as direct ones, and an
+/// entry with a reference to a missing object is like none (7.3.7, 7.3.10).
+#[test]
+fn small_values_of_their_own() {
+    let mut w = FileWriter::new(Version::PDF_2_0);
+    let catalog = w.add(Dictionary::new().with("Type", Object::name("Catalog")));
+    let number = w.add(Object::Integer(7));
+    let name = w.add(Object::name("Text"));
+    let list = w.add(Object::Array(vec![number.into()]));
+    let missing = Object::Reference(id(99, 0));
+    let dict = Dictionary::new()
+        .with("A", number)
+        .with("B", Object::Array(vec![name.into(), missing.clone(), list.into()]))
+        .with("C", missing)
+        .with("D", Dictionary::new().with("E", number));
+    let object = w.add(dict.clone());
+    let stream = w.add(Stream::new(dict.clone(), Vec::new()));
+    let bytes = w.write(&TrailerInfo { root: catalog, info: None }).unwrap();
+    let file = PdfFile::parse(&bytes).unwrap();
+    let expected = Dictionary::new()
+        .with("A", 7)
+        .with("B", Object::Array(vec![Object::name("Text"), Object::Null, list.into()]))
+        .with("D", Dictionary::new().with("E", 7));
+    assert_eq!(file.get_dictionary(object).unwrap(), expected);
+    let mut found = file.get(stream).unwrap().unwrap().dictionary().unwrap().clone();
+    found.remove(b"Length");
+    assert_eq!(found, expected);
+    let stored = file.get_stored(object).unwrap().unwrap();
+    assert_eq!(stored.dictionary(), Some(&dict));
+}
+
+/// Many references to a long name would need a gigabyte.
+#[test]
+fn long_names_stay_objects() {
+    let mut w = FileWriter::new(Version::PDF_2_0);
+    let catalog = w.add(Dictionary::new().with("Type", Object::name("Catalog")));
+    let short = w.add(Object::Name(Name::new(vec![b'a'; 127]).unwrap()));
+    let long = w.add(Object::Name(Name::new(vec![b'a'; 200_000]).unwrap()));
+    let list = w.add(Object::Array([vec![short.into()], vec![long.into(); 5000]].concat()));
+    let bytes = w.write(&TrailerInfo { root: catalog, info: None }).unwrap();
+    let file = PdfFile::parse(&bytes).unwrap();
+    let list = file.get(list).unwrap().unwrap();
+    let Some(Object::Array(items)) = list.as_object() else { panic!() };
+    assert!(items[0].as_name().is_some() && items[1..].iter().all(|o| *o == Object::Reference(long)));
+}
+
+/// A file with a cross-reference stream and these entries. The objects have
+/// the numbers from 1, the entries those from 10; 3 refers to all of them.
+fn with_entries(second: &[u8], entries: &[[u32; 3]]) -> Vec<u8> {
+    let references: String = (0..entries.len()).map(|i| format!("{} 0 R ", i + 10)).collect();
+    let bodies = [b"<</Type/Catalog>>".to_vec(), second.to_vec(), format!("[{references}]").into_bytes()];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut data = vec![0; 9];
+    let entry = |[kind, a, b]: [u32; 3]| [&[kind as u8][..], &a.to_be_bytes(), &b.to_be_bytes()].concat();
+    for (i, body) in bodies.iter().enumerate() {
+        data.extend(entry([1, out.len() as u32, 0]));
+        out.extend([format!("{} 0 obj\n", i + 1).as_bytes(), body, b"\nendobj\n"].concat());
+    }
+    entries.iter().for_each(|e| data.extend(entry(*e)));
+    let (at, count) = (out.len(), entries.len());
+    let dict =
+        format!("/Type/XRef/W[1 4 4]/Index[0 4 10 {count}]/Size {}/Root 1 0 R/Length {}", count + 11, data.len());
+    out.extend(format!("{} 0 obj\n<<{dict}>>stream\n", count + 10).into_bytes());
+    out.extend(data);
+    out.extend(format!("\nendstream\nendobj\nstartxref\n{at}\n%%EOF\n").into_bytes());
+    out
+}
+
+/// Wrong entries can all point at the same white space.
+#[test]
+fn many_entries_for_the_same_white_space() {
+    let count = 20_000;
+    let space = vec![b' '; 1_000_000];
+    // The second object begins at 42.
+    let object = [&space[..], b"7"].concat();
+    let before = with_entries(&object, &vec![[1, 42, 0]; count]);
+    assert!(before[42..].starts_with(b"2 0 obj"));
+    let within = with_entries(&object, &vec![[1, 60, 0]; count]);
+    // An object stream in which all objects but the last one are empty.
+    let numbers: String = (0..count).map(|i| format!("{} 0 ", i + 10)).collect();
+    let length = numbers.len() + space.len();
+    let dict = format!("<</Type/ObjStm/N {count}/First {}/Length {length}>>stream\n", numbers.len());
+    let stream = [dict.as_bytes(), numbers.as_bytes(), &space, b"\nendstream"].concat();
+    let entries: Vec<[u32; 3]> = (0..count as u32).map(|i| [2, 2, i]).collect();
+    let start = std::time::Instant::now();
+    for bytes in [before, within, with_entries(&stream, &entries)] {
+        let file = PdfFile::parse(&bytes).unwrap();
+        let list = file.get(id(3, 0)).unwrap().unwrap();
+        assert_eq!(list.as_object().unwrap().as_array().unwrap().len(), count);
+    }
+    assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
 }

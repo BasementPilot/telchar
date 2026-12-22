@@ -34,6 +34,9 @@ const CLAUSE: &str = "8.11";
 
 /// Upper bound for the nesting of visibility expressions and of `Order`.
 const MAX_DEPTH: usize = 32;
+/// Upper bound on the values of a usage dictionary, in which references can
+/// lead to the same values again and again.
+const MAX_VALUES: usize = 10_000;
 
 /// A layer added with [`DocumentBuilder::add_layer`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -721,19 +724,22 @@ fn references(doc: &Document<'_>, d: &Dictionary, key: &str) -> Result<Vec<Objec
 }
 
 /// Replaces references to values by the values, for dictionaries that
-/// contain no graphics.
-fn resolved(doc: &Document<'_>, value: &Object, depth: usize) -> Result<Object> {
-    let Some(depth) = depth.checked_sub(1) else {
+/// contain no graphics. `left` is how many values there may be.
+fn resolved(doc: &Document<'_>, value: &Object, depth: usize, left: &mut usize) -> Result<Object> {
+    let (Some(depth), Some(rest)) = (depth.checked_sub(1), left.checked_sub(1)) else {
         return Err(Error::new(ErrorKind::LimitExceeded, "an optional content dictionary is nested too deeply"));
     };
+    *left = rest;
     Ok(match doc.file().resolve(value)? {
         Object::Dictionary(mut d) => {
             for (_, v) in d.iter_mut() {
-                *v = resolved(doc, v, depth)?;
+                *v = resolved(doc, v, depth, left)?;
             }
             Object::Dictionary(d)
         }
-        Object::Array(items) => Object::Array(items.iter().map(|i| resolved(doc, i, depth)).collect::<Result<_>>()?),
+        Object::Array(items) => {
+            Object::Array(items.iter().map(|i| resolved(doc, i, depth, left)).collect::<Result<_>>()?)
+        }
         other => other,
     })
 }
@@ -743,7 +749,7 @@ impl Layers {
         let mut groups = Vec::new();
         for id in references(doc, properties, "OCGs")? {
             let Object::Dictionary(d) = doc.file().resolve(&id.into())? else { continue };
-            let usage = match d.get("Usage").map(|u| resolved(doc, u, MAX_DEPTH)).transpose()? {
+            let usage = match d.get("Usage").map(|u| resolved(doc, u, MAX_DEPTH, &mut { MAX_VALUES })).transpose()? {
                 Some(Object::Dictionary(d)) => d,
                 _ => Dictionary::new(),
             };
@@ -897,7 +903,7 @@ impl Layers {
             return Ok(content.as_reference().and_then(|id| self.effective(id)).unwrap_or(true));
         }
         if let Some(expression) = d.get("VE") {
-            return Ok(self.evaluate(doc, expression, MAX_DEPTH)?.unwrap_or(true));
+            return Ok(self.evaluate(doc, expression, MAX_DEPTH, &mut BTreeMap::new())?.unwrap_or(true));
         }
         let ids = match d.get("OCGs") {
             Some(Object::Reference(id)) => match doc.file().resolve(&(*id).into())? {
@@ -927,7 +933,31 @@ impl Layers {
         used.then(|| self.is_on(id))
     }
 
-    fn evaluate(&self, doc: &Document<'_>, expression: &Object, depth: usize) -> Result<Option<bool>> {
+    /// The value of a visibility expression. `known` has the values of those
+    /// that are objects of their own, as many expressions can name the same.
+    fn evaluate(
+        &self,
+        doc: &Document<'_>,
+        expression: &Object,
+        depth: usize,
+        known: &mut BTreeMap<ObjectId, Option<bool>>,
+    ) -> Result<Option<bool>> {
+        let id = expression.as_reference();
+        if let Some(value) = id.and_then(|id| known.get(&id)) {
+            return Ok(*value);
+        }
+        let value = self.evaluate_anew(doc, expression, depth, known)?;
+        known.extend(id.map(|id| (id, value)));
+        Ok(value)
+    }
+
+    fn evaluate_anew(
+        &self,
+        doc: &Document<'_>,
+        expression: &Object,
+        depth: usize,
+        known: &mut BTreeMap<ObjectId, Option<bool>>,
+    ) -> Result<Option<bool>> {
         let bad = |message: &str| err(format!("visibility expression: {message} (8.11.2.2)"));
         let depth = depth.checked_sub(1).ok_or_else(|| bad("nested too deeply"))?;
         let items = match doc.file().resolve(expression)? {
@@ -940,7 +970,7 @@ impl Layers {
         let operands = items.get(1..).filter(|o| !o.is_empty()).ok_or_else(|| bad("operands are missing"))?;
         let mut values = Vec::with_capacity(operands.len());
         for operand in operands {
-            values.extend(self.evaluate(doc, operand, depth)?);
+            values.extend(self.evaluate(doc, operand, depth, known)?);
         }
         let some = !values.is_empty();
         match operator {
@@ -967,12 +997,13 @@ impl Layers {
         // Whether the content of each open sequence is visible.
         let mut open: Vec<bool> = Vec::new();
         let mut out = Vec::with_capacity(operations.len());
+        let lists = property_lists(doc, resources);
         for operation in operations {
             let visible = open.last().copied().unwrap_or(true);
             match operation.operator_str() {
                 "BMC" => open.push(visible),
                 "BDC" => {
-                    let own = match property_list(doc, resources, operation, "OC")? {
+                    let own = match property_list(&lists, operation, "OC")? {
                         Some(content) => self.is_visible(doc, &content)?,
                         None => true,
                     };
@@ -1156,21 +1187,19 @@ fn recommendations(category: &[u8], groups: &[&LayerInfo], context: &LayerContex
 
 /// The named property list of a `BDC` or `DP` operation with this tag, as
 /// it is in the resource dictionary.
-fn property_list(
-    doc: &Document<'_>,
-    resources: &Dictionary,
-    operation: &Operation,
-    tag: &str,
-) -> Result<Option<Object>> {
+fn property_list(lists: &Result<Object>, operation: &Operation, tag: &str) -> Result<Option<Object>> {
     let [Object::Name(found), Object::Name(name)] = operation.operands.as_slice() else { return Ok(None) };
     if *found != tag {
         return Ok(None);
     }
-    let Some(Object::Dictionary(lists)) = resources.get("Properties").map(|p| doc.file().resolve(p)).transpose()?
-    else {
-        return Ok(None);
-    };
-    Ok(lists.get_bytes(name.as_bytes()).cloned())
+    let lists = lists.as_ref().map_err(Clone::clone)?;
+    Ok(lists.as_dictionary().and_then(|lists| lists.get_bytes(name.as_bytes())).cloned())
+}
+
+/// The named property lists of a resource dictionary, which are read once for
+/// all operations.
+fn property_lists(doc: &Document<'_>, resources: &Dictionary) -> Result<Object> {
+    resources.get("Properties").map_or(Ok(Object::Null), |lists| doc.file().resolve(lists))
 }
 
 impl Document<'_> {
@@ -1250,16 +1279,20 @@ impl Document<'_> {
         let mut mentioned = [on, off, references(self, c, "Locked")?].concat();
         // Iterative, as Order can be nested arbitrarily.
         let mut pending = vec![(Object::Array(array(self, c, "Order")?), 0)];
+        let mut seen = BTreeSet::new();
         while let Some((item, depth)) = pending.pop() {
             match item {
                 Object::Array(items) if depth <= MAX_DEPTH => {
                     pending.extend(items.into_iter().map(|i| (i, depth + 1)));
                 }
+                Object::Reference(id) if !seen.insert(id) => {}
                 Object::Reference(id) => match self.file().resolve(&id.into())? {
                     nested @ Object::Array(_) => pending.push((nested, depth + 1)),
+                    Object::String(_) => {}
                     _ => mentioned.push(id),
                 },
-                Object::String(_) => {}
+                // Null stands for a layer that was deleted, which is harmless.
+                Object::String(_) | Object::Null => {}
                 _ => push(CLAUSE, format!("{what}: Order contains an invalid element (Table 99)")),
             }
         }
@@ -1332,6 +1365,7 @@ impl Document<'_> {
         known: &BTreeSet<ObjectId>,
         push: &mut impl FnMut(&'static str, String),
     ) {
+        let lists = property_lists(self, resources);
         for operation in operations {
             let operator = operation.operator_str();
             if !matches!(operator, "BDC" | "DP") {
@@ -1339,14 +1373,14 @@ impl Document<'_> {
             }
             // Other uses of the tags are not precluded; only named lists
             // that exist are checked.
-            if let Ok(Some(content)) = property_list(self, resources, operation, "OC")
+            if let Ok(Some(content)) = property_list(&lists, operation, "OC")
                 && !known.is_empty()
             {
                 self.check_optional(&format!("{place}: the property list of OC"), &content, known, push);
             }
             let span = match operation.operands.as_slice() {
                 [Object::Name(tag), Object::Dictionary(list)] if *tag == "Span" => Some(list.clone()),
-                _ => property_list(self, resources, operation, "Span")
+                _ => property_list(&lists, operation, "Span")
                     .ok()
                     .flatten()
                     .and_then(|list| self.file().resolve(&list).ok()?.as_dictionary().cloned()),
@@ -1354,7 +1388,7 @@ impl Document<'_> {
             if let Some(span) = span {
                 self.check_language(&format!("{place}: a marked-content sequence"), &span, push);
             }
-            if let Ok(Some(files)) = property_list(self, resources, operation, "AF") {
+            if let Ok(Some(files)) = property_list(&lists, operation, "AF") {
                 if operator == "DP" {
                     push("14.13.5", format!("{place}: AF shall not be used with DP"));
                 }

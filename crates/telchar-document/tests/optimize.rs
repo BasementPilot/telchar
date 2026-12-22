@@ -370,3 +370,28 @@ fn wrong_options_are_errors() {
     assert!(!new.catalog().contains_key("DSS") && !new.catalog().contains_key("Legal"));
     assert!(new.catalog().get("Pages") != Some(&Object::Null));
 }
+
+/// A part of the content that does not exist is a null in the new file, and
+/// the other parts are still there.
+#[test]
+fn missing_parts_of_the_content() {
+    let content = "0 0 9 9 re f ".repeat(200);
+    let bytes = pdf_with(
+        "1.7",
+        &[
+            object("<</Type/Catalog/Pages 2 0 R>>"),
+            object("<</Type/Pages/Kids[3 0 R 5 0 R]/Count 2/MediaBox[0 0 72 72]>>"),
+            object("<</Type/Page/Parent 2 0 R/Resources<<>>/Contents[90 0 R 4 0 R]>>"),
+            stream("", content.clone()),
+            object("<</Type/Page/Parent 2 0 R/Resources<<>>/Contents 91 0 R>>"),
+        ],
+    );
+    let new = Document::open(&bytes).unwrap().optimize(&OptimizeOptions::new()).unwrap();
+    assert!(new.pdf.len() < bytes.len());
+    for bytes in [&bytes, &new.pdf] {
+        let doc = Document::open(bytes).unwrap();
+        let pages = doc.pages().unwrap();
+        assert_eq!(doc.page_content(&pages[0]).unwrap(), content.as_bytes());
+        assert_eq!(doc.page_content(&pages[1]).unwrap(), b"");
+    }
+}

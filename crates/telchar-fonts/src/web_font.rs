@@ -382,7 +382,7 @@ impl Streams<'_> {
         let mut area = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
         for &flag in self.flags.bytes(count)? {
             let (dx, dy) = read_step(flag & 0x7F, &mut self.glyphs)?;
-            (x, y) = (x + dx, y + dy);
+            (x, y) = (x.saturating_add(dx), y.saturating_add(dy));
             area = [area[0].min(x), area[1].min(y), area[2].max(x), area[3].max(y)];
             points.push((flag & 0x80 == 0, dx, dy));
         }
@@ -581,6 +581,25 @@ mod tests {
         assert_eq!(out, [1, 0, 0, 9, 0xFF, 0xFF]);
         for (data, widths) in [(&[0u8, 1, 0][..], 1), (&[4, 1, 0], 1), (&[3, 1, 0], 0), (&[3, 1, 0], 3), (&[3, 1], 1)] {
             assert!(restore_metrics(data, widths, &[5, 5]).is_err());
+        }
+    }
+
+    #[test]
+    fn points_far_away() {
+        // 40000 steps of 65535 to the right.
+        let count = 40_000_usize;
+        let points = [253, (count >> 8) as u8, count as u8];
+        let (flags, glyphs) = (vec![127; count], [255, 255, 0, 0].repeat(count));
+        for has_box in [false, true] {
+            let mut streams = Streams {
+                points: Reader::new(&points),
+                flags: Reader::new(&flags),
+                glyphs: Reader::new(&glyphs),
+                composites: &[],
+                boxes: Reader::new(&[0; 8]),
+                instructions: Reader::new(&[]),
+            };
+            assert!(streams.simple(1, has_box, false, &mut Vec::new()).is_err());
         }
     }
 }

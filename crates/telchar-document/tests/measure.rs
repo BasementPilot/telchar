@@ -442,3 +442,13 @@ fn damaged_viewports() {
     let count = found.iter().filter(|p| p.contains("page 1, Line annotation: a measure shall have")).count();
     assert_eq!(count, 3, "{found:?}");
 }
+
+#[test]
+fn many_decimal_places() {
+    for places in [9, 10, 12] {
+        let mut measure = miles();
+        measure.x[0].fraction = FractionStyle::Decimals(places);
+        let viewport = Viewport::new(Rect::new(10.0, 20.0, 300.0, 400.0)).with_measure(measure);
+        assert_eq!(read(&page_with(std::slice::from_ref(&viewport)).unwrap()), [viewport]);
+    }
+}

@@ -2,9 +2,10 @@
 //! are converted to the Compact Font Format for chosen coordinates.
 
 use crate::cff::{
-    FontPart, Program, Strings, dict_with, find, font_matrix, font_select, index_with, offset, registry, write_entry,
+    FontPart, MAX_FONTS, MAX_SUBROUTINES, Program, Strings, dict_with, find, font_matrix, font_select, index_with,
+    offset, registry, write_entry,
 };
-use crate::charstring::{Subroutines, Variation, resolve};
+use crate::charstring::{Subroutines, Variation, add_to, resolve};
 use crate::reader::{Reader, font_error};
 use crate::variation::Store;
 use telchar_syntax::Result;
@@ -52,7 +53,12 @@ pub(crate) fn convert(
     let mut fonts = Vec::new();
     // The local subroutines and the first set of regions of each Font DICT.
     let mut locals = Vec::new();
-    for range in index_with(data, at, 4)?.0 {
+    let dicts = index_with(data, at, 4)?.0;
+    if dicts.len() > MAX_FONTS {
+        return Err(font_error("CFF2 has more Font DICTs than CFF permits"));
+    }
+    let mut entries = 0;
+    for range in dicts {
         let font = dict_with(&data[range], Some(&[]))?;
         let mut private_dict = Vec::new();
         let (mut subrs, mut set) = (Vec::new(), 0);
@@ -67,6 +73,10 @@ pub(crate) fn convert(
             set = offset(&private, VSINDEX).unwrap_or(0);
             if let Some(at) = offset(&private, SUBRS).filter(|&at| at != 0) {
                 subrs = index_with(data, start.saturating_add(at), 4)?.0;
+                entries += subrs.len();
+                if entries > MAX_SUBROUTINES {
+                    return Err(font_error("the Font DICTs have too many subroutines"));
+                }
             }
         }
         let sid = strings.add(format!("{name}-{}", fonts.len()).as_bytes())?;
@@ -80,7 +90,7 @@ pub(crate) fn convert(
         None => vec![(0, 0)],
     };
 
-    let mut char_strings = Vec::with_capacity(glyphs.len());
+    let (mut char_strings, mut total) = (Vec::with_capacity(glyphs.len()), 0);
     let mut chosen = Vec::with_capacity(glyphs.len());
     for (glyph, range) in (0u16..).zip(glyphs) {
         let after = select.partition_point(|&(first, _)| first <= glyph);
@@ -89,7 +99,7 @@ pub(crate) fn convert(
         let subrs = Subroutines { data, global: &global, local: &local.0 };
         let variation = Variation { scalars: &scalars, index: local.1 };
         let width = f64::from(advances.get(usize::from(glyph)).copied().unwrap_or(0));
-        char_strings.push(resolve(&data[range], &subrs, Some((variation, width)))?.1);
+        add_to(&mut char_strings, &mut total, resolve(&data[range], &subrs, Some((variation, width)))?.1)?;
         chosen.push(font);
     }
 

@@ -714,3 +714,73 @@ fn an_error_leaves_no_half_document() {
     // The other pages are sound.
     assemble(&[(&file, &[0, 2])]);
 }
+
+/// The file after a change in one place.
+fn changed(bytes: &[u8], from: &str, to: &str) -> Vec<u8> {
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    assert_eq!(text.matches(from).count(), 1, "{from}");
+    let text = text.replace(from, to);
+    let bodies = text.split(" 0 obj\n").skip(1);
+    let objects: Vec<String> = bodies.map(|body| body.split("\nendobj").next().unwrap().to_owned()).collect();
+    pdf_with_version("1.7", &objects, "")
+}
+
+#[test]
+fn new_identifiers_differ_from_all_others() {
+    let first = tagged("de");
+    // The data cell precedes its header, and the document has the name that
+    // the header would get.
+    let second = changed(&first, "/K[14 0 R 15 0 R]", "/K[15 0 R 14 0 R]");
+    let second = changed(&second, "/P 8 0 R/Pg 3 0 R/K[1", "/P 8 0 R/ID(h_2)/Pg 3 0 R/K[1");
+    let (new, _) = assemble(&[(&first, &[0, 1]), (&second, &[0, 1])]);
+    let doc = Document::open(&new).unwrap();
+    let root = dictionary(&doc, doc.catalog().get("StructTreeRoot").unwrap());
+    let ids = list(&doc, &dictionary(&doc, root.get("IDTree").unwrap()), "Names");
+    let names: Vec<String> = ids.iter().step_by(2).map(|name| text(Some(name))).collect();
+    assert_eq!(names, ["h", "h_2", "h_3"]);
+    let file = String::from_utf8_lossy(&new);
+    assert!(file.contains("/Headers [(h)]") && file.contains("/Headers [(h_3)]"), "{file}");
+}
+
+#[test]
+fn continued_lists_keep_their_beginning() {
+    let list = |own: &str| {
+        let file = changed(&tagged("de"), "/S/TD/P 13 0 R/A<</O/Table/Headers[(h)]>>", own);
+        changed(&file, "/S/TH/P", "/S/L/P")
+    };
+    let file = list("/S/L/P 13 0 R/A<</O/List/ContinuedList true/ContinuedFrom(h)>>");
+    let mut assembly = DocumentAssembly::new();
+    for _ in 0..2 {
+        assembly.append(&Document::open(&file).unwrap(), &PageSelection::pages([0, 1])).unwrap();
+    }
+    let new = assembly.finish().unwrap().pdf;
+    let file = String::from_utf8_lossy(&new);
+    assert!(file.contains("/ContinuedFrom (h)") && file.contains("/ContinuedFrom (h_2)"), "{file}");
+}
+
+#[test]
+fn roles_of_roles_stay_the_same() {
+    // Absatz has the same role in both documents, but that role has another.
+    let map =
+        |role: &str| changed(&tagged("de"), "/RoleMap<</Absatz/P>>", &format!("/RoleMap<</Absatz/Text/Text/{role}>>"));
+    let (new, _) = assemble(&[(&map("P"), &[0]), (&map("H"), &[0])]);
+    assert_eq!(tree(&new), "Document(Document(Absatz(#0 obj) P(#1)) Document(Absatz_2(#0 obj) P(#1)))");
+    let file = String::from_utf8_lossy(&new);
+    for entry in ["/Absatz /Text", "/Text /P", "/Absatz_2 /Text_2", "/Text_2 /H"] {
+        assert!(file.contains(entry), "{entry}: {file}");
+    }
+}
+
+#[test]
+fn parts_of_articles_keep_their_order_on_the_page() {
+    // The first part of the article is the second in natural reading order.
+    let bead = |n: u32, x: u32| format!("<</Type/Bead/T 6 0 R/N {n} 0 R/V {n} 0 R/P 3 0 R/R[{x} 0 99 1]>>");
+    let objects = ["<</Type/Thread/F 7 0 R>>".to_owned(), bead(8, 1), bead(7, 2)];
+    let objects: Vec<&str> = objects.iter().map(String::as_str).collect();
+    let file = pdf("/Threads[6 0 R]", ["/B[8 0 R 7 0 R]", "", ""], &objects);
+    let (new, _) = assemble(&[(&file, &[0])]);
+    let doc = Document::open(&new).unwrap();
+    let beads = list(&doc, &doc.pages().unwrap()[0].dict, "B");
+    let left = |bead: &Object| list(&doc, &dictionary(&doc, bead), "R")[0].as_integer();
+    assert_eq!(beads.iter().map(left).collect::<Vec<_>>(), [Some(2), Some(1)]);
+}

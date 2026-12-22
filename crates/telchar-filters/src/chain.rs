@@ -1,6 +1,6 @@
 //! Filter pipelines (7.3.8.2 Table 5, 7.4.1 Table 6).
 
-use crate::ascii::{ascii_hex_into, ascii85_into, decode_ascii_hex, decode_ascii85};
+use crate::ascii::{ascii_hex_into, ascii85_into, decode_ascii_hex};
 use crate::ccitt::{CcittParams, decode_ccitt};
 use crate::dct::{decode_jpeg, jpeg_color_transform};
 use crate::deflate::{Level, encode_zlib};
@@ -8,8 +8,8 @@ use crate::inflate::{decode_zlib, zlib_into};
 use crate::jbig2::decode_jbig2;
 use crate::jpx::decode_jpx;
 use crate::lzw::{decode_lzw, lzw_into};
-use crate::predictor::{PredictorParams, decode_predictor};
-use crate::run_length::{decode_run_length, run_length_into};
+use crate::predictor::{PredictorParams, decode_predictor, predictor_into};
+use crate::run_length::run_length_into;
 use telchar_syntax::{Dictionary, Error, ErrorKind, Name, Object, Result, Stream};
 
 /// Resource limits for decoding untrusted data.
@@ -132,8 +132,8 @@ fn decode_start(data: &[u8], spec: &FilterSpec, limits: &DecodeLimits) -> Vec<u8
     // The errors are known.
     let _ = match spec.name.as_bytes() {
         b"ASCIIHexDecode" => ascii_hex_into(data, &mut out),
-        b"ASCII85Decode" => ascii85_into(data, &mut out),
-        b"RunLengthDecode" => run_length_into(data, &mut out),
+        b"ASCII85Decode" => ascii85_into(data, limits.max_output, &mut out),
+        b"RunLengthDecode" => run_length_into(data, limits.max_output, &mut out),
         b"FlateDecode" => zlib_into(data, limits.max_output, &mut out),
         b"LZWDecode" => {
             let early = params.and_then(|d| d.get("EarlyChange")) != Some(&Object::Integer(0));
@@ -144,15 +144,23 @@ fn decode_start(data: &[u8], spec: &FilterSpec, limits: &DecodeLimits) -> Vec<u8
     if !matches!(spec.name.as_bytes(), b"FlateDecode" | b"LZWDecode") {
         return out;
     }
-    PredictorParams::from_dict(params).and_then(|p| decode_predictor(&out, &p)).unwrap_or_default()
+    let mut rows = Vec::new();
+    let _ = PredictorParams::from_dict(params).and_then(|p| predictor_into(&out, &p, &mut rows));
+    rows
 }
 
 fn decode_one(data: &[u8], spec: &FilterSpec, limits: &DecodeLimits) -> Result<Vec<u8>> {
     let params = spec.params.as_ref();
     match spec.name.as_bytes() {
         b"ASCIIHexDecode" => decode_ascii_hex(data),
-        b"ASCII85Decode" => decode_ascii85(data),
-        b"RunLengthDecode" => decode_run_length(data),
+        b"ASCII85Decode" => {
+            let mut out = Vec::new();
+            ascii85_into(data, limits.max_output, &mut out).map(|()| out)
+        }
+        b"RunLengthDecode" => {
+            let mut out = Vec::new();
+            run_length_into(data, limits.max_output, &mut out).map(|()| out)
+        }
         b"FlateDecode" => {
             let p = PredictorParams::from_dict(params)?;
             decode_predictor(&decode_zlib(data, limits.max_output)?, &p)

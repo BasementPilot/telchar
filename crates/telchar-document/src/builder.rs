@@ -113,9 +113,16 @@ impl Resources {
         if let Some((_, n, _)) = self.entries.iter().find(|(k, _, v)| *k == kind && *v == value) {
             return n.clone();
         }
-        let count = self.entries.iter().filter(|(k, _, _)| *k == kind).count();
-        let name = Name::new(format!("{}{}", kind.prefix(), count + 1).into_bytes())
-            .unwrap_or_else(|_| Name::from_static("R"));
+        let mut number = self.entries.iter().filter(|(k, _, _)| *k == kind).count() + 1;
+        // The name can be one that was given explicitly.
+        let name = loop {
+            let name =
+                Name::new(format!("{}{number}", kind.prefix()).into_bytes()).unwrap_or_else(|_| Name::from_static("R"));
+            if !self.entries.iter().any(|(k, n, _)| *k == kind && *n == name) {
+                break name;
+            }
+            number += 1;
+        };
         self.entries.push((kind, name.clone(), value));
         name
     }
@@ -385,6 +392,7 @@ impl PageBuilder {
         crate::annotation_writer::check_reply(&annotation, target)?;
         let id = doc.reserve();
         let built = doc.build_annotation(&annotation, id)?;
+        doc.annotations.push(id);
         self.links.push((PageAnnotation::Ready(id, built.dict), false));
         if let Some((window, dict)) = built.popup {
             self.links.push((PageAnnotation::Ready(window, dict), false));
@@ -579,7 +587,7 @@ impl PageBuilder {
         drawn
     }
 
-    /// Sets an additional page dictionary entry (for example `Annots`).
+    /// Sets an additional page dictionary entry (for example `UserUnit`).
     /// Structural entries are managed by the builder and rejected.
     pub fn set_entry(&mut self, key: &'static str, value: impl Into<Object>) -> Result<()> {
         if matches!(
@@ -664,6 +672,11 @@ struct FinishedPage {
     view: PageView,
 }
 
+/// A name as links and actions write it (12.3.2.4).
+fn name_key(name: &str) -> Vec<u8> {
+    telchar_syntax::encode_text_string(name).as_bytes().to_vec()
+}
+
 /// What a name in the `Dests` name tree stands for.
 enum NamedDestination {
     Page(Destination),
@@ -681,6 +694,8 @@ pub struct DocumentBuilder {
     info: Option<ObjectId>,
     /// The metadata with their stream, as the application stated them.
     pub(crate) metadata: Option<(ObjectId, crate::metadata::Metadata)>,
+    /// The information dictionary that belongs to the metadata.
+    metadata_info: Option<ObjectId>,
     no_producer: bool,
     /// Whether the file has to follow the rules of PDF/X-4.
     pub(crate) pdfx: bool,
@@ -706,6 +721,8 @@ pub struct DocumentBuilder {
     /// Transparency groups among the form XObjects, for soft masks.
     pub(crate) form_groups: std::collections::BTreeMap<ObjectId, TransparencyGroup>,
     pub(crate) form: FormState,
+    /// The annotations of all pages, also of those that are not added yet.
+    annotations: Vec<ObjectId>,
     pub(crate) files: Files,
     pub(crate) layers: LayerSet,
     pub(crate) view: DocumentView,
@@ -752,6 +769,7 @@ impl DocumentBuilder {
             pdfua: None,
             invoice: None,
             metadata: None,
+            metadata_info: None,
             compress: true,
             kerning: true,
             fonts: Vec::new(),
@@ -766,6 +784,7 @@ impl DocumentBuilder {
             output_intents: Vec::new(),
             form_groups: std::collections::BTreeMap::new(),
             form: FormState::default(),
+            annotations: Vec::new(),
             files: Files::default(),
             layers: LayerSet::default(),
             view: DocumentView::default(),
@@ -1497,10 +1516,12 @@ impl DocumentBuilder {
             }
             None => self.writer.add(stream),
         };
-        self.metadata = Some((id, stated.clone()));
+        let before = self.metadata.replace((id, stated.clone())).and_then(|(_, before)| before.lang());
         self.catalog.set("Metadata", id);
         if let Some(lang) = metadata.lang() {
             self.catalog.set("Lang", lang);
+        } else if before.is_some() && self.catalog.get("Lang") == before.as_ref() {
+            self.catalog.remove(b"Lang");
         }
         let mut info = metadata.info_dictionary();
         if let Some(trapped) = metadata.trapped
@@ -1508,8 +1529,14 @@ impl DocumentBuilder {
         {
             info.get_or_insert_default().set("Trapped", Object::name(trapped.name()));
         }
-        if let Some(info) = info.filter(|_| self.pdfa.is_none_or(|level| level.is_old())) {
+        let info = info.filter(|_| self.pdfa.is_none_or(|level| level.is_old()));
+        if let Some(old) = self.metadata_info.take() {
+            self.writer.set(old, Object::Null)?;
+            self.info = self.info.filter(|id| *id != old);
+        }
+        if let Some(info) = info {
             self.set_info(info);
+            self.metadata_info = self.info;
         }
         Ok(())
     }
@@ -1640,11 +1667,17 @@ impl DocumentBuilder {
         // Templates are written like the pages up to their annotations.
         self.pages.append(&mut self.templates);
         let all_ids = [page_ids.as_slice(), &template_ids].concat();
-        let annotations = self.pages.iter().flat_map(|p| &p.links).filter_map(|(annotation, _)| match annotation {
-            PageAnnotation::Ready(id, _) => Some(*id),
-            _ => None,
-        });
-        let annotations = annotations.collect();
+        let mut annotations = std::collections::BTreeSet::new();
+        for (annotation, _) in self.pages.iter().flat_map(|p| &p.links) {
+            if let PageAnnotation::Ready(id, _) = annotation
+                && !annotations.insert(*id)
+            {
+                return Err(err("a copy of a page has the same annotations, which can only be on one page (12.5.2)"));
+            }
+        }
+        if self.annotations.iter().any(|id| !annotations.contains(id)) {
+            return Err(err("a page with an annotation was not added to the document"));
+        }
         let known = self.known(annotations, self.form.names());
         let targets = Targets { pages: &page_ids, structure: &resolved, known: &known };
         self.number_fields();
@@ -1689,6 +1722,8 @@ impl DocumentBuilder {
         self.write_navigation(targets, &template_ids, &mut catalog)?;
         self.write_view(targets, &mut catalog)?;
         for key in [
+            "Outlines",
+            "PageLabels",
             "PageMode",
             "PageLayout",
             "ViewerPreferences",
@@ -2198,13 +2233,13 @@ impl DocumentBuilder {
 
     /// Defines a named destination (12.3.2.4) in the `Dests` name tree.
     pub fn add_named_destination(&mut self, name: &str, destination: Destination) {
-        self.named_destinations.insert(name.as_bytes().to_vec(), NamedDestination::Page(destination));
+        self.named_destinations.insert(name_key(name), NamedDestination::Page(destination));
     }
 
     /// Defines a named destination that leads to a structure element
     /// (12.3.2.3, 12.3.2.4).
     pub fn add_named_element(&mut self, name: &str, element: ElementId, view: View) {
-        self.named_destinations.insert(name.as_bytes().to_vec(), NamedDestination::Element(element, view));
+        self.named_destinations.insert(name_key(name), NamedDestination::Element(element, view));
     }
 
     /// Starts a page labelling range at page index `first_page` (12.4.2).

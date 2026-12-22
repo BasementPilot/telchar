@@ -12,7 +12,7 @@ use crate::fields::form;
 use crate::form_reader::rich_text;
 use crate::geometry::Rect;
 use crate::navigation::Targets;
-use crate::reader::{Document, PageInfo};
+use crate::reader::{Document, PageInfo, existing};
 use crate::rich_text::RichText;
 use crate::signature::AllowedChanges;
 use crate::structure::{Resolved, err};
@@ -140,9 +140,9 @@ pub(crate) fn update_annotations(
     list.splice(end..end, of(false));
     list.extend(of(true));
     let mut dict = page.dict.clone();
-    match page.dict.get("Annots") {
-        Some(Object::Reference(id)) => update.set(*id, Object::Array(list))?,
-        _ => dict.set("Annots", Object::Array(list)),
+    match existing(file, page.dict.get("Annots")) {
+        Some(id) => update.set(id, Object::Array(list))?,
+        None => dict.set("Annots", Object::Array(list)),
     }
     for (key, value) in entries.iter() {
         dict.insert(key.clone(), value.clone());
@@ -497,18 +497,22 @@ impl Annotator<'_, '_> {
         if on_page.is_empty() {
             return Err(err(format!("{} is not an annotation of the document", annotation.object)));
         }
-        let mut removed = BTreeSet::from([annotation.object]);
-        loop {
-            let before = removed.len();
-            for &id in &on_page {
-                let dict = file.get_dictionary(id)?;
-                let depends = |key| dict.get_reference(key).is_some_and(|other| removed.contains(&other));
-                if depends("IRT") || depends("Parent") && dict.get_name("Subtype").is_some_and(|s| *s == "Popup") {
-                    removed.insert(id);
-                }
+        // Replies and windows go together with their annotation.
+        let mut followers: BTreeMap<ObjectId, Vec<ObjectId>> = BTreeMap::new();
+        for &id in &on_page {
+            // Some files list annotations that do not exist.
+            let Object::Dictionary(dict) = file.resolve(&id.into())? else { continue };
+            let is_window = dict.get_name("Subtype").is_some_and(|s| *s == "Popup");
+            let parent = dict.get_reference("Parent").filter(|_| is_window);
+            for other in [dict.get_reference("IRT"), parent].into_iter().flatten() {
+                followers.entry(other).or_default().push(id);
             }
-            if removed.len() == before {
-                break;
+        }
+        let mut removed = BTreeSet::new();
+        let mut next = vec![annotation.object];
+        while let Some(id) = next.pop() {
+            if removed.insert(id) {
+                next.extend(followers.remove(&id).unwrap_or_default());
             }
         }
         for &id in &removed {
@@ -517,7 +521,7 @@ impl Annotator<'_, '_> {
                 return Err(err("widget annotations belong to form fields and cannot be removed (12.5.6.19)"));
             }
             if dict.contains_key("StructParent") {
-                self.structure_to_change()?;
+                self.structure_of_removed()?;
             }
         }
         if self.existing.iter().any(|(_, object)| removed.contains(object)) {
@@ -594,9 +598,9 @@ impl Annotator<'_, '_> {
             if !form.contains_key("Fields") {
                 form.set("Fields", Object::Array(Vec::new()));
             }
-            match catalog.get("AcroForm") {
-                Some(Object::Reference(id)) => update.set(*id, form)?,
-                _ => {
+            match existing(file, catalog.get("AcroForm")) {
+                Some(id) => update.set(id, form)?,
+                None => {
                     catalog.set("AcroForm", form);
                     update.set(self.document.catalog_id(), catalog)?;
                 }

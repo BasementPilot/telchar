@@ -68,6 +68,10 @@ impl Shape {
         let mut r = Reader::new(data);
         let contours = r.i16()?;
         r.skip(8)?;
+        // No other data have to follow then.
+        if contours == 0 {
+            return Self::parse(&[]);
+        }
         if contours < 0 { Self::parse_composite(r) } else { Self::parse_simple(r, contours as usize) }
     }
 
@@ -417,5 +421,12 @@ mod tests {
         };
         assert!(composite(ARE_OFFSETS, 32767.0).is_ok() && composite(0, 65535.0).is_ok());
         assert!(composite(ARE_OFFSETS, 32768.0).is_err() && composite(0, -1.0).is_err());
+    }
+
+    #[test]
+    fn glyphs_without_contours() {
+        // Nothing has to follow the bounding box.
+        assert_eq!(outline(0, &|_| Ok(&[0; 10])).unwrap(), Outline::default());
+        assert_eq!(outline(0, &|_| Ok(&[0; 12])).unwrap(), Outline::default());
     }
 }

@@ -5,10 +5,11 @@ use crate::pdfa::{MAX_NESTING, PdfaLevel, is_media_type, permits_action, permits
 use crate::pdfa_content::{BLEND_MODES, INTENTS, is_one_of};
 use crate::pdfa_convert::{Changes, dictionary_of};
 use crate::reader::PageInfo;
-use crate::rewrite::{Rewrite, longer};
-use std::collections::BTreeSet;
+use crate::rewrite::Rewrite;
+use std::collections::{BTreeMap, BTreeSet};
+use telchar_file::Version;
 use telchar_filters::{DecodeLimits, Level, encode_zlib, is_image_filter};
-use telchar_syntax::{Dictionary, IndirectBody, Name, Object, ObjectId, Result, Stream, encode_text_string};
+use telchar_syntax::{Dictionary, Error, IndirectBody, Name, Object, ObjectId, Result, Stream, encode_text_string};
 
 /// The flags of annotations (Table 167).
 const HIDDEN: i64 = 1 << 1;
@@ -38,6 +39,13 @@ struct Files {
     associated: BTreeSet<ObjectId>,
 }
 
+/// The last two keys of a path with one more key. The rules do not depend on
+/// the others. Names of resources can contain a full stop.
+fn last_keys(path: &str, key: &[u8]) -> String {
+    let key = String::from_utf8_lossy(key).replace('.', "_");
+    format!("{}.{key}", path.rsplit('.').next().unwrap_or_default())
+}
+
 /// The last names of a path, from the end.
 fn is_entry_of(path: &str, category: &str) -> bool {
     path.rsplit('.').nth(1) == Some(category)
@@ -61,6 +69,9 @@ impl Repair<'_, '_, '_> {
         if catalog.remove(b"Requirements").is_some() {
             self.changes.lost("the requirements for viewers were removed");
         }
+        if self.is_old() {
+            self.extensions(catalog)?;
+        }
         let mut names = self.objects.dictionary(catalog, "Names")?;
         let count = names.len();
         if names.remove(b"AlternatePresentations").is_some() {
@@ -79,6 +90,43 @@ impl Repair<'_, '_, '_> {
         self.events(catalog, true)?;
         self.form(catalog)?;
         self.layers(catalog)
+    }
+
+    /// Files of PDF 1.7 cannot have extensions of PDF 2.0 (7.12.4).
+    fn extensions(&mut self, catalog: &mut Dictionary) -> Result<()> {
+        let all = self.objects.dictionary(catalog, "Extensions")?;
+        let mut kept = Dictionary::new();
+        for (prefix, value) in all.iter() {
+            let is_new = |o: &Object| {
+                let entry = self.objects.resolve(o)?;
+                let base = entry.as_dictionary().and_then(|d| d.get_name("BaseVersion"));
+                let version = base.and_then(|name| Version::parse(name.as_bytes()).ok());
+                Ok::<bool, Error>(version.is_some_and(|version| version >= Version::PDF_2_0))
+            };
+            let mut entries = match self.objects.resolve(value)? {
+                Object::Array(entries) => entries,
+                _ => vec![value.clone()],
+            };
+            let count = entries.len();
+            for i in (0..count).rev() {
+                if is_new(&entries[i])? {
+                    entries.remove(i);
+                }
+            }
+            match entries.len() {
+                same if same == count => kept.insert(prefix.clone(), value.clone()),
+                0 => {}
+                _ => kept.insert(prefix.clone(), Object::Array(entries)),
+            }
+        }
+        if kept != all {
+            self.changes.lost("the names of extensions of PDF 2.0 were removed");
+            catalog.remove(b"Extensions");
+            if kept.iter().any(|(prefix, _)| *prefix != "Type") {
+                catalog.set("Extensions", kept);
+            }
+        }
+        Ok(())
     }
 
     fn form(&mut self, catalog: &mut Dictionary) -> Result<()> {
@@ -108,7 +156,7 @@ impl Repair<'_, '_, '_> {
             Object::Array(list) => list.iter().filter_map(Object::as_reference).collect(),
             _ => Vec::new(),
         };
-        let mut names = BTreeSet::new();
+        let mut names = BTreeMap::new();
         let mut standard = self.objects.dictionary(&properties, "D")?;
         self.configuration(&mut standard, &groups, &mut names)?;
         self.store(&mut properties, "D", standard);
@@ -129,7 +177,7 @@ impl Repair<'_, '_, '_> {
         &mut self,
         dict: &mut Dictionary,
         groups: &[ObjectId],
-        names: &mut BTreeSet<String>,
+        names: &mut BTreeMap<String, u32>,
     ) -> Result<()> {
         let stated = match self.objects.entry(dict, "Name")? {
             Object::String(s) => telchar_syntax::read_text_string(s.as_bytes()),
@@ -137,11 +185,13 @@ impl Repair<'_, '_, '_> {
         };
         let base = if stated.is_empty() { "Layers".to_owned() } else { stated.clone() };
         let mut name = base.clone();
-        let mut number = 2;
-        while !names.insert(name.clone()) {
+        while names.contains_key(&name) {
+            // Many configurations can have the same name.
+            let number = names.entry(base.clone()).or_insert(2);
             name = format!("{base} {number}");
-            number += 1;
+            *number += 1;
         }
+        names.insert(name.clone(), 2);
         if name != stated {
             dict.set("Name", encode_text_string(&name));
             self.changes.fixed("a configuration of layers got a name");
@@ -165,7 +215,10 @@ impl Repair<'_, '_, '_> {
     fn listed(&self, order: &[Object], depth: usize, out: &mut BTreeSet<ObjectId>) -> Result<()> {
         let Some(depth) = depth.checked_sub(1) else { return Ok(()) };
         for item in order {
-            out.extend(item.as_reference());
+            // Each list once, however often others name it.
+            if item.as_reference().is_some_and(|id| !out.insert(id)) {
+                continue;
+            }
             if let Object::Array(nested) = self.objects.resolve(item)? {
                 self.listed(&nested, depth, out)?;
             }
@@ -265,7 +318,7 @@ impl Repair<'_, '_, '_> {
             if !dict.contains_key("Resources") {
                 dict.set("Resources", page.resources.clone());
             }
-            self.form_resources(&page.resources, &page.resources, MAX_NESTING)?;
+            self.form_resources(&page.resources)?;
             if dict.remove(b"PresSteps").is_some() {
                 self.changes.lost("the steps of a presentation were removed");
             }
@@ -298,17 +351,19 @@ impl Repair<'_, '_, '_> {
 
     /// Form XObjects without resources use those of the page (Table 93),
     /// which PDF/A does not permit.
-    fn form_resources(&mut self, resources: &Dictionary, page: &Dictionary, depth: usize) -> Result<()> {
-        let Some(depth) = depth.checked_sub(1) else { return Ok(()) };
-        for (_, object) in self.objects.dictionary(resources, "XObject")?.iter() {
+    fn form_resources(&mut self, page: &Dictionary) -> Result<()> {
+        // One object for all of them, as there can be many.
+        let mut shared = None;
+        // Such a form paints forms of the page as well, which are in the same list.
+        for (_, object) in self.objects.dictionary(page, "XObject")?.iter() {
             let Some((id, mut stream)) = self.objects.stream(object)? else { continue };
             if !stream.dict.get_name("Subtype").is_some_and(|s| *s == "Form") || stream.dict.contains_key("Resources") {
                 continue;
             }
-            stream.dict.set("Resources", page.clone());
+            let shared = *shared.get_or_insert_with(|| self.objects.add(page.clone()));
+            stream.dict.set("Resources", shared);
             self.objects.set(id, stream);
             self.changes.fixed("a part of a page got resources of its own");
-            self.form_resources(page, page, depth)?;
         }
         Ok(())
     }
@@ -458,7 +513,7 @@ impl Repair<'_, '_, '_> {
     /// Repairs all other objects.
     pub(crate) fn everything(&mut self, root: ObjectId) -> Result<()> {
         let mut files = Files::default();
-        for (id, path) in self.objects.reachable(&[("", root)])? {
+        for (id, path) in self.objects.reachable_by(&[("", root)], &last_keys)? {
             match self.objects.get(id)? {
                 Some(IndirectBody::Object(mut object)) => {
                     let old = object.clone();
@@ -535,7 +590,7 @@ impl Repair<'_, '_, '_> {
                 continue;
             };
             let mut value = old.clone();
-            self.object(&mut value, &longer(path, key.as_bytes()), None, files, depth)?;
+            self.object(&mut value, &last_keys(path, key.as_bytes()), None, files, depth)?;
             dict.insert(key, value);
         }
         Ok(())
@@ -696,6 +751,40 @@ impl Repair<'_, '_, '_> {
         if kind.is_some_and(|n| n == "CIDFontType2") && is_embedded && !dict.contains_key("CIDToGIDMap") {
             dict.set("CIDToGIDMap", Object::name("Identity"));
             self.changes.fixed("a font states now how its glyphs are numbered");
+        }
+        if dict.get_name("Subtype").is_some_and(|n| *n == "Type3") {
+            self.missing_procedures(dict)?;
+        }
+        Ok(())
+    }
+
+    /// A glyph of a Type 3 font without a procedure shows nothing (9.6.4), as
+    /// one whose procedure is empty.
+    fn missing_procedures(&mut self, dict: &mut Dictionary) -> Result<()> {
+        let mut procedures = self.objects.dictionary(dict, "CharProcs")?;
+        let encoding = self.objects.dictionary(dict, "Encoding")?;
+        let widths = self.objects.numbers(dict, "Widths")?.unwrap_or_default();
+        let first = dict.get_integer("FirstChar").unwrap_or(0);
+        let (mut code, mut added) = (0i64, false);
+        for item in self.objects.entry(&encoding, "Differences")?.as_array().unwrap_or_default() {
+            match item {
+                Object::Integer(number) => code = *number,
+                Object::Name(name) => {
+                    let index = code.checked_sub(first).and_then(|i| usize::try_from(i).ok());
+                    code = code.saturating_add(1);
+                    let Some(width) = index.and_then(|i| widths.get(i)) else { continue };
+                    if *name != ".notdef" && procedures.get_bytes(name.as_bytes()).is_none() {
+                        let empty = Stream::new(Dictionary::new(), format!("{width} 0 d0").into_bytes());
+                        procedures.insert(name.clone(), self.objects.add(empty));
+                        added = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if added {
+            dict.set("CharProcs", procedures);
+            self.changes.fixed("glyphs of a font that show nothing have a procedure now");
         }
         Ok(())
     }

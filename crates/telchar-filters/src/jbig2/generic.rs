@@ -78,6 +78,10 @@ pub(super) fn decode_generic(
 ) -> Result<Bitmap> {
     check_places(&params.adaptive)?;
     let mut out = budget.bitmap(width, height)?;
+    // There can be billions of empty rows.
+    if out.data.is_empty() {
+        return Ok(out);
+    }
     let template = &TEMPLATES[params.template & 3];
     let usual: &[Place] = if params.extended { &EXTENDED } else { template.adaptive };
     // The bit of every adaptive pixel that is elsewhere.
@@ -220,6 +224,9 @@ pub(super) fn decode_refinement(
     let typical = if params.small { 0b00_0000_1000 } else { 0b0000_0001_0000 };
 
     let mut out = budget.bitmap(width, height)?;
+    if out.data.is_empty() {
+        return Ok(out);
+    }
     let mut predicted = false;
     for y in 0..height as i64 {
         if mq.is_over() {

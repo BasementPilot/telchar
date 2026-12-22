@@ -245,9 +245,7 @@ impl XmpProperty {
 
 /// A name without a colon (XML 1.0 and Namespaces in XML).
 fn is_xml_name(name: &str) -> bool {
-    let start = |c: char| c.is_alphabetic() || c == '_';
-    name.chars().next().is_some_and(start)
-        && name.chars().all(|c| start(c) || c.is_numeric() || matches!(c, '-' | '.' | '\u{B7}' | '\u{300}'..='\u{36F}'))
+    !name.contains(':') && crate::part::is_xml_name(name)
 }
 
 /// Metadata of a document or of an object in it.

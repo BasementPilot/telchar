@@ -115,11 +115,17 @@ impl Store {
         let mut best: Option<Validation> = None;
         let mut budget = MAX_SIGNATURES;
         self.search(&mut vec![certificate], purpose, time, &mut budget, &mut best);
-        best.unwrap_or_else(|| Validation {
+        let best = best.unwrap_or_else(|| Validation {
             chain: vec![certificate.clone()],
             problems: vec![Problem::Untrusted],
             unknown_revocation: Vec::new(),
-        })
+        });
+        if !best.problems.contains(&Problem::Untrusted) {
+            return best;
+        }
+        // The search did not look at the revocation data.
+        let chain: Vec<&Certificate> = best.chain.iter().collect();
+        self.check(&chain, purpose, time, false, true)
     }
 
     /// The certificates from `certificate` to a self-issued one, as far as
@@ -156,7 +162,8 @@ impl Store {
             let anchored = |v: &Validation| !v.problems.contains(&Problem::Untrusted);
             (anchored(new), old.problems.len(), new.chain.len()) > (anchored(old), new.problems.len(), old.chain.len())
         };
-        let result = self.check(chain, purpose, time, trusted);
+        // Files can have certificates that form many chains, and many lists.
+        let result = self.check(chain, purpose, time, trusted, trusted);
         if best.as_ref().is_none_or(|old| better(&result, old)) {
             *best = Some(result);
         }
@@ -180,7 +187,14 @@ impl Store {
         }
     }
 
-    fn check(&self, chain: &[&Certificate], purpose: Purpose, time: Time, trusted: bool) -> Validation {
+    fn check(
+        &self,
+        chain: &[&Certificate],
+        purpose: Purpose,
+        time: Time,
+        trusted: bool,
+        revocation: bool,
+    ) -> Validation {
         let mut problems = Vec::new();
         let mut unknown_revocation = Vec::new();
         if !trusted {
@@ -233,7 +247,7 @@ impl Store {
                     }
                 }
             }
-            if purpose == Purpose::RevocationLists {
+            if purpose == Purpose::RevocationLists || !revocation {
                 continue;
             }
             // The status of a trust anchor is the user's decision.
@@ -254,14 +268,26 @@ impl Store {
         Validation { chain: chain.iter().map(|&c| c.clone()).collect(), problems, unknown_revocation }
     }
 
-    /// The certificate whose key signed a list for certificates of `issuer`:
-    /// the issuer itself, or somebody else with a trusted chain.
-    fn signer<'a>(&'a self, list: &RevocationList, issuer: &'a Certificate) -> Option<&'a Certificate> {
-        if list.is_signed_by(issuer) {
-            return Some(issuer);
+    /// The certificates that trusted ones issued, directly or through other
+    /// authorities. Whether their chains are valid is not checked: this only
+    /// limits the work for certificates that anybody can make.
+    fn anchored(&self) -> Vec<&Certificate> {
+        let mut out: Vec<&Certificate> = self.trusted.iter().collect();
+        let mut rest: Vec<&Certificate> = self.certificates.iter().filter(|c| !self.trusted.contains(c)).collect();
+        let mut next = 0;
+        while let Some(&issuer) = out.get(next) {
+            next += 1;
+            if issuer.is_authority() {
+                rest.retain(|c| {
+                    let issued = c.may_be_issued_by(issuer) && c.is_signed_by(issuer);
+                    if issued {
+                        out.push(c);
+                    }
+                    !issued
+                });
+            }
         }
-        let trusted = |c: &Certificate| self.validate(c, Purpose::RevocationLists, list.period().0).is_trusted();
-        self.candidates().find(|&c| c != issuer && list.is_signed_by(c) && trusted(c))
+        out
     }
 
     /// The validly signed revocation lists that say something about
@@ -274,7 +300,17 @@ impl Store {
         issuer: &'a Certificate,
     ) -> Vec<(&'a RevocationList, &'a Certificate)> {
         let covering = self.lists.iter().filter(|list| list.covers(certificate) != 0);
-        covering.filter_map(|list| Some((list, self.signer(list, issuer)?))).collect()
+        // The issuer itself, or somebody else with a trusted chain.
+        let mut others = None;
+        let mut signer = |list: &'a RevocationList| {
+            if list.is_signed_by(issuer) {
+                return Some(issuer);
+            }
+            let trusted = |c: &Certificate| self.validate(c, Purpose::RevocationLists, list.period().0).is_trusted();
+            let others = others.get_or_insert_with(|| self.anchored());
+            others.iter().copied().find(|&c| c != issuer && list.is_signed_by(c) && trusted(c))
+        };
+        covering.filter_map(|list| Some((list, signer(list)?))).collect()
     }
 
     /// The status of `certificate` at `time` according to all data that was
@@ -313,8 +349,12 @@ impl Store {
             {
                 // A certificate may be released from hold.
                 let released = *reason == Some(HOLD)
-                    && found.iter().any(|(other, ..)| {
-                        other.status == Status::Good && other.this_update > *this_update && other.this_update <= time
+                    && found.iter().any(|(other, reasons, _)| {
+                        // Bit 6 of ReasonFlags.
+                        reasons & 0x8000 >> HOLD != 0
+                            && other.status == Status::Good
+                            && other.this_update > *this_update
+                            && other.this_update <= time
                     });
                 if released {
                     continue;
@@ -439,6 +479,65 @@ mod tests {
         assert_eq!(status(&store, "parted", date(2026, 9)), None);
         store.lists = lists(&["compromise", "other-reasons"]);
         assert_eq!(status(&store, "parted", date(2026, 9)), Some(Status::Good));
+    }
+
+    #[test]
+    fn release_from_hold() {
+        use crate::revocation::tests::list;
+        let hold = list(date(2026, 1), None, Some(HOLD));
+        let status = |lists: &[RevocationList]| {
+            let store = Store { lists: lists.to_vec(), ..store() };
+            store.status(&certificate("p256"), &certificate("ca"), date(2026, 3))
+        };
+        assert!(matches!(status(std::slice::from_ref(&hold)), Some(Status::Revoked(..))));
+        assert_eq!(status(&[hold.clone(), list(date(2026, 2), None, None)]), Some(Status::Good));
+        // A list for compromised keys says nothing about it.
+        let other = list(date(2026, 2), Some(0x40), None);
+        assert!(matches!(status(&[hold, other]), Some(Status::Revoked(..))));
+    }
+
+    /// Anybody can make many authorities with the same name, and lists that
+    /// none of them signed.
+    #[test]
+    fn many_certificates_and_lists() {
+        use crate::{PrivateKey, der};
+        let key = PrivateKey::from_pem(&String::from_utf8(fixture("p256.key")).unwrap()).unwrap();
+        let algorithm = key.public_key().unwrap().default_algorithm();
+        let mut random = telchar_crypto::Random::from_seed(b"many");
+        let mut sign = |fields: &[&[u8]], broken: bool| {
+            let fields = der::sequence(fields);
+            let mut signature = key.sign(algorithm, &fields, &mut random).unwrap();
+            if broken {
+                // The end of the number `s`.
+                *signature.last_mut().unwrap() ^= 1;
+            }
+            der::sequence(&[&fields, &algorithm.encode(), &der::encode(der::BIT_STRING, &[&[0], &signature])])
+        };
+        let common = der::sequence(&[&der::oid("2.5.4.3"), &der::encode(0x0c, &[b"X"])]);
+        let name = der::sequence(&[&der::encode(der::SET, &[&common])]);
+        let time = |year: &str| der::encode(der::GENERALIZED_TIME, &[format!("{year}0101000000Z").as_bytes()]);
+        let period = der::sequence(&[&time("2020"), &time("2090")]);
+        let authority = der::sequence(&[&der::encode(0x01, &[&[0xff]])]);
+        let authority = der::sequence(&[&der::oid("2.5.29.19"), &der::octets(&authority)]);
+        let extensions = der::encode(der::context(3), &[&der::sequence(&[&authority])]);
+        let version = der::encode(der::context(0), &[&der::small(2)]);
+        let info = certificate("p256").public_key_info().to_vec();
+        let mut store = store();
+        for number in 1..=12 {
+            let serial = der::small(number);
+            let fields: [&[u8]; 8] =
+                [&version, &serial, &algorithm.encode(), &name, &period, &name, &info, &extensions];
+            store.certificates.push(Certificate::from_der(&sign(&fields, false)).unwrap());
+            let fields: [&[u8]; 5] = [&der::small(1), &algorithm.encode(), &name, &time("2021"), &time("2090")];
+            store.lists.push(RevocationList::from_der(&sign(&fields, true)).unwrap());
+        }
+        let checked = store.certificates.last().unwrap();
+        let start = std::time::Instant::now();
+        let result = store.validate(checked, Purpose::Signing, date(2026, 6));
+        assert_eq!(result.problems, [Problem::Untrusted]);
+        assert!(result.chain.len() > 1 && result.unknown_revocation.len() == result.chain.len());
+        // Six of each took minutes.
+        assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
     }
 
     #[test]

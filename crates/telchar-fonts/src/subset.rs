@@ -20,13 +20,13 @@ const KEPT_TABLES: [&[u8; 4]; 9] = [b"cvt ", b"fpgm", b"glyf", b"head", b"hhea",
 /// The glyphs to keep: `.notdef`, the requested glyphs and every component
 /// of composite glyphs, transitively.
 pub fn glyph_closure(font: &Font, glyphs: &BTreeSet<u16>) -> Result<BTreeSet<u16>> {
-    let mut keep: BTreeSet<u16> = BTreeSet::from([0]);
-    let mut stack: Vec<u16> = glyphs.iter().copied().collect();
+    let mut keep: BTreeSet<u16> = BTreeSet::new();
+    let mut stack: Vec<u16> = glyphs.iter().copied().chain([0]).collect();
     while let Some(g) = stack.pop() {
         if g >= font.num_glyphs() {
             return Err(font_error(format!("glyph {g} does not exist")));
         }
-        if keep.insert(g) || g == 0 {
+        if keep.insert(g) {
             for c in font.glyph_components(g)? {
                 if !keep.contains(&c) {
                     stack.push(c);
@@ -103,8 +103,11 @@ fn full_cmap(map: &[(u32, u16)], variants: &[(char, char, u16)]) -> Result<Vec<u
     if !variants.is_empty() {
         subtables.push(([0, 0, 0, 5], variant_subtable(variants)));
     }
-    subtables.push(([0, 3, 0, 1], cmap(&low, 1)?.split_off(12)));
-    if low.len() < map.len() {
+    // Format 4 cannot hold thousands of characters with scattered glyphs.
+    let short = cmap(&low, 1).ok();
+    let is_complete = short.is_some() && low.len() == map.len();
+    subtables.extend(short.map(|mut table| ([0, 3, 0, 1], table.split_off(12))));
+    if !is_complete {
         subtables.push(([0, 3, 0, 10], subtable_of_all(map)));
     }
     let mut out = vec![0, 0, 0, subtables.len() as u8];
@@ -170,7 +173,8 @@ pub(crate) fn cmap(map: &[(u16, u16)], encoding: u16) -> Result<Vec<u8>> {
         }
     }
     segments.push((0xFFFF, 0xFFFF, 1));
-    let count = u16::try_from(segments.len()).ok().filter(|&n| n < 0x1000);
+    // The length of the subtable has 16 bits.
+    let count = u16::try_from(segments.len()).ok().filter(|&n| n <= (u16::MAX - 16) / 8);
     let count = count.ok_or_else(|| font_error("too many characters for a simple font"))?;
     let entry_selector = 15 - count.leading_zeros() as u16;
     let search_range = 2u16 << entry_selector;
@@ -280,8 +284,8 @@ pub fn open_type_with_names(font: &Font, name: &str, glyphs: &[(String, u16)]) -
         ));
     }
     let units = font.metrics().units_per_em;
-    let cff = Cff::parse(font.table(b"CFF ").ok_or_else(|| font_error("the font has no CFF outlines"))?)?;
-    let cff = cff.subset_with_names(name, units, glyphs)?;
+    let source = Cff::parse(font.table(b"CFF ").ok_or_else(|| font_error("the font has no CFF outlines"))?)?;
+    let cff = source.subset_with_names(name, units, glyphs)?;
     // The glyph 0, .notdef, comes first.
     let all: Vec<u16> = [0].into_iter().chain(glyphs.iter().map(|g| g.1)).collect();
     let count = u16::try_from(all.len()).map_err(|_| font_error("too many glyphs"))?;
@@ -289,11 +293,8 @@ pub fn open_type_with_names(font: &Font, name: &str, glyphs: &[(String, u16)]) -
     for (&old, index) in all.iter().zip(0..).skip(1) {
         new.entry(old).or_insert(index);
     }
-    let map: Vec<(u16, u16)> = font
-        .cmap()
-        .iter()
-        .filter_map(|(&c, old)| Some((u16::try_from(c).ok().filter(|&c| c != 0xFFFF)?, *new.get(old)?)))
-        .collect();
+    let map: Vec<(u32, u16)> =
+        font.cmap().iter().filter_map(|(&c, old)| Some((Some(c).filter(|&c| c < 0xFFFF)?, *new.get(old)?))).collect();
 
     // Type 1 fonts and bare CFF programs have none of the other tables.
     let mut head = font.table(b"head").map_or_else(|| head(font), <[u8]>::to_vec);
@@ -304,7 +305,7 @@ pub fn open_type_with_names(font: &Font, name: &str, glyphs: &[(String, u16)]) -
             let mut out = Vec::new();
             for &glyph in &all {
                 out.extend(font.advance(glyph).to_be_bytes());
-                let left = font.glyph_bbox(glyph)?.map_or(0, |b| b[0]);
+                let left = source.glyph_bbox(glyph)?.map_or(0, |b| b[0].floor() as i16);
                 out.extend(left.to_be_bytes());
             }
             out
@@ -321,7 +322,7 @@ pub fn open_type_with_names(font: &Font, name: &str, glyphs: &[(String, u16)]) -
     Ok(assemble(&[
         (*b"CFF ", cff),
         (*b"OS/2", os2),
-        (*b"cmap", cmap(&map, 1)?),
+        (*b"cmap", full_cmap(&map, &[])?),
         (*b"head", head),
         (*b"hhea", hhea),
         (*b"hmtx", hmtx),
@@ -353,7 +354,7 @@ fn hhea(font: &Font, hmtx: &[u8]) -> Vec<u8> {
 }
 
 /// An `OS/2` table (version 4) for fonts without one, such as Type 1 fonts.
-fn os2(font: &Font, glyphs: &[u16], map: &[(u16, u16)]) -> Vec<u8> {
+fn os2(font: &Font, glyphs: &[u16], map: &[(u32, u16)]) -> Vec<u8> {
     let m = font.metrics();
     let widths: Vec<u32> = glyphs.iter().map(|&g| u32::from(font.advance(g))).filter(|&w| w > 0).collect();
     let average = widths.iter().sum::<u32>() / (widths.len() as u32).max(1);
@@ -368,7 +369,7 @@ fn os2(font: &Font, glyphs: &[u16], map: &[(u16, u16)]) -> Vec<u8> {
     words.extend([0; 5]); // panose: any
     words.extend([0, 1, 0, 0, 0, 0, 0, 0]); // ulUnicodeRange1-4: Basic Latin
     words.extend([0x2020, 0x2020, selection]); // achVendID, fsSelection
-    words.extend([map.first().map_or(0, |m| m.0), map.last().map_or(0, |m| m.0)]);
+    words.extend([map.first().map_or(0, |m| m.0 as u16), map.last().map_or(0, |m| m.0 as u16)]);
     words.extend([m.ascent as u16, m.descent as u16, m.line_gap as u16]);
     words.extend([m.ascent.max(m.bbox[3]).max(0) as u16, m.descent.min(m.bbox[1]).unsigned_abs()]);
     words.extend([0, 1, 0, 0]); // ulCodePageRange1-2: Latin 1
@@ -397,18 +398,16 @@ fn names(name: &str) -> Vec<u8> {
 /// `head.checkSumAdjustment`.
 pub(crate) fn assemble(tables: &[([u8; 4], Vec<u8>)]) -> Vec<u8> {
     let n = tables.len() as u16;
-    let mut entry_selector = 0u16;
-    while (1u16 << (entry_selector + 1)) <= n {
-        entry_selector += 1;
-    }
-    let search_range = (1u16 << entry_selector) * 16;
+    let entry_selector = n.checked_ilog2().unwrap_or(0) as u16;
+    // Damaged fonts can have so many tables that these numbers do not fit.
+    let search_range = (1u16 << entry_selector).wrapping_mul(16);
     let mut out = Vec::new();
     let is_cff = tables.iter().any(|(tag, _)| tag == b"CFF ");
     out.extend_from_slice(if is_cff { b"OTTO" } else { &[0, 1, 0, 0] });
     out.extend_from_slice(&n.to_be_bytes());
     out.extend_from_slice(&search_range.to_be_bytes());
     out.extend_from_slice(&entry_selector.to_be_bytes());
-    out.extend_from_slice(&(n * 16 - search_range).to_be_bytes());
+    out.extend_from_slice(&n.wrapping_mul(16).wrapping_sub(search_range).to_be_bytes());
     let mut offset = 12 + 16 * tables.len();
     let mut head_offset = None;
     for (tag, data) in tables {
@@ -442,4 +441,70 @@ pub fn checksum(data: &[u8]) -> u32 {
         w[..chunk.len()].copy_from_slice(chunk);
         sum.wrapping_add(u32::from_be_bytes(w))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inter() -> Font {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/fonts/Inter-Regular.ttf");
+        Font::parse(std::fs::read(path).unwrap()).unwrap()
+    }
+
+    /// The tables of a font with another one.
+    fn with(font: &Font, new: &[([u8; 4], Vec<u8>)]) -> Vec<u8> {
+        let old = font.tables().map(|t| (t.tag, font.table(&t.tag).unwrap().to_vec()));
+        let tables: BTreeMap<[u8; 4], Vec<u8>> = old.chain(new.iter().cloned()).collect();
+        assemble(&tables.into_iter().collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn a_composite_notdef_keeps_its_parts() {
+        let font = inter();
+        let composite = (1..font.num_glyphs()).find(|&g| !font.glyph_components(g).unwrap().is_empty()).unwrap();
+        // The record of the composite glyph comes first and belongs to .notdef.
+        let record = font.glyph_data(composite).unwrap();
+        let glyf = [record, font.table(b"glyf").unwrap()].concat();
+        let start = |glyph: u16| match glyph {
+            0 => 0,
+            glyph if glyph < font.num_glyphs() => record.len() + font.glyph_range(glyph).unwrap().start,
+            _ => glyf.len(),
+        };
+        let loca = (0..=font.num_glyphs()).flat_map(|glyph| (start(glyph) as u32).to_be_bytes()).collect();
+        let mut head = font.table(b"head").unwrap().to_vec();
+        head[51] = 1;
+        let font = Font::parse(with(&font, &[(*b"glyf", glyf.clone()), (*b"loca", loca), (*b"head", head)])).unwrap();
+        let parts = font.glyph_components(0).unwrap();
+        assert!(!parts.is_empty());
+        let kept = glyph_closure(&font, &BTreeSet::from([1])).unwrap();
+        assert!(parts.iter().all(|part| kept.contains(part)), "{parts:?} {kept:?}");
+        let small = Font::parse(subset(&font, &BTreeSet::from([1])).unwrap()).unwrap();
+        assert_eq!(small.outline(0).unwrap(), font.outline(0).unwrap());
+    }
+
+    #[test]
+    fn directories_of_many_tables() {
+        let tables = |n: u16| -> Vec<([u8; 4], Vec<u8>)> {
+            (0..n).map(|i| ([b'a', b'a', i.to_be_bytes()[0], i.to_be_bytes()[1]], Vec::new())).collect()
+        };
+        let words =
+            |n| assemble(&tables(n))[4..12].as_chunks().0.iter().map(|w| u16::from_be_bytes(*w)).collect::<Vec<_>>();
+        assert_eq!(words(9), [9, 128, 3, 16]);
+        assert_eq!(words(16), [16, 256, 4, 0]);
+        // The other numbers do not fit, and nothing needs them.
+        assert_eq!((words(4100)[0], words(33_000)[0]), (4100, 33_000));
+    }
+
+    #[test]
+    fn characters_with_scattered_glyphs() {
+        let map = |count: u32| (0..count).map(|i| (0x4E00 + i, (1 + i * 7 % 60_000) as u16)).collect::<Vec<_>>();
+        for count in [5000, 8188, 8189, 20_000] {
+            let map = map(count);
+            let table = full_cmap(&map, &[]).unwrap();
+            let font = Font::parse(with(&inter(), &[(*b"cmap", table)])).unwrap();
+            let expected: BTreeMap<u32, u16> = map.into_iter().filter(|(_, g)| *g < font.num_glyphs()).collect();
+            assert_eq!(font.cmap(), &expected, "{count}");
+        }
+    }
 }

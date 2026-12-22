@@ -404,6 +404,10 @@ impl Hints {
             let objects = bits.column(count, object_bits, 0)?;
             let lengths = bits.column(count, length_bits, 0)?;
             let shared = bits.column(count, shared_bits, 0)?;
+            // Without bits, the identifiers do not need data either.
+            if shared.iter().map(|&n| n as usize).sum::<usize>() > MAX_ENTRIES {
+                return Err(bad("a hint table has too many entries"));
+            }
             for i in 0..count {
                 let shared = bits.column(shared[i] as usize, self.identifier_bits, 0)?;
                 self.files.push(FileHint { stream: streams[i], objects: objects[i], length: lengths[i], shared });
@@ -476,5 +480,17 @@ mod tests {
         }
         assert!(Hints::read(&Dictionary::new(), &stream.data, 3).is_err());
         assert!(Hints::read(&stream.dict, &stream.data, usize::MAX).is_err());
+    }
+
+    #[test]
+    fn many_identifiers_without_data() {
+        // Three files with 4 million shared objects each, whose identifiers
+        // have no bits.
+        let mut bits = Bits::default();
+        bits.column([1, 0, 3], 32);
+        bits.column([0, 0, 0, 23], 16);
+        bits.column([4_000_000; 3], 23);
+        let dict = Dictionary::new().with("B", 0);
+        assert!(Hints::default().read_others(&dict, &bits.finish()).is_err());
     }
 }

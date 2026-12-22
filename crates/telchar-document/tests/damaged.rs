@@ -1,7 +1,11 @@
 //! Files with single damaged values, of which everything else can be read.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use telchar_document::{Document, NameTree, StructureKid};
+use telchar_document::{
+    Document, DocumentAssembly, NameTree, OptimizeOptions, PageSelection, PdfaLevel, PdfaOptions, StructureKid,
+    WtpdfLevel,
+};
+use telchar_syntax::{Object, ObjectId};
 
 fn pdf(catalog: &str, page: &str, more: &[String], trailer: &str) -> Vec<u8> {
     let mut objects = vec![
@@ -168,4 +172,136 @@ fn text_of_damaged_content() {
     assert!(text.faults.iter().any(|f| f.contains("invalid byte")), "{:?}", text.faults);
     let (data, errors) = doc.damaged_page_content(&pages[0]).unwrap();
     assert!(data.starts_with(b"BT /F 12 Tf (Hi) Tj ") && errors.len() == 1);
+}
+
+fn stream(entries: &str, data: &str) -> String {
+    format!("<<{entries}/Length {}>>stream\n{data}\nendstream", data.len())
+}
+
+/// Objects of which each names the next one twice, so that there are 2^29 ways
+/// to the last. The first one has the number `first`.
+fn doubled(first: usize, make: impl Fn(&str) -> String, last: &str) -> Vec<String> {
+    let next = |i| make(&format!("{0} 0 R {0} 0 R", first + i + 1));
+    (0..29).map(next).chain([last.to_owned()]).collect()
+}
+
+/// The checks and conversions end, whatever they find.
+fn all_end(bytes: &[u8]) {
+    let doc = Document::open(bytes).unwrap();
+    let _ = doc.check();
+    let _ = doc.check_wtpdf(WtpdfLevel::Accessibility);
+    let _ = doc.check_pdfua();
+    let _ = doc.check_pdfua1();
+    let _ = doc.check_pdfx();
+    for level in [PdfaLevel::A2b, PdfaLevel::A4f] {
+        let _ = doc.check_pdfa(level);
+        let _ = doc.convert_to_pdfa(level, &PdfaOptions::new());
+    }
+    let _ = doc.optimize(&OptimizeOptions::new());
+    let mut assembly = DocumentAssembly::new();
+    if assembly.append(&doc, &PageSelection::all()).is_ok() {
+        let _ = assembly.finish();
+    }
+}
+
+#[test]
+fn actions_that_name_the_same_ones_again() {
+    let dead = "/S/GoTo/D[99 0 R/Fit]";
+    let actions = doubled(4, |next| format!("<<{dead}/Next[{next}]>>"), &format!("<<{dead}>>"));
+    all_end(&pdf("/OpenAction 4 0 R", "", &actions, ""));
+    let lists = doubled(4, |next| format!("[{next}]"), "<</S/URI/URI(a)>>");
+    all_end(&pdf(
+        "/OpenAction<</S/URI/URI(b)/Next 4 0 R>>",
+        "/Annots[<</Subtype/Link/Rect[0 0 9 9]/A 4 0 R>>]",
+        &lists,
+        "",
+    ));
+    let scripts = doubled(4, |next| format!("<</S/JavaScript/JS(a)/Next[{next}]>>"), "<</S/JavaScript/JS(a)>>");
+    all_end(&pdf("", "/AA<</O 4 0 R>>", &scripts, ""));
+}
+
+#[test]
+fn lists_of_layers_that_name_the_same_ones_again() {
+    let layers = |more: Vec<String>, properties: &str, content: &str| {
+        let mut objects = vec!["<</Type/OCG/Name(a)>>".to_owned(), stream("", content)];
+        objects.extend(more);
+        let page = "/Contents 5 0 R/Resources<</Properties<</M 6 0 R>>>>";
+        pdf(&format!("/OCProperties<</OCGs[4 0 R]/D<</Name(x){properties}>>>>"), page, &objects, "")
+    };
+    all_end(&layers(doubled(6, |next| format!("[{next}]"), "[4 0 R]"), "/Order 6 0 R", ""));
+
+    let mut condition = vec!["<</Type/OCMD/VE 7 0 R>>".to_owned()];
+    condition.extend(doubled(7, |next| format!("[/And {next}]"), "[/Not 4 0 R]"));
+    let bytes = layers(condition, "", "/OC/M BDC 0 0 1 1 re f EMC");
+    all_end(&bytes);
+    let doc = Document::open(&bytes).unwrap();
+    let content = Object::Reference(ObjectId::new(6, 0).unwrap());
+    assert!(!doc.layers().unwrap().unwrap().is_visible(&doc, &content).unwrap());
+}
+
+#[test]
+fn numbers_at_the_limits() {
+    let least = i64::MIN;
+    let outline = [
+        format!("<</First 5 0 R/Last 5 0 R/Count {least}>>"),
+        format!("<</Title(a)/Parent 4 0 R/Count {least}/First 6 0 R/Last 6 0 R/Dest[3 0 R/Fit]>>"),
+        "<</Title(b)/Parent 5 0 R/Dest[3 0 R/Fit]>>".into(),
+    ];
+    let bytes = pdf("/Outlines 4 0 R", "", &outline, "");
+    assert!(Document::open(&bytes).unwrap().outline().is_err());
+    all_end(&bytes);
+}
+
+#[test]
+fn tables_with_enormous_spans() {
+    let mut objects = vec![
+        "<</Type/StructTreeRoot/K 5 0 R>>".to_owned(),
+        "<</Type/StructElem/S/Table/P 4 0 R/K 6 0 R>>".into(),
+        format!("<</Type/StructElem/S/TR/P 5 0 R/K[{}]>>", (7..3007).map(|n| format!("{n} 0 R ")).collect::<String>()),
+    ];
+    let cell = "<</Type/StructElem/S/TD/P 6 0 R/A<</O/Table/ColSpan 100000>>>>";
+    objects.extend((0..3000).map(|_| cell.to_owned()));
+    let bytes = pdf("/MarkInfo<</Marked true>>/StructTreeRoot 4 0 R", "", &objects, "");
+    let found = Document::open(&bytes).unwrap().check_wtpdf(WtpdfLevel::Accessibility);
+    assert!(found.iter().any(|d| d.message.contains("implausible")), "{:?}", &found[..found.len().min(9)]);
+}
+
+#[test]
+fn files_in_files_that_are_embedded_often() {
+    let xmp = "<x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>\
+               <rdf:Description rdf:about='' xmlns:pdfaid='http://www.aiim.org/pdfa/ns/id/'><pdfaid:part>2</pdfaid:part>\
+               <pdfaid:conformance>B</pdfaid:conformance></rdf:Description></rdf:RDF></x:xmpmeta>";
+    let mut file = pdf("", "", &[], "");
+    for _ in 0..5 {
+        let data: String = file.iter().map(|b| format!("{b:02X}")).chain([">".into()]).collect();
+        let mut objects =
+            vec![stream("/Type/EmbeddedFile/Filter/ASCIIHexDecode", &data), stream("/Type/Metadata/Subtype/XML", xmp)];
+        objects.extend((0..100).map(|_| "<</Type/Filespec/F(a)/UF(a)/EF<</F 4 0 R>>>>".to_owned()));
+        file = pdf("/Metadata 5 0 R", "", &objects, "");
+    }
+    assert!(!Document::open(&file).unwrap().check_pdfa(PdfaLevel::A2b).is_empty());
+}
+
+#[test]
+fn content_with_too_many_states() {
+    // Each form chooses 60 patterns, modes or fonts for the next one.
+    let choices: [fn(usize) -> String; 4] = [
+        |i| format!("/Pattern cs /P{i} scn"),
+        |i| format!("/Pattern CS /P{i} SCN"),
+        |i| format!("{} Tr", i + 3),
+        |i| format!("/F{i} 1 Tf"),
+    ];
+    let names = |letter: &str| (0..60).map(|i| format!("/{letter}{i}<</A {i}>>")).collect::<String>();
+    let forms = "/X0 6 0 R/X1 7 0 R/X2 8 0 R/X3 9 0 R/X4 10 0 R";
+    let mut objects =
+        vec![format!("<</Pattern<<{}>>/Font<<{}>>/XObject<<{forms}>>>>", names("P"), names("F")), stream("", "/X0 Do")];
+    let form = "/Type/XObject/Subtype/Form/BBox[0 0 1 1]/Resources 4 0 R";
+    for (i, choice) in choices.iter().enumerate() {
+        objects.push(stream(form, &(0..60).map(|n| format!("{} /X{} Do ", choice(n), i + 1)).collect::<String>()));
+    }
+    objects.push(stream(form, "0 0 1 1 re B"));
+    let bytes = pdf("", "/Resources 4 0 R/Contents 5 0 R", &objects, "");
+    let found = Document::open(&bytes).unwrap().check_pdfa(PdfaLevel::A4);
+    // What is not examined is no secret.
+    assert!(found.iter().any(|d| d.message.contains("too many different graphics states")), "{:?}", found.len());
 }

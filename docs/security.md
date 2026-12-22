@@ -25,14 +25,22 @@ third-party dependencies.
 | Nesting of objects | 256 (`ParserOptions`) |
 | Decoded data of one stream | 512 MiB, at most 8 filters (`DecodeLimits` of `telchar-filters`; `Document` uses these values) |
 | Sections of cross-reference data | 10,000 |
+| Entries of cross-reference streams | 33,554,432 |
 | Objects in one object stream | 1,000,000 |
 | Nodes of the page tree, outline items, form fields | 10,000,000; 1,000,000; 1,000,000 |
+| Names and values of all form fields, with those that they inherit | 128 MiB |
+| Actions of a document that `check` looks at | 200,000, and 4 for each object |
+| Views, files and media that the annotations of one page list | 100,000 |
+| Comparisons of names in certificates with name constraints | 1,048,576 |
 | Names of all fields in an XFDF file, with those of their parents | 64 MiB |
 | Operations of a page when drawing or reading text | 5,000,000 |
+| Content that is decoded for a page when drawing or reading text | 1,000,000,000 bytes |
 | Glyphs of a page when reading text | 2,000,000 |
+| Operations of a page when applying redactions | 20,000,000 |
 | Pixels of a picture, pixels painted for it | 100,000,000; 5,000,000,000 (`RenderOptions`) |
 | Pixels of a PNG, GIF, BMP, TIFF or WebP file | 268,435,456 |
 | An SVG image: nesting of elements, nodes, matches of style rules, drawn things | 80; 1,000,000; 50,000,000; 500,000 |
+| Lines, curves and characters that an SVG image draws, also repeatedly | 10,000,000, and 16 for each byte |
 | Filters of an SVG image: pixels of a picture, effects | 1,500,000; 200 |
 | An answer of a time-stamp authority | 1 MiB, 30 seconds for each step |
 | An unpacked web font (WOFF, WOFF2) | 256 MiB |

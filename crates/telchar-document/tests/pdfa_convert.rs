@@ -8,7 +8,8 @@
 use std::fmt::Write as _;
 use telchar_document::{
     Document, DocumentBuilder, Field, FillRule, IccProfile, Metadata, OutputIntent, OutputIntentSubtype, PageBuilder,
-    PdfaConversion, PdfaLevel, PdfaOptions, Rect, SignatureOptions, StandardType, TextField, TextStyle, Widget,
+    PdfaConversion, PdfaLevel, PdfaOptions, Rect, SignatureOptions, StandardType, TextField, TextStyle, Widget, Xmp,
+    xmp::namespace,
 };
 use telchar_file::pki::Time;
 use telchar_file::pki::cms::KeySigner;
@@ -567,4 +568,115 @@ fn to_part_2() {
     let result = convert(&bytes, PdfaLevel::A2b);
     assert!(result.pdf.is_none() && result.problems[0].message.contains("PDF/A-2 only permits"));
     assert!(convert(&bytes, PdfaLevel::A3b).pdf.is_some());
+}
+
+/// The names of configurations of layers have to be different.
+#[test]
+fn many_configurations_with_the_same_name() {
+    let catalog = format!("/OCProperties <</OCGs [] /D <</Name (A)>> /Configs [{}]>>", "<</Name (A)>>".repeat(6000));
+    let file = Sample { catalog: catalog.leak(), ..sample() };
+    let start = std::time::Instant::now();
+    converted("configurations", &file, PdfaLevel::A3b, "a configuration of layers got a name");
+    assert!(start.elapsed().as_secs() < 3, "{:?}", start.elapsed());
+}
+
+/// A glyph of a Type 3 font without a procedure shows nothing.
+#[test]
+fn type3_glyphs_without_a_procedure() {
+    let file = Sample {
+        page: "/Resources <</Font <</F 5 0 R>>>>",
+        content: "BT /F 9 Tf (AB) Tj ET",
+        objects: vec![
+            "<</Type /Font /Subtype /Type3 /FontBBox [0 0 9 9] /FontMatrix [.1 0 0 .1 0 0] /Resources <<>> /FirstChar 65 \
+             /LastChar 66 /Widths [9 7.5] /Encoding <</Differences [65 /A /B]>> /CharProcs <</A 6 0 R>>>>",
+            "<<>> stream:9 0 d0 0 0 5 5 re f",
+        ],
+        ..sample()
+    };
+    let pdf = converted("type3", &file, PdfaLevel::A3b, "glyphs of a font that show nothing");
+    let doc = Document::open(&pdf).unwrap();
+    assert_eq!(doc.check(), vec![]);
+}
+
+#[test]
+fn names_of_resources_with_a_full_stop() {
+    let file = Sample {
+        page: "/Resources <</ExtGState <</GS.1 <</TR /Identity /RI /Best>>>>>>",
+        content: "/GS.1 gs 0 0 9 9 re f",
+        ..sample()
+    };
+    converted("full-stop", &file, PdfaLevel::A3b, "rendering intent");
+}
+
+#[test]
+fn texts_in_several_languages_stay() {
+    let xml = "<?xpacket begin='' id='W5M0MpCehiHzreSzNTczkc9d'?><x:xmpmeta xmlns:x='adobe:ns:meta/'><rdf:RDF \
+        xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'><rdf:Description rdf:about='' \
+        xmlns:dc='http://purl.org/dc/elements/1.1/'><dc:title><rdf:Alt><rdf:li xml:lang='x-default'>Bridge</rdf:li>\
+        <rdf:li xml:lang='de'>Bruecke</rdf:li></rdf:Alt></dc:title><dc:language><rdf:Bag><rdf:li>en</rdf:li>\
+        <rdf:li>de</rdf:li></rdf:Bag></dc:language></rdf:Description></rdf:RDF></x:xmpmeta><?xpacket end='w'?>";
+    let file = Sample {
+        catalog: "/Metadata 5 0 R",
+        objects: vec![Box::leak(format!("<</Type /Metadata /Subtype /XML>> stream:{xml}").into_boxed_str())],
+        ..sample()
+    };
+    for level in [PdfaLevel::A3b, PdfaLevel::A4] {
+        let pdf = converted("languages", &file, level, "output intent");
+        let doc = Document::open(&pdf).unwrap();
+        let (old, new) = (Xmp::parse(xml).unwrap(), doc.xmp().unwrap().unwrap());
+        for name in ["title", "language"] {
+            assert_eq!(new.get(namespace::DC, name), old.get(namespace::DC, name), "{name}");
+        }
+    }
+}
+
+#[test]
+fn forms_share_the_resources_of_their_page() {
+    let forms: Vec<String> = (0..200).map(|n| format!("/X{n} {} 0 R ", n + 6)).collect();
+    let mut objects = vec![format!("<</XObject <<{}>>>>", forms.concat())];
+    objects
+        .extend((0..200).map(|n| format!("<</Type /XObject /Subtype /Form /BBox [0 0 9 9]>> stream:{n} 0 9 9 re f")));
+    let objects = objects.into_iter().map(|o| &*Box::leak(o.into_boxed_str())).collect();
+    let file = Sample { page: "/Resources 5 0 R", content: "/X7 Do", objects, ..sample() };
+    let pdf = converted("shared-resources", &file, PdfaLevel::A3b, "resources of its own");
+    // Not 200 copies of a list with 200 names.
+    assert!(pdf.len() < 60_000, "{}", pdf.len());
+}
+
+/// All annotations together can have more values than any fixed limit.
+#[test]
+fn annotations_with_many_values() {
+    let list = format!("<</Type /Annot /Subtype /Ink /Rect [0 0 9 9] /F 4 /InkList [[{}]]>>", "1 2 ".repeat(510_000));
+    let file = annotation(Box::leak(list.into_boxed_str()));
+    let result = convert(&file.bytes(), PdfaLevel::A3b);
+    assert!(result.pdf.is_some(), "{:?}", result.problems);
+}
+
+/// The pages of files that were put together have fonts of their own, but
+/// share a logo.
+#[test]
+fn a_form_among_many_fonts() {
+    let fonts: String = (0..1100).map(|n| format!("/F{n} {} 0 R", n + 6)).collect();
+    let resources = format!("/Resources <</XObject <</X 5 0 R>>/Font <<{fonts}>>>>");
+    let content: String = (0..1100).map(|n| format!("/F{n} 9 Tf /X Do ")).collect();
+    let mut objects = vec!["<</Type /XObject /Subtype /Form /BBox [0 0 9 9] /Resources <<>>>> stream:0 0 9 9 re f"];
+    objects.resize(1101, "<</Type /Font /Subtype /Type1 /BaseFont /Helvetica>>");
+    let leak = |text: String| -> &'static str { Box::leak(text.into_boxed_str()) };
+    let bytes = Sample { page: leak(resources), content: leak(content), objects, ..sample() }.bytes();
+    let found = Document::open(&bytes).unwrap().check_pdfa(PdfaLevel::A3b);
+    assert!(!found.iter().any(|d| d.message.contains("graphics states")), "{found:?}");
+}
+
+/// Files of PDF 1.7 cannot have extensions of PDF 2.0 (7.12.4).
+#[test]
+fn extensions_of_pdf_2() {
+    let file = Sample {
+        catalog: "/Extensions <</ACME [<</BaseVersion /1.7 /ExtensionLevel 3>> <</BaseVersion /2.0 /ExtensionLevel 4>>] \
+                  /ISO_ <</BaseVersion /2.0 /ExtensionLevel 32002>>>>",
+        ..sample()
+    };
+    let pdf = converted("extensions", &file, PdfaLevel::A3b, "extensions of PDF 2.0");
+    let doc = Document::open(&pdf).unwrap();
+    let extensions = doc.catalog().get_dictionary("Extensions").unwrap();
+    assert_eq!((extensions.len(), extensions.get_array("ACME").unwrap().len()), (1, 1));
 }

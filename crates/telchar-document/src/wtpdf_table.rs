@@ -8,6 +8,10 @@ use telchar_syntax::Object;
 /// Upper bound on the cells of the grid, guarding against malicious spans.
 const MAX_GRID: usize = 4_000_000;
 
+/// The same for the columns of a row, and for those of all rows together.
+const MAX_COLUMNS: usize = 100_000;
+const MAX_EXAMINED: usize = 100_000_000;
+
 /// A cell and the rows and columns it covers.
 struct Cell {
     element: usize,
@@ -72,6 +76,7 @@ fn regular_cells(
     let mut width: Option<usize> = None;
     let mut out = Vec::new();
     let mut before = 0;
+    let mut examined = 0;
     for rows in &groups {
         // Rows each column is still occupied for by cells from above.
         let mut occupied: Vec<usize> = Vec::new();
@@ -84,7 +89,7 @@ fn regular_cells(
                     column += 1;
                 }
                 let (rows_spanned, columns) = (span(cell, "RowSpan"), span(cell, "ColSpan"));
-                if columns > 100_000 {
+                if columns > MAX_COLUMNS || column > MAX_COLUMNS {
                     return Err(format!("ColSpan {columns} is implausible"));
                 }
                 if rows_spanned > rows.len() - r && !is_group {
@@ -101,6 +106,10 @@ fn regular_cells(
                 }
                 out.push(Cell { element: cell, row: before + r, column, rows: rows_spanned, columns });
                 column += columns;
+            }
+            examined += next.len();
+            if examined > MAX_EXAMINED {
+                return Err("its spans are implausible".into());
             }
             let covered = (0..next.len().max(occupied.len()))
                 .filter(|&c| c < column || occupied.get(c).is_some_and(|&n| n > 0))
@@ -155,28 +164,39 @@ fn headers(tree: &StructureTree, cells: &[Cell], rows: usize, columns: usize) ->
             },
         }
     };
-    // Searches towards the first cell of a row or column.
-    let search = |slots: &mut dyn Iterator<Item = usize>, in_row: bool| {
-        let mut seen = false;
-        for cell in slots.filter_map(|slot| grid[slot]).map(|i| &cells[i]) {
-            if !is_header(cell) {
-                if seen {
-                    break;
-                }
-                continue;
-            }
-            seen = true;
-            let (row, column) = scope(cell);
-            if explicit(cell) || if in_row { row } else { column } {
-                return true;
-            }
+    // Whether the cell is a header cell, and those of its row and its column.
+    let kinds: Vec<(bool, bool, bool)> = cells
+        .iter()
+        .map(|cell| {
+            let (row, column) = if is_header(cell) { scope(cell) } else { (false, false) };
+            (is_header(cell), row || is_header(cell) && explicit(cell), column || is_header(cell) && explicit(cell))
+        })
+        .collect();
+    // Searches towards the first cell of a row or column, past data cells to
+    // the first header cells, and on while they are header cells. The results
+    // are those from a place on, before and after the first header cell.
+    let next = |(before, after): (bool, bool), slot: usize, in_row: bool| match grid[slot].map(|i| kinds[i]) {
+        None => (before, after),
+        Some((false, ..)) => (before, false),
+        Some((true, row, column)) => {
+            let found = after || if in_row { row } else { column };
+            (found, found)
         }
-        false
     };
+    let (mut to_the_left, mut above) = (vec![false; grid.len()], vec![false; grid.len()]);
+    let mut from_above = vec![(false, false); columns];
+    for r in 0..rows {
+        let mut from_left = (false, false);
+        for (c, from_above) in from_above.iter_mut().enumerate() {
+            let slot = r * columns + c;
+            (to_the_left[slot], above[slot]) = (from_left.0, from_above.0);
+            from_left = next(from_left, slot, true);
+            *from_above = next(*from_above, slot, false);
+        }
+    }
     let found = |cell: &Cell| {
-        (cell.row..cell.row + cell.rows).any(|r| search(&mut (0..cell.column).rev().map(|c| r * columns + c), true))
-            || (cell.column..cell.column + cell.columns)
-                .any(|c| search(&mut (0..cell.row).rev().map(|r| r * columns + c), false))
+        (cell.row..cell.row + cell.rows).any(|r| to_the_left[r * columns + cell.column])
+            || (cell.column..cell.column + cell.columns).any(|c| above[cell.row * columns + c])
     };
     // Cells without headers are allowed, so only header cells that describe
     // nothing at all are certainly wrong.

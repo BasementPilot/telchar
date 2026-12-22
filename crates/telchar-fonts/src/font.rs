@@ -138,6 +138,14 @@ pub struct Font {
 const VARIATION_TABLES: [&[u8; 4]; 10] =
     [b"CFF2", b"DSIG", b"HVAR", b"MVAR", b"STAT", b"VVAR", b"avar", b"cvar", b"fvar", b"gvar"];
 
+/// Letters that show the height of capitals.
+const CAPITALS: &str = "HIEBXT";
+
+/// The characters of Mac OS Roman from 128.
+const MAC_ROMAN: &str = "ÄÅÇÉÑÖÜáàâäãåçéèêëíìîïñóòôöõúùûü†°¢£§•¶ß®©™\
+    ´¨≠ÆØ∞±≤≥¥µ∂∑∏π∫ªºΩæø¿¡¬√ƒ≈∆«»…\u{A0}ÀÃÕŒœ–—“”‘’\
+    ÷◊ÿŸ⁄€‹›ﬁﬂ‡·‚„‰ÂÊÁËÈÍÎÏÌÓÔ\u{F8FF}ÒÚÛÙıˆ˜¯˘˙˚¸˝˛ˇ";
+
 impl FontMetrics {
     fn unknown() -> Self {
         Self {
@@ -194,15 +202,18 @@ impl Font {
     fn from_cff(data: Vec<u8>, encoding: Option<BTreeMap<u8, u16>>) -> Result<Self> {
         let cff = Cff::parse(&data)?;
         let facts = cff.facts()?;
-        let scale = facts.matrix.map_or(0.001, |m| m[0]);
-        let units = (1.0 / scale).round();
+        let units = (1.0 / cff.matrix(0)[0]).round();
         if !(16.0..=16384.0).contains(&units) {
             return Err(font_error("the FontMatrix shall correspond to 16 to 16384 units per em"));
         }
         let num_glyphs = cff.num_glyphs();
-        let advances = (0..num_glyphs)
-            .map(|g| cff.width(g).map(|w| w.round().clamp(0.0, 65535.0) as u16))
-            .collect::<Result<Vec<u16>>>()?;
+        // Damaged glyphs have no width, and are errors when they are used.
+        let widths: Vec<_> = (0..num_glyphs).map(|g| cff.width(g)).collect();
+        if let Some(Err(error)) = widths.first().filter(|_| widths.iter().all(Result::is_err)) {
+            return Err(error.clone());
+        }
+        let advances =
+            widths.iter().map(|w| w.as_ref().map_or(0.0, |w| w.round().clamp(0.0, 65535.0)) as u16).collect();
         let mut cmap = BTreeMap::new();
         for (glyph, name) in (0u16..).zip(cff.glyph_names()?.unwrap_or_default()) {
             // Names with a full stop are for variants.
@@ -228,7 +239,7 @@ impl Font {
             None => {
                 let mut all: Option<[f64; 4]> = None;
                 for glyph in 0..num_glyphs {
-                    if let Some(b) = cff.glyph_bbox(glyph)? {
+                    if let Ok(Some(b)) = cff.glyph_bbox(glyph) {
                         let a = all.unwrap_or(b);
                         all = Some([a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]);
                     }
@@ -262,13 +273,13 @@ impl Font {
         font.data = data;
         // Such fonts have no line metrics: letters with ascenders and
         // descenders show them.
-        font.metrics.ascent = font.char_height('d')?.unwrap_or(font.metrics.bbox[3]);
-        font.metrics.descent = match font.glyph_index('p').map(|g| font.glyph_bbox(g)).transpose()?.flatten() {
-            Some(bbox) => bbox[1],
-            None => font.metrics.bbox[1].min(0),
-        };
-        font.metrics.cap_height = font.cap_height()?.unwrap_or(font.metrics.ascent);
-        font.metrics.x_height = font.char_height('x')?.unwrap_or(0);
+        let bbox = |c: char| font.glyph_bbox(font.glyph_index(c)?).ok()?;
+        let height = |c: char| bbox(c).map(|b| b[3]);
+        let ascent = height('d').unwrap_or(font.metrics.bbox[3]);
+        let descent = bbox('p').map_or(font.metrics.bbox[1].min(0), |b| b[1]);
+        let cap_height = CAPITALS.chars().find_map(height).unwrap_or(ascent);
+        let x_height = height('x').unwrap_or(0);
+        font.metrics = FontMetrics { ascent, descent, cap_height, x_height, ..font.metrics };
         Ok(font)
     }
 
@@ -625,14 +636,14 @@ impl Font {
             let fs_selection = r.u16()?;
             self.metrics.italic |= fs_selection & 0x0001 != 0;
             r.skip(4)?; // first/last char index
-            let typo_ascender = r.i16()?;
-            let typo_descender = r.i16()?;
-            let typo_line_gap = r.i16()?;
-            if fs_selection & 0x0080 != 0 || self.metrics.ascent == 0 {
+            // The first version of the table can end here.
+            if let (Ok(ascender), Ok(descender), Ok(line_gap)) = (r.i16(), r.i16(), r.i16())
+                && (fs_selection & 0x0080 != 0 || self.metrics.ascent == 0)
+            {
                 // USE_TYPO_METRICS, or no hhea values.
-                self.metrics.ascent = typo_ascender;
-                self.metrics.descent = typo_descender;
-                self.metrics.line_gap = typo_line_gap;
+                self.metrics.ascent = ascender;
+                self.metrics.descent = descender;
+                self.metrics.line_gap = line_gap;
             }
             if version >= 2 && os2.len() >= 96 {
                 let mut r = Reader::at(os2, 86);
@@ -658,7 +669,7 @@ impl Font {
 
     /// The height of a capital letter that is flat at the top.
     fn cap_height(&self) -> Result<Option<i16>> {
-        for c in "HIEBXT".chars() {
+        for c in CAPITALS.chars() {
             if let Some(height) = self.char_height(c)? {
                 return Ok(Some(height));
             }
@@ -697,12 +708,16 @@ impl Font {
             let start = usize::from(storage) + usize::from(offset);
             let Some(bytes) = name.get(start..start + usize::from(length)) else { continue };
             let (rank, text) = match (platform, encoding) {
-                (3, 1) | (3, 10) | (0, _) => {
+                // Symbolic fonts have the encoding 0.
+                (3, 0 | 1 | 10) | (0, _) => {
                     let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes(*c)).collect();
                     // English names are preferred, because they are ASCII.
                     (2 + u8::from(language == 0x409), String::from_utf16_lossy(&units))
                 }
-                (1, 0) => (1, bytes.iter().map(|&b| char::from(b)).collect()),
+                (1, 0) => {
+                    let character = |b: u8| MAC_ROMAN.chars().nth(usize::from(b).wrapping_sub(128));
+                    (1, bytes.iter().map(|&b| character(b).unwrap_or(char::from(b))).collect())
+                }
                 _ => continue,
             };
             if found.get(&name_id).is_none_or(|(r, _)| rank > *r) {

@@ -433,7 +433,9 @@ impl DocumentBuilder {
     /// those of a template to fields of their own.
     pub(crate) fn assign_widgets(&mut self, widgets: &[PlacedId], template: Option<usize>) -> Result<()> {
         for (i, widget) in widgets.iter().enumerate() {
-            let others: Vec<String> = widgets[..i]
+            // Only templates need them, and pages can have many widgets.
+            let before = if template.is_some() { &widgets[..i] } else { &[] };
+            let others: Vec<String> = before
                 .iter()
                 .filter(|w| w.field != widget.field)
                 .map(|w| self.form.fields[w.field].name.clone())
@@ -558,8 +560,10 @@ impl DocumentBuilder {
             if !empty {
                 placed.normal = Some(FormBuilder::new(Rect::from_size(rect.width(), rect.height())).write(self)?);
             }
-        } else {
-            self.draw_widget(&name, &kind, field, &widget, &mut placed)?;
+        } else if let Err(error) = self.draw_widget(&name, &kind, field, &widget, &mut placed) {
+            // The document can still be finished without the widget.
+            self.set_object(placed.id, Object::Null)?;
+            return Err(error);
         }
         let widgets = &mut self.form.fields[field.0].widgets;
         widgets.push(placed);

@@ -124,7 +124,13 @@ impl Document<'_> {
         if !matches!(resolved("Lang")?, Some(Object::String(s)) if !s.as_bytes().is_empty()) {
             push("WTPDF 8.4.4", "the catalog shall have a non-empty Lang entry".into());
         }
-        if !self.metadata_xml()?.is_some_and(|x| x.contains("<dc:title")) {
+        // Any prefix can stand for the namespace. Metadata that cannot be read
+        // have a message of their own.
+        let has_title = match self.xmp() {
+            Ok(xmp) => xmp.is_some_and(|xmp| xmp.get(crate::xmp::namespace::DC, "title").is_some()),
+            Err(_) => self.metadata_xml()?.is_some_and(|x| x.contains("<dc:title")),
+        };
+        if !has_title {
             push("WTPDF 8.11.1", "the document metadata shall include dc:title".into());
         }
         let shows_title = resolved("ViewerPreferences")?

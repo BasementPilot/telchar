@@ -4,7 +4,9 @@
 use super::values::{split_list, split_outside};
 use super::{err, unsupported};
 use crate::xml::{Token, XmlReader};
+use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use telchar_syntax::{Error, ErrorKind, Result};
 
 const SVG: &str = "http://www.w3.org/2000/svg";
@@ -15,6 +17,12 @@ const MAX_DEPTH: usize = 80;
 const MAX_NODES: usize = 1_000_000;
 /// Elements times rules.
 const MAX_MATCHES: usize = 50_000_000;
+/// Elements that parts of selectors are compared with.
+const MAX_STEPS: usize = 200_000_000;
+/// Bytes of properties that rules give to elements.
+const MAX_PROPERTIES: usize = 1 << 29;
+/// Rules such as `@media` in each other.
+const MAX_BLOCKS: usize = 20;
 
 /// The attributes that are also properties of CSS.
 const PRESENTATION: [&str; 63] = [
@@ -83,6 +91,9 @@ const PRESENTATION: [&str; 63] = [
     "writing-mode",
 ];
 
+/// The properties that `font` sets.
+const FONT: [&str; 4] = ["font-family", "font-size", "font-style", "font-weight"];
+
 #[derive(Debug, Clone, Default)]
 pub(super) struct Node {
     /// The name of the element; empty for text.
@@ -129,18 +140,21 @@ impl Node {
 #[derive(Debug, Clone, Default)]
 pub(super) struct Tree {
     pub(super) nodes: Vec<Node>,
+    /// The length of the file in bytes.
+    pub(super) length: usize,
     ids: BTreeMap<String, usize>,
 }
 
 impl Tree {
     pub(super) fn parse(text: &str) -> Result<Self> {
+        let size = text.len();
         let (text, entities) = prolog(text)?;
         let mut reader =
             XmlReader::new(&text, "SVG image", "SVG").with_prefixes().with_depth(MAX_DEPTH).with_entities(entities);
-        let mut tree = Self::default();
+        let mut tree = Self { length: size, ..Self::default() };
         let mut open: Vec<usize> = Vec::new();
         // The namespaces that are known in each open element.
-        let mut spaces: Vec<BTreeMap<String, String>> = vec![BTreeMap::new()];
+        let mut spaces: Vec<Rc<BTreeMap<String, String>>> = vec![Rc::default()];
         // How many elements of other namespaces are open.
         let mut foreign = 0usize;
         while let Some(token) = reader.next()? {
@@ -153,9 +167,9 @@ impl Tree {
                     let mut known = spaces.last().cloned().unwrap_or_default();
                     for (key, value) in &attributes {
                         if key == "xmlns" {
-                            known.insert(String::new(), value.clone());
+                            Rc::make_mut(&mut known).insert(String::new(), value.clone());
                         } else if let Some(prefix) = key.strip_prefix("xmlns:") {
-                            known.insert(prefix.to_owned(), value.clone());
+                            Rc::make_mut(&mut known).insert(prefix.to_owned(), value.clone());
                         }
                     }
                     let (prefix, local) = name.split_once(':').unwrap_or(("", &name));
@@ -238,7 +252,7 @@ impl Tree {
                 && matches!(self.nodes[i].attribute("type"), None | Some("" | "text/css"))
                 && matches!(self.nodes[i].attribute("media"), None | Some("" | "all" | "screen"))
             {
-                read_sheet(&self.text(i), &mut rules)?;
+                read_sheet(&self.text(i), &mut rules, 0)?;
             }
         }
         // Later rules with the same weight win.
@@ -246,6 +260,8 @@ impl Tree {
         if rules.len().saturating_mul(self.nodes.len()) > MAX_MATCHES {
             return Err(Error::new(ErrorKind::LimitExceeded, "SVG image: too many rules of style sheets"));
         }
+        let places = Places::new(self);
+        let mut copied = 0usize;
         for i in 0..self.nodes.len() {
             let mut properties = BTreeMap::new();
             let mut important = BTreeMap::new();
@@ -257,18 +273,35 @@ impl Tree {
             let mut set = |declarations: &[Declaration]| {
                 for one in declarations {
                     let to = if one.important { &mut important } else { &mut properties };
+                    copied = copied.saturating_add(one.name.len() + one.value.len());
+                    if copied > MAX_PROPERTIES {
+                        return;
+                    }
+                    if one.is_unknown && to.contains_key(&one.name) {
+                        continue;
+                    }
+                    // It sets all of these, also what stands before it.
+                    if one.name == "font" {
+                        FONT.iter().for_each(|part| drop(to.remove(*part)));
+                    }
                     to.insert(one.name.clone(), one.value.clone());
                 }
             };
             if !self.nodes[i].tag.is_empty() {
                 for rule in &rules {
-                    if rule.selector.matches(self, i) {
+                    if rule.selector.matches(self, &places, i) {
                         set(&rule.declarations);
                     }
                 }
             }
             if let Some(style) = self.nodes[i].attribute("style") {
                 set(&declarations(&without_comments(style)));
+            }
+            if copied > MAX_PROPERTIES || places.steps.get() == 0 {
+                return Err(Error::new(ErrorKind::LimitExceeded, "SVG image: the style sheets need too much time"));
+            }
+            if important.contains_key("font") {
+                FONT.iter().for_each(|part| drop(properties.remove(*part)));
             }
             properties.extend(important);
             self.nodes[i].properties = properties;
@@ -359,6 +392,8 @@ struct Declaration {
     name: String,
     value: String,
     important: bool,
+    /// Whether it may be right, but is not known, so that one before it counts.
+    is_unknown: bool,
 }
 
 struct Rule {
@@ -390,6 +425,36 @@ struct Conditions {
     never: bool,
 }
 
+/// Where elements are among their siblings.
+struct Places {
+    /// The element before each one.
+    before: Vec<Option<usize>>,
+    is_last: Vec<bool>,
+    /// How many comparisons are left.
+    steps: Cell<usize>,
+}
+
+impl Places {
+    fn new(tree: &Tree) -> Self {
+        let mut out = Self {
+            before: vec![None; tree.nodes.len()],
+            is_last: vec![false; tree.nodes.len()],
+            steps: Cell::new(MAX_STEPS),
+        };
+        for parent in 0..tree.nodes.len() {
+            let mut last = None;
+            for child in tree.elements(parent) {
+                out.before[child] = last;
+                last = Some(child);
+            }
+            if let Some(last) = last {
+                out.is_last[last] = true;
+            }
+        }
+        out
+    }
+}
+
 #[derive(Debug)]
 struct Selector {
     /// From the element itself outwards.
@@ -398,15 +463,13 @@ struct Selector {
 }
 
 impl Conditions {
-    fn matches(&self, tree: &Tree, at: usize) -> bool {
+    fn matches(&self, tree: &Tree, places: &Places, at: usize) -> bool {
         let node = &tree.nodes[at];
-        let mut siblings = node.parent.map(|parent| tree.elements(parent).collect::<Vec<_>>());
-        let siblings = if self.is_first || self.is_last { siblings.take().unwrap_or_default() } else { Vec::new() };
         !self.never
             && self.tag.as_ref().is_none_or(|tag| *tag == node.tag)
             && (!self.is_root || node.parent.is_none())
-            && (!self.is_first || siblings.first() == Some(&at))
-            && (!self.is_last || siblings.last() == Some(&at))
+            && (!self.is_first || places.before[at].is_none())
+            && (!self.is_last || node.parent.is_none() || places.is_last[at])
             && self.attributes.iter().all(|(name, how, wanted)| {
                 node.attribute(name).is_some_and(|value| match how {
                     '=' => value == wanted,
@@ -422,29 +485,29 @@ impl Conditions {
 }
 
 impl Selector {
-    fn matches(&self, tree: &Tree, at: usize) -> bool {
-        self.matches_from(tree, at, 0)
+    fn matches(&self, tree: &Tree, places: &Places, at: usize) -> bool {
+        self.matches_from(tree, places, at, 0)
     }
 
-    fn matches_from(&self, tree: &Tree, at: usize, part: usize) -> bool {
+    fn matches_from(&self, tree: &Tree, places: &Places, at: usize, part: usize) -> bool {
         let Some((relation, conditions)) = self.parts.get(part) else { return true };
-        if !conditions.matches(tree, at) {
+        // The caller sees that there are no steps left.
+        let left = places.steps.get().saturating_sub(1);
+        places.steps.set(left);
+        if left == 0 || !conditions.matches(tree, places, at) {
             return false;
         }
         if part + 1 == self.parts.len() {
             return true;
         }
         let parent = tree.nodes[at].parent;
-        let before = || -> Vec<usize> {
-            let siblings = parent.map(|parent| tree.elements(parent).take_while(|one| *one != at).collect());
-            siblings.unwrap_or_default()
-        };
+        let before = places.before[at];
+        let matches = |at: usize| self.matches_from(tree, places, at, part + 1);
         match relation {
-            Relation::Child => parent.is_some_and(|parent| self.matches_from(tree, parent, part + 1)),
-            Relation::Inside => std::iter::successors(parent, |at| tree.nodes[*at].parent)
-                .any(|at| self.matches_from(tree, at, part + 1)),
-            Relation::Next => before().last().is_some_and(|at| self.matches_from(tree, *at, part + 1)),
-            Relation::After => before().into_iter().any(|at| self.matches_from(tree, at, part + 1)),
+            Relation::Child => parent.is_some_and(matches),
+            Relation::Inside => std::iter::successors(parent, |at| tree.nodes[*at].parent).any(matches),
+            Relation::Next => before.is_some_and(matches),
+            Relation::After => std::iter::successors(before, |at| places.before[*at]).any(matches),
         }
     }
 
@@ -572,7 +635,12 @@ fn declarations(text: &str) -> Vec<Declaration> {
             _ => (value, false),
         };
         let mut add = |name: &str, value: &str| {
-            out.push(Declaration { name: name.to_owned(), value: value.to_owned(), important });
+            let is_right = super::style::is_right(name, value);
+            if let Ok(false) = is_right {
+                return;
+            }
+            let (name, value) = (name.to_owned(), value.to_owned());
+            out.push(Declaration { name, value, important, is_unknown: is_right.is_err() });
         };
         match name.as_str() {
             "marker" => ["marker-start", "marker-mid", "marker-end"].iter().for_each(|name| add(name, value)),
@@ -583,7 +651,13 @@ fn declarations(text: &str) -> Vec<Declaration> {
     out
 }
 
-fn read_sheet(text: &str, rules: &mut Vec<Rule>) -> Result<()> {
+fn read_sheet(text: &str, rules: &mut Vec<Rule>, depth: usize) -> Result<()> {
+    if depth > MAX_BLOCKS {
+        return Err(Error::new(
+            ErrorKind::LimitExceeded,
+            "SVG image: the rules of a style sheet are nested too deeply",
+        ));
+    }
     let text = without_comments(text).replace("<!--", " ").replace("-->", " ");
     let mut rest = text.trim_start();
     while !rest.is_empty() {
@@ -600,7 +674,7 @@ fn read_sheet(text: &str, rules: &mut Vec<Rule>) -> Result<()> {
                 "charset" | "namespace" | "font-face" | "keyframes" | "-webkit-keyframes" | "page" => {}
                 "media" => match head.as_str() {
                     "all" | "screen" | "(prefers-color-scheme: light)" | "(prefers-color-scheme:light)" => {
-                        read_sheet(inside, rules)?;
+                        read_sheet(inside, rules, depth + 1)?;
                     }
                     "print" | "(prefers-color-scheme: dark)" | "(prefers-color-scheme:dark)" => {}
                     _ => return Err(unsupported(&format!("the rule @media {head}"))),
@@ -653,13 +727,13 @@ mod tests {
 
     #[test]
     fn rules_by_weight() {
-        let sheet = "rect{fill:a} .k{fill:b} #i{fill:c} g > rect{fill:d} g rect.k{fill:e} /* x */ a,rect[x='1']{fill:f}\
-                     circle + rect{fill:g} rect:hover{fill:h} path{fill:i!important}";
-        let body = "<rect t='' fill='z'/><rect t='' class='j k'/><rect t='' class='k' id='i'/><g><rect t=''/>\
-                    <rect t='' class='k'/></g><rect t='' x='1'/><circle/><rect t=''/><path t='' style='fill:j'/>\
-                    <rect t='' style='fill: s; stroke: url(a;b)'/><line t='' fill='z'/>";
+        let sheet = "rect{fill:#001} .k{fill:#002} #i{fill:#003} g > rect{fill:#004} g rect.k{fill:#005} /* x */ a,rect[x='1']{fill:#006}\
+                     circle + rect{fill:#007} rect:hover{fill:#008} path{fill:#009!important}";
+        let body = "<rect t='' fill='#012'/><rect t='' class='j k'/><rect t='' class='k' id='i'/><g><rect t=''/>\
+                    <rect t='' class='k'/></g><rect t='' x='1'/><circle/><rect t=''/><path t='' style='fill:#010'/>\
+                    <rect t='' style='fill: #011; stroke: url(a;b)'/><line t='' fill='#012'/>";
         let found = fills(&format!("<svg xmlns='{SVG}'><style>{sheet}</style>{body}</svg>"));
-        assert_eq!(found, ["a", "b", "c", "d", "e", "f", "g", "i", "s", "z"]);
+        assert_eq!(found, ["#001", "#002", "#003", "#004", "#005", "#006", "#007", "#009", "#011", "#012"]);
     }
 
     #[test]

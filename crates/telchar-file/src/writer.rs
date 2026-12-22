@@ -615,7 +615,12 @@ enum Change {
 pub struct IncrementalUpdate<'f, 'a> {
     file: &'f PdfFile<'a>,
     changes: BTreeMap<u32, (u16, Change)>,
-    next_new: u32,
+    /// The next number that was never used. It can be too large.
+    next_new: u64,
+    /// Numbers above this one are in use, if `next_new` is too large.
+    last_unused: u32,
+    /// Below this number there is no free entry that can be reused.
+    next_free: u32,
     trailer_entries: Dictionary,
     id_entropy: Vec<u8>,
     random: Option<Random>,
@@ -626,12 +631,14 @@ impl<'f, 'a> IncrementalUpdate<'f, 'a> {
     #[must_use]
     pub fn new(file: &'f PdfFile<'a>) -> Self {
         let max_existing = file.xref().keys().next_back().copied().unwrap_or(0);
-        let size = file.size().and_then(|s| u32::try_from(s).ok()).unwrap_or(0);
-        let next_new = size.max(max_existing.saturating_add(1)).max(1);
+        let size = file.size().filter(|&s| s <= u64::from(u32::MAX)).unwrap_or(0);
+        let next_new = size.max(u64::from(max_existing) + 1);
         Self {
             file,
             changes: BTreeMap::new(),
             next_new,
+            last_unused: u32::MAX,
+            next_free: 1,
             trailer_entries: Dictionary::new(),
             id_entropy: Vec::new(),
             random: None,
@@ -690,23 +697,34 @@ impl<'f, 'a> IncrementalUpdate<'f, 'a> {
 
     /// Allocates an identifier for a new object, reusing the lowest free
     /// object number whose generation is below 65535 (7.5.4, Annex H.7.5).
-    /// Numbers freed by this same update are not reused.
+    /// Numbers freed by this same update are not reused. In files that use the
+    /// greatest number, new objects get the greatest ones without an entry.
     pub fn allocate(&mut self) -> ObjectId {
-        let reusable = self.file.xref().iter().find_map(|(&n, e)| match e {
-            XrefEntry::Free { generation, .. }
-                if n != 0 && *generation < MAX_GENERATION && !self.changes.contains_key(&n) =>
-            {
+        // Entries before the last one that was reused do not become free again.
+        let reusable = self.file.xref().range(self.next_free..).find_map(|(&n, e)| match e {
+            XrefEntry::Free { generation, .. } if *generation < MAX_GENERATION && !self.changes.contains_key(&n) => {
                 Some(ObjectId { number: n, generation: *generation })
             }
             _ => None,
         });
+        self.next_free = reusable.map_or(u32::MAX, |id| id.number);
         let id = reusable.unwrap_or_else(|| {
-            let id = ObjectId { number: self.next_new, generation: 0 };
+            let number = u32::try_from(self.next_new).unwrap_or_else(|_| self.unused());
             self.next_new += 1;
-            id
+            ObjectId { number, generation: 0 }
         });
         self.changes.insert(id.number, (id.generation, Change::Allocated));
         id
+    }
+
+    /// The greatest number without an entry and without a change.
+    fn unused(&mut self) -> u32 {
+        while self.last_unused > 0
+            && (self.file.xref().contains_key(&self.last_unused) || self.changes.contains_key(&self.last_unused))
+        {
+            self.last_unused -= 1;
+        }
+        self.last_unused
     }
 
     /// Adds a new object.
@@ -794,7 +812,14 @@ impl<'f, 'a> IncrementalUpdate<'f, 'a> {
     }
 
     fn append(&self, signature: Option<(ObjectId, usize)>) -> Result<(Vec<u8>, Ending, Option<Gap>)> {
+        let no_number = || Error::new(ErrorKind::InvalidObjectNumber, "no object number is left");
+        if self.changes.contains_key(&0) {
+            return Err(no_number());
+        }
         let input = self.file.input();
+        if input.is_empty() {
+            return Err(Error::new(ErrorKind::InvalidDocument, "a file that exists only in memory cannot be updated"));
+        }
         let base = self.file.header().base;
         let mut out = input.to_vec();
         if !out.last().is_some_and(|&b| b == b'\n' || b == b'\r') {
@@ -843,6 +868,14 @@ impl<'f, 'a> IncrementalUpdate<'f, 'a> {
                     section.insert(number, entry);
                 }
             }
+        }
+        // Objects in an object stream are lost without it.
+        if let Some((n, stream)) = state.iter().find_map(|(n, e)| match e {
+            XrefEntry::Compressed { stream, .. } if self.changes.contains_key(stream) => Some((n, stream)),
+            _ => None,
+        }) {
+            let message = format!("object stream {stream} cannot be changed, because it contains object {n}");
+            return Err(Error::new(ErrorKind::InvalidObjectNumber, message));
         }
         // Rebuild the linked list of free entries: 0 -> a -> b -> ... -> 0.
         // Entries with generation 65535 can never be reused; they link to 0
@@ -929,8 +962,9 @@ impl<'f, 'a> IncrementalUpdate<'f, 'a> {
             Some(SectionKind::Stream(_)) => {
                 // A file that uses cross-reference streams is updated with
                 // another cross-reference stream (Table 17 Prev).
-                let number = u32::try_from(size).unwrap_or(u32::MAX);
-                trailer.set("Size", i64::from(number) + 1);
+                let number = u32::try_from(size).ok().or_else(|| max.checked_add(1));
+                let number =
+                    number.or_else(|| (1..max).rev().find(|n| !state.contains_key(n))).ok_or_else(no_number)?;
                 let id = ObjectId { number, generation: 0 };
                 finish_stream(&mut out, base, &mut section, trailer, id, &mut ending)?;
             }

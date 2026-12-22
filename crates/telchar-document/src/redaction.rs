@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use telchar_file::{Access, Encryption, SectionKind, Version, XrefMode};
 use telchar_syntax::{
     Dictionary, Error, ErrorKind, IndirectBody, Name, Object, ObjectId, Result, Stream, decode_text_string,
+    read_text_string,
 };
 
 /// The nesting of structure elements that is followed.
@@ -155,6 +156,8 @@ struct Removal {
     marks: BTreeSet<(ObjectId, Option<ObjectId>, i64)>,
     replaced: BTreeMap<(ObjectId, ObjectId), Option<ObjectId>>,
     originals: BTreeSet<ObjectId>,
+    /// The streams of removed glyphs of Type 3 fonts.
+    glyphs: BTreeSet<ObjectId>,
 }
 
 fn quads_of(values: &[f64]) -> Vec<Quad> {
@@ -197,7 +200,8 @@ impl Document<'_> {
     /// Removed text can occur in other places, such as the title or an
     /// outline item. [`RedactionReport::traces`] lists them; they are not
     /// changed. Embedded fonts still contain the glyphs of removed text,
-    /// without its order, and the width of the gaps remains.
+    /// without its order, except for Type 3 fonts, whose glyphs can be whole
+    /// words. The width of the gaps remains.
     ///
     /// Fails if there are no marks, if the encryption does not permit
     /// changes, and if something would have to stay that cannot be
@@ -332,6 +336,7 @@ impl Document<'_> {
         }
         removal.marks.extend(found.marks.iter().map(|&(stream, mcid)| (page.id, stream, mcid)));
         removal.originals.extend(found.replaced.keys().copied());
+        removal.glyphs.extend(&found.glyphs);
         removal.replaced.extend(found.replaced.iter().map(|(&old, &new)| ((page.id, old), new)));
 
         let mut resources = cleaned.resources;
@@ -531,6 +536,9 @@ impl Document<'_> {
                             Ok(data) => look(&path, &plain_xml(&data)),
                             Err(_) => report.unsearched.push(path),
                         }
+                    } else if path.contains('…') {
+                        // Not all keys are known.
+                        report.unsearched.push(path);
                     }
                 }
             }
@@ -548,6 +556,9 @@ impl Document<'_> {
                 places.extend(value.as_reference().map(|id| (format!("{place} {name}"), id)));
             }
         }
+        // Glyphs of Type 3 fonts can be pictures of whole words, so that they go
+        // if they are not shown any more.
+        let mut glyphs = removal.glyphs.clone();
         for (name, id) in &places {
             let mut cleaner = Cleaner::new(objects, Vec::new());
             let mut is_complete = true;
@@ -560,9 +571,14 @@ impl Document<'_> {
                     look(name, &all.lines.join(" "));
                 }
             }
+            glyphs.retain(|glyph| !cleaner.glyphs.contains(glyph));
             if !is_complete || cleaner.unreadable {
                 report.unsearched.push(name.clone());
+                glyphs.clear();
             }
+        }
+        if !glyphs.is_empty() {
+            remove_glyphs(objects, &roots, glyphs)?;
         }
         report.traces = traces.into_iter().collect();
         report.unsearched.sort();
@@ -725,7 +741,18 @@ fn removed_annotations(
             // Windows are not at the place of the content.
             false
         } else {
-            let regions = regions(&areas(objects, &a.dict)?);
+            let mut areas = areas(objects, &a.dict)?;
+            // Its appearance is in `Rect`, wherever `QuadPoints` are.
+            if let Some(&[a, b, c, d]) = objects.numbers(&a.dict, "Rect")?.as_deref() {
+                let rect = Rect::new(a, b, c, d);
+                let is_inside = |&(x, y): &(f64, f64)| {
+                    (rect.llx - 2.0..=rect.urx + 2.0).contains(&x) && (rect.lly - 2.0..=rect.ury + 2.0).contains(&y)
+                };
+                if !areas.iter().all(|quad| quad.0.iter().all(is_inside)) {
+                    areas.push(Quad::from(rect));
+                }
+            }
+            let regions = regions(&areas);
             regions.iter().any(|r| marks.iter().any(|m| m.overlaps(r, TOUCHING)))
         };
         if is_hit {
@@ -734,21 +761,23 @@ fn removed_annotations(
             ids.extend(a.dict.get_reference("Popup"));
         }
     }
-    loop {
-        let before = removed.len();
-        for a in annotations {
-            let belongs = |key| a.dict.get_reference(key).is_some_and(|id| ids.contains(&id));
-            let is_popup = has_subtype(&a.dict, "Popup") && belongs("Parent");
-            if is_popup || belongs("IRT") || a.id.is_some_and(|id| ids.contains(&id)) {
-                removed.insert(a.position);
-                ids.extend(a.id);
-                ids.extend(a.dict.get_reference("Popup"));
-            }
-        }
-        if removed.len() == before {
-            return Ok(removed);
+    // What goes together with an annotation.
+    let mut followers: BTreeMap<ObjectId, Vec<&Annotation>> = BTreeMap::new();
+    for a in annotations {
+        let parent = a.dict.get_reference("Parent").filter(|_| has_subtype(&a.dict, "Popup"));
+        for id in [a.id, a.dict.get_reference("IRT"), parent].into_iter().flatten() {
+            followers.entry(id).or_default().push(a);
         }
     }
+    let mut next: Vec<ObjectId> = ids.into_iter().collect();
+    while let Some(id) = next.pop() {
+        for a in followers.remove(&id).unwrap_or_default() {
+            removed.insert(a.position);
+            next.extend(a.id);
+            next.extend(a.dict.get_reference("Popup"));
+        }
+    }
+    Ok(removed)
 }
 
 /// Removes widgets from the field tree, and fields without any widgets left.
@@ -775,12 +804,15 @@ fn clean_fields(
         let lost: Vec<ObjectId> = field.widgets.iter().copied().filter(|id| gone.contains(id)).collect();
         let kids = remaining(objects, &field.dict, "Kids", &gone)?;
         let is_empty = kids.as_ref().is_some_and(Vec::is_empty);
+        // Other widgets may still show the value.
+        if !lost.is_empty()
+            && let Some(value) = &field.value
+        {
+            let values = value.as_array().unwrap_or(std::slice::from_ref(value));
+            let strings = values.iter().filter_map(|v| if let Object::String(s) = v { Some(s) } else { None });
+            removal.texts.extend(strings.map(|s| read_text_string(s.as_bytes())));
+        }
         if is_empty || gone.contains(&field.id) {
-            if !lost.is_empty()
-                && let Some(Object::String(value)) = &field.value
-            {
-                removal.texts.push(decode_text_string(value.as_bytes())?.text);
-            }
             gone.insert(field.id);
             objects.deleted.insert(field.id);
             continue;
@@ -905,6 +937,29 @@ impl Walk<'_, '_, '_> {
         Ok((removed, changed))
     }
 
+    /// Attributes without the texts that repeat the content of a cell or
+    /// describe a table (Table 384); `None` if there are none.
+    fn attributes(&self, attributes: &Object) -> Result<Option<Object>> {
+        let items = match self.objects.resolve(attributes)? {
+            Object::Array(items) => items,
+            _ => vec![attributes.clone()],
+        };
+        let mut changed = false;
+        let mut out = Vec::new();
+        for item in items {
+            // Attribute objects can be streams, which are only for producers.
+            if let Object::Dictionary(mut dict) = self.objects.resolve(&item)?
+                && ["Short", "Summary"].iter().filter(|key| dict.remove(key.as_bytes()).is_some()).count() > 0
+            {
+                changed = true;
+                out.push(dict.into());
+            } else {
+                out.push(item);
+            }
+        }
+        Ok(changed.then(|| if out.len() == 1 { out.remove(0) } else { Object::Array(out) }))
+    }
+
     fn kid(&mut self, kid: &Object, page: Option<ObjectId>, depth: usize) -> Result<Kid> {
         let same = |lost| Ok((Some(kid.clone()), false, lost));
         let content = |page: Option<ObjectId>, stream, mcid| {
@@ -960,6 +1015,12 @@ impl Walk<'_, '_, '_> {
         if lost {
             let keys = TEXT_ENTRIES.iter().copied().chain([&b"T"[..]]);
             changed |= keys.filter(|key| dict.remove(key).is_some()).count() > 0;
+            if let Some(attributes) = dict.get("A")
+                && let Some(attributes) = self.attributes(attributes)?
+            {
+                dict.set("A", attributes);
+                changed = true;
+            }
         }
         Ok(match id {
             Some(id) => {
@@ -1057,6 +1118,72 @@ fn prune_pages(
         }
     }
     Ok(())
+}
+
+/// Removes the streams of glyphs of Type 3 fonts, and the resources that only
+/// they used.
+fn remove_glyphs(objects: &mut Rewrite<'_, '_>, roots: &[(&str, ObjectId)], glyphs: BTreeSet<ObjectId>) -> Result<()> {
+    let reachable = objects.reachable_ids(roots)?;
+    objects.deleted.extend(&glyphs);
+    for id in reachable {
+        let Some(mut body) = objects.get(id)? else { continue };
+        let changed = match &mut body {
+            IndirectBody::Object(object) => remove_from_fonts(objects, object, &glyphs)?,
+            IndirectBody::Stream(stream) => remove_from_entries(objects, &mut stream.dict, &glyphs)?,
+        };
+        if changed {
+            objects.set(id, body);
+        }
+    }
+    Ok(())
+}
+
+fn remove_from_fonts(objects: &Rewrite<'_, '_>, object: &mut Object, glyphs: &BTreeSet<ObjectId>) -> Result<bool> {
+    match object {
+        Object::Array(items) => {
+            items.iter_mut().try_fold(false, |changed, o| Ok(remove_from_fonts(objects, o, glyphs)? || changed))
+        }
+        Object::Dictionary(dict) => remove_from_entries(objects, dict, glyphs),
+        _ => Ok(false),
+    }
+}
+
+fn remove_from_entries(objects: &Rewrite<'_, '_>, dict: &mut Dictionary, glyphs: &BTreeSet<ObjectId>) -> Result<bool> {
+    let mut changed = false;
+    for (_, value) in dict.iter_mut() {
+        changed |= remove_from_fonts(objects, value, glyphs)?;
+    }
+    if !dict.contains_key("CharProcs") || !dict.contains_key("Resources") {
+        return Ok(changed);
+    }
+    let procedures = objects.dictionary(dict, "CharProcs")?;
+    if !procedures.iter().any(|(_, o)| o.as_reference().is_some_and(|id| glyphs.contains(&id))) {
+        return Ok(changed);
+    }
+    let mut used = BTreeSet::new();
+    for (_, procedure) in procedures.iter() {
+        if let Some((_, stream)) = objects.stream(procedure)? {
+            // What the resources of a damaged glyph are for is not known, but
+            // it shows nothing.
+            let ops = objects.decode(&stream).and_then(|content| parse_content(&content)).unwrap_or_default();
+            used.extend(used_resources(&ops));
+        }
+    }
+    let mut resources = objects.dictionary(dict, "Resources")?;
+    for (category, value) in resources.iter_mut() {
+        if let Object::Dictionary(entries) = objects.resolve(value)? {
+            let mut kept = Dictionary::new();
+            for (name, object) in entries.iter() {
+                let is_used = used.iter().any(|(c, n)| c.as_bytes() == category.as_bytes() && n == name);
+                if is_used || name.as_bytes().starts_with(b"Default") {
+                    kept.insert(name.clone(), object.clone());
+                }
+            }
+            *value = kept.into();
+        }
+    }
+    dict.set("Resources", resources);
+    Ok(true)
 }
 
 /// The same for form XObjects, patterns and appearances.
