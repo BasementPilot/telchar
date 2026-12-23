@@ -149,7 +149,7 @@ UTF-8 with `\n` line endings.
   `tools/verify_annotation_options.py [<page rendered by another engine>]`
 - Applying redactions, `crates/telchar-document/src/`: `redaction` (API, overlays, structure, search), `redact_content` (content streams), `redact_path`,
   `redact_image`, `glyph_font` (where glyphs are), `rewrite` (copy of the objects) (ADR 0020); `cargo build -p telchar-cli`, then `python -I tools/verify_redaction.py [<seed> [<file.pdf>...]]`
-- Filters (Flate, LZW, ASCII85, predictors): `crates/telchar-filters/src/`
+- Filters (Flate, LZW, ASCII85, predictors): `crates/telchar-filters/src/`; the compressor against zlib: `tools/check_deflate.py` (see its first lines)
 - Scans: `ccitt`, `jbig2/`, `mq` (arithmetic decoder) in `crates/telchar-filters/src/` (ADR 0022); `python -I tools/verify_scans.py`;
   JPEG 2000: `jpx/`, `crates/telchar-document/src/jpeg2000.rs`, `python -I tools/verify_jpeg2000.py`, fixtures from `tools/make_jpx_fixtures.py` (an encoder);
   JPEG: `dct`, fixtures from `tools/make_jpeg_fixtures.py` (an encoder and a reference decoder);
@@ -202,6 +202,7 @@ UTF-8 with `\n` line endings.
 - Pictures of pages (ADR 0034), `crates/telchar-render/src/`: `interpret` (content to a list of items; `interpret/annotations`), `guides` (page boundaries), `canvas` (painting; areas to pixels: `coverage` in `telchar-document`), `glyphs` (coverage of glyphs that is kept), `picture` (the list), `layer` (transparency), `shade` (shadings), `preview` and `changes` (only what has changed), `path`, `image`, `color` (colour spaces to sRGB, inks of proofs), profiles: `icc_transform` in `crates/telchar-document/src/` (`python -I tools/verify_profiles.py [<profile.icc>...]` compares with LittleCMS); what it reads from documents: `drawing` and `shading_reader` in `crates/telchar-document/src/`, PNG: `png_writer` in `crates/telchar-images/src/`;
   `cargo build -p telchar-cli`, then `python -I tools/verify_render.py [--show <folder>] [<file.pdf>...]` and `tools/verify_plates.py` (inks); speed: examples `speed` and `font_times` (fonts, pages of a file) of the crate, `tools/measure_speed.mjs` (see its first lines)
 - Metadata and document data, `crates/telchar-document/src/`: `metadata` (simple form), `xmp` (data), `metadata_reader`, `page_piece`, `names` (name dictionary, templates), `language`, `catalog_check` (entries that no other check examines), `crates/telchar-file/src/extension.rs` (ADR 0025); `python -I tools/verify_document_data.py`
+- Pixel check of the graphics example: `python -I tools/verify_graphics.py`
 - Pixel check of the colour example: `python -I tools/verify_color.py` (MuPDF); second engine:
   `powershell -File tools/render_windows.ps1 examples/output/color.pdf <dir>`, then
   `python -I tools/verify_color.py <dir>`

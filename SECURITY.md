@@ -27,4 +27,5 @@ private keys in `tests/fixtures` are public test data.
 
 ## Versions
 
-There is no release yet: fixes go to the branch `main`.
+Before 1.0, only the latest release gets fixes, as a new release. Please check
+whether the problem is still there in the latest one or in the branch `main`.

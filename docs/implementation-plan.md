@@ -221,8 +221,8 @@ decoded once instead of up to three times, and CFF glyphs are no longer interpre
 pages of the standard need 26 ms each instead of 33 ms, and reading a font takes about two thirds of the time
 (`font_times`, an example of `telchar-render`; the pictures of 658 files are the same as before). What remains is mostly
 decompression of the programs, and the pictures of glyphs, which only `Preview` keeps: programs that draw many pages
-should still use one. Several pages can be drawn at the same time if each thread opens the document
-itself (8 times as fast with 16 threads on 8 cores).
+should still use one. Several pages can be drawn at the same time if each thread has its own
+document, now from `Document::for_thread` (8 times as fast with 16 threads on 8 cores).
 
 ### Where M49 and M50 come from: a comparison with OpenPDF 4
 

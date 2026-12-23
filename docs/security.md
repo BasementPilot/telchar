@@ -14,7 +14,7 @@ third-party dependencies.
 | Capability | Behaviour |
 |---|---|
 | Files | The libraries take and return bytes. Names of other files in a document are reported, never opened |
-| Network | Not used by the libraries. The application fetches time-stamps and revocation data. Of the program, only `telchar sign --time-stamp` uses it, for the address that is given |
+| Network | Not used by the libraries. The application fetches time-stamps and revocation data. Of the program, only `telchar sign` uses it: with `--time-stamp` for the address that is given, and with `--long-term` for those that the certificates name (OCSP, revocation lists) |
 | Scripts and actions | Never executed, only listed |
 | Attached files | Returned as bytes. `telchar files --extract` removes folders and dangerous parts from their names |
 
@@ -28,6 +28,7 @@ third-party dependencies.
 | Entries of cross-reference streams | 33,554,432 |
 | Objects in one object stream | 1,000,000 |
 | Nodes of the page tree, outline items, form fields | 10,000,000; 1,000,000; 1,000,000 |
+| Levels of the outline | 256 |
 | Names and values of all form fields, with those that they inherit | 128 MiB |
 | Actions of a document that `check` looks at | 200,000, and 4 for each object |
 | Views, files and media that the annotations of one page list | 100,000 |
@@ -42,7 +43,7 @@ third-party dependencies.
 | An SVG image: nesting of elements, nodes, matches of style rules, drawn things | 80; 1,000,000; 50,000,000; 500,000 |
 | Lines, curves and characters that an SVG image draws, also repeatedly | 10,000,000, and 16 for each byte |
 | Filters of an SVG image: pixels of a picture, effects | 1,500,000; 200 |
-| An answer of a time-stamp authority | 1 MiB, 30 seconds for each step |
+| An answer of a time-stamp authority or OCSP responder, a revocation list from the network | 1 MiB; 64 MiB; 30 seconds for each step |
 | An unpacked web font (WOFF, WOFF2) | 256 MiB |
 | Steps of one glyph program | 1,000,000 |
 | Bits of an RSA key, certificates in a chain | 8192; 10 |

@@ -53,9 +53,7 @@ telchar-render       8-11       pictures of pages: interpreter of content,
       ^                         scan conversion, colours, PNG
 telchar              facade     re-exports
       ^
-telchar-cli          binary     info / check / wtpdf / pdfx / tags / pages /
-                                objects / files / layers / render /
-                                signatures
+telchar-cli          binary     the program; `telchar help` lists its commands
 ```
 
 `telchar-fonts` (clause 9) depends only on `telchar-syntax` for errors and
