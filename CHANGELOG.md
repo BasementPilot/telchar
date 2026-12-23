@@ -7,6 +7,8 @@ What users of Telchar notice. The format is that of
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-23
+
 ### Added
 
 - `Document::for_thread` gives a copy of an opened document that other threads
@@ -281,7 +283,8 @@ Good to know:
 
 How Telchar got here is in the [development log](https://github.com/BasementPilot/telchar/blob/main/docs/development-log.md).
 
-[Unreleased]: https://github.com/BasementPilot/telchar/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/BasementPilot/telchar/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/BasementPilot/telchar/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/BasementPilot/telchar/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/BasementPilot/telchar/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/BasementPilot/telchar/compare/v0.2.0...v0.3.0

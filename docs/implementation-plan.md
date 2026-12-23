@@ -2,6 +2,11 @@
 
 Current state: M1–M74 done, M40, M48, M53, M57 and M58 without the texts of their standards, with the limitations that CONFORMANCE.md lists.
 
+## Version 0.6.0
+
+About 250 errors fixed that a search through all parts found, all processors for `optimize` and `compare`, rounding of
+picture sizes to the nearest pixel, and glyphs from left to right with the text they belong to (`docs/glyph-map.md`).
+
 ## Version 0.5.0
 
 Decided on 2026-12-20: M71 to M74 of ROADMAP.md (stamps, long-term signatures, more GS1 codes, effects). All are done and released. Checking the amounts and taxes of electronic invoices is not part of Telchar.

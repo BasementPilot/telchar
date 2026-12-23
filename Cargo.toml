@@ -16,7 +16,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.88"
 repository = "https://github.com/BasementPilot/telchar"
@@ -27,17 +27,17 @@ exclude = ["/tests", "/examples"]
 # Telchar has a strict zero third-party dependency policy.
 # Only internal workspace crates may appear here.
 [workspace.dependencies]
-telchar = { version = "0.5.0", path = "crates/telchar" }
-telchar-syntax = { version = "0.5.0", path = "crates/telchar-syntax" }
-telchar-crypto = { version = "0.5.0", path = "crates/telchar-crypto" }
-telchar-pki = { version = "0.5.0", path = "crates/telchar-pki" }
-telchar-file = { version = "0.5.0", path = "crates/telchar-file" }
-telchar-filters = { version = "0.5.0", path = "crates/telchar-filters" }
-telchar-fonts = { version = "0.5.0", path = "crates/telchar-fonts" }
-telchar-images = { version = "0.5.0", path = "crates/telchar-images" }
-telchar-barcodes = { version = "0.5.0", path = "crates/telchar-barcodes" }
-telchar-document = { version = "0.5.0", path = "crates/telchar-document" }
-telchar-render = { version = "0.5.0", path = "crates/telchar-render" }
+telchar = { version = "0.6.0", path = "crates/telchar" }
+telchar-syntax = { version = "0.6.0", path = "crates/telchar-syntax" }
+telchar-crypto = { version = "0.6.0", path = "crates/telchar-crypto" }
+telchar-pki = { version = "0.6.0", path = "crates/telchar-pki" }
+telchar-file = { version = "0.6.0", path = "crates/telchar-file" }
+telchar-filters = { version = "0.6.0", path = "crates/telchar-filters" }
+telchar-fonts = { version = "0.6.0", path = "crates/telchar-fonts" }
+telchar-images = { version = "0.6.0", path = "crates/telchar-images" }
+telchar-barcodes = { version = "0.6.0", path = "crates/telchar-barcodes" }
+telchar-document = { version = "0.6.0", path = "crates/telchar-document" }
+telchar-render = { version = "0.6.0", path = "crates/telchar-render" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
